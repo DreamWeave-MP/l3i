@@ -432,7 +432,40 @@ private:
     const std::vector<size_t>& localFilters;
 
 public:
-    std::vector<size_t> pendingLocalFilters;
+    std::vector<size_t> pendingLocalFilters, assumedLocalFilters;
+    std::unordered_set<std::string_view> declaredNames;
+    bool declaredNamesKnown = false;
+
+    // Whether the source may declare a local called `name`: some occurrence follows `local`,
+    // `const`, `for`, `function`, a comma or an opening bracket. A guess the compiler checks.
+    bool maybeDeclared(std::string_view name)
+    {
+        if (!declaredNamesKnown)
+        {
+            declaredNamesKnown = true;
+            bool declares = false;
+            for (size_t at = 0; at < source.size();)
+            {
+                const auto word = [&](size_t i) { return std::isalnum(static_cast<unsigned char>(source[i])) || source[i] == '_'; };
+                if (!word(at))
+                {
+                    if (!std::isspace(static_cast<unsigned char>(source[at]))) declares = source[at] == ',' || source[at] == '(' || source[at] == '{';
+                    ++at;
+                    continue;
+                }
+                const size_t begin = at;
+                while (at < source.size() && word(at)) ++at;
+                const std::string_view text = std::string_view(source).substr(begin, at - begin);
+                if (text == "local" || text == "const" || text == "for" || text == "function") declares = true;
+                else
+                {
+                    if (declares) declaredNames.insert(text);
+                    declares = false;
+                }
+            }
+        }
+        return declaredNames.count(name) != 0;
+    }
 
 private:
 
@@ -898,16 +931,15 @@ private:
         return true;
     }
 
-    // `name * <number literal or name>` and nothing else.
+    // `name * factor` or `factor * name`, a number literal or another name, and nothing else.
     static bool scaling(std::string_view text, std::string_view name, std::string& factor)
     {
-        text = trim(text);
-        if (text.substr(0, name.size()) != name) return false;
-        text = trim(text.substr(name.size()));
-        if (text.empty() || text.front() != '*') return false;
-        text = trim(text.substr(1));
-        if (!numberLiteral(text) && !(identifierName(text) && text != name)) return false;
-        factor = std::string(text);
+        const size_t times = text.find('*');
+        if (times == std::string_view::npos) return false;
+        std::string_view left = trim(text.substr(0, times)), right = trim(text.substr(times + 1));
+        if (right == name) std::swap(left, right);
+        if (left != name || (!numberLiteral(right) && !(identifierName(right) && right != name))) return false;
+        factor = std::string(right);
         return true;
     }
 
@@ -1002,10 +1034,18 @@ private:
             op.identifier = true;
             if (std::find(localFilters.begin(), localFilters.end(), index) == localFilters.end())
             {
-                if (pendingLocalFilters.size() < maxLocalFilterCandidates &&
-                    std::find(pendingLocalFilters.begin(), pendingLocalFilters.end(), index) == pendingLocalFilters.end())
+                const bool assume = !localFilters.empty() && localFilters.front() == SIZE_MAX && maybeDeclared(op.threshold);
+                if (std::find(pendingLocalFilters.begin(), pendingLocalFilters.end(), index) != pendingLocalFilters.end())
+                {
+                    if (!assume) return std::nullopt;
+                }
+                else
+                {
+                    if (pendingLocalFilters.size() >= maxLocalFilterCandidates) return std::nullopt;
                     pendingLocalFilters.push_back(index);
-                return std::nullopt;
+                    if (!assume) return std::nullopt;
+                    assumedLocalFilters.push_back(index);
+                }
             }
         }
         return op;
@@ -1439,6 +1479,8 @@ private:
         {
             // Only when every write fits: otherwise the loop writes what does, then raises.
             const std::string at = e.sink + "_at" + (e.sinkField ? " + " + std::to_string(e.sinkField) : "");
+            // A NaN factor takes the loop too: which of two NaNs a multiply keeps is unspecified.
+            if (op.identifier) out += " and " + op.threshold + " == " + op.threshold;
             out += " and " + p + "_n >= " + std::to_string(boundScaleThreshold) + " and " + at + " + (" + p + "_n - 1) * " +
                 std::to_string(e.sinkStride) + " + " + std::to_string(e.sinkSize) + " <= " + e.sink + "_len then " + operations +
                 "_data.scale(" + p + "_src, \"" + layout.name() + "\", " + offset + ", " + p + "_n, " + op.threshold + ", " + e.sink +
@@ -1863,6 +1905,7 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
     result.sliceSites = std::move(output.sliceSites);
     result.preludeStatements = lowerer.prelude();
     result.pendingLocalFilters = std::move(lowerer.pendingLocalFilters);
+    result.assumedLocalFilters = std::move(lowerer.assumedLocalFilters);
     result.localSites.resize(document.locals.size());
     result.parameterSites.resize(document.parameters.size());
     merge(result.localSites, output.localSites);

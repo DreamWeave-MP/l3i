@@ -369,9 +369,9 @@ Recognition is narrow on purpose, because errors and evaluation order are effect
 slice generator; for `sum`, `min`, `max` and `#` a projection that is exactly the binding with at
 most one `binding <op> threshold` filter; for `any` and `all` no filter and a projection that is
 exactly such a comparison. A buffer sink is recognized when its source is a typed slice of the same
-`f32` or `f64` layout, with no filter, and the projection is exactly `binding * factor`; it runs on
+`f32` or `f64` layout, with no filter, and the projection is exactly `binding * factor` or `factor * binding`; it runs on
 the data plane from 16 elements up, and only when every write fits, so a full destination is still
-filled before it raises. Other projections, `=> v * k + c` among them, stay loops: no package we
+filled before it raises. A NaN factor stays a loop. Other projections, `=> v * k + c` among them, stay loops: no package we
 looked at writes one that a data operation computes. The threshold or factor is a number literal or a name the compiler has verified
 to be a local, upvalue or parameter declared outside the comprehension, still guarded at run time
 with `typeof(limit) == "number"` so a non-number takes the scalar loop and raises exactly its

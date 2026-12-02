@@ -406,7 +406,8 @@ fn a_scaled_buffer_sink_agrees_with_the_scalar_loop_and_calls_the_data_plane_onc
         local singles, doubles, strided = filled('f32', 300, 4), filled('f64', 300, 8), filled('f32', 300, 16)
         local function bytes(b) note(buffer.tostring(b)) end
         local function attempt(f) local ok, e = pcall(f) note(`{ok}:{e}`) end
-        for _, k in { 2, -1, 0.1, 0, 1e300, math.huge } do
+        buffer.writeu32(singles, 40, 0x7fc12345) -- A NaN of its own.
+        for _, k in { 2, -1, 0.1, 0, 1e300, math.huge, 0 / 0, -(0 / 0) } do
             local f, d, s = buffer.create(1300), buffer.create(2500), buffer.create(5000)
             into(f, 'f32')[for v in singles[1:300, 'f32'] => v * k] bytes(f)
             into(d, 'f64', 16)[for v in doubles[1:300, 'f64'] => v * k] bytes(d)
@@ -448,7 +449,12 @@ fn a_scaled_buffer_sink_agrees_with_the_scalar_loop_and_calls_the_data_plane_onc
         ("into(to, 'f32')[for v in from[1:1000, 'f32'] => v * 2]", 1),
         ("local k = 3 into(to, 'f32@16', 4)[for v in from[1:200, 'f32@16'] => v * k]", 1),
         ("into(to, 'f32')[for v in from[1:1000, 'f32'] => v * global]", 0),
-        ("into(to, 'f32')[for v in from[1:1000, 'f32'] => 2 * v]", 0),
+        ("into(to, 'f32')[for v in from[1:1000, 'f32'] => 2 * v]", 1),
+        ("local k = 3 into(to, 'f32')[for v in from[1:1000, 'f32'] => k * v]", 1),
+        ("local k = 0 / 0 into(to, 'f32')[for v in from[1:1000, 'f32'] => v * k]", 0),
+        ("local k = 3 into(to, 'f32')[for k in from[1:1000, 'f32'] => k * k]", 0),
+        ("into(to, 'f32')[for v in from[1:1000, 'f32'] => global * v] local global = 1", 0),
+        ("do local global = 1 end into(to, 'f32')[for v in from[1:1000, 'f32'] => v * global]", 0),
         ("into(to, 'f32')[for v in from[1:1000, 'f32'] => v * 2 + 1]", 0),
         ("into(to, 'f32')[for v in from[1:500, 'f64'] => v * 2]", 0),
         ("into(to, 'i32')[for v in from[1:1000, 'i32'] => v * 2]", 0),
@@ -457,6 +463,29 @@ fn a_scaled_buffer_sink_agrees_with_the_scalar_loop_and_calls_the_data_plane_onc
         runtime
             .exec(&format!("calls = 0 global = 2 (function() {body} end)() assert(calls == {calls}, calls)"))
             .unwrap();
+    }
+}
+
+#[test]
+fn named_factors_and_thresholds_compile_in_linear_time() {
+    let time = |count: usize, pipeline: &str| {
+        let source = format!("local a, out, k = ...\n{}", format!("{pipeline}\n").repeat(count));
+        let start = std::time::Instant::now();
+        l3i::source::compile(&source, &l3i::source::CompileOptions::default()).unwrap();
+        start.elapsed()
+    };
+    for pipeline in ["into(out, 'f32')[for v in a[1:9, 'f32'] => v * k]", "out = any[for v in a[1:9, 'f32'] => v > k]"]
+    {
+        time(10, pipeline);
+        // Other tests compete for the machine: the best of a few tries.
+        let (mut short, mut long) = (time(25, pipeline), time(200, pipeline));
+        for _ in 0..8 {
+            if long < short * 30 {
+                break;
+            }
+            (short, long) = (short.min(time(25, pipeline)), long.min(time(200, pipeline)));
+        }
+        assert!(long < short * 30, "{pipeline}: {short:?} {long:?}");
     }
 }
 

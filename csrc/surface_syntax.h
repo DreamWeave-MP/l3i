@@ -62,6 +62,9 @@ struct SliceSite
     Range last;
 };
 
+// As `localFilters`: every candidate whose name the source seems to declare.
+inline const std::vector<size_t> assumeLocalFilters{SIZE_MAX};
+
 struct LoweredSource
 {
     std::string source;
@@ -81,6 +84,8 @@ struct LoweredSource
     // They lower to the scalar loop until the compiler verifies the identifier is a local
     // declared outside the comprehension and lowers again naming them in `localFilters`.
     std::vector<size_t> pendingLocalFilters;
+    // Those of them lowered as data operations already, as if verified.
+    std::vector<size_t> assumedLocalFilters;
 };
 
 // Shared compiler/tooling seam: all coordinates in map refer to the original input.
