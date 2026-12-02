@@ -32,6 +32,9 @@ pub const LUAU_FLAGS: &[&str] = &[
     // Luau 0.748: an inlined call whose result goes to a captured local is made in a fresh
     // register, where it used to run in the local's own, which the called function could clear.
     "LuauCompileCapturedCallTarget",
+    // Luau 0.748: a bad character in a `declare extern type` definition is a parse error, where
+    // the parser used to compare a name it did not have.
+    "LuauDeclarationFixCrashOnBadUnicode",
     // Luau 0.742's fix for a miscompile: table constant folding, which no flag gates, kept folding
     // `t.a` after `t` had been an operand whose metamethod could write to it.
     "LuauCompileTableFoldFix",

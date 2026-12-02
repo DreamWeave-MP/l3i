@@ -90,6 +90,48 @@ fn an_inlined_function_does_not_clobber_a_captured_variable() {
     assert_eq!(chunk.invoke::<f64, _>(&stack, (&callback,)).unwrap(), 7.0);
 }
 
+#[cfg(feature = "analysis")]
+mod checker {
+    use l3i::analysis::{Analysis, AnalysisOptions, Definitions, Mode, ModuleConfig, SourceCode, SourceProvider};
+
+    struct One(&'static str);
+
+    impl SourceProvider for One {
+        fn read_source(&self, _: &str) -> Option<SourceCode> {
+            Some(SourceCode { text: self.0.to_owned(), is_script: true })
+        }
+        fn resolve_module(&self, _: &str, _: &str) -> Option<String> {
+            None
+        }
+        fn module_config(&self, _: &str) -> ModuleConfig {
+            ModuleConfig { mode: Mode::Strict, ..ModuleConfig::default() }
+        }
+        fn human_name(&self, name: &str) -> Option<String> {
+            Some(name.to_owned())
+        }
+    }
+
+    /// `LuauDeclarationFixCrashOnBadUnicode`: the parser compared names it did not have.
+    #[test]
+    fn bad_unicode_in_a_declaration_is_an_error() {
+        for (source, expected) in [
+            ("declare \u{104}\n", "Expected identifier when parsing global variable name"),
+            ("declare extern \u{104}\n", "Expected `type` keyword after `extern`, but got Unicode character U+104"),
+            ("declare extern type Foo \u{104}\n X: number\nend\n", "but got Unicode character U+104"),
+        ] {
+            let options = AnalysisOptions {
+                definitions: vec![Definitions { name: "bad.d.luau".to_owned(), source: source.to_owned() }],
+                ..AnalysisOptions::default()
+            };
+            let error = match Analysis::new(One(""), options) {
+                Ok(_) => panic!("accepted {source:?}"),
+                Err(error) => error.to_string(),
+            };
+            assert!(error.contains(expected), "{source:?}: {error}");
+        }
+    }
+}
+
 /// `IrBuilder::namecall_call` emits the call after a lowered namecall, which is now two words.
 #[cfg(feature = "jit")]
 #[test]
