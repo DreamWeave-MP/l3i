@@ -1395,7 +1395,7 @@ fn reads_in_place(m: usize, k: usize, n: usize, vectors: bool) -> bool {
             && (elements <= IN_PLACE || elements <= IN_PLACE_BRIEFLY && m.saturating_mul(elements) <= BRIEF_PRODUCTS)
 }
 /// Whether `isa` has the explicit kernels.
-const fn has_vectors(isa: Isa) -> bool {
+pub(crate) const fn has_vectors(isa: Isa) -> bool {
     cfg!(target_arch = "x86_64") && matches!(isa, Isa::Avx2 | Isa::Fma)
 }
 

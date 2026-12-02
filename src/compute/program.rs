@@ -806,7 +806,9 @@ impl Program {
                         executor.workers().min(work / PARALLEL_FROM).min(m.div_ceil(group)).max(1)
                     });
                     if let (true, Some(executor)) = (workers > 1, executor) {
-                        let rows = m.div_ceil(workers).next_multiple_of(group);
+                        // The explicit kernels even out any number of rows among their groups.
+                        let even = n > 1 && kernels::has_vectors(isa);
+                        let rows = m.div_ceil(workers).next_multiple_of(if even { 1 } else { group });
                         let needed = if right.is_some() { 0 } else { kernels::matmul_scratch(rows, k, n, isa) };
                         let (a_elements, b_elements) = (a_elements.elements(), b_elements.elements());
                         let pieces =

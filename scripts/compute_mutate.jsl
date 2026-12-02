@@ -302,6 +302,8 @@ local mutations: { Mutation } = {
 	  old = "target.chunks_mut(rows * n * 4).enumerate().map(|(index, piece)| (index * rows, piece))", new = "target.chunks_mut(rows * n * 4).enumerate().map(|(index, piece)| (index, piece))" },
 	{ label = "parallel: panels split between whole panels", file = "program.rs",
 	  old = "let group = if left.is_some() { kernels::PANEL } else { kernels::ROW_GROUP };", new = "let group = kernels::ROW_GROUP;" },
+	{ label = "parallel: panels split mid-panel", file = "program.rs",
+	  old = "let even = n > 1 && kernels::has_vectors(isa);", new = "let even = kernels::has_vectors(isa);" },
 	{ label = "parallel: scratch isn't charged", file = "program.rs",
 	  old = "let _charge = charge(budget, total)?;", new = "" },
 	{ label = "parallel: a skipped task goes unnoticed", file = "program.rs",
