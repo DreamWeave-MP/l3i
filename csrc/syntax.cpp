@@ -1354,7 +1354,10 @@ public:
         if (pattern != localPatterns.end())
         {
             // `local {...}[: Type] = value`: the pattern, its whole-value annotation, the value.
-            stat(node, KStatLocalPattern, 4);
+            const auto& exported = pattern->second.declaration->exported;
+            if (!exported.empty()) node->location.begin = location(exported).begin;
+            stat(node, KStatLocalPattern, 5);
+            setBool(isExported, !exported.empty());
             patternNode(pattern->second, nullptr);
             popInto(patternField);
             if (node->vars.size) setNode(annotation, node->vars.data[0]->annotation);
@@ -1425,7 +1428,8 @@ public:
 
     bool visit(AstStatLocalFunction* node) override
     {
-        stat(node, KStatLocalFunction, 3);
+        stat(node, KStatLocalFunction, 4);
+        setBool(isExported, node->name->isExported);
         setLocal(name, node->name);
         setNode(func, node->func);
         setBool(isConst, node->isConst);

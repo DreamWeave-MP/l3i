@@ -224,6 +224,10 @@ everything". Every flag on it is there for a stated reason, in the source next t
   one even with the inliner off: 3 more instructions, 0.8 to 0.9% on the filter benchmarks.
 - `LuauDeclarationFixCrashOnBadUnicode`, a parser crash fix, and, under `analysis`,
   `LuauBanGlobalsInTypeFunctions`, which keeps a type function's globals apart from its module's.
+- `LuauExportValueSyntax`, so `export local`, `export const` and `export function` parse: the module
+  returns its exports as a frozen table, and cannot also `return` a value. `LuauOptimizeExportTable`
+  builds constant exports into that table, and, under `analysis`, `LuauExportValueTypecheck` types
+  them in the modules that `require` it.
 - `LuauCoroutineFinally` is the one flag not on the list: the builder's `coroutine_finalizers`
   raises it, once per process, before the first VM.
 
