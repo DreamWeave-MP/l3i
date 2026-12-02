@@ -444,7 +444,7 @@ local __l3i_comp_41_error = error local __l3i_comp_41_buffer = buffer return (fu
 ==== keyed
 return keyed[for r in rs if p(r) => r.id, r]
 ----
-local __l3i_comp_44_error = error local __l3i_comp_44_buffer = buffer return (function() local __l3i_comp_12_g0_src = rs local __l3i_comp_12_g0_len = #__l3i_comp_12_g0_src local __l3i_comp_12_out = {} for __l3i_comp_12_g0_i = 1, __l3i_comp_12_g0_len do local r = __l3i_comp_12_g0_src[__l3i_comp_12_g0_i] if p(r) then local __l3i_comp_12_key = r.id local __l3i_comp_12_value = r if __l3i_comp_12_key == nil then __l3i_comp_44_error("JSL keyed reducer produced a nil key") end __l3i_comp_12_out[__l3i_comp_12_key] = __l3i_comp_12_value if __l3i_comp_12_value == nil then __l3i_comp_44_error("L3i comprehension projection produced nil; filter nil explicitly") end end end return __l3i_comp_12_out end)()
+local __l3i_comp_44_error = error local __l3i_comp_44_buffer = buffer return (function() local __l3i_comp_12_g0_src = rs local __l3i_comp_12_g0_len = #__l3i_comp_12_g0_src local __l3i_comp_12_out = {} for __l3i_comp_12_g0_i = 1, __l3i_comp_12_g0_len do local r = __l3i_comp_12_g0_src[__l3i_comp_12_g0_i] if p(r) then local __l3i_comp_12_key = r.id local __l3i_comp_12_value = r if __l3i_comp_12_key == nil then __l3i_comp_44_error("JSL keyed reducer produced a nil key") end if __l3i_comp_12_value == nil then __l3i_comp_44_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_12_out[__l3i_comp_12_key] = __l3i_comp_12_value end end return __l3i_comp_12_out end)()
 --prelude 2
 --segment 0 70 12 44 synthetic
 --segment 70 77 0 7 copied

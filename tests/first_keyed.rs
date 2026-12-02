@@ -55,6 +55,11 @@ fn keyed_builds_a_table_from_keys_and_values() {
         assert(not ok and string.find(e, "projection produced nil", 1, true), e)
         ok, e = pcall(function() return keyed[for x in {1} => nil, nil] end)
         assert(not ok and string.find(e, "JSL keyed reducer produced a nil key", 1, true), e)
+        local function none() return nil end
+        ok, e = pcall(function() return keyed[for x in {1} => 0 / 0, none()] end)
+        assert(not ok and string.find(e, "projection produced nil", 1, true), e)
+        ok, e = pcall(function() return keyed[for x in {1} => x / 0 - x / 0, none()] end)
+        assert(not ok and string.find(e, "projection produced nil", 1, true), e)
         ok, e = pcall(function() return keyed[for x in {1} => 0 / 0, x] end)
         assert(not ok and string.find(e, "NaN", 1, true), e)
         local function each(...) return keyed[for x in {...} => x, select('#', ...)] end

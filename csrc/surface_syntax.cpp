@@ -1393,8 +1393,9 @@ private:
         }
         // The result is private to the wrapper and lost when the guard raises, so compiled code
         // stores first: the value is then in its table slot's path and the check is cheap. A
-        // sink's destination is the caller's, so its guard comes before the write.
-        const bool storeFirst = dynamicGenerators && (e.pipeline.consumer == Consumer::Materialize || keyed);
+        // sink's destination is the caller's, so its guard comes before the write, and a keyed
+        // store raises for a NaN key, which a nil value comes before.
+        const bool storeFirst = dynamicGenerators && e.pipeline.consumer == Consumer::Materialize;
         if (!storeFirst) nilGuard(out, e.node, e.name);
         switch (e.pipeline.consumer)
         {
@@ -1444,7 +1445,6 @@ private:
             return;
         case Consumer::Keyed:
             out += e.output + "[" + key + "] = " + value + " ";
-            if (storeFirst) nilGuard(out, e.node, e.name);
             return;
         }
     }
