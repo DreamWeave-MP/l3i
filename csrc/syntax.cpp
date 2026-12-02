@@ -1432,6 +1432,8 @@ public:
         if (auto found = constructs.handlers.find(node); found != constructs.handlers.end())
         {
             span(elseLocation, location(found->second.record->token));
+            // A `;` after the handler's `end` ends the declaration; Luau gave it to the block.
+            setBool(hasSemicolon, std::exchange(found->second.body->hasSemicolon, false));
             setNode(handler, found->second.body);
         }
         return false;

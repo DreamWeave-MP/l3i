@@ -67,6 +67,7 @@ Parsed lowerForCompile(std::string_view source, bool estimated, Luau::AstNameTab
     Parsed parsed;
     const auto lower = [&](const std::vector<size_t>& locals) {
         parsed.lowered = L3i::Surface::lower(source, false, true, {}, true, locals, estimated, constructs);
+        if (constructs && !parsed.lowered.constructs) return; // There are none: nothing was lowered.
         if (parsed.lowered.document.errors.empty())
             parsed.result = Luau::Parser::parse(parsed.lowered.source.data(), parsed.lowered.source.size(), names, allocator);
     };
@@ -683,7 +684,8 @@ std::string dumpImpl(std::string_view source, bool recovery, bool fuseLength, bo
     {
         lowered = L3i::Surface::lower(source, recovery, fuseLength, buffers, dynamic);
         if (L3i::Surface::constructsNeeded(lowered, source))
-            lowered = L3i::Surface::lower(source, recovery, fuseLength, buffers, dynamic, {}, false, true);
+            if (auto other = L3i::Surface::lower(source, recovery, fuseLength, buffers, dynamic, {}, false, true); other.constructs)
+                lowered = std::move(other);
     }
     std::string out = lowered.source;
     out += "\n--prelude ";

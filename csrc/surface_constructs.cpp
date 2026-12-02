@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <utility>
 
 namespace L3i::Surface
 {
@@ -27,6 +28,7 @@ std::vector<Token> lex(std::string_view source)
     Luau::Allocator allocator;
     Luau::AstNameTable names(allocator);
     Luau::Lexer lexer(source.data(), source.size(), names);
+    lexer.setSkipComments(true);
     std::vector<Token> tokens;
     tokens.reserve(source.size() / 5 + 16);
     for (;;)
@@ -99,7 +101,57 @@ private:
     {
         const Open& top = open.back();
         if (top.kind == Kind::IfExpression) return true;
-        return expressionExpected(previous(i)) || expressionElse == i - 1;
+        if (i == 0) return false;
+        return (expressionExpected(previous(i)) && !(previous(i) == '>' && closesType(i - 1))) || expressionElse == i - 1;
+    }
+
+    // Whether the `>` at `i` ends a type's arguments, as in `type A = B<C>` or `x :: B<C>`, rather
+    // than compares: a name in a type's place comes before its `<`.
+    bool closesType(size_t i) const
+    {
+        // The `<` of the `>` at `at`, or SIZE_MAX. An alias's parameters may have defaults.
+        const auto opens = [&](size_t at, bool parameters = false) {
+            size_t brackets = 0, angles = 0;
+            for (size_t k = at + 1; k-- > 0;)
+            {
+                const int t = tokens[k].type;
+                if (t == ')' || t == ']' || t == '}') ++brackets;
+                else if (t == '(' || t == '[' || t == '{')
+                {
+                    if (brackets-- == 0) return SIZE_MAX;
+                }
+                else if (brackets) continue;
+                else if (t == '>') ++angles;
+                else if (t == '<')
+                {
+                    if (--angles == 0) return k;
+                }
+                else if (t == ';' || (t == '=' && !parameters) || (t >= T::Reserved_BEGIN && t != T::ReservedNil && t != T::ReservedTrue && t != T::ReservedFalse))
+                    return SIZE_MAX;
+            }
+            return SIZE_MAX;
+        };
+        size_t head = opens(i);
+        if (head == SIZE_MAX || head == 0) return false;
+        if (type(head + 1) == '<') return true; // `f<<T>>`: no comparison has two.
+        if (type(head - 1) != T::Name) return false;
+        --head;
+        while (head >= 2 && type(head - 1) == '.' && type(head - 2) == T::Name) head -= 2;
+        switch (previous(head))
+        {
+        case ':': case T::DoubleColon: case T::SkinnyArrow: case '|': case '&': case T::Dot3:
+            return true;
+        case '=': // Of `type Name` or `type Name<...>`.
+        {
+            size_t name = head - 1;
+            if (name == 0) return false;
+            if (type(--name) == '>' && (name = opens(name, true)) != SIZE_MAX && name > 0) --name;
+            return name != SIZE_MAX && name > 0 && type(name) == T::Name && type(name - 1) == T::Name &&
+                source.substr(tokens[name - 1].range.begin, tokens[name - 1].range.end - tokens[name - 1].range.begin) == "type";
+        }
+        default:
+            return false;
+        }
     }
 
     // Pops to the innermost block, which an `end` or `until` closes.
@@ -123,6 +175,9 @@ private:
         case '(': case '[': case '{':
             open.push_back({Kind::Bracket, tokens[i].type == '(' ? ')' : tokens[i].type == '[' ? ']' : '}',
                 tokens[i].type == '[' && type(i + 1) == T::ReservedFor});
+            return;
+        case T::AttributeOpen:
+            open.push_back({Kind::Bracket, ']'});
             return;
         case T::InterpStringBegin:
             open.push_back({Kind::Bracket, T::InterpStringEnd});
@@ -246,7 +301,33 @@ public:
         return true;
     }
 
+    // A type function cannot see the chunk's locals.
+    bool visit(Luau::AstStatTypeFunction* node) override
+    {
+        const bool outer = std::exchange(inTypeFunction, true);
+        node->body->visit(this);
+        inTypeFunction = outer;
+        return false;
+    }
+
+    bool visit(Luau::AstStatAssign* node) override
+    {
+        for (Luau::AstExpr* target : node->vars) assigned(target);
+        return true;
+    }
+    bool visit(Luau::AstStatFunction* node) override
+    {
+        assigned(node->name);
+        return true;
+    }
+
     void finish()
+    {
+        if (errorAssigned)
+            document.rewrites.insert(document.rewrites.end(), errorRaises.begin(), errorRaises.end());
+    }
+
+    void unfound()
     {
         for (size_t k = 0; k < found.size(); ++k)
             if (!found[k])
@@ -259,16 +340,28 @@ private:
     bool clean; // Luau reported no syntax error.
     Document& document;
     std::vector<bool> found;
+    bool inTypeFunction = false;
+    bool errorAssigned = false;        // The source assigns the global `error`.
+    std::vector<Rewrite> errorRaises; // Of handlers ending in a call of the global `error`.
+
+    static bool isError(const Luau::AstExpr* expression)
+    {
+        const auto* global = expression->as<Luau::AstExprGlobal>();
+        return global && global->name == "error";
+    }
+    void assigned(const Luau::AstExpr* target) { errorAssigned = errorAssigned || isError(target); }
 
     void error(Range range, std::string message) { document.errors.push_back({range, std::move(message)}); }
 
     void localElse(Luau::AstStat* statement, Luau::AstStatBlock* handler)
     {
-        const size_t at = map.begin(handler->location.begin);
-        const auto it = std::find_if(candidates.elses.begin(), candidates.elses.end(),
-            [&](const ElseCandidate& candidate) { return candidate.token.begin + 2 == at; });
         auto* local = statement->as<Luau::AstStatLocal>();
-        if (it == candidates.elses.end() || !local || local->vars.size == 0) return;
+        if (!local || local->vars.size == 0) return;
+        const size_t at = map.begin(handler->location.begin);
+        if (at == SIZE_MAX) return;
+        const auto it = std::lower_bound(candidates.elses.begin(), candidates.elses.end(), at,
+            [](const ElseCandidate& candidate, size_t value) { return candidate.token.begin + 2 < value; });
+        if (it == candidates.elses.end() || it->token.begin + 2 != at) return;
         const size_t index = size_t(it - candidates.elses.begin());
         if (found[index]) return;
         found[index] = true;
@@ -278,7 +371,14 @@ private:
         else if (local->isExported || local->isConst)
             error(it->token, std::string("'") + (local->isExported ? "export local" : "const") + "' declarations cannot have an 'else'");
         else if (local->values.size == 0) error(it->token, "a local declaration with an 'else' needs a value");
+        else if (local->hasSemicolon) error(it->token, "expected 'else' right after the values of a local declaration");
         else if (it->end.empty()) error(it->token, "expected 'end' to close the local declaration's 'else'");
+        for (size_t i = 1; i < local->vars.size; ++i)
+            if (local->vars.data[i]->name == first->name)
+            {
+                error(it->token, "a local declaration with an 'else' cannot repeat its first name");
+                break;
+            }
         if (it->pattern || local->values.size == 0) return;
 
         LocalElse construct;
@@ -293,9 +393,14 @@ private:
         const Luau::AstStat* last = handler->body.size ? handler->body.data[handler->body.size - 1] : nullptr;
         if (last && (last->is<Luau::AstStatReturn>() || last->is<Luau::AstStatBreak>() || last->is<Luau::AstStatContinue>()))
             return;
-        if (last && last->is<Luau::AstStatExpr>())
-            document.rewrites.push_back({{it->end.begin, it->end.begin}, Rewrite::Raise, it->end,
-                {operation("_error"), literal("(\"JSL local-else handler must leave the scope\") ")}});
+        if (const auto* statementCall = last ? last->as<Luau::AstStatExpr>() : nullptr)
+        {
+            Rewrite raise{{it->end.begin, it->end.begin}, Rewrite::Raise, it->end,
+                {inTypeFunction ? literal("error") : operation("_error"), literal("(\"JSL local-else handler must leave the scope\") ")}};
+            // The global `error` leaves by itself, unless this source replaces it.
+            const auto* call = statementCall->expr->as<Luau::AstExprCall>();
+            (call && isError(call->func) ? errorRaises : document.rewrites).push_back(std::move(raise));
+        }
         else if (clean)
             error(it->token, "the 'else' of a local declaration must end with return, break, continue or a call that does not return");
     }
@@ -341,7 +446,8 @@ void locateConstructs(const Candidates& candidates, const std::string& text, con
     const Mapping map(text, segments);
     Locator locator(candidates, map, parsed.errors.empty(), document);
     parsed.root->visit(&locator);
-    if (parsed.errors.empty()) locator.finish();
+    locator.finish();
+    if (parsed.errors.empty()) locator.unfound();
     std::stable_sort(document.rewrites.begin(), document.rewrites.end(), [](const Rewrite& a, const Rewrite& b) {
         return a.range.begin != b.range.begin ? a.range.begin < b.range.begin : a.kind < b.kind;
     });

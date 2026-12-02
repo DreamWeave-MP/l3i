@@ -1,6 +1,6 @@
 //! `local names = values else block end`.
 
-use crate::dialect::{instructions, rejected, run};
+use crate::dialect::{compiles_in_linear_time, instructions, rejected, run};
 
 #[test]
 fn the_handler_runs_when_the_first_binding_is_falsy() {
@@ -68,6 +68,106 @@ fn the_handler_runs_when_the_first_binding_is_falsy() {
 }
 
 #[test]
+fn what_is_around_it_does_not_hide_it() {
+    const HANDLED: &str = "local v = nil else return 'handled' end return 'fell'";
+    for before in [
+        "if false then return end",
+        "type A<T> = {T} type B = A<number>\nif false then return end",
+        "type A<T, U> = {T} type B<T> = A<string, A<T, nil>>\nif false then return end",
+        "type A<T> = {T} local z = {} :: A<number>\nif z == nil then return 1 else z = {} end",
+        "type A<T> = {T} local M = {} function M.f(x): A<number>\nif x then return {} else return {1} end end",
+        "type A<T> = {T} type B = nil | A<number>\nif false then return end",
+        "local a, b, c = 1, 2, 3 local z = a < b, c > if a then 1 else 2",
+        "local z = --[[ c ]] if false then 1 else 2",
+        "local z = if false then 1 else -- c\nif true then 2 else 3",
+        "@[native]\nlocal function f() end",
+        "@[deprecated {reason='x'}]\nlocal function f() end",
+    ] {
+        run(&format!("local got = (function()\n{before}\n{HANDLED}\nend)() assert(got == 'handled', got)"));
+        l3i::source::compile(&format!("{before}\n{HANDLED}"), &l3i::source::CompileOptions::default())
+            .unwrap_or_else(|e| panic!("{before}: {e}"));
+    }
+    run("local v = --[[ c ]] if false then 1 else nil else return end error('fell')");
+    run(
+        "type function T(x) local v = x else error('a') end return v end\ntype function U(x) local v = x else print(x) end return v end",
+    );
+}
+
+/// An `if` after a `>` that ends a type begins a statement.
+#[test]
+fn a_type_before_an_if_does_not_hide_what_follows() {
+    run(r"
+        type B<T> = {T}
+        type A<T = number> = B<T>
+        if true then end
+        local a = 1 else return end
+        type C<T = B<number>, U = A<T>> = B<A<U>>
+        if true then end
+        local function f<T>(v: T) return v end
+        local g = f<<number>>
+        if true then end
+        local h = f<<B<number>>>
+        if true then end
+        local b = nil else assert(a == 1 and g(2) == 2 and h(nil) == nil) return end
+        error('not reached')");
+}
+
+#[test]
+fn many_of_them_compile_in_linear_time() {
+    let source = |n: usize| "do local v = f() else return end end\ng() do g() end\n".repeat(n);
+    l3i::source::compile(&source(100), &l3i::source::CompileOptions::default()).unwrap();
+    compiles_in_linear_time("local else", &source(2_000), &source(16_000));
+}
+
+#[test]
+fn an_error_handler_is_inlined_like_the_if() {
+    let terms = " + t.y".repeat(8);
+    let call = "for _ = 1, 100 do g(x) end";
+    let with = format!("local function g(t) local v = t.x else error('no') end return v{terms} end {call}");
+    let plain = format!("local function g(t) local v = t.x if not v then error('no') end return v{terms} end {call}");
+    assert_eq!(instructions("x = { x = 1, y = 2 }", &with), instructions("x = { x = 1, y = 2 }", &plain));
+    // A source that replaces the global cannot rely on it to leave.
+    run(
+        "local old = error function error() end\nlocal ok, e = pcall(function() local v = nil else error() end return v end)\n\
+         error = old assert(not ok and string.find(e, 'must leave the scope', 1, true), e)",
+    );
+}
+
+#[cfg(feature = "analysis")]
+#[test]
+fn modules_that_require_each_other_check_clean() {
+    use l3i::analysis::{Analysis, AnalysisOptions, Mode, ModuleConfig, SourceCode, SourceProvider};
+    struct Chain(usize);
+    impl SourceProvider for Chain {
+        fn read_source(&self, name: &str) -> Option<SourceCode> {
+            let at: usize = name.strip_prefix('m')?.parse().ok()?;
+            let next =
+                if at < self.0 { format!("local nx = require('m{}')\n", at + 1) } else { "local nx = 1\n".into() };
+            let text = format!(
+                "local function get(): number? return 1 end\nlocal v = get() else error('no') end\n{next}return {{ nx = nx, v = v }}"
+            );
+            Some(SourceCode { text, is_script: false })
+        }
+        fn resolve_module(&self, _: &str, specifier: &str) -> Option<String> {
+            Some(specifier.to_owned())
+        }
+        fn module_config(&self, _: &str) -> ModuleConfig {
+            ModuleConfig { mode: Mode::Strict, ..ModuleConfig::default() }
+        }
+        fn human_name(&self, name: &str) -> Option<String> {
+            Some(name.to_owned())
+        }
+    }
+    for solver in crate::dialect::SOLVERS {
+        for length in [1, 2, 5, 20] {
+            let options = AnalysisOptions { solver, ..AnalysisOptions::default() };
+            let report = Analysis::new(Chain(length), options).unwrap().check("m0", false);
+            assert!(report.diagnostics.is_empty(), "{solver:?} {length}: {:?}", report.diagnostics);
+        }
+    }
+}
+
+#[test]
 fn it_works_beside_the_rest_of_the_dialect() {
     run(r"
         local xs = { { id = 1 }, { id = 2 } }
@@ -88,6 +188,8 @@ fn what_is_not_one_is_rejected() {
         ("local {x} = f() else return end", "a record pattern declaration cannot have an 'else'"),
         ("const x = f() else return end", "Expected"),
         ("export local x = f() else return end", "declarations cannot have an 'else'"),
+        ("local x = f(); else return end", "expected 'else' right after the values of a local declaration"),
+        ("local a, a = nil, 2 else return end", "cannot repeat its first name"),
         ("local x else return end", "needs a value"),
         ("local x = 1 f() else return end", "expected 'else' right after the values of a local declaration"),
         ("local x = 1 else end", "must end with return, break, continue or a call"),
@@ -170,6 +272,8 @@ fn the_syntax_tree_has_the_handler() {
         assert(l.handler.body[1].kind == "StatReturn" and l.handler.line == 1 and l.handler.column == 18, l.handler.column)
         assert(l.endLine == 3 and l.elseLocation.column == 18)
         assert(tree.root.body[2].handler == nil)
+        local ended = luau.parse("local v = f() else return 1 end;").root.body[1]
+        assert(ended.hasSemicolon and not ended.handler.hasSemicolon and not l.hasSemicolon)
         assert(#luau.parse(source, { dialect = "luau" }).errors > 0)
         for n = 1, #source do
             local half = luau.parse(string.sub(source, 1, n))

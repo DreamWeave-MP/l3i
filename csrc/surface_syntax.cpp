@@ -1924,7 +1924,13 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
 {
     Candidates candidates;
     if (constructs) candidates = scanConstructs(source);
-    constructs = !candidates.empty();
+    if (constructs && candidates.empty())
+    {
+        // Whoever asks has a lowering without constructs already.
+        LoweredSource none;
+        none.source = std::string(source);
+        return none;
+    }
     // The masked source stands for the source until every boundary in it is known.
     const std::string_view given = source;
     const std::string_view structure = constructs ? std::string_view(candidates.masked) : source;
