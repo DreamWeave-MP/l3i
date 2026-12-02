@@ -773,3 +773,96 @@ fn polynomials_match_their_steps_at_every_length_and_for_every_kind_of_operand()
         }
     }
 }
+
+/// Every three steps a loop can hold, from a slice and from one value, against the same steps done one
+/// element at a time.
+#[test]
+fn every_three_steps_in_one_loop_match_the_steps_one_at_a_time() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Does {
+        Add,
+        Mul,
+        Relu,
+    }
+    let budget = Budget::new(1 << 24);
+    let count = 43;
+    let shape = Shape::Matrix(1, count);
+    let values = |seed: f32| -> Vec<f32> { (0..count).map(|i| (i as f32 * seed).sin()).collect() };
+    let (x, y, z) = (values(0.7), values(1.3), values(2.1));
+    let one = [0.45f32];
+    let tensors = [&x, &y, &z].map(|values| laid_out(values, 1, count, 1, false));
+    let single = laid_out(&one, 1, 1, 1, false);
+    let constant = [0.3f32, -0.7];
+    // Each form is one or two operations, each reading a slice (`true`) or a constant.
+    let forms: [&[(Does, bool)]; 9] = [
+        &[(Does::Add, true)],
+        &[(Does::Add, false)],
+        &[(Does::Mul, true)],
+        &[(Does::Mul, false)],
+        &[(Does::Relu, false)],
+        &[(Does::Mul, true), (Does::Add, true)],
+        &[(Does::Mul, true), (Does::Add, false)],
+        &[(Does::Mul, false), (Does::Add, true)],
+        &[(Does::Mul, false), (Does::Add, false)],
+    ];
+    for chosen in 0..9usize.pow(3) {
+        let steps: Vec<(Does, bool)> =
+            [chosen / 81, chosen / 9 % 9, chosen % 9].iter().flat_map(|form| forms[*form].iter().copied()).collect();
+        for from_value in [false, true] {
+            let domain = Domain::new(64, 64);
+            let slot = |id, shape| Expr::slot(id, shape, domain.clone()).unwrap();
+            let start = if from_value { slot(0, Shape::Matrix(1, 1)) } else { slot(0, shape) };
+            let operands = [slot(1, shape), slot(2, shape)];
+            let mut graph = start;
+            for (index, (does, slice)) in steps.iter().enumerate() {
+                let operand = if *slice {
+                    operands[index % 2].clone()
+                } else {
+                    Expr::constant(constant[index % 2], domain.clone()).unwrap()
+                };
+                graph = match does {
+                    Does::Add => graph.add(&operand).unwrap(),
+                    Does::Mul => graph.mul(&operand).unwrap(),
+                    Does::Relu => graph.relu().unwrap(),
+                };
+            }
+            // Reads both slots, so that every chain has the same inputs and shape.
+            graph = graph.relu().unwrap().add(&operands[0]).unwrap().relu().unwrap().add(&operands[1]).unwrap();
+            let inputs = [if from_value { &single } else { &tensors[0] }, &tensors[1], &tensors[2]];
+            let views: Vec<View<'_>> = inputs.iter().map(|tensor| tensor.borrow()).collect();
+            for numeric in [Numeric::Strict, Numeric::Fast] {
+                let program = graph.compile_with(numeric).unwrap();
+                for isa in [Isa::Baseline, Isa::Avx2, Isa::Fma].into_iter().filter(|isa| isa.available()) {
+                    let fused = numeric == Numeric::Fast && isa == Isa::Fma;
+                    let mut out = vec![0x5au8; count * 4];
+                    program.run_with(&views, &mut out, &budget, isa, CHUNK).unwrap();
+                    for (i, got) in floats(&out).iter().enumerate() {
+                        let relu = |value: f32| if value > 0.0 { value } else { 0.0 };
+                        let operand = |index: usize, slice: bool| match (slice, index % 2) {
+                            (true, 0) => y[i],
+                            (true, _) => z[i],
+                            (false, which) => constant[which],
+                        };
+                        let mut value = if from_value { one[0] } else { x[i] };
+                        let mut index = 0;
+                        while let Some((does, slice)) = steps.get(index) {
+                            let first = operand(index, *slice);
+                            match (does, steps.get(index + 1)) {
+                                (Does::Mul, Some((Does::Add, slice))) if fused => {
+                                    value = value.mul_add(first, operand(index + 1, *slice));
+                                    index += 1;
+                                }
+                                (Does::Mul, _) => value *= first,
+                                (Does::Add, _) => value += first,
+                                (Does::Relu, _) => value = relu(value),
+                            }
+                            index += 1;
+                        }
+                        let want = relu(relu(value) + y[i]) + z[i];
+                        assert_eq!(got.to_bits(), want.to_bits(), "{chosen} {from_value} {numeric:?} {isa:?} {i}");
+                    }
+                }
+            }
+        }
+    }
+}

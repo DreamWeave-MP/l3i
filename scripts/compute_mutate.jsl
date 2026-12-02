@@ -255,6 +255,10 @@ local mutations: { Mutation } = {
 	{ label = "matmul: a widened pass outgrows its scratch", file = "kernels.rs",
 	  old = "let block = column_block(k);\n    let widest", new = "let block = N_BLOCK;\n    let widest" },
 
+	{ label = "fast: the third step is dropped", file = "kernels.rs",
+	  old = "with_step!(f[2], C => R::run::<S, A, B, C>, fused)", new = "with_step!(f[2], C => { let _: Option<C> = None; R::run::<S, A, B, Nop> }, fused)" },
+	{ label = "fast: the third step reads the second's operand", file = "kernels.rs",
+	  old = "cut(frame, n, C::SX, bind.x[2])", new = "cut(frame, n, C::SX, bind.x[1])" },
 	{ label = "horner: fuses under strict", file = "kernels.rs",
 	  old = "v = if FUSED { v.mul_add(x, c) } else { v * x + c };", new = "v = v.mul_add(x, c);" },
 	{ label = "horner: never fuses", file = "kernels.rs",

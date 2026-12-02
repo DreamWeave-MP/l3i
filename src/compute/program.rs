@@ -53,9 +53,9 @@ pub(crate) struct Kernel {
 }
 /// Steps one compiled loop can hold.
 pub(crate) const TILE_STEPS: usize = 3;
-/// A `Numeric::Fast` tile's limit. Fused loops are compiled for two steps, a multiply-add counting
+/// A `Numeric::Fast` tile's limit. Fused loops are compiled for three steps, a multiply-add counting
 /// as one, which keeps the number of compiled combinations in proportion.
-const FAST_TILE_STEPS: usize = 2;
+const FAST_TILE_STEPS: usize = 3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Op {
     None,

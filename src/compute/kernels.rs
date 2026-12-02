@@ -591,11 +591,17 @@ fn select_strict<R: Arch>(start: bool, f: [Form; TILE_STEPS]) -> KernelFn {
     if start { first::<R, FromSlice>(f) } else { first::<R, FromValue>(f) }
 }
 
-/// Chooses the compiled loop for a `Numeric::Fast` tile: up to two steps, multiply-adds counting once.
+/// Chooses the compiled loop for a `Numeric::Fast` tile: up to three steps, multiply-adds counting once.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn select_fast<R: Arch>(start: bool, f: [Form; TILE_STEPS]) -> KernelFn {
+    fn third<R: Arch, S: Start, A: Step, B: Step>(f: [Form; TILE_STEPS]) -> KernelFn {
+        with_step!(f[2], C => R::run::<S, A, B, C>, fused)
+    }
     fn second<R: Arch, S: Start, A: Step>(f: [Form; TILE_STEPS]) -> KernelFn {
-        with_step!(f[1], B => R::run::<S, A, B, Nop>, fused)
+        if f[1].op == Op::None {
+            return R::run::<S, A, Nop, Nop>;
+        }
+        with_step!(f[1], B => third::<R, S, A, B>(f), fused)
     }
     fn first<R: Arch, S: Start>(f: [Form; TILE_STEPS]) -> KernelFn {
         if f[0].op == Op::None {
