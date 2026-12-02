@@ -95,6 +95,7 @@ mod intern;
 #[cfg(feature = "intl")]
 mod intl;
 mod iterator;
+mod layouts;
 mod libraries;
 mod local_else;
 mod lowering;

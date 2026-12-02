@@ -471,6 +471,48 @@ Nothing is hashed. Nanoseconds per dispatch, as a chain and as a table index wit
 
 Native code prefers the chain up to 48 arms. An index for large interpreted matches stays possible.
 
+## Buffer layouts
+
+```luau
+layout Body = { x: f32, y: f32, vx: f32, vy: f32 }   -- Body.size is 16
+
+local {x, y, vx, vy} = motion[Body @ slot * Body.size]
+motion[Body @ offset] = { x = x + vx * dt, y = y + vy * dt }
+local speed = motion[Body.vx @ offset]
+```
+
+A layout names the fields of a record in a buffer. It exists only while the source compiles: it
+takes no register and is not a value. It is declared at the top level of a module and is known in
+all of it, and no local, parameter or global may have its name.
+
+The kinds are `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `f32`, `f64` and `f32x3`, a vector. Fields
+are packed in order, with no alignment. `field: kind @ 8` puts one at byte 8, and the next goes on
+from its end; fields overlap only when such an offset says so. `Name.size` is a number, the end of
+the furthest field.
+
+| Written | Does |
+|---|---|
+| `local {a, b: c} = buf[Name @ offset]` | reads the named fields, in that order |
+| `buf[Name.a @ offset]` | reads one field |
+| `buf[Name @ offset] = { a = e, b = f }` | evaluates every value, then writes the named fields, in that order; no table is made |
+| `buf[Name.a @ offset] = e`, `+=` and the rest | writes one field |
+
+`offset` is in bytes. It and the buffer are evaluated once. A name or a number is used as it is;
+anything else is held in a local, which takes a register. Each access is the call you would have
+written, `buffer.readf32(motion, offset + 4)`, so it compiles to the same instructions, and Luau's
+own bounds checks and conversions apply.
+
+- A value in a whole-layout write that is not a name or a number is held until all are known. That
+  can cost a move for each one that a write with the value in place would not.
+- An `f32x3` field is written by [the vector buffer writer](@/docs/direct-access.md). Its three
+  reads need one buffer and one offset. When either is not a name or a number, a `local`, an
+  assignment or a `return` of that read alone holds them in locals; anywhere else a wrapper function
+  does, which `-O2` inlines.
+- A vector field is always read whole: `buf[Name.position @ offset].y` reads three floats. Give one
+  component a name of its own, at an explicit offset, to read it alone.
+- `x = buf[Name @ offset]`, a layout over a comprehension's elements, arrays in a layout and
+  layouts shared by modules are not there.
+
 ## Recognized data pipelines
 
 When [`@dream/data`](@/docs/builtin-extensions.md#dream-data) is in the plan, a compiled chunk
@@ -522,7 +564,7 @@ shadows it in its own environment only.
 
 ## How it lowers
 
-Local declarations with `else`, safe navigation, `??`, `??=` and `match` are not stock Luau, so they are only
+Local declarations with `else`, safe navigation, `??`, `??=`, `match` and layouts are not stock Luau, so they are only
 looked for in a source that stock Luau cannot parse. A program that compiles as stock Luau keeps its
 meaning, and pays nothing. Each is masked by stock Luau of the same length (`else` by `  do`, `?.` by
 ` .`); Luau's parse of that says where the values, blocks and operands end, and then the source is
@@ -591,6 +633,7 @@ a deliberate original span.
 | `if not name then` of a local declaration's `else` | the `else` |
 | The raise when its block does not leave | its `end` |
 | A match's subject holder, and the raise and `never` test when no arm fits | the `match` |
+| A layout's reads and writes | the brackets; a pattern's, the pattern |
 | The comparisons of an arm | its `when`; those after the first pattern, the comma |
 | The nil test, holders and wrapper of `?.`, `?[`, `?:`, `??` and `??=` | the operator; a chain's wrapper to its first |
 | Field read `holder.key` | the field's key, so a missing field is diagnosed at its name |

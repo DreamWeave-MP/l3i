@@ -31,8 +31,11 @@ struct Candidates
     std::vector<ElseCandidate> elses;
     std::vector<NilOperator> operators;
     std::vector<Match> matches;
+    std::vector<Layout> layouts;
+    std::vector<LayoutAccess> accesses;
+    std::vector<Diagnostic> errors; // What is wrong with the layouts themselves.
     std::vector<size_t> brackets; // Every '[' token.
-    bool empty() const { return elses.empty() && operators.empty() && matches.empty(); }
+    bool empty() const { return elses.empty() && operators.empty() && matches.empty() && layouts.empty() && accesses.empty(); }
 };
 
 // Negative-only and cheap: false when no construct can appear anywhere in the text.

@@ -170,6 +170,7 @@ public:
         for (size_t k = 0; k < document.locals.size(); ++k)
         {
             const LocalPattern& local = document.locals[k];
+            if (local.layout) continue;
             if (!local.exported.empty())
                 edits.push_back({local.exported.begin, local.exported.end, false, false, k, true});
             edits.push_back({local.pattern.range.begin, local.pattern.range.end, false, false, k});
@@ -187,8 +188,13 @@ public:
         {
             const Rewrite& rewrite = document.rewrites[k];
             if (rewrite.policy != Rewrite::Both && (rewrite.policy == Rewrite::Compile) != dynamicGenerators) continue;
-            raises = raises || std::any_of(rewrite.parts.begin(), rewrite.parts.end(),
-                [](const Part& part) { return part.kind == Part::Operation; });
+            for (const Part& part : rewrite.parts)
+            {
+                if (part.kind != Part::Operation) continue;
+                raises = raises || part.text.rfind("_error", 0) == 0;
+                usesBuffer = usesBuffer || part.text.rfind("_buffer", 0) == 0;
+                usesVector = usesVector || part.text.rfind("_vector", 0) == 0;
+            }
             edits.push_back({rewrite.range.begin, rewrite.range.end, false, false, k, false, 1 + int(rewrite.kind)});
         }
         // Parameters of one function share their body's insertion point and keep parameter order.
@@ -220,7 +226,7 @@ public:
     Text lower()
     {
         Text result;
-        if (document.comprehensions.empty() && document.slices.empty() && !raises)
+        if (document.comprehensions.empty() && document.slices.empty() && !raises && !usesBuffer && !usesVector)
         {
             // Record patterns alone need no lowering-owned operations, so no prelude.
             preludeStatements = 0;
@@ -298,9 +304,14 @@ public:
             return std::any_of(node.clauses.begin(), node.clauses.end(), [](const Clause& clause) { return !clause.sliceKind.empty(); });
         });
         if (!document.slices.empty() || !bufferGenerators.empty() || (dynamicGenerators && !document.comprehensions.empty()) ||
-            hasBufferSinks || hasTypedSlices)
+            hasBufferSinks || hasTypedSlices || usesBuffer)
         {
             result += "local " + operations + "_buffer = buffer ";
+            ++preludeStatements;
+        }
+        if (usesVector)
+        {
+            result += "local " + operations + "_vector = vector ";
             ++preludeStatements;
         }
         // Sized materialization is the one shape that preallocates (see Pipeline::single).
@@ -454,7 +465,10 @@ private:
         int rewrite = 0;       // Indexes document.rewrites, when not 0.
     };
     std::vector<Edit> edits;
-    bool raises = false; // A rewrite raises: the prelude keeps `error`.
+    // What the rewrites need of the prelude.
+    bool raises = false;
+    bool usesBuffer = false;
+    bool usesVector = false;
     std::vector<size_t> sinkParent;
     size_t preludeStatements = 1;
     const std::vector<Range>& bufferGenerators;
@@ -2013,7 +2027,14 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
         for (const SliceSite& site : text.sliceSites)
             calls.emplace_back(site.call, document.slices[site.slice].range);
         locateConstructs(candidates, given, text.text, text.segments, calls, document);
-        if (!fuseLength) document.rewrites = std::move(masks);
+
+        if (!fuseLength)
+        {
+            // The masked source's tree: its patterns are read as any other.
+            document.rewrites = std::move(masks);
+            for (LocalPattern& local : document.locals) local.layout = false;
+        }
+
         if (!recovery && !document.errors.empty())
         {
             result.source = std::string(source);
