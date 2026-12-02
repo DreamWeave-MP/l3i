@@ -273,9 +273,10 @@ native f32 stores.
 
 {{ api_signature(value="fn install_vector_buffer_writer(&self) -> Result<()>") }}
 
-On `Runtime`: installs `vector:writef32x3(buffer, offset)` on the vector metatable. Fails when
-the metatable already has a `__namecall`. Uses this VM's atom for `writef32x3` when its
-catalogue has one, else compares the method name.
+On `Runtime`: installs `vector:writef32x3(buffer, offset)` on the vector metatable, as a runtime
+does itself when it opens the `vector` library; installing it again does nothing. Fails when there
+is no vector metatable or it has another `__namecall`. Uses this VM's atom for `writef32x3` when
+its catalogue has one, else compares the method name.
 
 ## Memory
 

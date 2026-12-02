@@ -3,7 +3,7 @@
 //!
 //! Luau's `vector` metatable ships an `__index` but no `__namecall`. Installing one lets a
 //! script write a vector into a buffer in a single call with exactly the semantics of three
-//! `buffer.writef32` calls: same offset conversion, same bounds check, same message, host byte
+//! `buffer.writef32` calls, so every runtime does when it opens the `vector` library: same offset conversion, same bounds check, same message, host byte
 //! order. Any other method name resolves through the original `__index` (kept as upvalue 1) so
 //! its diagnostics are unchanged. The code generation half, lowering the call to three native
 //! f32 stores, is [`crate::native_code::vector_buffer::VectorBufferWriter`] (`jit` feature),
@@ -69,41 +69,69 @@ unsafe extern "C-unwind" fn vector_namecall(state: *mut ffi::lua_State) -> c_int
 }
 
 impl Runtime {
-    /// Installs `vector:writef32x3(buffer, offset)` on Luau's vector metatable. Fails when the
-    /// metatable already has a `__namecall`. Uses this VM's atom for `writef32x3` when its
-    /// catalogue has one, else compares the method name.
+    /// Installs `vector:writef32x3(buffer, offset)` on Luau's vector metatable. A runtime does
+    /// this itself when it opens the `vector` library, and installing it again does nothing: call
+    /// it only on a runtime that opened the library some other way. Uses this VM's atom for
+    /// `writef32x3` when its catalogue has one, else compares the method name.
+    ///
+    /// # Errors
+    /// The vector metatable is missing, or another `__namecall` is already on it.
     pub fn install_vector_buffer_writer(&self) -> Result<()> {
-        let atom = self.atom_of("writef32x3").map_or(-1, c_int::from);
-        let stack = self.stack();
-        stack.with_frame(|frame| {
-            let state = frame.state();
-            // SAFETY: every push is owned by the frame; the metatable is unfrozen only for the
-            // one raw set and refrozen before returning.
-            unsafe {
-                ffi::lua_pushvector(state, 0.0, 0.0, 0.0);
-                if ffi::lua_getmetatable(state, -1) == 0 {
-                    return Err(Error::logic("Luau vector metatable is not available"));
-                }
-                let metatable = ffi::lua_gettop(state);
-                if ffi::lua_rawgetfield(state, metatable, c"__index".as_ptr()) != ffi::LUA_TFUNCTION {
-                    return Err(Error::logic("Luau vector __index metamethod is not available"));
-                }
-                if ffi::lua_rawgetfield(state, metatable, c"__namecall".as_ptr()) != ffi::LUA_TNIL {
-                    return Err(Error::logic("Luau vector metatable already has a __namecall metamethod"));
-                }
-                ffi::lua_pop(state, 1);
-                let read_only = ffi::lua_getreadonly(state, metatable) != 0;
-                if read_only {
-                    ffi::lua_setreadonly(state, metatable, 0);
-                }
-                ffi::lua_pushinteger(state, atom);
-                ffi::lua_pushcclosure(state, vector_namecall, c"vector.__namecall".as_ptr(), 2);
-                ffi::lua_rawsetfield(state, metatable, c"__namecall".as_ptr());
-                if read_only {
-                    ffi::lua_setreadonly(state, metatable, 1);
-                }
+        let state = self.stack().state_ptr();
+        let mut failure = None;
+        // SAFETY: live main thread at host level; `install` raises only on out of memory, which
+        // the protected call turns into `Err`.
+        unsafe {
+            crate::raw::protect::protected_call(state, 0, 0, |state| {
+                failure = install(state, self.writer_atom()).err();
+                0
+            })?;
+        }
+        failure.map_or(Ok(()), |reason| Err(Error::logic(reason)))
+    }
+
+    /// The catalogued atom of `writef32x3`, or -1.
+    pub(crate) fn writer_atom(&self) -> c_int {
+        self.atom_of("writef32x3").map_or(-1, c_int::from)
+    }
+}
+
+/// Puts the writer on the vector metatable, where it may already be.
+///
+/// # Safety
+/// `state` is a live thread inside a protected call with a free stack; the stack is left as it was.
+pub(crate) unsafe fn install(state: *mut ffi::lua_State, atom: c_int) -> std::result::Result<(), &'static str> {
+    // SAFETY: the caller's; every slot read here is one pushed here, and the metatable is
+    // unfrozen only for the one raw set and refrozen after it.
+    unsafe {
+        let top = ffi::lua_gettop(state);
+        let outcome = (|| {
+            ffi::lua_pushvector(state, 0.0, 0.0, 0.0);
+            if ffi::lua_getmetatable(state, -1) == 0 {
+                return Err("Luau vector metatable is not available");
+            }
+            let metatable = ffi::lua_gettop(state);
+            if ffi::lua_rawgetfield(state, metatable, c"__namecall".as_ptr()) != ffi::LUA_TNIL {
+                let ours = ffi::lua_tocfunction(state, -1)
+                    .is_some_and(|function| std::ptr::fn_addr_eq(function, vector_namecall as ffi::lua_CFunction));
+                return if ours { Ok(()) } else { Err("Luau vector metatable already has a __namecall metamethod") };
+            }
+            if ffi::lua_rawgetfield(state, metatable, c"__index".as_ptr()) != ffi::LUA_TFUNCTION {
+                return Err("Luau vector __index metamethod is not available");
+            }
+            let read_only = ffi::lua_getreadonly(state, metatable) != 0;
+            if read_only {
+                ffi::lua_setreadonly(state, metatable, 0);
+            }
+            ffi::lua_pushinteger(state, atom);
+            ffi::lua_pushcclosure(state, vector_namecall, c"vector.__namecall".as_ptr(), 2);
+            ffi::lua_rawsetfield(state, metatable, c"__namecall".as_ptr());
+            if read_only {
+                ffi::lua_setreadonly(state, metatable, 1);
             }
             Ok(())
-        })
+        })();
+        ffi::lua_settop(state, top);
+        outcome
     }
 }

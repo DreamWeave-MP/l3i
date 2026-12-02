@@ -107,9 +107,7 @@ fn runtime(mode: NativeCodeMode) -> Runtime {
         .hooks(PointFields)
         .userdata_types(["Point"]);
     let options = NativeCodeOptions { record_counters: true, ..options };
-    let runtime = Runtime::builder().native_code(options).build().unwrap();
-    runtime.install_vector_buffer_writer().unwrap();
-    runtime
+    Runtime::builder().native_code(options).build().unwrap()
 }
 
 fn compile_options() -> CompileOptions {

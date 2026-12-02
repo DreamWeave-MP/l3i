@@ -5,7 +5,6 @@ use l3i::Runtime;
 #[test]
 fn writef32x3_matches_three_writef32_calls_and_keeps_other_methods_intact() {
     let runtime = Runtime::new().unwrap();
-    runtime.install_vector_buffer_writer().unwrap();
     let probe = runtime
         .load_function(
             "return function()\n\
@@ -28,6 +27,29 @@ fn writef32x3_matches_three_writef32_calls_and_keeps_other_methods_intact() {
         )
         .unwrap();
     assert_eq!(probe.invoke::<f64, _>(&runtime.stack(), ()).unwrap(), -0.75);
-    let error = runtime.install_vector_buffer_writer().unwrap_err().to_string();
-    assert!(error.contains("already has a __namecall"), "{error}");
+    // It is already there: installing it again changes nothing.
+    runtime.install_vector_buffer_writer().unwrap();
+    assert_eq!(probe.invoke::<f64, _>(&runtime.stack(), ()).unwrap(), -0.75);
+}
+
+#[test]
+fn opening_the_vector_library_alone_brings_the_writer() {
+    use l3i::libraries::Library;
+    let runtime = Runtime::builder().standard_libraries(false).build().unwrap();
+    assert!(runtime.install_vector_buffer_writer().unwrap_err().to_string().contains("not available"));
+    for library in [Library::Base, Library::Buffer, Library::Vector] {
+        runtime.open_library(library).unwrap();
+    }
+    runtime
+        .exec("local b = buffer.create(12) vector.create(1, 2, 3):writef32x3(b, 0) assert(buffer.readf32(b, 8) == 3)")
+        .unwrap();
+}
+
+#[test]
+fn a_sandboxed_runtime_has_it_too() {
+    let runtime = Runtime::new().unwrap();
+    runtime.sandbox_luau().unwrap();
+    runtime
+        .exec("local b = buffer.create(12) vector.create(1, 2, 3):writef32x3(b, 0) assert(buffer.readf32(b, 4) == 2)")
+        .unwrap();
 }

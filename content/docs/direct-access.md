@@ -234,12 +234,14 @@ error. A planned direct field costs 69 instructions per read against 330 for a p
 ## The vector buffer writer
 
 Luau's `vector` metatable ships an `__index` but no `__namecall`.
-`Runtime::install_vector_buffer_writer()` installs one that adds
+Every runtime installs one when it opens the `vector` library. It adds
 `vector:writef32x3(buffer, offset)`: one call with exactly the semantics of three
 `buffer.writef32` calls, the same offset conversion, bounds check, message (`buffer access out
 of bounds`) and host byte order. Any other method name resolves through the original `__index`,
-kept as upvalue 1, so its diagnostics are unchanged. The call fails when the metatable already
-has a `__namecall`, and uses this VM's atom for `writef32x3` when the catalogue has one.
+kept as upvalue 1, so its diagnostics are unchanged. It uses this VM's atom for `writef32x3` when
+the catalogue has one, and leaves a `__namecall` the host put there first alone.
+`Runtime::install_vector_buffer_writer()` is for a runtime that opened the library some other way;
+where the writer is already installed it does nothing.
 
 ```luau
 local v = vector.create(1.5, -2.25, 1e10)

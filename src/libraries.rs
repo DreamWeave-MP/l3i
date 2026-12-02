@@ -94,6 +94,10 @@ impl Runtime {
                 frame.push_string(library.global_name())?;
                 frame.raising(2, 0, |state| {
                     ffi::lua_call(state, 1, 0);
+                    // A host that put its own `__namecall` on vectors keeps it.
+                    if matches!(library, Library::Vector) {
+                        let _ = crate::vector_writer::install(state, self.writer_atom());
+                    }
                     0
                 })
             }
