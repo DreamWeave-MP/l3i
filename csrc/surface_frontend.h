@@ -54,7 +54,8 @@ struct PatternField
 // value's first value is destructured, exactly as `local holder[: Type] = value` would bind it.
 struct LocalPattern
 {
-    Range keyword; // `local`
+    Range exported; // The `export` before it; empty without one.
+    Range keyword;  // `local`
     Pattern pattern;
     Range colon;  // The whole-pattern annotation's ':'; empty without an annotation.
     Range equals; // '='; empty when missing.

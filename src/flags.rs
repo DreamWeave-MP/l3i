@@ -47,6 +47,10 @@ pub const LUAU_FLAGS: &[&str] = &[
     // Luau 0.746: a function that calls the global `require` is never inlined into its caller,
     // so `require` always runs in a frame of the function the script wrote.
     "LuauCompileRequireNoInline",
+    // `export local`, `export const` and `export function`: a module returns its exports as a
+    // frozen table, with the constant ones built into it.
+    "LuauExportValueSyntax",
+    "LuauOptimizeExportTable",
     // Runtime side
     "LuauOptimizeStringSplit",
     "FixMathNoisePrecision",
@@ -136,7 +140,8 @@ pub const LUAU_CODEGEN_FLAGS: &[&str] = &[
 /// finishes, keeps a type function's globals apart from its module's. The linker keeps the file that defines it
 /// only in a binary that uses the type checker, so a binary that doesn't has no such flag, and
 /// none of its checks to apply it to.
-pub const LUAU_ANALYSIS_FLAGS: &[&str] = &["LuauExperimentalWhileLocalAnalysis", "LuauBanGlobalsInTypeFunctions"];
+pub const LUAU_ANALYSIS_FLAGS: &[&str] =
+    &["LuauExperimentalWhileLocalAnalysis", "LuauBanGlobalsInTypeFunctions", "LuauExportValueTypecheck"];
 
 static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
 

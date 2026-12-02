@@ -247,6 +247,8 @@ RecordField    := Identifier | Identifier ":" BindingPattern
 under the 128 limit; `{}` evaluates its source and reads nothing. `=` is never a rename, so it
 stays free for a nil-default form if one is ever added. Keys are Luau names.
 
+`export local {x, y} = position` at the top level of a module exports every name the pattern binds.
+
 ### What it means
 
 A pattern consumes exactly one value and behaves as the obvious locals:

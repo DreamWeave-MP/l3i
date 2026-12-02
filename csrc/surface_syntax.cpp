@@ -169,6 +169,8 @@ public:
         for (size_t k = 0; k < document.locals.size(); ++k)
         {
             const LocalPattern& local = document.locals[k];
+            if (!local.exported.empty())
+                edits.push_back({local.exported.begin, local.exported.end, false, false, k, true});
             edits.push_back({local.pattern.range.begin, local.pattern.range.end, false, false, k});
             if (local.extract != SIZE_MAX)
                 edits.push_back({local.extract, local.extract, false, true, k});
@@ -416,6 +418,7 @@ private:
         bool parameter = false; // Indexes document.parameters, else document.locals.
         bool extract = false;   // Inserts the field reads, else replaces the pattern by its holder.
         size_t index = 0;
+        bool unexport = false; // Drops a declaration's `export`: its names are exported, not its holder.
     };
     std::vector<Edit> edits;
     std::vector<size_t> sinkParent;
@@ -455,6 +458,7 @@ private:
     void edit(Text& out, const Edit& e)
     {
         const Pattern& pattern = e.parameter ? document.parameters[e.index].pattern : document.locals[e.index].pattern;
+        if (e.unexport) return;
         PatternSite site;
         const Range saved = out.anchor;
         out.anchor = pattern.range;
@@ -476,7 +480,7 @@ private:
             site.boundary = out.size();
             // Inserted between source tokens: each read leads with its separator, so nothing
             // trails into the source text that follows.
-            reads(out, pattern, holder(pattern), site, true);
+            reads(out, pattern, holder(pattern), site, true, !e.parameter && !document.locals[e.index].exported.empty());
         }
         out.anchor = saved;
         (e.parameter ? out.parameterSites : out.localSites).emplace_back(e.index, std::move(site));
@@ -487,7 +491,8 @@ private:
     // indexing, no record and no call; each read is attributed to its field. `lead` puts each
     // declaration's separator before it (insertions into copied source) instead of after it
     // (the comprehension emitter's convention).
-    void reads(Text& out, const Pattern& record, const std::string& from, PatternSite& site, bool lead)
+    void reads(Text& out, const Pattern& record, const std::string& from, PatternSite& site, bool lead,
+        bool exported = false)
     {
         const Range saved = out.anchor;
         bool read = false;
@@ -497,7 +502,9 @@ private:
                 continue; // Recovery: nothing to bind yet.
             read = true;
             out.anchor = field.range;
-            out += lead ? " local " : "local ";
+            out += lead ? " " : "";
+            if (exported && !field.target.record) out += "export ";
+            out += "local ";
             const size_t name = out.size();
             const std::string nested = field.target.record ? holder(field.target) : std::string();
             if (field.target.record)
@@ -519,7 +526,7 @@ private:
             // with `(g)()`, would otherwise continue it as a call.
             out += lead ? ";" : " ";
             if (field.target.record)
-                reads(out, field.target, nested, site, lead);
+                reads(out, field.target, nested, site, lead, exported);
         }
         if (recovery && !read)
         {
