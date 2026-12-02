@@ -189,7 +189,6 @@ public:
             if (rewrite.policy != Rewrite::Both && (rewrite.policy == Rewrite::Compile) != dynamicGenerators) continue;
             raises = raises || std::any_of(rewrite.parts.begin(), rewrite.parts.end(),
                 [](const Part& part) { return part.kind == Part::Operation; });
-
             edits.push_back({rewrite.range.begin, rewrite.range.end, false, false, k, false, 1 + int(rewrite.kind)});
         }
         // Parameters of one function share their body's insertion point and keep parameter order.

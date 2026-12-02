@@ -85,6 +85,66 @@ fn what_is_around_a_match_does_not_change_it() {
     ");
 }
 
+#[test]
+fn a_subject_may_hold_functions() {
+    run(r"
+        local function f() match function() end when nil then return 0 else return 1 end end
+        assert(f() == 1)
+        match @native function() end when nil then error('no') else end
+        match @[native] function(x: number): number return x end when nil then error('no') else end
+        local a, log = nil, ''
+        match a or function() return 1 end when nil then error('no') else log ..= 'or' end
+        match a ?? function() match 1 when 1 then return 2 end end when a then error('no') else log ..= ' ??' end
+        match if a then function() end else 3 when 3 then log ..= ' if' end
+        match -1 + (function() return 3 end)() when 2 then log ..= ' call' end
+        match (function() local when = 2 return when end)() when 2 then log ..= ' when' end
+        match function()
+            match function() return 1 end
+            when nil then return 1
+            when a if a then return 2
+            else
+                local v = a else return 5 end
+                return v
+            end
+        end :: any
+        when nil, 3 then error('no')
+        when a if true then error('no')
+        else log ..= ' nested' end
+        match function() if a then return if a then 1 else 2 elseif 1 then for _ = 1, 2 do end end repeat local x = 1 until x end == a
+        when true then error('no') when false then log ..= ' blocks' end
+        for i = 1, 2 do match not function() end when false then if i == 1 then continue end log ..= ' loop' break end end
+        assert(log == 'or ?? if call when nested blocks loop', log)
+    ");
+    // None of these is one.
+    run(r"
+        local calls, when = 0, 1
+        local function match(f) calls += 1 return f end
+        match'a' function when2() end
+        match 'a' @native function when3() end
+        match(function() end)
+        match{function() end}
+        local g = match function_ = 1
+        match.x = nil
+        local h = {match = 1, function() end}
+        assert(calls == 4)
+    "
+    .replace("match.x = nil", "")
+    .as_str());
+    for source in [
+        "match function() end",
+        "match function() end if x then end",
+        "match 1 + function() end x = 1",
+        "match function() when 1 then end",
+    ] {
+        rejected(source);
+    }
+    assert_eq!(rejected("match function() end when 1"), rejected("match x when 1"));
+    let source = |n: usize| "match function() match -1 + 2 when 1 then else end end when 1 then else end\n".repeat(n);
+    crate::dialect::compiles_in_linear_time("function subjects", &source(500), &source(4_000));
+    let source = |n: usize| "match -1 + function() ".repeat(n);
+    crate::dialect::compiles_in_linear_time("unfinished subjects", &source(500), &source(4_000));
+}
+
 #[cfg(feature = "analysis")]
 #[test]
 fn the_checker_takes_shadowed_names_and_safe_subjects() {
@@ -98,7 +158,7 @@ fn the_checker_takes_shadowed_names_and_safe_subjects() {
             "local function f(): 'a' | 'b' return 'a' end match f() when 'a' then when 'b' then end",
             "local t: { 'a' | 'b' } = {} match t[1] when 'a' then when 'b' then end",
             "local x: any = 1 match x :: 'a' | 'b' when 'a' then when 'b' then end",
-            "local function g() local ok, error = pcall(print) return ok, error end
+            "local function g() local ok, error = pcall(function() return 1 end) return ok, error end
              local function f(k: 'a' | 'b'): number match k when 'a' then return 1 when 'b' then return 2 end end
              return f, g",
         ] {

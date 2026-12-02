@@ -12,6 +12,21 @@ use l3i::stack::Stack;
 /// machine, so this is about the best of a few tries.
 #[track_caller]
 pub fn compiles_in_linear_time(name: &str, short: &str, long: &str) {
+    // A debug build of Luau's parser needs most of a test thread's stack where functions nest, and
+    // more than all of it on macOS. WebAssembly has no threads.
+    if cfg!(target_family = "wasm") {
+        return linear_time(name, short, long);
+    }
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().stack_size(16 << 20);
+        let run = thread.spawn_scoped(scope, || linear_time(name, short, long)).unwrap();
+        if let Err(panic) = run.join() {
+            std::panic::resume_unwind(panic);
+        }
+    });
+}
+
+fn linear_time(name: &str, short: &str, long: &str) {
     let time = |source: &str| {
         let start = std::time::Instant::now();
         let _ = l3i::source::compile(source, &l3i::source::CompileOptions::default());
