@@ -402,7 +402,8 @@ On a local name, one operator is the `if` you would have written:
 if t.x == nil then t.x = v end    -- t.x ??= v
 ```
 
-Anything else is held in a local first. `??=` holds it in a `do` block, and so does a call that is
+Anything else is held in a local first, and so is the table of `t.x ??= v` when another function
+may assign `t` meanwhile. `??=` holds it in a `do` block, and so does a call that is
 a statement. An expression holds it in a wrapper function that `-O2` inlines: no closure, no call.
 Five things to know:
 

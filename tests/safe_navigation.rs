@@ -74,6 +74,74 @@ fn a_long_chain_of_nil_coalescing_leaves_no_call() {
          local function v(...) return nil ?? (...) ?? 1 end assert(v(2) == 2 and v() == 1)");
 }
 
+/// A metamethod, the value, or whoever runs while the value yields may assign the table's local.
+#[test]
+fn the_table_assigned_is_the_one_that_was_read() {
+    run(r"
+        local function pair()
+            local a, b = {}, {}
+            return a, b, function() assert(a.x == 5 and rawget(b, 'x') == nil) end
+        end
+        do
+            local a, b, check = pair()
+            local t = a
+            setmetatable(a, {__index = function() t = b return nil end})
+            t.x ??= 5
+            check()
+        end
+        do
+            local a, b, check = pair()
+            local t = a
+            local function swap() t = b return 5 end
+            t.x ??= swap()
+            check()
+        end
+        do
+            local a, b, check = pair()
+            local t = a
+            t.x ??= (function() t = b return 5 end)()
+            check()
+        end
+        do
+            local a, b, check = pair()
+            local t = a
+            local co = coroutine.create(function() t.x ??= coroutine.yield() end)
+            coroutine.resume(co)
+            t = b
+            coroutine.resume(co, 5)
+            check()
+        end
+        do
+            local a, b, check = pair()
+            local t = a
+            local function swap() t, _ = b, nil for _ = 1, 1 do t = b end return 5 end
+            t['x'] ??= swap()
+            check()
+        end
+        do
+            local a, b, check = pair()
+            local t = a
+            setmetatable(a, {__index = function() function t() end return nil end})
+            t.x ??= 5
+            check()
+        end
+        do
+            local a, b, check = pair()
+            local t = a
+            setmetatable(a, {__index = function() t ..= '' return nil end, __concat = function() return b end})
+            t.x ??= 5
+            check()
+        end
+    ");
+    // Nothing else assigns these: they are the `if` they were.
+    use l3i::source::{CompileOptions, disassemble};
+    let options = CompileOptions { optimization_level: 2, ..CompileOptions::default() };
+    for around in ["local t = ... $", "local t = ... t = f() $ t = g()", "local t = ... return function() $ end"] {
+        let code = |statement| disassemble(&around.replace('$', statement), &options).unwrap();
+        assert_eq!(code("t.x ??= g()"), code("if t.x == nil then t.x = g() end"), "{around}");
+    }
+}
+
 /// What a `>` closes is known however much is before it.
 #[cfg(not(target_family = "wasm"))]
 #[test]

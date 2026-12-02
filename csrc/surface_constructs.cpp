@@ -491,9 +491,11 @@ public:
     {
         Luau::AstExprFunction* outer = function;
         function = node;
+        ++depth;
         for (Luau::AstLocal* argument : node->args)
             if (argument->annotation) argument->annotation->visit(this);
         node->body->visit(this);
+        --depth;
         function = outer;
         return false;
     }
@@ -577,6 +579,7 @@ public:
 
     bool visit(Luau::AstStatCompoundAssign* node) override
     {
+        assigned(node->var);
         targets.push_back(node->var);
         return true;
     }
@@ -830,7 +833,26 @@ private:
         const auto* global = expression->as<Luau::AstExprGlobal>();
         return global && global->name == "error";
     }
-    void assigned(const Luau::AstExpr* target) { errorAssigned = errorAssigned || isError(target); }
+    void assigned(const Luau::AstExpr* target)
+    {
+        errorAssigned = errorAssigned || isError(target);
+        if (auto* local = target->as<Luau::AstExprLocal>())
+        {
+            if (local->local->functionDepth != depth) reassigned.insert(local->local);
+            everAssigned.insert(local->local);
+        }
+    }
+
+    size_t depth = 0;                                // Functions around what is visited.
+    std::unordered_set<Luau::AstLocal*> reassigned; // By a function inside the one that declares it.
+    std::unordered_set<Luau::AstLocal*> everAssigned;
+
+    // Whether code that runs in between may assign what `node` reads: another function that has
+    // it, or, while this one yields, the function it belongs to.
+    bool changes(const Luau::AstExprLocal* node) const
+    {
+        return reassigned.count(node->local) || (node->upvalue && everAssigned.count(node->local));
+    }
 
     std::vector<bool> used;
     struct Access
@@ -939,7 +961,8 @@ private:
         auto* index = target->as<Luau::AstExprIndexExpr>();
         Luau::AstExpr* base = name ? name->expr : index ? index->expr : nullptr;
         const auto* local = base ? base->as<Luau::AstExprLocal>() : nullptr;
-        if (name && local)
+        // Reading the field, or the value, may run code: the table is the one read first.
+        if (name && local && !changes(local))
             insert(begin, op.token, {literal("if " + std::string(local->local->name.value) + "." + name->index.value + " == nil then ")}, span);
         else if (name)
         {
