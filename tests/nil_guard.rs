@@ -27,6 +27,7 @@ fn a_projection_that_cannot_be_nil_has_no_guard() {
         "(x == 1) :: boolean",
         "x or 1",
         "x and x.y or 'none'",
+        "x == 1 and x ~= 2 and not x.y",
         "if x then 1 else 'two'",
         "if x then 1 elseif x.y then {} else not x",
         "2 * (3 + 4)",
@@ -58,6 +59,8 @@ fn any_other_projection_keeps_its_guard() {
         "return [for x in xs => x :: number]",
         "return [for x in xs => 1 or x]",
         "return [for x in xs => x and 1]",
+        "return [for x in xs => 1 and x]",
+        "return [for x in xs => x == 1 and x.y and x == 2]",
         "return [for x in xs => if x then 1 else x]",
         "return [for x in xs => if x then 1 elseif y then x else 2]",
         "return [for x in xs => sum[for y in {} => 1]]",
@@ -121,6 +124,10 @@ fn a_nil_projection_raises_in_every_form() {
         let policy = RuntimePolicy::new()
             .native_code(NativeCodePolicy { mode: NativeCodeMode::Eager, ..NativeCodePolicy::default() });
         let runtime = Runtime::from_plan(&RuntimePlan::builder().policy(policy).finalize().unwrap()).unwrap();
-        runtime.exec(&program).unwrap();
+        // `exec` never generates native code; loading does.
+        use l3i::source::{CompileOptions, LoadScope};
+        let stack = runtime.stack();
+        let chunk = stack.load_source("=exec", &program, &CompileOptions::default()).unwrap();
+        chunk.invoke::<(), _>(&stack, ()).unwrap();
     }
 }

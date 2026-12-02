@@ -1018,8 +1018,8 @@ private:
     {
         if (depth > maxSkipDepth || i >= end) return false;
         if (comprehensionSpan(i, end)) return true;
-        size_t at = i, operand = i, lastOr = SIZE_MAX;
-        bool logicalAnd = false, comparison = false, other = false;
+        size_t at = i, operand = i, lastOr = SIZE_MAX, lastAnd = SIZE_MAX;
+        bool comparison = false, other = false;
         for (;;)
         {
             while (type(at) == T::ReservedNot || type(at) == '-' || type(at) == '#') ++at;
@@ -1032,13 +1032,14 @@ private:
             const int op = type(at);
             if (!binaryOperator(op)) return false;
             if (op == T::ReservedOr) lastOr = at;
-            else if (op == T::ReservedAnd) logicalAnd = true;
+            else if (op == T::ReservedAnd) lastAnd = at;
             else if (op == T::Equal || op == T::NotEqual || op == '<' || op == T::LessEqual || op == '>' || op == T::GreaterEqual) comparison = true;
             else other = true;
             ++at;
         }
         if (lastOr != SIZE_MAX) return neverNil(lastOr + 1, end, numbers, depth + 1);
-        if (logicalAnd) return false;
+        if (lastAnd != SIZE_MAX) // Either side can be the value.
+            return neverNil(lastAnd + 1, end, numbers, depth + 1) && neverNil(i, lastAnd, numbers, depth + 1);
         if (comparison) return true; // Comparisons bind looser than everything left.
         if (other) return numeric(i, end, numbers, depth + 1);
         // One operand: its prefixes, then a simple expression and perhaps a cast.

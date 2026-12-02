@@ -1286,6 +1286,16 @@ private:
     // The consumer's per-element step: the projection, then what the consumer does with it.
     void step(Text& out, Emission& e)
     {
+        const Consumer consumer = e.pipeline.consumer;
+        if (dynamicGenerators && e.node.neverNil && (consumer == Consumer::Any || consumer == Consumer::All))
+        {
+            // Nothing else reads the value, so a comparison branches without becoming a boolean.
+            out.anchor = e.node.projection;
+            out += consumer == Consumer::Any ? "if (" : "if not (";
+            e.site.projection = expression(out, e.node.projection, "(nil :: any)", e.node.projectionSuffix);
+            out += consumer == Consumer::Any ? ") then return true end " : ") then return false end ";
+            return;
+        }
         projection(out, e.node, e.name, e.site, e.type.empty() ? std::string() : "typeof(" + e.output + "[1])");
         const std::string value = e.name + "_value";
         // The result is private to the wrapper and lost when the guard raises, so compiled code
