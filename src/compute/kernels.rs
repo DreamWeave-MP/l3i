@@ -1148,17 +1148,30 @@ fn row_block<const FUSED: bool, const ROWS: usize, F: Factors>(
 /// Every row group of one pass over `b`, `cols` columns wide.
 #[inline(always)]
 fn whole_pass<const FUSED: bool, F: Factors>(pass: Pass<'_>, factors: F, out: &mut [Element], m: usize, cols: usize) {
-    let whole = m / MR * MR;
+    let [whole, first, second] = if pass.vectors { row_groups(m) } else { [m / MR * MR, m % MR, 0] };
     for row in (0..whole).step_by(MR) {
         row_block::<FUSED, MR, F>(pass, factors, out, row, cols);
     }
-    match m - whole {
-        0 => {}
-        1 => row_block::<FUSED, 1, F>(pass, factors, out, whole, cols),
-        2 => row_block::<FUSED, 2, F>(pass, factors, out, whole, cols),
-        3 => row_block::<FUSED, 3, F>(pass, factors, out, whole, cols),
-        4 => row_block::<FUSED, 4, F>(pass, factors, out, whole, cols),
-        _ => row_block::<FUSED, 5, F>(pass, factors, out, whole, cols),
+    for (row, rows) in [(whole, first), (whole + first, second)] {
+        match rows {
+            0 => {}
+            1 => row_block::<FUSED, 1, F>(pass, factors, out, row, cols),
+            2 => row_block::<FUSED, 2, F>(pass, factors, out, row, cols),
+            3 => row_block::<FUSED, 3, F>(pass, factors, out, row, cols),
+            4 => row_block::<FUSED, 4, F>(pass, factors, out, row, cols),
+            _ => row_block::<FUSED, 5, F>(pass, factors, out, row, cols),
+        }
+    }
+}
+/// How `m` rows divide into groups: rows in full groups, then two more groups. Each sum waits for the
+/// one before it, four cycles for a fused multiply-add, and a group of fewer than four rows hasn't
+/// enough sums in flight to fill them. So what is left over is evened out with the last full group.
+const fn row_groups(m: usize) -> [usize; 3] {
+    match (m >= MR, m % MR) {
+        (true, 1) => [m - 7, 4, 3],
+        (true, 2) => [m - 8, 4, 4],
+        (true, 3) => [m - 9, 5, 4],
+        (_, rest) => [m - rest, rest, 0],
     }
 }
 
