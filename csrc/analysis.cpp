@@ -360,6 +360,8 @@ namespace
         // Modules whose estimated pattern boundaries Luau's parse did not confirm: they are
         // lowered with located boundaries from then on.
         std::unordered_set<std::string> locatedBoundaries;
+        // Modules that did not parse without the constructs stock Luau rejects, and have some.
+        std::unordered_set<std::string> constructModules;
         // Updated only by the frontend's readSource, so cached ASTs keep the map
         // from their source snapshot even after markDirty or an existence probe.
         std::unordered_map<Luau::ModuleName, SourceSnapshot> snapshots;
@@ -441,6 +443,9 @@ namespace
             }
             Luau::SourceCode::Type kind = type == 2 ? Luau::SourceCode::Script : Luau::SourceCode::Module;
             auto lowered = L3i::Surface::lower(source, true, true, bufferGenerators[name], false, {}, !locatedBoundaries.count(name));
+            // The text may have changed since it needed them.
+            if (constructModules.count(name) && L3i::Surface::constructsNeeded(lowered, source))
+                lowered = L3i::Surface::lower(source, true, true, bufferGenerators[name], false, {}, false, true);
             // Luau owns one shared SourceModule cache for both solvers/check modes.
             // Retain the exact original/lowered pair until that AST is reread.
             auto it = snapshots.insert_or_assign(name, SourceSnapshot{std::move(source), std::move(lowered)}).first;
@@ -600,9 +605,18 @@ namespace
         for (const auto& module : modules)
         {
             const auto* snapshot = files.snapshot(module);
+            const Luau::SourceModule* source = frontend.getSourceModule(module);
+            if (snapshot && source && !snapshot->lowered.constructs && !files.constructModules.count(module) &&
+                (!source->parseErrors.empty() || !snapshot->lowered.document.errors.empty()) &&
+                !L3i::Surface::scanConstructs(snapshot->original).empty())
+            {
+                files.constructModules.insert(module);
+                frontend.markDirty(module);
+                again = true;
+                continue;
+            }
             if (!snapshot || !snapshot->lowered.estimated)
                 continue;
-            const Luau::SourceModule* source = frontend.getSourceModule(module);
             if (source && L3i::Surface::boundariesHold(snapshot->lowered, source->root))
                 continue;
             files.locatedBoundaries.insert(module);
@@ -640,6 +654,9 @@ namespace
         // This is validation, not recognition. Nested surface expressions use the
         // same seam; stock Luau decides whether the resulting expression is complete.
         auto lowered = L3i::Surface::lower(text, true);
+        if (snapshot.lowered.constructs)
+            if (auto other = L3i::Surface::lower(text, true, true, {}, false, {}, false, true); other.constructs)
+                lowered = std::move(other);
         if (!lowered.document.errors.empty())
             return false;
         Luau::Allocator allocator;
@@ -1024,6 +1041,12 @@ int db_parse(const char* source, size_t length, db_diagnostic_fn diagnostic, voi
             lowered = L3i::Surface::lower(std::string_view(source, length), true);
             result = Luau::Parser::parse(lowered.source.data(), lowered.source.size(), names, allocator, options);
         }
+        if ((!result.errors.empty() || !lowered.document.errors.empty()) && L3i::Surface::mayHaveConstructs(snapshot.original))
+            if (auto other = L3i::Surface::lower(snapshot.original, true, true, {}, false, {}, false, true); other.constructs)
+            {
+                lowered = std::move(other);
+                result = Luau::Parser::parse(lowered.source.data(), lowered.source.size(), names, allocator, options);
+            }
         int errors = emitStructural(snapshot, std::string(), diagnostic, ctx);
         const SiteIndex index(snapshot);
         for (const Luau::ParseError& error : result.errors)

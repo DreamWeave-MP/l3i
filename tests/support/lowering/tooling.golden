@@ -1,3 +1,95 @@
+==== local_else
+local a, b = f() else return b end
+return a
+----
+local a, b = f()   do return b end
+return a
+--prelude 0
+--segment 0 43 0 43 copied
+==== local_else_call
+local a: T = f() else
+  error('no')
+end
+return a
+----
+local a: T = f()   do
+  error('no')
+end
+return a
+--prelude 0
+--segment 0 48 0 48 copied
+==== local_else_if_value
+local a = if c then 1 else nil else return end
+----
+local a = if c then 1 else nil   do return end
+--prelude 0
+--segment 0 46 0 46 copied
+==== local_else_comprehension
+local a = [for x in xs => (function() local y = x else return 1 end return y end)()] else return end
+----
+local __l3i_comp_100_error = error local __l3i_comp_100_table_create = table.create local a = (function() local __l3i_comp_10_g0_src = (xs) local __l3i_comp_10_g0_len = #__l3i_comp_10_g0_src local __l3i_comp_10_out = __l3i_comp_100_table_create(__l3i_comp_10_g0_len) :: typeof({}) for __l3i_comp_10_g0_i = 1, __l3i_comp_10_g0_len do local x = __l3i_comp_10_g0_src[__l3i_comp_10_g0_i] local __l3i_comp_10_value = ((function() local y = x   do return 1 end return y end)()) if __l3i_comp_10_value == nil then __l3i_comp_100_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_10_out[__l3i_comp_10_g0_i] = __l3i_comp_10_value end return __l3i_comp_10_out end)()   do return end
+--prelude 2
+--segment 0 84 10 84 synthetic
+--segment 84 94 0 10 copied
+--segment 94 106 10 84 synthetic
+--segment 106 135 11 22 synthetic
+--segment 135 136 20 20 synthetic
+--segment 136 138 20 22 copied
+--segment 138 139 22 22 synthetic
+--segment 139 339 20 22 synthetic
+--segment 339 340 15 16 copied
+--segment 340 384 20 22 synthetic
+--segment 384 412 26 83 synthetic
+--segment 412 413 26 26 synthetic
+--segment 413 470 26 83 copied
+--segment 470 471 83 83 synthetic
+--segment 471 660 26 83 synthetic
+--segment 660 695 83 84 synthetic
+--segment 695 711 84 100 copied
+--site 0 call=94,695 projection=413,470
+--clause binding=339,340 expression=136,138
+==== local_else_keeps_if
+if c then local a = 1 else local b = 2 end
+----
+if c then local a = 1 else local b = 2 end
+--prelude 0
+==== local_else_pattern
+local {x} = f() else return end
+----
+local __l3i_comp_6 = f() local x = __l3i_comp_6.x;   do return end
+--prelude 0
+--segment 0 6 0 6 copied
+--segment 6 18 6 9 synthetic
+--segment 18 24 9 15 copied
+--segment 24 31 7 8 synthetic
+--segment 31 32 7 8 copied
+--segment 32 48 7 8 synthetic
+--segment 48 49 7 8 copied
+--segment 49 50 7 8 synthetic
+--segment 50 66 15 31 copied
+--local 0 holder=6,18 target=31,32 read=35,49
+--error 16 20 a record pattern declaration cannot have an 'else'
+==== local_else_no_exit
+local a = f() else a = 1 end
+----
+local a = f()   do a = 1 end
+--prelude 0
+--segment 0 28 0 28 copied
+--error 14 18 the 'else' of a local declaration must end with return, break, continue or a call that does not return
+==== local_else_unfinished
+local a = f() else return
+----
+local a = f()   do return
+--prelude 0
+--segment 0 25 0 25 copied
+--error 14 18 expected 'end' to close the local declaration's 'else'
+==== local_else_typing
+local a = f() else a.
+----
+local a = f()   do a.
+--prelude 0
+--segment 0 21 0 21 copied
+--error 14 18 expected 'end' to close the local declaration's 'else'
 ==== dense
 return [for x in xs => x * 2]
 ----

@@ -138,6 +138,7 @@ using namespace Luau;
     X(elsebody, "elsebody") \
     X(thenLocation, "thenLocation") \
     X(elseLocation, "elseLocation") \
+    X(handler, "handler") \
     X(hasDo, "hasDo") \
     X(list, "list") \
     X(vars, "vars") \
@@ -485,6 +486,54 @@ public:
         return true;
     }
     const std::unordered_set<AstLocal*>& reads;
+};
+
+// The constructs of a masked source (surface_constructs.h), found in Luau's tree of it after its
+// locations are the source's again.
+struct LocalElseNode
+{
+    const L3i::Surface::LocalElse* record = nullptr;
+    AstStatBlock* body = nullptr;
+};
+struct ConstructNodes
+{
+    std::unordered_map<AstStatLocal*, LocalElseNode> handlers;
+};
+struct Constructs final : AstVisitor
+{
+    Constructs(std::string_view source, const L3i::Surface::Document& document, ConstructNodes& nodes)
+        : nodes(nodes)
+    {
+        for (size_t i = 0; i < source.size(); ++i)
+            if (source[i] == '\n') starts.push_back(i + 1);
+        for (const auto& record : document.localElses) elses.emplace(record.token.begin + 2, &record);
+    }
+    size_t offset(Position p) const { return p.line < starts.size() ? starts[p.line] + p.column : SIZE_MAX; }
+    // A handler's block belongs to its declaration, not to the block around both.
+    bool visit(AstStatBlock* block) override
+    {
+        size_t kept = 0;
+        for (size_t i = 0; i < block->body.size; ++i)
+        {
+            auto* handler = block->body.data[i]->as<AstStatBlock>();
+            auto* local = kept ? block->body.data[kept - 1]->as<AstStatLocal>() : nullptr;
+            auto it = handler && local ? elses.find(offset(handler->location.begin)) : elses.end();
+            if (it == elses.end())
+            {
+                block->body.data[kept++] = block->body.data[i];
+                continue;
+            }
+            handler->location.begin.column -= 2; // The `else` itself.
+            local->location.end = handler->location.end;
+            nodes.handlers[local] = {it->second, handler};
+            handler->visit(this);
+        }
+        block->body.size = kept;
+        return true;
+    }
+    ConstructNodes& nodes;
+    std::vector<size_t> starts{0};
+    std::unordered_map<size_t, const L3i::Surface::LocalElse*> elses;
 };
 
 struct SurfaceClause
@@ -1374,12 +1423,17 @@ public:
             }
             return false;
         }
-        stat(node, KStatLocal, 5);
+        stat(node, KStatLocal, 7);
         setLocals(vars, node->vars);
         setArray(values, node->values);
         setBool(isConst, node->isConst);
         setBool(isExported, node->isExported);
         optionalSpan(equalsSignLocation, node->equalsSignLocation);
+        if (auto found = constructs.handlers.find(node); found != constructs.handlers.end())
+        {
+            span(elseLocation, location(found->second.record->token));
+            setNode(handler, found->second.body);
+        }
         return false;
     }
 
@@ -2073,6 +2127,7 @@ public:
     SurfaceSlices slices;
     SurfaceLocals localPatterns;
     SurfaceParameters parameterPatterns;
+    ConstructNodes constructs;
     const std::vector<ParseError>* parseErrors = nullptr;
 
     lua_State* L;
@@ -2125,6 +2180,7 @@ int l3i_luau_parse(lua_State* L, const char* source, size_t length, int flags)
     SurfaceSlices sliceSurfaces;
     SurfaceLocals localSurfaces;
     SurfaceParameters parameterSurfaces;
+    ConstructNodes constructNodes;
     bool surfaceMode = (flags & L3I_PARSE_LUAU) == 0;
     std::string failure;
     try
@@ -2139,6 +2195,13 @@ int l3i_luau_parse(lua_State* L, const char* source, size_t length, int flags)
                 lowered = L3i::Surface::lower(std::string_view(source, length), true, false);
                 result = Parser::parse(lowered.source.data(), lowered.source.size(), names, allocator, options);
             }
+            if ((!result.errors.empty() || !lowered.document.errors.empty()) &&
+                L3i::Surface::mayHaveConstructs(std::string_view(source, length)))
+                if (auto other = L3i::Surface::lower(std::string_view(source, length), true, false, {}, false, {}, false, true); other.constructs)
+                {
+                    lowered = std::move(other);
+                    result = Parser::parse(lowered.source.data(), lowered.source.size(), names, allocator, options);
+                }
             ensureRoot(result, lowered.source, allocator);
             SiteIndex index(lowered.source);
             if (result.root) result.root->visit(&index);
@@ -2229,6 +2292,11 @@ int l3i_luau_parse(lua_State* L, const char* source, size_t length, int flags)
             // Remap while every declaration is still in the tree: the remapper reaches a local
             // through its declaration, and skips unchanged subtrees that merely use it.
             L3i::Surface::remapLocations(result, lowered.map);
+            if (lowered.constructs && result.root)
+            {
+                Constructs constructs(std::string_view(source, length), lowered.document, constructNodes);
+                result.root->visit(&constructs);
+            }
             if (!reads.empty() && result.root)
             {
                 HideReads hide(reads);
@@ -2258,6 +2326,7 @@ int l3i_luau_parse(lua_State* L, const char* source, size_t length, int flags)
     builder.slices = std::move(sliceSurfaces);
     builder.localPatterns = std::move(localSurfaces);
     builder.parameterPatterns = std::move(parameterSurfaces);
+    builder.constructs = std::move(constructNodes);
     if (surfaceMode)
         for (const auto& error : lowered.document.errors)
             result.errors.emplace_back(builder.location(error.range), error.message);
@@ -2267,7 +2336,7 @@ int l3i_luau_parse(lua_State* L, const char* source, size_t length, int flags)
     builder.setNode(root, result.root);
     builder.errors(result.errors);
     if (surfaceMode && (!lowered.document.comprehensions.empty() || !lowered.document.slices.empty() || !lowered.document.locals.empty() ||
-            !lowered.document.parameters.empty()))
+            !lowered.document.parameters.empty() || lowered.constructs))
         builder.originalTrivia(names);
     else
     {

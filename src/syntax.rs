@@ -359,7 +359,7 @@ pub const TYPES: &[(&str, &str)] = &[
     ),
     (
         "dream_luau_StatLocal",
-        "{ kind: \"StatLocal\", line: number, column: number, endLine: number, endColumn: number, hasSemicolon: boolean, vars: { dream_luau_Local }, values: { dream_luau_Expr }, isConst: boolean, isExported: boolean, equalsSignLocation: dream_luau_Span? }",
+        "{ kind: \"StatLocal\", line: number, column: number, endLine: number, endColumn: number, hasSemicolon: boolean, vars: { dream_luau_Local }, values: { dream_luau_Expr }, isConst: boolean, isExported: boolean, equalsSignLocation: dream_luau_Span?, handler: dream_luau_StatBlock?, elseLocation: dream_luau_Span? }",
     ),
     (
         "dream_luau_StatFor",
