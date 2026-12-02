@@ -106,14 +106,15 @@ pub(crate) unsafe fn install(state: *mut ffi::lua_State) -> std::result::Result<
             if !ffi::lua_getupvalue(state, original, 1).is_null() {
                 return Err("the vector __index metamethod is not Luau's own");
             }
-            let read_only = ffi::lua_getreadonly(state, metatable) != 0;
-            if read_only {
-                ffi::lua_setreadonly(state, metatable, 0);
-            }
             ffi::lua_pushstring(state, WRITER_NAME.as_ptr());
             ffi::lua_pushcclosure(state, write_f32x3, WRITER_NAME.as_ptr(), 0);
             ffi::lua_pushvalue(state, original);
             ffi::lua_pushcclosure(state, vector_index, c"__index".as_ptr(), 3);
+            // Nothing from here on allocates: the key is a name Luau keeps, and is in the table.
+            let read_only = ffi::lua_getreadonly(state, metatable) != 0;
+            if read_only {
+                ffi::lua_setreadonly(state, metatable, 0);
+            }
             ffi::lua_rawsetfield(state, metatable, c"__index".as_ptr());
             if read_only {
                 ffi::lua_setreadonly(state, metatable, 1);
@@ -122,5 +123,51 @@ pub(crate) unsafe fn install(state: *mut ffi::lua_State) -> std::result::Result<
         })();
         ffi::lua_settop(state, top);
         outcome
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Running out of memory at any allocation leaves the metatable read-only, and a retry works.
+    #[test]
+    fn a_failed_installation_leaves_the_metatable_read_only() {
+        let mut failed = 0;
+        for (fill, upvalues) in (0..240).flat_map(|fill| [(fill, 0), (fill, 3)]) {
+            let runtime = Runtime::builder().standard_libraries(false).build().unwrap();
+            let state = runtime.stack().state_ptr();
+            // SAFETY: a live state at host level with a free stack; each closure is kept by the
+            // registry, so that the next one of its size needs a new page at some `fill`.
+            unsafe {
+                crate::raw::protect::protected_call(state, 0, 0, |state| {
+                    ffi::luaL_openlibs(state);
+                    ffi::lua_createtable(state, fill, 0);
+                    for at in 1..=fill {
+                        for _ in 0..upvalues {
+                            ffi::lua_pushnil(state);
+                        }
+                        ffi::lua_pushcclosure(state, write_f32x3, std::ptr::null(), upvalues);
+                        ffi::lua_rawseti(state, -2, at);
+                    }
+                    ffi::lua_rawsetfield(state, ffi::LUA_REGISTRYINDEX, c"kept".as_ptr());
+                    0
+                })
+                .unwrap();
+            }
+            let limits = runtime.limits();
+            let mut tight = limits;
+            tight.memory_bytes = 1;
+            runtime.set_limits(tight);
+            let installed = runtime.install_vector_buffer_writer();
+            runtime.set_limits(limits);
+            failed += usize::from(installed.is_err());
+            runtime
+                .exec("assert(table.isfrozen(getmetatable(vector.zero)), 'writable') assert(vector.one.x == 1)")
+                .unwrap_or_else(|error| panic!("{fill} {upvalues} {installed:?}: {error}"));
+            runtime.install_vector_buffer_writer().unwrap();
+            runtime.exec("local b = buffer.create(12) vector.one:writef32x3(b, 0)").unwrap();
+        }
+        assert!(failed > 0);
     }
 }
