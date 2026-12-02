@@ -2351,6 +2351,128 @@ local __l3i_comp_47_error = error local __l3i_comp_47_typeof = typeof local __l3
 --segment 2498 2551 46 47 synthetic
 --site 0 call=153,2551 projection=2087,2088
 --clause binding=1980,1981 expression=153,153 sliceSource=676,681 sliceFirst=713,716 sliceLast=747,750
+==== sink_buffer_scaled
+into(out, "f32@16", 8)[for v in src[a:b, "f32@16+4"] => v * 2]
+----
+local __l3i_comp_62_error = error local __l3i_comp_62_typeof = typeof local __l3i_comp_62_rawequal = rawequal local __l3i_comp_62_buffer = buffer (function() local __l3i_comp_22_into = (out) if __l3i_comp_62_typeof(__l3i_comp_22_into) ~= "buffer" then __l3i_comp_62_error("JSL sink buffer destination must be a buffer") end local __l3i_comp_22_into_len = __l3i_comp_62_buffer.len(__l3i_comp_22_into) local __l3i_comp_22_into_at = (8) if __l3i_comp_62_typeof(__l3i_comp_22_into_at) ~= "number" or __l3i_comp_22_into_at % 1 ~= 0 or __l3i_comp_22_into_at < 0 then __l3i_comp_62_error("JSL sink buffer offset must be a non-negative integer") end local __l3i_comp_22_g0_src = (src) local __l3i_comp_22_g0_first = (a) local __l3i_comp_22_g0_last = (b) if __l3i_comp_62_typeof(__l3i_comp_22_g0_src) ~= "buffer" then __l3i_comp_62_error("JSL typed slice source must be a buffer") end if __l3i_comp_62_typeof(__l3i_comp_22_g0_first) ~= "number" or __l3i_comp_22_g0_first % 1 ~= 0 then __l3i_comp_62_error("JSL slice first bound must be a finite integer") end if __l3i_comp_62_typeof(__l3i_comp_22_g0_last) ~= "number" or __l3i_comp_22_g0_last % 1 ~= 0 then __l3i_comp_62_error("JSL slice last bound must be a finite integer") end if __l3i_comp_62_rawequal(__l3i_comp_22_g0_src, __l3i_comp_22_into) then __l3i_comp_62_error("JSL sink destination must not be a pipeline source") end local __l3i_comp_22_g0_len = (if __l3i_comp_62_buffer.len(__l3i_comp_22_g0_src) - 8 < 0 then 0 else (__l3i_comp_62_buffer.len(__l3i_comp_22_g0_src) - 8) // 16 + 1) if __l3i_comp_22_g0_first < 1 then __l3i_comp_22_g0_first = 1 end if __l3i_comp_22_g0_last > __l3i_comp_22_g0_len then __l3i_comp_22_g0_last = __l3i_comp_22_g0_len end local __l3i_comp_22_g0_n = 0 if __l3i_comp_22_g0_last >= __l3i_comp_22_g0_first then __l3i_comp_22_g0_n = __l3i_comp_22_g0_last - __l3i_comp_22_g0_first + 1 end local __l3i_comp_22_n = 0 for __l3i_comp_22_g0_i = __l3i_comp_22_g0_first, __l3i_comp_22_g0_last do local v = __l3i_comp_62_buffer.readf32(__l3i_comp_22_g0_src, (__l3i_comp_22_g0_i - 1) * 16 + 4) local __l3i_comp_22_value = (v * 2) if __l3i_comp_22_value == nil then __l3i_comp_62_error("L3i comprehension projection produced nil; filter nil explicitly") end if __l3i_comp_22_into_at + __l3i_comp_22_n * 16 + 4 > __l3i_comp_22_into_len then __l3i_comp_62_error("JSL sink buffer destination is full") end __l3i_comp_62_buffer.writef32(__l3i_comp_22_into, __l3i_comp_22_into_at + __l3i_comp_22_n * 16, __l3i_comp_22_value) __l3i_comp_22_n += 1 end return __l3i_comp_22_into, __l3i_comp_22_n end)()
+--prelude 4
+--segment 0 146 22 62 synthetic
+--segment 146 158 0 62 synthetic
+--segment 158 185 5 8 synthetic
+--segment 185 186 5 5 synthetic
+--segment 186 189 5 8 copied
+--segment 189 190 8 8 synthetic
+--segment 190 400 5 8 synthetic
+--segment 400 430 20 21 synthetic
+--segment 430 431 20 20 synthetic
+--segment 431 432 20 21 copied
+--segment 432 433 21 21 synthetic
+--segment 433 642 20 21 synthetic
+--segment 642 671 23 52 synthetic
+--segment 671 672 32 32 synthetic
+--segment 672 675 32 35 copied
+--segment 675 676 35 35 synthetic
+--segment 676 708 32 35 synthetic
+--segment 708 709 36 36 synthetic
+--segment 709 710 36 37 copied
+--segment 710 711 37 37 synthetic
+--segment 711 742 36 37 synthetic
+--segment 742 743 38 38 synthetic
+--segment 743 744 38 39 copied
+--segment 744 745 39 39 synthetic
+--segment 745 746 38 39 synthetic
+--segment 746 876 32 35 synthetic
+--segment 876 1050 36 37 synthetic
+--segment 1050 1971 38 39 synthetic
+--segment 1971 1972 27 28 copied
+--segment 1972 2061 38 39 synthetic
+--segment 2061 2089 56 61 synthetic
+--segment 2089 2090 56 56 synthetic
+--segment 2090 2095 56 61 copied
+--segment 2095 2096 61 61 synthetic
+--segment 2096 2507 56 61 synthetic
+--segment 2507 2560 61 62 synthetic
+--site 0 call=146,2560 projection=2090,2095
+--clause binding=1971,1972 expression=146,146 sliceSource=671,676 sliceFirst=708,711 sliceLast=742,745
+==== sink_buffer_scaled_by_local
+local k = 2 into(out, "f64")[for v in src[a:b, "f64"] => v * k]
+----
+local __l3i_comp_63_error = error local __l3i_comp_63_typeof = typeof local __l3i_comp_63_rawequal = rawequal local __l3i_comp_63_buffer = buffer local k = 2 ;(function() local __l3i_comp_28_into = (out) if __l3i_comp_63_typeof(__l3i_comp_28_into) ~= "buffer" then __l3i_comp_63_error("JSL sink buffer destination must be a buffer") end local __l3i_comp_28_into_len = __l3i_comp_63_buffer.len(__l3i_comp_28_into) local __l3i_comp_28_into_at = 0 if __l3i_comp_63_typeof(__l3i_comp_28_into_at) ~= "number" or __l3i_comp_28_into_at % 1 ~= 0 or __l3i_comp_28_into_at < 0 then __l3i_comp_63_error("JSL sink buffer offset must be a non-negative integer") end local __l3i_comp_28_g0_src = (src) local __l3i_comp_28_g0_first = (a) local __l3i_comp_28_g0_last = (b) if __l3i_comp_63_typeof(__l3i_comp_28_g0_src) ~= "buffer" then __l3i_comp_63_error("JSL typed slice source must be a buffer") end if __l3i_comp_63_typeof(__l3i_comp_28_g0_first) ~= "number" or __l3i_comp_28_g0_first % 1 ~= 0 then __l3i_comp_63_error("JSL slice first bound must be a finite integer") end if __l3i_comp_63_typeof(__l3i_comp_28_g0_last) ~= "number" or __l3i_comp_28_g0_last % 1 ~= 0 then __l3i_comp_63_error("JSL slice last bound must be a finite integer") end if __l3i_comp_63_rawequal(__l3i_comp_28_g0_src, __l3i_comp_28_into) then __l3i_comp_63_error("JSL sink destination must not be a pipeline source") end local __l3i_comp_28_g0_len = (if __l3i_comp_63_buffer.len(__l3i_comp_28_g0_src) - 8 < 0 then 0 else (__l3i_comp_63_buffer.len(__l3i_comp_28_g0_src) - 8) // 8 + 1) if __l3i_comp_28_g0_first < 1 then __l3i_comp_28_g0_first = 1 end if __l3i_comp_28_g0_last > __l3i_comp_28_g0_len then __l3i_comp_28_g0_last = __l3i_comp_28_g0_len end local __l3i_comp_28_g0_n = 0 if __l3i_comp_28_g0_last >= __l3i_comp_28_g0_first then __l3i_comp_28_g0_n = __l3i_comp_28_g0_last - __l3i_comp_28_g0_first + 1 end local __l3i_comp_28_n = 0 for __l3i_comp_28_g0_i = __l3i_comp_28_g0_first, __l3i_comp_28_g0_last do local v = __l3i_comp_63_buffer.readf64(__l3i_comp_28_g0_src, (__l3i_comp_28_g0_i - 1) * 8) local __l3i_comp_28_value = (v * k) if __l3i_comp_28_value == nil then __l3i_comp_63_error("L3i comprehension projection produced nil; filter nil explicitly") end if __l3i_comp_28_into_at + __l3i_comp_28_n * 8 + 8 > __l3i_comp_28_into_len then __l3i_comp_63_error("JSL sink buffer destination is full") end __l3i_comp_63_buffer.writef64(__l3i_comp_28_into, __l3i_comp_28_into_at + __l3i_comp_28_n * 8, __l3i_comp_28_value) __l3i_comp_28_n += 1 end return __l3i_comp_28_into, __l3i_comp_28_n end)()
+--prelude 4
+--segment 0 146 28 63 synthetic
+--segment 146 158 0 12 copied
+--segment 158 171 12 63 synthetic
+--segment 171 198 17 20 synthetic
+--segment 198 199 17 17 synthetic
+--segment 199 202 17 20 copied
+--segment 202 203 20 20 synthetic
+--segment 203 413 17 20 synthetic
+--segment 413 653 22 27 synthetic
+--segment 653 682 29 53 synthetic
+--segment 682 683 38 38 synthetic
+--segment 683 686 38 41 copied
+--segment 686 687 41 41 synthetic
+--segment 687 719 38 41 synthetic
+--segment 719 720 42 42 synthetic
+--segment 720 721 42 43 copied
+--segment 721 722 43 43 synthetic
+--segment 722 753 42 43 synthetic
+--segment 753 754 44 44 synthetic
+--segment 754 755 44 45 copied
+--segment 755 756 45 45 synthetic
+--segment 756 757 44 45 synthetic
+--segment 757 887 38 41 synthetic
+--segment 887 1061 42 43 synthetic
+--segment 1061 1981 44 45 synthetic
+--segment 1981 1982 33 34 copied
+--segment 1982 2066 44 45 synthetic
+--segment 2066 2094 57 62 synthetic
+--segment 2094 2095 57 57 synthetic
+--segment 2095 2100 57 62 copied
+--segment 2100 2101 62 62 synthetic
+--segment 2101 2510 57 62 synthetic
+--segment 2510 2563 62 63 synthetic
+--site 0 call=159,2563 projection=2095,2100
+--clause binding=1981,1982 expression=158,158 sliceSource=682,687 sliceFirst=719,722 sliceLast=753,756
+==== sink_buffer_scaled_by_global
+into(out, "f64")[for v in src[a:b, "f64"] => v * k]
+----
+local __l3i_comp_51_error = error local __l3i_comp_51_typeof = typeof local __l3i_comp_51_rawequal = rawequal local __l3i_comp_51_buffer = buffer (function() local __l3i_comp_16_into = (out) if __l3i_comp_51_typeof(__l3i_comp_16_into) ~= "buffer" then __l3i_comp_51_error("JSL sink buffer destination must be a buffer") end local __l3i_comp_16_into_len = __l3i_comp_51_buffer.len(__l3i_comp_16_into) local __l3i_comp_16_into_at = 0 if __l3i_comp_51_typeof(__l3i_comp_16_into_at) ~= "number" or __l3i_comp_16_into_at % 1 ~= 0 or __l3i_comp_16_into_at < 0 then __l3i_comp_51_error("JSL sink buffer offset must be a non-negative integer") end local __l3i_comp_16_g0_src = (src) local __l3i_comp_16_g0_first = (a) local __l3i_comp_16_g0_last = (b) if __l3i_comp_51_typeof(__l3i_comp_16_g0_src) ~= "buffer" then __l3i_comp_51_error("JSL typed slice source must be a buffer") end if __l3i_comp_51_typeof(__l3i_comp_16_g0_first) ~= "number" or __l3i_comp_16_g0_first % 1 ~= 0 then __l3i_comp_51_error("JSL slice first bound must be a finite integer") end if __l3i_comp_51_typeof(__l3i_comp_16_g0_last) ~= "number" or __l3i_comp_16_g0_last % 1 ~= 0 then __l3i_comp_51_error("JSL slice last bound must be a finite integer") end if __l3i_comp_51_rawequal(__l3i_comp_16_g0_src, __l3i_comp_16_into) then __l3i_comp_51_error("JSL sink destination must not be a pipeline source") end local __l3i_comp_16_g0_len = (if __l3i_comp_51_buffer.len(__l3i_comp_16_g0_src) - 8 < 0 then 0 else (__l3i_comp_51_buffer.len(__l3i_comp_16_g0_src) - 8) // 8 + 1) if __l3i_comp_16_g0_first < 1 then __l3i_comp_16_g0_first = 1 end if __l3i_comp_16_g0_last > __l3i_comp_16_g0_len then __l3i_comp_16_g0_last = __l3i_comp_16_g0_len end local __l3i_comp_16_g0_n = 0 if __l3i_comp_16_g0_last >= __l3i_comp_16_g0_first then __l3i_comp_16_g0_n = __l3i_comp_16_g0_last - __l3i_comp_16_g0_first + 1 end local __l3i_comp_16_n = 0 for __l3i_comp_16_g0_i = __l3i_comp_16_g0_first, __l3i_comp_16_g0_last do local v = __l3i_comp_51_buffer.readf64(__l3i_comp_16_g0_src, (__l3i_comp_16_g0_i - 1) * 8) local __l3i_comp_16_value = (v * k) if __l3i_comp_16_value == nil then __l3i_comp_51_error("L3i comprehension projection produced nil; filter nil explicitly") end if __l3i_comp_16_into_at + __l3i_comp_16_n * 8 + 8 > __l3i_comp_16_into_len then __l3i_comp_51_error("JSL sink buffer destination is full") end __l3i_comp_51_buffer.writef64(__l3i_comp_16_into, __l3i_comp_16_into_at + __l3i_comp_16_n * 8, __l3i_comp_16_value) __l3i_comp_16_n += 1 end return __l3i_comp_16_into, __l3i_comp_16_n end)()
+--prelude 4
+--segment 0 146 16 51 synthetic
+--segment 146 158 0 51 synthetic
+--segment 158 185 5 8 synthetic
+--segment 185 186 5 5 synthetic
+--segment 186 189 5 8 copied
+--segment 189 190 8 8 synthetic
+--segment 190 400 5 8 synthetic
+--segment 400 640 10 15 synthetic
+--segment 640 669 17 41 synthetic
+--segment 669 670 26 26 synthetic
+--segment 670 673 26 29 copied
+--segment 673 674 29 29 synthetic
+--segment 674 706 26 29 synthetic
+--segment 706 707 30 30 synthetic
+--segment 707 708 30 31 copied
+--segment 708 709 31 31 synthetic
+--segment 709 740 30 31 synthetic
+--segment 740 741 32 32 synthetic
+--segment 741 742 32 33 copied
+--segment 742 743 33 33 synthetic
+--segment 743 744 32 33 synthetic
+--segment 744 874 26 29 synthetic
+--segment 874 1048 30 31 synthetic
+--segment 1048 1968 32 33 synthetic
+--segment 1968 1969 21 22 copied
+--segment 1969 2053 32 33 synthetic
+--segment 2053 2081 45 50 synthetic
+--segment 2081 2082 45 45 synthetic
+--segment 2082 2087 45 50 copied
+--segment 2087 2088 50 50 synthetic
+--segment 2088 2497 45 50 synthetic
+--segment 2497 2550 50 51 synthetic
+--site 0 call=146,2550 projection=2082,2087
+--clause binding=1968,1969 expression=146,146 sliceSource=669,674 sliceFirst=706,709 sliceLast=740,743
 ==== sink_buffer_bad_kind
 return into(out, "f16")[for x in xs => x]
 ----
