@@ -487,8 +487,8 @@ all of it, and no local, parameter or global may have its name.
 
 The kinds are `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `f32`, `f64` and `f32x3`, a vector. Fields
 are packed in order, with no alignment. `field: kind @ 8` puts one at byte 8, and the next goes on
-from its end; fields overlap only when such an offset says so. `Name.size` is a number, the end of
-the furthest field.
+from its end. A field overlaps one before it only where its own offset says so; otherwise the layout
+is an error. `Name.size` is a number, the end of the furthest field.
 
 | Written | Does |
 |---|---|

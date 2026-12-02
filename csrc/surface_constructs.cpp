@@ -608,6 +608,7 @@ private:
             wrong(i + 1, "layout '" + result.name + "' is already declared");
         std::unordered_set<std::string> fieldNames;
         size_t at = i + 4, cursor = 0;
+        std::map<size_t, size_t> taken; // The bytes of the fields so far: from where, to where.
         while (type(at) != '}')
         {
             if (type(at) != T::Name || type(at + 1) != ':' || type(at + 2) != T::Name)
@@ -625,7 +626,8 @@ private:
             if (!fieldNames.insert(field.name).second)
                 wrong(at, "layout '" + result.name + "' already has a field '" + field.name + "'");
             at += 3;
-            if (type(at) == T::Attribute)
+            const bool placed = type(at) == T::Attribute;
+            if (placed)
             {
                 const bool number = tokens[at].range.end - tokens[at].range.begin == 1 && type(at + 1) == T::Number;
                 const std::string digits = number ? spelled(at + 1) : "";
@@ -637,6 +639,19 @@ private:
             }
             field.offset = cursor;
             cursor += size;
+            // Runs of bytes apart from each other, or a field with no offset of its own overlaps one.
+            auto run = taken.upper_bound(field.offset);
+            if (run != taken.begin() && std::prev(run)->second > field.offset) --run;
+            if (run != taken.end() && run->first < cursor && !placed)
+                wrong(at - 3, "field '" + field.name + "' overlaps one before it: give it an offset if it should");
+            size_t from = field.offset, to = cursor;
+            while (run != taken.end() && run->first < cursor)
+            {
+                from = std::min(from, run->first);
+                to = std::max(to, run->second);
+                run = taken.erase(run);
+            }
+            if (from < to) taken[from] = to;
             result.size = std::max(result.size, cursor);
             result.fields.push_back(std::move(field));
             if (type(at) == ',' || type(at) == ';') ++at;
@@ -1057,7 +1072,8 @@ public:
     bool visit(Luau::AstStatExpr* node) override
     {
         statements.insert(node->expr);
-        if (!candidates.accesses.empty()) statementEnds.emplace(map.begin(node->location.begin), map.end(node->location.end));
+        // Not the statement's end: Luau counts a semicolon, which a slice after it may bring.
+        if (!candidates.accesses.empty()) statementEnds.emplace(map.begin(node->location.begin), map.end(node->expr->location.end));
         return true;
     }
 
@@ -1582,7 +1598,7 @@ public:
                     else if (node->vars.size != 1 || node->values.size != 1)
                         error(candidates.accesses[laid[index]].bracket, "a layout is written by an assignment of one value");
                     else
-                        layoutWrite(index, node->values.data[0], map.end(node->location.end));
+                        layoutWrite(index, node->values.data[0]);
                 }
         for (Luau::AstStatCompoundAssign* node : compounds)
             if (auto* index = node->var->as<Luau::AstExprIndexExpr>(); index && laid.count(index) && !done.count(index))
@@ -1636,7 +1652,13 @@ public:
             append(parts, reading(place, *found));
             parts.push_back(literal(" "));
         }
-        if (parts.empty()) return;
+        // A pattern that binds nothing still evaluates what it would read from.
+        if (local->pattern.fields.empty())
+        {
+            place.baseText.clear();
+            place.indexText.clear();
+        }
+        else if (parts.empty()) return;
         hold(place, local->pattern.range.begin, map.end(index->location.end), "", std::move(parts), local->pattern.range, true);
     }
 
@@ -1706,13 +1728,13 @@ public:
         }
     }
 
-    void layoutWrite(Luau::AstExprIndexExpr* node, Luau::AstExpr* value, size_t end)
+    void layoutWrite(Luau::AstExprIndexExpr* node, Luau::AstExpr* value)
     {
         const LayoutAccess& record = candidates.accesses[laid[node]];
         Place at;
         if (throughSafe(node) || !place(node, true, at)) return;
         const Range bracket = record.bracket, written = map.range(value->location);
-        const Range span{at.base.begin, std::max(end, written.end)};
+        const Range span{at.base.begin, written.end};
         if (at.field && at.field->kind != "f32x3")
         {
             // Both are read before the value runs: a builtin would read a local after it.
@@ -1825,12 +1847,23 @@ public:
             return;
         }
         if (throughSafe(node) || !place(node, true, at)) return;
+        const Range value = map.range(statement->value->location);
         if (at.field->kind == "f32x3")
         {
-            error(record.field, "an f32x3 field has no compound assignment: assign the sum");
+            for (const Rewrite::Policy policy : {Rewrite::Compile, Rewrite::Types})
+            {
+                std::vector<Part> parts{literal(" local "), stem(at.id, policy == Rewrite::Compile ? "_v: vector = " : "_v = ")};
+                append(parts, reading(at, *at.field));
+                parts.push_back(literal(" " + Luau::toString(statement->op) + " ("));
+                hold(at, at.base.begin, value.begin, "do ", std::move(parts), record.bracket, false, policy);
+                parts = {literal(") ")};
+                append(parts, writing(at, *at.field, {stem(at.id, "_v")}, policy));
+                parts.push_back(literal(apart("end", value.end)));
+                document.rewrites.push_back(
+                    {{value.end, value.end}, Rewrite::Close, record.bracket, std::move(parts), {at.base.begin, value.end}, policy});
+            }
             return;
         }
-        const Range value = map.range(statement->value->location);
         std::vector<Part> parts{literal(" "), bufferCall(".write" + at.field->kind + "("), baseOf(at, ", "),
             indexOf(at, plus(at.field->offset) + ", ")};
         append(parts, reading(at, *at.field));

@@ -2,6 +2,69 @@
 
 use crate::dialect::{compiles_in_linear_time, instructions, rejected, run};
 
+#[test]
+fn an_empty_pattern_evaluates_its_place_once() {
+    run(r"
+        layout B = { a: u8 }
+        local b, log = buffer.create(4), ''
+        local function base() log ..= 'b' return b end
+        local function at() log ..= 'a' return 0 end
+        local {} = base()[B @ at()]
+        assert(log == 'ba')
+        local {} = b[B @ 0]
+        local { --[[none]] } = b[B @ at()]
+        local {} = (base())[B @ 1 + 1] local y = 1
+        assert(log == 'baab' and y == 1)
+        local none
+        local ok = pcall(function() local {} = none.x[B @ at()] end)
+        assert(not ok and log == 'baab')
+    ");
+}
+
+#[test]
+fn a_vector_field_has_compound_assignment() {
+    run(r"
+        layout B = { pad: u8, p: f32x3, q: f32 }
+        local b, log = buffer.create(64), ''
+        local v = vector.create
+        b[B.p @ 0] = v(1, 2, 3)
+        b[B.q @ 0] = 9
+        b[B.p @ 0] += v(1, 1, 1)
+        assert(b[B.p @ 0] == v(2, 3, 4) and b[B.q @ 0] == 9)
+        b[B.p @ 0] -= v(1, 1, 1) + vector.one
+        b[B.p @ 0] *= 4
+        b[B.p @ 0] /= 2
+        b[B.p @ 0] //= v(1, 1, 3)
+        assert(b[B.p @ 0] == v(0, 2, 1), tostring(b[B.p @ 0]))
+        b[B.p @ 0] *= -1
+        local function base() log ..= 'b' return b end
+        local function at() log ..= 'a' return 17 end
+        local function value() log ..= 'v' b[B.p @ 17] = v(100, 0, 0) return vector.one end
+        b[B.p @ 17] = v(1, 2, 3)
+        base()[B.p @ at()] += value()
+        assert(log == 'bav' and b[B.p @ 17] == v(2, 3, 4), tostring(b[B.p @ 17]))
+        local cursor = 17
+        local function move() cursor = 0 return vector.one end
+        b[B.p @ cursor] += move()
+        assert(b[B.p @ 17] == v(3, 4, 5) and cursor == 0)
+        if b then b[B.p @ 17] += vector.one else end
+        local ok, e = pcall(function() b[B.p @ 60] += vector.one end)
+        assert(not ok and string.find(e, 'out of bounds'), e)
+        ok, e = pcall(function() b[B.p @ 0] += 'x' end)
+        assert(not ok and string.find(e, 'arithmetic'), e)
+        b[B.p @ 17] += vector.one;(base)()
+        assert(b[B.p @ 17] == v(5, 6, 7))
+    ");
+    // Overlap that is asked for, and what follows it apart from the rest.
+    run("layout B = { a: u32, b: u8 @ 0, c: u8 @ 1, d: u8 @ 4, e: u8 } assert(B.size == 6)");
+    run("layout B = { a: u8 @ 8, b: u32 @ 0, c: u32, d: u8 @ 16, e: u8 } assert(B.size == 18)");
+    let source = |n: usize| {
+        let fields: Vec<String> = (0..n).map(|k| format!("a{k}: u8 @ {}, b{k}: u8", (n - k) * 2)).collect();
+        format!("layout B = {{ {} }}", fields.join(", "))
+    };
+    compiles_in_linear_time("fields placed backwards", &source(2_000), &source(16_000));
+}
+
 /// A part of a test's source, by its number.
 type Line = fn(usize) -> String;
 
@@ -51,6 +114,14 @@ fn what_is_around_a_layout_does_not_change_it() {
         list[1:1][1][1][C @ 0] = {x = 6}
         list[1:1][1][1][C.x @ called() and 0] = 6
         assert(buffer.readu8(b, 0) == 6)
+        b[C @ 0] = {x = 5}
+        list[1:1][1][1][C.x @ called() and 1] = 6
+        b[B.v @ 8] = vector.create(1, 2, 3)
+        list[1:1][1][1][C.x @ 0] += 1;
+        called()[B.v @ called() and 8]:writef32x3(b, 32)
+        list[1:1][1][1][C @ 0] = {x = buffer.readu8(b, 0)};
+        list[1:1][1][1][C @ 2] = {x = 6}
+        assert(buffer.readu8(b, 0) == 6 and buffer.readu8(b, 1) == 6 and buffer.readu8(b, 2) == 6 and buffer.readf32(b, 40) == 3)
         local place = 40
         local write = coroutine.wrap(function() b[C @ place] = {x = coroutine.yield()} end)
         write()
@@ -76,7 +147,13 @@ fn what_is_around_a_layout_does_not_change_it() {
         local function changed() sum = vector.one return b end
         local function add() sum += changed()[B.v @ i * 0] end
         add()
-        assert(sum == vector.create(4, 5, 6))
+        -- As the same code without a layout: Luau may read the sum before or after it.
+        local total = vector.zero
+        local function also() total = vector.one return vector.create(4, 5, 6) end
+        local function plain() total += also() end
+        plain()
+        assert(sum == total, tostring(sum))
+        sum = vector.create(4, 5, 6)
         local size = 0
         match B.size when 16 then size = 1 end
         assert(size == 1)
@@ -330,7 +407,9 @@ fn what_is_not_one_is_rejected() {
         ("layout B = { x: f32 } b[B @ 0] += 1", "a whole layout is read by"),
         ("layout B = { x: f32 } b[B.x @ 0], c = 1, 2", "a layout is written by an assignment of one value"),
         ("layout B = { x: f32 } b[B.x @ 0] ??= 1", "does not assign to a layout"),
-        ("layout B = { x: f32x3 } b[B.x @ 0] += 1", "no compound assignment"),
+        ("layout B = { a: u32, b: u32, c: u8 @ 0, d: u32 }", "field 'd' overlaps one before it"),
+        ("layout B = { a: u8 @ 1, b: u32 @ 0, c: u8 @ 0, d: u8 }", "field 'd' overlaps one before it"),
+        ("layout B = { a: u8 @ 2, b: u16 @ 0, c: u8 }", "field 'c' overlaps one before it"),
         ("layout B = { x: f32 } local {x: {y}} = b[B @ 0]", "nothing to destructure"),
         ("layout B = { x: f32 } local {x}: T = b[B @ 0]", "takes no annotation"),
         ("layout B = { x: f32 } return b[C.x @ 0]", "unknown layout 'C'"),
