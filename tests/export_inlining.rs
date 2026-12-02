@@ -1,0 +1,253 @@
+//! A private spike of cross-module inlining (see `benches/export-inlining.md`): an importer is
+//! compiled with its modules' constants and small functions copied into it. Nothing here is API.
+
+use l3i::Runtime;
+use l3i::extension::{NativeCodePolicy, RuntimePlan, RuntimePolicy};
+use l3i::native_code::NativeCodeMode;
+use l3i::source::CompileOptions;
+
+/// `summarize(source)` lists what of a module may be copied; `rewrite(source, summaries)` copies it.
+const SPIKE: &str = r#"
+local BUILTINS = { buffer = true, vector = true, math = true, bit32 = true, string = true, table = true, type = true, typeof = true, select = true }
+local LIMIT = 80 -- Nodes in a function's body.
+
+local function offsets(source)
+    local starts = { 1 }
+    for at in string.gmatch(source, "()\n") do table.insert(starts, at + 1) end
+    return function(line, column) return starts[line] + column - 1 end
+end
+local function walk(node, visit, seen)
+    seen = seen or {}
+    if type(node) ~= "table" or seen[node] then return end
+    seen[node] = true
+    if node.kind and visit(node) == false then return end
+    for key, child in node do
+        if type(child) == "table" and key ~= "local" then walk(child, visit, seen) end
+    end
+end
+local LITERAL = { ExprConstantNumber = true, ExprConstantString = true, ExprConstantBool = true }
+
+function summarize(source)
+    local tree, at = luau.parse(source), offsets(source)
+    local text = function(n) return string.sub(source, at(n.line, n.column), at(n.endLine, n.endColumn)) end
+    local out, known, order = { constants = {}, functions = {}, order = {} }, {}, {}
+    if #tree.errors > 0 then return out end
+    for _, stat in tree.root.body do
+        if stat.kind == "StatLocal" and stat.isExported and stat.isConst and #stat.vars == 1 and #stat.values == 1 then
+            local value = stat.values[1]
+            local negative = value.kind == "ExprUnary" and value.op == "-" and value.expr.kind == "ExprConstantNumber"
+            if LITERAL[value.kind] or negative then
+                out.constants[stat.vars[1].name] = "(" .. text(value) .. ")"
+                known[stat.vars[1]] = true
+            end
+        elseif stat.kind == "StatLocalFunction" and stat.isExported and not stat.func.vararg then
+            local inside, nodes, fits = {}, 0, true
+            -- Declarations first: a local is known wherever it is used.
+            walk(stat.func, function(n) if n.kind == "Local" then inside[n] = true end end)
+            local needs = {}
+            walk(stat.func.body, function(n)
+                nodes += 1
+                if n.kind == "ExprLocal" and not inside[n["local"]] then
+                    if known[n["local"]] then needs[n["local"].name] = true else fits = false end
+                elseif n.kind == "ExprGlobal" and not BUILTINS[n.name] then fits = false
+                elseif n.kind == "ExprFunction" or n.kind == "ExprVarargs" then fits = false end
+            end)
+            if fits and nodes <= LIMIT then
+                known[stat.name] = true
+                out.functions[stat.name.name] = { text = "(" .. string.match(text(stat.func), "%((.*)$"), needs = needs }
+                table.insert(out.order, stat.name.name)
+            end
+        end
+    end
+    return out
+end
+
+function rewrite(source, summaries)
+    local tree, at = luau.parse(source), offsets(source)
+    local modules, edits = {}, {}
+    for _, stat in tree.root.body do
+        local call = stat.kind == "StatLocal" and #stat.vars == 1 and #stat.values == 1 and stat.values[1]
+        if call and call.kind == "ExprCall" and call.func.kind == "ExprGlobal" and call.func.name == "require" and #call.args == 1 then
+            local summary = summaries[call.args[1].value]
+            if summary then modules[stat.vars[1]] = { summary = summary, used = {}, stat = stat, name = stat.vars[1].name } end
+        end
+    end
+    local function module(n) return n.kind == "ExprIndexName" and n.op == "." and n.expr.kind == "ExprLocal" and modules[n.expr["local"]] end
+    local targets = {}
+    walk(tree.root, function(n)
+        if n.kind == "StatAssign" or n.kind == "StatCompoundAssign" then
+            for _, target in n.vars or { n.var } do
+                targets[target] = true
+                if target.kind == "ExprLocal" then modules[target["local"]] = nil end
+            end
+        end
+    end)
+    local function replace(n, text)
+        table.insert(edits, { from = at(n.line, n.column), to = at(n.endLine, n.endColumn), text = text })
+    end
+    walk(tree.root, function(n)
+        local m = n.kind == "ExprCall" and module(n.func)
+        if m and m.summary.functions[n.func.index] then
+            m.used[n.func.index] = true
+            replace(n.func, `__x_{m.name}_{n.func.index}`)
+            return
+        end
+        m = module(n)
+        if m and not targets[n] and m.summary.constants[n.index] then replace(n, m.summary.constants[n.index]) end
+    end)
+    for _, m in modules do
+        -- A copy that a copy calls comes first: exports are in order, so needs are known backwards.
+        local wanted = table.clone(m.used)
+        for i = #m.summary.order, 1, -1 do
+            local f = m.summary.order[i]
+            if wanted[f] then for need in m.summary.functions[f].needs do wanted[need] = true end end
+        end
+        local text = ""
+        for _, f in m.summary.order do
+            if not wanted[f] then continue end
+            local body = string.gsub(m.summary.functions[f].text, "%s*\n%s*", " ")
+            for need in m.summary.functions[f].needs do
+                local with = m.summary.constants[need] or `__x_{m.name}_{need}`
+                body = string.gsub(body, `%f[%w_]{need}%f[^%w_]`, (string.gsub(with, "%%", "%%%%")))
+            end
+            text ..= ` local function __x_{m.name}_{f}{body}`
+        end
+        local after = at(m.stat.endLine, m.stat.endColumn)
+        if text ~= "" then table.insert(edits, { from = after + 1, to = after, text = text }) end
+    end
+    table.sort(edits, function(a, b) return a.from > b.from end)
+    for _, edit in edits do
+        source = string.sub(source, 1, edit.from - 1) .. edit.text .. string.sub(source, edit.to + 1)
+    end
+    return source
+end
+"#;
+
+const READER: &str = "--!native
+--!optimize 2
+export const STRIDE = 12
+export const LIMIT = 4096
+export const SCALE = 0.5
+export function u16(b: buffer, cursor: number): (number, number) return buffer.readu16(b, cursor), cursor + 2 end
+export function skip(cursor: number, n: number): number return cursor + n end
+export function vertexAt(b: buffer, i: number): vector
+  local o = i * STRIDE
+  return vector.create(buffer.readf32(b, o), buffer.readf32(b, o + 4), buffer.readf32(b, o + 8))
+end
+export function doubled(n: number): number return skip(n, n) end
+";
+
+const MAIN: &str = r#"--!native
+--!optimize 2
+local R = require("reader")
+local bench = {}
+function bench.cursor(b: buffer, n: number): number
+  local cursor, total = 0, 0
+  for _ = 1, n do
+    local v
+    v, cursor = R.u16(b, cursor)
+    cursor = R.skip(cursor, 2)
+    total += v
+    if cursor > 4000 then cursor = 0 end
+  end
+  return total
+end
+function bench.vertex(b: buffer, n: number): number
+  local total = vector.zero
+  for i = 1, n do total += R.vertexAt(b, i % 300) end
+  return total.x
+end
+function bench.constants(b: buffer, n: number): number
+  local total = 0
+  for i = 1, n do total += (i * R.STRIDE % R.LIMIT) * R.SCALE end
+  return total
+end
+function bench.doubled(b: buffer, n: number): number
+  local total = 0
+  for i = 1, n do total += R.doubled(i) end
+  return total
+end
+return bench
+"#;
+
+fn same_file() -> String {
+    let local = READER
+        .replace("--!native\n--!optimize 2\n", "")
+        .replace("export function", "local function")
+        .replace("export const", "local");
+    MAIN.replace("local R = require(\"reader\")\n", &local).replace("R.", "")
+}
+
+fn rewritten() -> String {
+    let plan = RuntimePlan::builder()
+        .policy(RuntimePolicy::new().compat_global("@dream/luau", "luau"))
+        .extension(l3i::syntax::SyntaxExtension)
+        .finalize()
+        .unwrap();
+    let runtime = Runtime::from_plan(&plan).unwrap();
+    runtime.exec(SPIKE).unwrap();
+    runtime.set_global("reader", &READER).unwrap();
+    runtime.set_global("main", &MAIN).unwrap();
+    runtime.eval::<String>("return rewrite(main, { reader = summarize(reader) })").unwrap()
+}
+
+/// Runs `bench[name]` of `main` `runs` times; the best time in nanoseconds per iteration, and the result.
+fn measure(main: &str, name: &str, native: bool, n: u32) -> (f64, f64) {
+    let mode = if native { NativeCodeMode::Eager } else { NativeCodeMode::Off };
+    let policy = RuntimePolicy::new().native_code(NativeCodePolicy { mode, ..NativeCodePolicy::default() });
+    let runtime = Runtime::from_plan(&RuntimePlan::builder().policy(policy).finalize().unwrap()).unwrap();
+    // Fast paths need a safe environment, and imports resolve at load: sandbox, then load.
+    runtime.exec("local box = {} function put(k, v) box[k] = v end function get(k) return box[k] end function require(_) box.made = box.made or box.reader() return box.made end").unwrap();
+    runtime.sandbox_globals().unwrap();
+    let (reader, chunk) = {
+        use l3i::source::LoadScope;
+        let stack = runtime.stack();
+        (
+            stack.load_source("=reader", READER, &CompileOptions::default()).unwrap(),
+            stack.load_source("=main", main, &CompileOptions::default()).unwrap(),
+        )
+    };
+    let put = runtime.eval::<l3i::value::Function>("return put").unwrap();
+    put.invoke::<(), _>(&runtime.stack(), ("reader", &reader)).unwrap();
+    put.invoke::<(), _>(&runtime.stack(), ("main", &chunk)).unwrap();
+    let run = format!(
+        "local data = buffer.create(8192) for i = 0, 8188, 4 do buffer.writef32(data, i, i % 97) end \
+         local run, best = get('main')().{name}, math.huge run(data, 100) \
+         for _ = 1, 7 do local t = os.clock() local result = run(data, {n}) put('result', result) best = math.min(best, os.clock() - t) end return best"
+    );
+    let best = runtime.eval::<f64>(&run).unwrap();
+    (best * 1e9 / f64::from(n), runtime.eval::<f64>("return get('result')").unwrap())
+}
+
+#[test]
+fn results_are_the_same_with_and_without() {
+    let on = rewritten();
+    assert!(on.contains("__x_R_u16(b, cursor)") && on.contains("(12)") && !on.contains("R.STRIDE"), "{on}");
+    for name in ["cursor", "vertex", "constants", "doubled"] {
+        for native in [false, true] {
+            let results: Vec<f64> =
+                [MAIN, &on, &same_file()].iter().map(|main| measure(main, name, native, 1000).1).collect();
+            assert!(results[0] == results[1] && results[1] == results[2], "{name}: {results:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "a measurement"]
+fn ratios() {
+    let on = rewritten();
+    println!("{on}");
+    for native in [false, true] {
+        for name in ["cursor", "vertex", "constants", "doubled"] {
+            let times: Vec<f64> =
+                [MAIN, &on, &same_file()].iter().map(|main| measure(main, name, native, 2_000_000).0).collect();
+            println!(
+                "RATIO {} {name}: cross {:.2} inlined {:.2} same file {:.2} ns",
+                if native { "native" } else { "interp" },
+                times[0],
+                times[1],
+                times[2]
+            );
+        }
+    }
+}
