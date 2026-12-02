@@ -180,31 +180,34 @@ fn work_too_small_to_share_stays_on_the_calling_thread() {
     assert_eq!(one.0.load(Ordering::Relaxed), 0);
     let two = Counting(AtomicUsize::new(0), 2);
     program.run_into_parallel(&[tensor.borrow()], &mut out, &large, &two).unwrap();
-    assert_eq!(two.0.load(Ordering::Relaxed), 2, "large enough, and it does share");
+    assert_eq!(two.0.load(Ordering::Relaxed), 4, "large enough, and it does share: two pack and two multiply");
 }
 
-fn shareable() -> (Program, Tensor, Arc<Budget>) {
+/// A product two or more workers share, its operands, and the size of its output.
+fn shareable((m, k, n): (usize, usize, usize)) -> (Program, [Tensor; 2], Arc<Budget>, usize) {
     let domain = Domain::with_limits(64, 64, limits());
     let budget = Budget::with_elements(1 << 28, 1 << 24);
-    let shape = Shape::Matrix(256, 256);
-    let tensor = Tensor::import(&bytes_of(&values(256 * 256, 1.0)), shape, &budget).unwrap();
-    let slot = Expr::slot(0, shape, domain).unwrap();
-    (slot.matmul(&slot).unwrap().compile().unwrap(), tensor, budget)
+    let operand =
+        |rows, cols| Tensor::import(&bytes_of(&values(rows * cols, 1.0)), Shape::Matrix(rows, cols), &budget).unwrap();
+    let slot = |id, rows, cols| Expr::slot(id, Shape::Matrix(rows, cols), domain.clone()).unwrap();
+    let program = slot(0, m, k).matmul(&slot(1, k, n)).unwrap().compile().unwrap();
+    (program, [operand(m, k), operand(k, n)], budget.clone(), m * n * 4)
 }
+/// Workers pack `b` together first, unless each of them has so many rows that it packs for itself.
+const TOGETHER: (usize, usize, usize) = (256, 256, 256);
+const APART: (usize, usize, usize) = (2100, 64, 200);
 
 /// Every worker's scratch is under its charge and in hand before anything is written, so failing on
 /// the last worker's still leaves the output alone.
 #[test]
 fn a_refused_worker_leaves_the_output_untouched() {
-    // Each of few workers packs `b` for itself. More of them pack it together first.
-    for workers in [4, 8] {
-        refuse_each_request(&Backward(workers));
-    }
+    refuse_each_request(TOGETHER, &Backward(8));
+    refuse_each_request(APART, &Backward(2));
 }
-fn refuse_each_request(executor: &Backward) {
-    let (program, tensor, _) = shareable();
-    let view = [tensor.borrow()];
-    let mut want = vec![0u8; 256 * 256 * 4];
+fn refuse_each_request(shape: (usize, usize, usize), executor: &Backward) {
+    let (program, tensors, _, size) = shareable(shape);
+    let view = tensors.each_ref().map(Tensor::borrow);
+    let mut want = vec![0u8; size];
     let room = Budget::new(1 << 26);
     program.run_into_parallel(&view, &mut want, &room, executor).unwrap();
     let peak = room.peak();
@@ -245,29 +248,42 @@ fn refuse_each_request(executor: &Backward) {
 /// is left behind, so the same call on a host that behaves gives the right answer in the same output.
 #[test]
 fn a_host_that_skips_a_task_gets_an_error_and_one_that_repeats_gets_the_answer() {
-    let (program, tensor, budget) = shareable();
+    let (program, tensors, budget, size) = shareable(APART);
+    let view = tensors.each_ref().map(Tensor::borrow);
     let before = budget.used();
-    let mut want = vec![0u8; 256 * 256 * 4];
-    program.run_into(&[tensor.borrow()], &mut want, &budget).unwrap();
-    let mut out = vec![0x5au8; 256 * 256 * 4];
-    let message = program.run_into_parallel(&[tensor.borrow()], &mut out, &budget, &Careless(4)).unwrap_err();
+    let mut want = vec![0u8; size];
+    program.run_into(&view, &mut want, &budget).unwrap();
+    let mut out = vec![0x5au8; size];
+    let message = program.run_into_parallel(&view, &mut out, &budget, &Careless(2)).unwrap_err();
     assert!(message.to_string().contains("skipped a task"), "{message}");
     assert_eq!(budget.used(), before, "a skipped task keeps no charge");
     assert!(out.iter().any(|byte| *byte != 0x5a), "the tasks that ran wrote their shares, as documented");
     assert!(out.contains(&0x5a), "the skipped task's share was not written");
-    program.run_into_parallel(&[tensor.borrow()], &mut out, &budget, &Backward(4)).unwrap();
-    assert_eq!(out, want, "nothing lingers from the broken attempt");
-    program.run_into_parallel(&[tensor.borrow()], &mut out, &budget, &Overeager).unwrap();
-    assert_eq!(out, want);
+    program.run_into_parallel(&view, &mut out, &budget, &Backward(2)).unwrap();
+    assert!(out == want, "nothing lingers from the broken attempt");
+    program.run_into_parallel(&view, &mut out, &budget, &Overeager).unwrap();
+    assert!(out == want);
 
-    // With more workers `b` is packed first, by all of them: a task skipped there writes no output.
-    let mut out = vec![0x5au8; 256 * 256 * 4];
-    let message = program.run_into_parallel(&[tensor.borrow()], &mut out, &budget, &Careless(8)).unwrap_err();
+    // A product that needs no scratch, its weights packed ahead of time, notices as well.
+    let prepared = tensors[1].prepare_right(&budget).unwrap();
+    let message = program
+        .run_into_parallel(&[tensors[0].borrow(), prepared.borrow()], &mut out, &budget, &Careless(2))
+        .unwrap_err();
+    assert!(message.to_string().contains("skipped a task"), "{message}");
+
+    // Where the workers pack `b` together first, a task skipped there writes no output.
+    let (program, tensors, budget, size) = shareable(TOGETHER);
+    let view = tensors.each_ref().map(Tensor::borrow);
+    let before = budget.used();
+    let mut want = vec![0u8; size];
+    program.run_into(&view, &mut want, &budget).unwrap();
+    let mut out = vec![0x5au8; size];
+    let message = program.run_into_parallel(&view, &mut out, &budget, &Careless(8)).unwrap_err();
     assert!(message.to_string().contains("skipped a task"), "{message}");
     assert_eq!(budget.used(), before, "a skipped task keeps no charge");
     assert!(out.iter().all(|byte| *byte == 0x5a), "a packing that wasn't finished was used");
-    program.run_into_parallel(&[tensor.borrow()], &mut out, &budget, &Backward(8)).unwrap();
-    assert_eq!(out, want);
+    program.run_into_parallel(&view, &mut out, &budget, &Backward(8)).unwrap();
+    assert!(out == want);
 }
 
 /// The packing every worker reads is divided into shares that cover it exactly, at any number of them.

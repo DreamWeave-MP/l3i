@@ -340,7 +340,10 @@ local mutations: { Mutation } = {
 	{ label = "parallel: shared packing starts every share at the first block", file = "kernels.rs",
 	  old = "packed_blocks(k, n).skip(block)", new = "packed_blocks(k, n).skip(0)" },
 	{ label = "parallel: shared packing isn't finished", file = "program.rs",
-	  old = "kernels::prepare_right_share(b, k, n, block, piece.as_chunks_mut::<4>().0);\n    })?;", new = "kernels::prepare_right_share(b, k, n, block, piece.as_chunks_mut::<4>().0);\n    }).ok();" },
+	  old = "if finished { Ok(()) } else {", new = "if finished || scratch == 0 { Ok(()) } else {" },
+
+	{ label = "parallel: a shared packing isn't charged", file = "program.rs",
+	  old = "charge(budget, if shares { kernels::prepared_right_elements(k, n) * 4 } else { 0 })?;", new = "charge(budget, 0)?;" },
 	{ label = "parallel: panels split mid-panel", file = "program.rs",
 	  old = "let even = n > 1 && kernels::has_vectors(isa);", new = "let even = kernels::has_vectors(isa);" },
 	{ label = "parallel: scratch isn't charged", file = "program.rs",

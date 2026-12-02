@@ -457,7 +457,11 @@ fn a_host_can_lend_workers_to_what_scripts_run() {
     let lent = Runtime::from_plan(&plan(shared)).unwrap();
     let got: f64 = lent.eval(script).unwrap();
     assert_eq!(got.to_bits(), want.to_bits());
-    assert_eq!(counting.0.load(std::sync::atomic::Ordering::Relaxed), 12, "three products of four shares each");
+    assert_eq!(
+        counting.0.load(std::sync::atomic::Ordering::Relaxed),
+        24,
+        "three products, each packed and multiplied in four shares"
+    );
 }
 
 /// A host's storage is its own business, even bytes it shares with a buffer: this checks them anyway.

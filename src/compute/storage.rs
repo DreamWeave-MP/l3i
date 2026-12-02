@@ -130,6 +130,28 @@ impl Aligned {
         Some(Self { start, len })
     }
 }
+/// What an [`Aligned`] of this size is before anything has written to it.
+pub(crate) struct Unwritten(Aligned);
+impl Unwritten {
+    pub(crate) fn new(len: usize) -> Option<Self> {
+        let layout = Aligned::layout(len)?;
+        if len == 0 {
+            return Aligned::zeroed(0).map(Self);
+        }
+        // SAFETY: the layout's size isn't zero.
+        let start = std::ptr::NonNull::new(unsafe { std::alloc::alloc(layout) })?;
+        Some(Self(Aligned { start, len }))
+    }
+    pub(crate) fn bytes(&mut self) -> &mut [std::mem::MaybeUninit<u8>] {
+        // SAFETY: `len` bytes owned by this value, which `MaybeUninit` lets be unwritten.
+        unsafe { std::slice::from_raw_parts_mut(self.0.start.as_ptr().cast(), self.0.len) }
+    }
+    /// # Safety
+    /// Every byte must have been written.
+    pub(crate) unsafe fn written(self) -> Aligned {
+        self.0
+    }
+}
 impl Drop for Aligned {
     fn drop(&mut self) {
         if self.len != 0 {

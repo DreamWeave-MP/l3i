@@ -7,7 +7,7 @@
 use crate::Result;
 use crate::compute::graph::{Instruction, Lease, Step};
 use crate::compute::kernels::{self, CHUNK, Element, Isa, Rows, Source};
-use crate::compute::storage::Aligned;
+use crate::compute::storage::{Aligned, Unwritten};
 use crate::compute::storage::{Allocation, PreparedSide};
 use crate::compute::{Budget, Executor, Shape, Tensor, View, error, reduction};
 use std::fmt::Write;
@@ -16,11 +16,11 @@ use std::sync::{Arc, Mutex};
 /// Fewest multiply-adds worth sharing with another worker: below it, handing work over costs more than
 /// the work. Benches `compute_matrix` with `L3I_BENCH_THREADS` hold the measurements.
 const PARALLEL_FROM: usize = 1 << 19;
-/// Most bytes of `b` packed once for every worker of a product to read, and the most rows a worker may
-/// have for that to pay. Past the first, a fresh packing costs its page faults; past the second, each
-/// worker reads its own packing often enough to repay it.
-const SHARED_PACKING: usize = 1 << 19;
-const SHARED_ROWS: usize = 40;
+/// Most bytes of `b` packed once for every worker of a product to read, which bounds the memory it takes,
+/// and the most rows a worker may have for that to pay.
+const SHARED_PACKING: usize = 1 << 23;
+const SHARED_ROWS: usize = 1000;
+
 /// Fewest elements per worker for elementwise work, whose every chunk costs little and whose limit is
 /// memory rather than arithmetic.
 const PARALLEL_ELEMENTS: usize = 1 << 17;
@@ -870,12 +870,18 @@ impl Program {
                         let rows = m.div_ceil(workers).next_multiple_of(if even { 1 } else { group });
                         let (a_elements, b_elements) = (a_elements.elements(), b_elements.elements());
                         let packs = kernels::matmul_scratch(rows, k, n, isa) > 0;
-                        let packed = if right.is_none() && rows <= SHARED_ROWS && packs {
-                            pack_among(budget, executor, b_elements, (k, n), workers)?
+                        let shares = right.is_none()
+                            && rows <= SHARED_ROWS
+                            && packs
+                            && kernels::prepared_right_elements(k, n) <= SHARED_PACKING / 4;
+                        let _packing =
+                            charge(budget, if shares { kernels::prepared_right_elements(k, n) * 4 } else { 0 })?;
+                        let packed = if shares {
+                            Some(pack_among(budget, executor, b_elements, (k, n), workers)?)
                         } else {
                             None
                         };
-                        let right = right.or(packed.as_ref().map(|pack| pack.bytes.as_chunks::<4>().0));
+                        let right = right.or(packed.as_ref().map(|pack| pack.as_chunks::<4>().0));
                         let needed = if right.is_some() { 0 } else { kernels::matmul_scratch(rows, k, n, isa) };
                         let pieces =
                             target.chunks_mut(rows * n * 4).enumerate().map(|(index, piece)| (index * rows, piece));
@@ -915,14 +921,14 @@ impl Program {
 /// its own `scratch` bytes. Everything that can fail happens before any piece starts, except a host
 /// breaking [`Executor::run`]'s contract by not running a task: that is reported, with whatever the
 /// other tasks wrote left in place.
-fn shared<'p>(
+fn shared<'p, T: Send + 'p>(
     budget: &Budget,
     executor: &dyn Executor,
     scratch: usize,
-    pieces: impl Iterator<Item = (usize, &'p mut [u8])>,
-    work: impl Fn(usize, &mut [u8], &mut [u8]) + Sync,
+    pieces: impl Iterator<Item = (usize, &'p mut [T])>,
+    work: impl Fn(usize, &mut [T], &mut [u8]) + Sync,
 ) -> Result<()> {
-    let pieces: Vec<(usize, &'p mut [u8])> = pieces.collect();
+    let pieces: Vec<(usize, &'p mut [T])> = pieces.collect();
     // One block for all of it, freed where it was allocated: blocks a worker frees go to that thread's
     // arena, and the next run then pays page faults for new ones. Each share starts on a cache line.
     let share = scratch.next_multiple_of(64);
@@ -945,31 +951,43 @@ fn shared<'p>(
     if finished { Ok(()) } else { Err(error("the host's executor skipped a task")) }
 }
 
-/// All of `b`, `k` by `n`, packed once by `workers` workers together for them to share, unless that
-/// takes too much memory.
+/// All of `b`, `k` by `n`, packed once by `workers` workers together for them to share. The caller holds
+/// its charge.
 fn pack_among(
     budget: &Arc<Budget>,
     executor: &dyn Executor,
     b: &[Element],
     (k, n): (usize, usize),
     workers: usize,
-) -> Result<Option<Allocation>> {
+) -> Result<Aligned> {
     let elements = kernels::prepared_right_elements(k, n);
-    if elements > SHARED_PACKING / 4 {
-        return Ok(None);
+    if !crate::compute::may_allocate(elements * 4) {
+        return Err(error("scratch allocation failed"));
     }
-    let mut pack = budget.allocate(elements * 4)?;
+    // Unwritten, because clearing it would be one thread's work while the rest wait. Each worker clears
+    // what it is about to pack, whose padding the packing itself leaves alone.
+    let mut pack = Unwritten::new(elements * 4).ok_or_else(|| error("scratch allocation failed"))?;
     let shares = kernels::packing_shares(k, n, workers);
-    let mut rest = &mut pack.bytes[..];
+    let written = std::sync::atomic::AtomicUsize::new(0);
+    let mut rest = pack.bytes();
     let pieces = shares.into_iter().map(|(block, elements)| {
         let (piece, after) = std::mem::take(&mut rest).split_at_mut(elements * 4);
         rest = after;
         (block, piece)
     });
     shared(budget, executor, 0, pieces, |block, piece, _| {
-        kernels::prepare_right_share(b, k, n, block, piece.as_chunks_mut::<4>().0);
+        piece.fill(std::mem::MaybeUninit::new(0));
+        // SAFETY: every byte of it was just written, and the borrow is exclusive.
+        let bytes = unsafe { &mut *(std::ptr::from_mut(piece) as *mut [u8]) };
+        kernels::prepare_right_share(b, k, n, block, bytes.as_chunks_mut::<4>().0);
+        written.fetch_add(bytes.len(), std::sync::atomic::Ordering::Release);
     })?;
-    Ok(Some(pack))
+    // Whatever a host did with a task, such as hide its panic, counts for nothing unless it got this far.
+    if written.into_inner() != elements * 4 {
+        return Err(error("the host's executor skipped a task"));
+    }
+    // SAFETY: the shares don't overlap, and between them wrote as many bytes as there are.
+    Ok(unsafe { pack.written() })
 }
 
 /// A charge for what a stage needs beyond its output, which small stages often don't: then the
