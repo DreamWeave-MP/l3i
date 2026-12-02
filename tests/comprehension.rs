@@ -457,13 +457,10 @@ fn executed_instruction_counts_have_no_per_element_wrapper_overhead() {
 
 #[test]
 fn numeric_range_sum_matches_handwritten_vm_instructions_exactly() {
-    let guard = "if value == nil then error('L3i comprehension projection produced nil; filter nil explicitly') end";
     for items in [0, 1, 32, 4096] {
         let surface = executed_instructions(&format!("return sum[for i in range(1, {items}) => i * 2]"), items);
         let handwritten = executed_instructions(
-            &format!(
-                "local total = 0 for i = 1, {items} do local value = i * 2 {guard} total += value end return total"
-            ),
+            &format!("local total = 0 for i = 1, {items} do local value = i * 2 total += value end return total"),
             items,
         );
         assert_eq!(surface, handwritten, "{items} items: range={surface}, loop={handwritten}");

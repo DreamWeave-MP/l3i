@@ -1012,6 +1012,131 @@ private:
         return keyword < blockEnd.size() && blockEnd[keyword] != SIZE_MAX && blockEnd[keyword] > i ? blockEnd[keyword] : SIZE_MAX;
     }
 
+    // Whether the expression in tokens [i, end) cannot be nil whatever metamethods exist. `numbers`
+    // are names known to hold numbers. False when in doubt: the projection then keeps its guard.
+    bool neverNil(size_t i, size_t end, const std::vector<std::string_view>& numbers, size_t depth) const
+    {
+        if (depth > maxSkipDepth || i >= end) return false;
+        if (comprehensionSpan(i, end)) return true;
+        size_t at = i, operand = i, lastOr = SIZE_MAX;
+        bool logicalAnd = false, comparison = false, other = false;
+        for (;;)
+        {
+            while (type(at) == T::ReservedNot || type(at) == '-' || type(at) == '#') ++at;
+            // A comprehension operand has no simple expression to skip: it ends at its bracket.
+            size_t next = type(at) == '[' && type(at + 1) == T::ReservedFor ? skipBalanced(tokens, at) : skipSimple(tokens, at, depth);
+            if (next != SIZE_MAX && type(next) == T::DoubleColon) next = skipType(tokens, next + 1, depth + 1);
+            if (next == SIZE_MAX || next > end) return false;
+            at = next;
+            if (at == end) break;
+            const int op = type(at);
+            if (!binaryOperator(op)) return false;
+            if (op == T::ReservedOr) lastOr = at;
+            else if (op == T::ReservedAnd) logicalAnd = true;
+            else if (op == T::Equal || op == T::NotEqual || op == '<' || op == T::LessEqual || op == '>' || op == T::GreaterEqual) comparison = true;
+            else other = true;
+            ++at;
+        }
+        if (lastOr != SIZE_MAX) return neverNil(lastOr + 1, end, numbers, depth + 1);
+        if (logicalAnd) return false;
+        if (comparison) return true; // Comparisons bind looser than everything left.
+        if (other) return numeric(i, end, numbers, depth + 1);
+        // One operand: its prefixes, then a simple expression and perhaps a cast.
+        if (type(operand) == T::ReservedNot || type(operand) == '#') return true;
+        switch (int(type(operand)))
+        {
+        case T::Number: case T::QuotedString: case T::RawString: case T::InterpStringSimple: case T::InterpStringBegin:
+        case T::ReservedTrue: case T::ReservedFalse: case '{': case T::ReservedFunction:
+            return true;
+        case '(':
+        {
+            const size_t close = skipBalanced(tokens, operand);
+            return (close == end || type(close) == T::DoubleColon) && neverNil(operand + 1, close - 1, numbers, depth + 1);
+        }
+        case T::ReservedIf:
+        {
+            // `if c then A {elseif c then B} else C`: every branch. The last one reaches the end.
+            for (;;)
+            {
+                at = skipExpression(tokens, operand + 1, depth + 1);
+                if (at == SIZE_MAX || at >= end || type(at) != T::ReservedThen) return false;
+                const size_t branch = at + 1;
+                at = skipExpression(tokens, branch, depth + 1);
+                if (at == SIZE_MAX || at >= end || !neverNil(branch, at, numbers, depth + 1)) return false;
+                if (type(at) == T::ReservedElse) return neverNil(at + 1, end, numbers, depth + 1);
+                if (type(at) != T::ReservedElseif) return false;
+                operand = at;
+            }
+        }
+        default:
+            return numeric(i, end, numbers, depth + 1);
+        }
+    }
+
+    // Tokens [i, end) are one whole comprehension, reduction or sink whose value cannot be nil.
+    // `sum` is not one: it adds, and an `__add` may return nil.
+    bool comprehensionSpan(size_t i, size_t end) const
+    {
+        if (type(i) == T::Name)
+        {
+            const std::string_view name = text(tokens[i].range);
+            if (name == "into" && type(i + 1) == '(')
+                i = skipBalanced(tokens, i + 1);
+            else if (name == "min" || name == "max" || name == "any" || name == "all")
+                ++i;
+            else
+                return false;
+            if (i == SIZE_MAX) return false;
+        }
+        return type(i) == '[' && type(i + 1) == T::ReservedFor && skipBalanced(tokens, i) == end;
+    }
+
+    // Arithmetic over number literals and `numbers` alone, which no metamethod can see.
+    bool numeric(size_t i, size_t end, const std::vector<std::string_view>& numbers, size_t depth) const
+    {
+        if (depth > maxSkipDepth) return false;
+        for (;;)
+        {
+            while (type(i) == '-') ++i;
+            if (i >= end) return false;
+            if (type(i) == '(')
+            {
+                const size_t close = skipBalanced(tokens, i);
+                if (close == SIZE_MAX || close > end || !numeric(i + 1, close - 1, numbers, depth + 1)) return false;
+                i = close;
+            }
+            else if (type(i) == T::Number || (type(i) == T::Name && std::find(numbers.begin(), numbers.end(), text(tokens[i].range)) != numbers.end()))
+                ++i;
+            else
+                return false;
+            if (i == end) return true;
+            const int op = type(i);
+            if (op != '+' && op != '-' && op != '*' && op != '/' && op != T::FloorDiv && op != '%' && op != '^') return false;
+            ++i;
+        }
+    }
+
+    // The bindings of `c` that always hold numbers: a range's, an enumerate's index and a typed
+    // slice's element, each bound once. A function literal anywhere in it could assign one, so then none.
+    std::vector<std::string_view> numberBindings(const Comprehension& c, size_t openAt, size_t end) const
+    {
+        for (size_t i = openAt; i < end; ++i)
+            if (type(i) == T::ReservedFunction) return {};
+        std::vector<std::string_view> bound, numbers;
+        for (const Clause& clause : c.clauses)
+        {
+            std::vector<Range> names;
+            for (const Pattern& pattern : clause.patterns) patternNames(pattern, names);
+            for (const Range name : names) bound.push_back(text(name));
+            if (!clause.patterns.empty() && !clause.patterns.front().record &&
+                (!clause.rangeArguments.empty() || !clause.enumerateArgument.empty() || !clause.sliceKind.empty()))
+                numbers.push_back(text(clause.binding));
+        }
+        numbers.erase(std::remove_if(numbers.begin(), numbers.end(),
+            [&](std::string_view name) { return std::count(bound.begin(), bound.end(), name) != 1; }), numbers.end());
+        return numbers;
+    }
+
     // Whether the token before an `if` leaves an expression to come, making it an if-expression.
     static bool expressionExpected(int previous)
     {
@@ -1628,7 +1753,13 @@ private:
         {
             c.arrow = {tokens[i].range.begin, tokens[i + 1].range.end};
             i += 2;
+            const size_t projectionAt = i;
             c.projection = expression(i, depth, true, c.projectionSuffix);
+            if (!c.projection.empty() && c.projectionSuffix.empty())
+            {
+                if (strictClose.empty()) indexPartners();
+                c.neverNil = neverNil(projectionAt, i, numberBindings(c, openAt, i), 0);
+            }
             if (c.projection.empty()) error(c.projection, "expected projection expression after '=>'");
         }
         else if (!stopped) error(c.arrow, "expected '=>' and projection expression");

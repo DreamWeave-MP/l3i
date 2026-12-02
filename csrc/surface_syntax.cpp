@@ -698,6 +698,8 @@ private:
 
     void nilGuard(Text& out, const Comprehension& node, const std::string& name)
     {
+        // Analysis keeps every guard: the check is what narrows the stored type.
+        if (dynamicGenerators && node.neverNil) return;
         out.anchor = node.projection;
         out += "if " + name + "_value == nil then " + operations
             + "_error(\"L3i comprehension projection produced nil; filter nil explicitly\") end ";

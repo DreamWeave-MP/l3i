@@ -45,6 +45,13 @@ explicitly`. A dense array with a hole in it is not a result, it is a bug waitin
 `#`, and the guard costs one executed VM instruction per accepted element. `false` is a valid
 projection.
 
+A projection that cannot be `nil` whatever metamethods exist has no guard: a literal, a table
+constructor, a function literal, an interpolated string, `not x`, `#x`, a comparison, another
+comprehension (except `sum[...]`), `A or B` when `B` is one of these, and an `if` expression whose
+every branch is. Arithmetic keeps its guard, since `__mul` may return `nil`, unless it uses only
+number literals and bindings known to be numbers: a `range`'s, an `enumerate` index or a typed
+slice's element.
+
 `#[for ...]` counts without materializing: the result table is never allocated, while the
 projection, its effects, its failures and its nil check all still happen. Parentheses or a comment
 between the `#` and the `[` fall back to counting a materialized table, which is still correct.
@@ -529,7 +536,22 @@ executed_instruction_counts -- --nocapture`, interpreter, default compilation:
 
 Every lowering family adds exactly one setup instruction to the same-contract loop at every size.
 The dense form's one extra instruction per element over the unchecked loop is the nil guard,
-which is the contract, not overhead. Retired CPU instructions per call from
+which is the contract, not overhead. A result table is stored to before the check, which native
+code can then do cheaply. A sink checks first, because its destination is yours.
+
+Nanoseconds per element over 4,096 numbers, sandboxed, best of 3,000 calls, x86-64, before and
+after the store moved ahead of the check and unneeded guards went:
+
+| Case | Interpreter | Native (`jit`) |
+|---|---:|---:|
+| `[for x in xs => x * 2]` | 12.2 → 12.4 | 6.1 → 4.6 |
+| `[for x in xs if x > 0 => x * 2]` | 21.8 → 22.5 | 6.8 → 5.6 |
+| `[for i in range(1, 4096) => i * 2]` | 12.4 → 8.9 | 4.2 → 4.1 |
+| `[for x in xs => x > 5]` | 20.6 → 16.2 | 6.6 → 6.6 |
+| `sum[for i in range(1, 4096) => i * 2]` | 9.2 → 4.7 | 2.1 → 2.2 |
+| Handwritten dense loop, no check | 9.4 | 4.0 |
+
+Retired CPU instructions per call from
 `cargo bench -- comprehension` tell the same story: dense, filtered, count and sum fusion
 within 0.03 percent of the handwritten loop; `enumerate` and the zips 25 to 12 percent over
 deliberately unchecked baselines, the difference being the guard and the index binding; a
