@@ -416,7 +416,7 @@ pub trait LoadScope: Scope + Sized {
     /// in debug records, as Luau does. A load failure is `Error::Runtime` with Luau's message;
     /// a chunk name containing NUL is a logic error.
     ///
-    /// Bytecode from a cache may come from an older build. Luau 0.746 and 0.747 both write
+    /// Bytecode from a cache may come from an older build. Luau 0.746 through 0.748 all write
     /// version 14, so before loading, the chunk's constants are walked: one holding a 64-bit
     /// integer constant (which 0.747 removed and would misread), a constant kind this build does
     /// not know, or a function cut short is refused with `Error::Runtime` naming the chunk.

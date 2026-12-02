@@ -185,7 +185,7 @@ mod tests {
 
     #[test]
     fn luau_is_the_pinned_release() {
-        assert_eq!(super::LUAU_VERSION, "0.747");
+        assert_eq!(super::LUAU_VERSION, "0.748");
     }
 
     // Without either variable, build.rs verifies the toolchain or refuses to build at all, so a

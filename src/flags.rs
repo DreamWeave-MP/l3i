@@ -21,27 +21,17 @@ use crate::raw::ffi;
 /// `LuauFastpcallInterrupt`. 0.747 graduated `LuauCompileNoFoldVectorEqW`,
 /// `LuauCompileMoveElision`, `LuauCompileFastpcall`, `LuauFastpcall` and `LuauTableRobustOom`,
 /// and removed the integer type with its four flags here (`LuauIntegerType2`,
-/// `LuauIntegerFastcalls`, `LuauIntegerBufferFastcalls`, `LuauIntegerLibrary`).
+/// `LuauIntegerFastcalls`, `LuauIntegerBufferFastcalls`, `LuauIntegerLibrary`). 0.748 graduated
+/// `LuauCompileConcatTargetTop`, `LuauCompileMoveElisionFix`, `LuauCompileReuseLocalRegs`,
+/// `LuauCompileReuseLowersLimit`, `LuauLoadRemapOptionalUserdata` and `LuauTableFindImprovement`.
 pub const LUAU_FLAGS: &[&str] = &[
     // Compiler side
-    "LuauCompileConcatTargetTop",
     // Luau 0.747: an unrolled loop's first iteration binds the loop variable to `from` exactly,
     // where it used to compute `from + 0 * step`, which turned a -0 start into +0.
     "LuauCompileLoopUnrollNegativeZero",
-    // Luau 0.742's fixes for two miscompiles. Move elision (graduated in 0.747) reused the assignment
-    // target's register while a later argument still read it, so `x = id(f(x))` passed `f` to
-    // itself. Table constant folding, which no flag gates, kept folding `t.a` after `t` had been
-    // an operand whose metamethod could write to it.
-    "LuauCompileMoveElisionFix",
+    // Luau 0.742's fix for a miscompile: table constant folding, which no flag gates, kept folding
+    // `t.a` after `t` had been an operand whose metamethod could write to it.
     "LuauCompileTableFoldFix",
-    // Luau 0.741: a local's register is free for the next local once the statement that last
-    // reads it has run, rather than at the end of its block, so a function needs fewer stack
-    // slots. With 0.743's second flag the 200-local limit counts only the locals still live,
-    // so a long chain of short-lived locals compiles. A local a closure captures keeps its
-    // register, and one is freed only between statements of the block that declared it, so a
-    // loop never loses a local from outside it.
-    "LuauCompileReuseLocalRegs",
-    "LuauCompileReuseLowersLimit",
     // `if local x = f() then ... end` syntax. The C++ binder leaves this off.
     "LuauExperimentalIfLocalSyntax",
     // Luau 0.745: `while local x = f() do ... end`, the condition re-evaluated and rebound every
@@ -53,7 +43,6 @@ pub const LUAU_FLAGS: &[&str] = &[
     "LuauCompileRequireNoInline",
     // Runtime side
     "LuauOptimizeStringSplit",
-    "LuauLoadRemapOptionalUserdata",
     "FixMathNoisePrecision",
     // Luau 0.742: a protected call an error continuation starts inside a resumed coroutine is
     // resumed, where it used to be dropped.
@@ -62,10 +51,6 @@ pub const LUAU_FLAGS: &[&str] = &[
     // text directly, 1.9 to 6.9 times faster on literal patterns measured here. A dynamic flag,
     // off upstream by default.
     "LuauOptimizeStringGsub",
-    // Luau 0.744: `table.find` scans the array part directly when the value has no `__eq`,
-    // 23 to 44% faster on eight elements and 83% on a thousand, measured here. A dynamic flag,
-    // off upstream by default.
-    "LuauTableFindImprovement",
     // Luau 0.744: `table.create` and `table.clear` compile to fastcalls, 14 to 34% faster for
     // create and about 4 ns off a clear, measured here.
     "LuauCompileTableBuiltinsCreateClear",
@@ -106,28 +91,21 @@ pub const LUAU_FLAGS: &[&str] = &[
 /// native direct userdata access (`LuauCodegenUserdataDirect`), the frozen-metatable cache
 /// (`LuauCodegenMetatableCache`), multi-lane dot products (`LuauCodegenMultiLaneDot`) and split-store
 /// forwarding (`LuauCodegenForwardSplitStore`) are features, not fixes, and stay off until each is
-/// measured on its own.
+/// measured on its own. 0.748 graduated `LuauCodegenA64ForgLoopArray`,
+/// `LuauCodegenA64BitlrotateSelf`, `LuauCodegenUpdateSafeEnvList`, `LuauCodegenImprovedExitSync`
+/// and `LuauCodegenDseTrackTagInvalidation`.
 pub const LUAU_CODEGEN_FLAGS: &[&str] = &[
     // Luau 0.745's fixes. A comparison can run `__eq`, but one whose result went unused was
     // deleted with its metamethod; and a store removed from a register marked dead left the
     // register dead at a VM exit that still read it.
     "LuauCodegenCmpAnySideEffecting",
     "LuauCodegenMarkUsed",
-    "LuauCodegenA64ForgLoopArray",
     "LuauCodeGenFastpcall",
-    // Luau 0.744's fixes. Dead store elimination kept a tag store whose load had been
-    // overwritten; `INVOKE_FASTPCALL` can replace the environment, so it now invalidates the
-    // safe-environment assumption; a VM exit's register restores are planned per exit (a crash
-    // Luau's fuzzer found); and code with a libunwind unwinder registers each FDE where it used
-    // to register the whole frame, which Intel macOS needs.
-    "LuauCodegenDseTrackTagInvalidation",
-    "LuauCodegenUpdateSafeEnvList",
-    "LuauCodegenImprovedExitSync",
+    // Luau 0.744's fix: code with a libunwind unwinder registers each FDE where it used to
+    // register the whole frame, which Intel macOS needs.
     "LuauCodegenIntelMacUnwind",
-    // Luau 0.744's A64 fixes: `bit32.lrotate` no longer writes its result over an operand the
-    // rotate still reads, and a function with more than 256 constants reloads one past the
+    // Luau 0.744's A64 fix: a function with more than 256 constants reloads one past the
     // immediate offset instead of crashing.
-    "LuauCodegenA64BitlrotateSelf",
     "LuauCodegenA64ReloadLargeConstOffset",
     // Luau 0.746: the final x64 pass folds a tag or integer load into the check that uses it only
     // when nothing between the two writes the register it reads.
@@ -145,7 +123,7 @@ pub const LUAU_CODEGEN_FLAGS: &[&str] = &[
 /// `while local` binding the parser flag lets through. The linker keeps the file that defines it
 /// only in a binary that uses the type checker, so a binary that doesn't has no such flag, and
 /// none of its checks to apply it to.
-pub const LUAU_ANALYSIS_FLAGS: &[&str] = &["LuauExperimentalWhileLocalAnalysis"];
+pub const LUAU_ANALYSIS_FLAGS: &[&str] = &["LuauExperimentalWhileLocalAnalysis", "LuauBanGlobalsInTypeFunctions"];
 
 static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
 

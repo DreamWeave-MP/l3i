@@ -1,0 +1,67 @@
+//! What moving to Luau 0.748 changed: calls inside functions compile to `CALLFB`, which counts
+//! the functions a call reaches and lets the inliner work, and 0.748's fixes.
+
+use l3i::Runtime;
+use l3i::source::{CompileOptions, LoadScope, compile, disassemble};
+
+const CALLS: &str = "local function add(a, b) return a + b end\nlocal function total(n)\n    local sum = 0\n    for i = 1, n do sum = add(sum, i) end\n    return sum\nend\nreturn total(...)";
+
+fn calls_options() -> CompileOptions {
+    CompileOptions { optimization_level: 1, ..CompileOptions::default() }
+}
+
+#[test]
+fn a_call_inside_a_function_counts_its_target_and_still_loads() {
+    let listing = disassemble(CALLS, &calls_options()).unwrap();
+    assert!(listing.contains("CALLFB"), "{listing}");
+    let chunk = compile(CALLS, &calls_options()).unwrap();
+    let runtime = Runtime::new().unwrap();
+    let stack = runtime.stack();
+    let function = stack.load_bytecode("=calls", &chunk).unwrap();
+    assert_eq!(function.invoke::<f64, _>(&stack, (100.0,)).unwrap(), 5050.0);
+    // Short of the main function's id, so the cut falls in the functions or before them.
+    for end in 2..chunk.len() {
+        assert!(stack.load_bytecode("=cut", &chunk[..end]).is_err(), "cut at {end}");
+    }
+}
+
+#[test]
+fn bytecode_from_luau_0_747_loads_and_runs() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/bytecode/luau-0.747-calls.luauc");
+    let old = std::fs::read(path).unwrap();
+    assert_ne!(old, compile(CALLS, &calls_options()).unwrap());
+    let runtime = Runtime::new().unwrap();
+    let stack = runtime.stack();
+    let function = stack.load_bytecode("=old", &old).unwrap();
+    assert_eq!(function.invoke::<f64, _>(&stack, (100.0,)).unwrap(), 5050.0);
+}
+
+/// `IrBuilder::namecall_call` emits the call after a lowered namecall, which is now two words.
+#[cfg(feature = "jit")]
+#[test]
+fn a_lowered_method_calls_the_binder_through_the_counting_call() {
+    use l3i::extension::{NativeCodePolicy, RuntimePlan, RuntimePolicy};
+    use l3i::intern::InternExtension;
+    use l3i::intern::lowering::{binder_calls, lowered_sites};
+    use l3i::native_code::{NativeCodeGen, NativeCodeMode};
+
+    let policy = RuntimePolicy::new().compat_global("@dream/intern", "intern").native_code(NativeCodePolicy {
+        mode: NativeCodeMode::Eager,
+        record_counters: true,
+        ..NativeCodePolicy::default()
+    });
+    let plan = RuntimePlan::builder().policy(policy).extension(InternExtension).finalize().unwrap();
+    let runtime = Runtime::from_plan(&plan).unwrap();
+    if !runtime.native_code().is_some_and(NativeCodeGen::is_available) {
+        return;
+    }
+    let source = "--!native\nlocal function both(ids: dream_intern_Pool, s: string): number\n    local a = ids:intern(s)\n    local b = ids:intern(s)\n    return a * 100 + b\nend\nlocal ids = intern.new()\nreturn both(ids, 'x') * 10000 + both(ids, 'y')";
+    let options = runtime.compile_options();
+    assert!(disassemble(source, &options).unwrap().contains("CALLFB"));
+    let (sites, calls) = (lowered_sites(), binder_calls());
+    let stack = runtime.stack();
+    let chunk = stack.load_source("=lowered", source, &options).unwrap();
+    assert!(lowered_sites() - sites >= 2, "the namecalls lowered");
+    assert_eq!(chunk.invoke::<f64, _>(&stack, ()).unwrap(), 1_010_202.0);
+    assert!(binder_calls() - calls >= 2, "each new string went through the call");
+}
