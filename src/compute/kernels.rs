@@ -785,6 +785,8 @@ struct Block {
     base: usize,
     stride: usize,
     cols: usize,
+    /// Whether the block's sums start at +0, whatever `out` holds, rather than at what is there.
+    fresh: bool,
 }
 
 /// Accumulates one `ROWS x WIDTH` output block over ascending rows of `b`, with the block held in
@@ -797,7 +799,7 @@ struct Block {
 ///
 /// Only fixed-size arrays touch the block between its load and its store, which keeps most of it in
 /// registers: LLVM cannot split an array that a variable index reaches. The largest block still
-/// leaves a row on the stack, so [`fused_6x16`] takes that size on the path that has to be fastest.
+/// leaves a row on the stack, so x86 has [`fused_block`] and [`strict_block`].
 #[inline(always)]
 fn at_unchecked(run: &[Element], p: usize) -> f32 {
     debug_assert!(p < run.len());
@@ -817,10 +819,12 @@ fn micro<const FUSED: bool, const ROWS: usize, const WIDTH: usize>(
         assert_eq!(run.len(), rows);
     }
     let mut block = [[0.0f32; WIDTH]; ROWS];
-    for (r, row) in block.iter_mut().enumerate() {
-        let mut source = [[0u8; 4]; WIDTH];
-        source[..at.cols].copy_from_slice(&out[at.base + r * at.stride..][..at.cols]);
-        *row = source.map(read);
+    if !at.fresh {
+        for (r, row) in block.iter_mut().enumerate() {
+            let mut source = [[0u8; 4]; WIDTH];
+            source[..at.cols].copy_from_slice(&out[at.base + r * at.stride..][..at.cols]);
+            *row = source.map(read);
+        }
     }
     for (p, factor) in (0..rows).zip(factors) {
         let factor: [f32; WIDTH] = factor.map(read);
@@ -838,81 +842,121 @@ fn micro<const FUSED: bool, const ROWS: usize, const WIDTH: usize>(
     }
 }
 
-/// The full-size kernels, their twelve accumulators named. LLVM kept one row of [`micro`]'s block on
-/// the stack, reading it back through failed store-forwards on every call.
+/// The block kernels: `ROWS` rows by `VECTORS` vectors of eight, at once in registers. LLVM kept one
+/// row of [`micro`]'s largest block on the stack, reading it back through failed store-forwards.
 #[cfg(target_arch = "x86_64")]
-macro_rules! kernel_6x16 {
+macro_rules! block_kernel {
     ($name:ident, $features:literal, $step:path) => {
-        // Never inlined, so that LLVM can't see how the six runs relate and rebuild their addresses
-        // from one register each iteration.
+        // Never inlined, so that LLVM can't see how the runs relate and rebuild their addresses from
+        // one register each iteration.
         #[inline(never)]
         #[target_feature(enable = $features)]
         #[allow(clippy::cast_ptr_alignment)] // Every access below tolerates any alignment.
-        fn $name(scales: [&[Element]; 6], factors: Rows16<'_>, out: &mut [Element], at: Block) {
-            use std::arch::x86_64::{_mm256_loadu_ps, _mm256_set1_ps, _mm256_storeu_ps};
+        fn $name<const ROWS: usize, const VECTORS: usize, const MASKED: bool>(
+            scales: [&[Element]; ROWS],
+            factors: FactorRows<'_>,
+            out: &mut [Element],
+            at: Block,
+        ) {
+            use std::arch::x86_64::{
+                __m256, _mm256_loadu_ps, _mm256_maskload_ps, _mm256_maskstore_ps, _mm256_set1_ps, _mm256_setzero_ps,
+                _mm256_storeu_ps,
+            };
+            const UNROLL: usize = 4;
             let rows = scales[0].len();
             for run in scales {
                 assert_eq!(run.len(), rows);
             }
-            assert!(rows == 0 || (rows - 1) * factors.step + 16 <= factors.elements.len());
-            assert!(at.cols == 16 && at.base + 5 * at.stride + 16 <= out.len());
+            let width = VECTORS * 8;
+            let read = if MASKED { at.cols } else { width };
+            assert!(at.cols + 8 > width && at.cols <= width);
+            assert!(rows == 0 || (rows - 1) * factors.step + read <= factors.elements.len());
+            assert!(at.base + (ROWS - 1) * at.stride + at.cols <= out.len());
             let base = out[at.base..].as_mut_ptr().cast::<f32>();
-            let [s0, s1, s2, s3, s4, s5] = scales.map(|run| run.as_ptr().cast::<f32>());
-            // SAFETY: the assertions put six rows of 16 elements, `stride` apart, inside `out`, `rows`
-            // rows of 16 factors, `step` apart, inside `elements`, and a scale in each run for every
-            // one of them. Every access tolerates any alignment, and x86 is little-endian, so these
-            // are the f32s `read` would give. `f` only leaves `elements` after the last of them.
+            let s = scales.map(|run| run.as_ptr().cast::<f32>());
+            let last = VECTORS - 1;
+            let whole = at.cols == width;
+            let mask = lane_mask(at.cols - last * 8);
+            // SAFETY: the assertions put `ROWS` rows of `cols` elements, `stride` apart, inside `out`,
+            // `rows` rows of factors, `step` apart, inside `elements`, and a scale in each run for every
+            // one of them. Only the last vector can reach past `cols`, and there the mask keeps every
+            // access to `out`, and with `MASKED` every read of a factor, from touching those lanes. Every
+            // access tolerates any alignment, and x86 is little-endian, so these are the f32s `read`
+            // would give. `f` only leaves `elements` after the last row of them.
             unsafe {
-                let row = |r: usize| base.add(r * at.stride);
-                let (mut a0, mut b0) = (_mm256_loadu_ps(row(0)), _mm256_loadu_ps(row(0).add(8)));
-                let (mut a1, mut b1) = (_mm256_loadu_ps(row(1)), _mm256_loadu_ps(row(1).add(8)));
-                let (mut a2, mut b2) = (_mm256_loadu_ps(row(2)), _mm256_loadu_ps(row(2).add(8)));
-                let (mut a3, mut b3) = (_mm256_loadu_ps(row(3)), _mm256_loadu_ps(row(3).add(8)));
-                let (mut a4, mut b4) = (_mm256_loadu_ps(row(4)), _mm256_loadu_ps(row(4).add(8)));
-                let (mut a5, mut b5) = (_mm256_loadu_ps(row(5)), _mm256_loadu_ps(row(5).add(8)));
-                let mut f = factors.elements.as_ptr().cast::<f32>();
-                for p in 0..rows {
-                    let (lo, hi) = (_mm256_loadu_ps(f), _mm256_loadu_ps(f.add(8)));
-                    let x = _mm256_set1_ps(s0.add(p).read_unaligned());
-                    a0 = $step(x, lo, a0);
-                    b0 = $step(x, hi, b0);
-                    let x = _mm256_set1_ps(s1.add(p).read_unaligned());
-                    a1 = $step(x, lo, a1);
-                    b1 = $step(x, hi, b1);
-                    let x = _mm256_set1_ps(s2.add(p).read_unaligned());
-                    a2 = $step(x, lo, a2);
-                    b2 = $step(x, hi, b2);
-                    let x = _mm256_set1_ps(s3.add(p).read_unaligned());
-                    a3 = $step(x, lo, a3);
-                    b3 = $step(x, hi, b3);
-                    let x = _mm256_set1_ps(s4.add(p).read_unaligned());
-                    a4 = $step(x, lo, a4);
-                    b4 = $step(x, hi, b4);
-                    let x = _mm256_set1_ps(s5.add(p).read_unaligned());
-                    a5 = $step(x, lo, a5);
-                    b5 = $step(x, hi, b5);
-                    f = f.wrapping_add(factors.step);
+                let target = |r: usize, v: usize| base.add(r * at.stride + v * 8);
+                let mut block = [[_mm256_setzero_ps(); VECTORS]; ROWS];
+                if !at.fresh {
+                    for (r, row) in block.iter_mut().enumerate() {
+                        for (v, sums) in row.iter_mut().enumerate() {
+                            *sums = if v < last || whole {
+                                _mm256_loadu_ps(target(r, v))
+                            } else {
+                                _mm256_maskload_ps(target(r, v), mask)
+                            };
+                        }
+                    }
                 }
-                _mm256_storeu_ps(row(0), a0);
-                _mm256_storeu_ps(row(0).add(8), b0);
-                _mm256_storeu_ps(row(1), a1);
-                _mm256_storeu_ps(row(1).add(8), b1);
-                _mm256_storeu_ps(row(2), a2);
-                _mm256_storeu_ps(row(2).add(8), b2);
-                _mm256_storeu_ps(row(3), a3);
-                _mm256_storeu_ps(row(3).add(8), b3);
-                _mm256_storeu_ps(row(4), a4);
-                _mm256_storeu_ps(row(4).add(8), b4);
-                _mm256_storeu_ps(row(5), a5);
-                _mm256_storeu_ps(row(5).add(8), b5);
+                let mut f = factors.elements.as_ptr().cast::<f32>();
+                let load = |f: *const f32| -> [__m256; VECTORS] {
+                    std::array::from_fn(|v| {
+                        if MASKED && v == last {
+                            _mm256_maskload_ps(f.add(v * 8), mask)
+                        } else {
+                            _mm256_loadu_ps(f.add(v * 8))
+                        }
+                    })
+                };
+                macro_rules! product {
+                    ($p:expr) => {
+                        let factor = load(f);
+                        for r in 0..ROWS {
+                            let x = _mm256_set1_ps(s[r].add($p).read_unaligned());
+                            for v in 0..VECTORS {
+                                block[r][v] = $step(x, factor[v], block[r][v]);
+                            }
+                        }
+                        f = f.wrapping_add(factors.step);
+                    };
+                }
+                let mut p = 0;
+                while p + UNROLL <= rows {
+                    product!(p);
+                    product!(p + 1);
+                    product!(p + 2);
+                    product!(p + 3);
+                    p += UNROLL;
+                }
+                while p < rows {
+                    product!(p);
+                    p += 1;
+                }
+                for (r, row) in block.iter().enumerate() {
+                    for (v, sums) in row.iter().enumerate() {
+                        if v < last || whole {
+                            _mm256_storeu_ps(target(r, v), *sums);
+                        } else {
+                            _mm256_maskstore_ps(target(r, v), mask, *sums);
+                        }
+                    }
+                }
             }
         }
     };
 }
-/// Rows of 16 factors, `step` elements apart: adjacent when packed, a column block of `b` when not.
+/// The first `lanes` of eight.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+#[target_feature(enable = "avx2")]
+fn lane_mask(lanes: usize) -> std::arch::x86_64::__m256i {
+    let mask: [i32; 8] = std::array::from_fn(|lane| if lane < lanes { -1 } else { 0 });
+    // SAFETY: thirty-two bytes, read without an alignment requirement.
+    unsafe { std::arch::x86_64::_mm256_loadu_si256(mask.as_ptr().cast()) }
+}
+/// Rows of factors, `step` elements apart: adjacent when packed, a column block of `b` when not.
 #[cfg(target_arch = "x86_64")]
 #[derive(Clone, Copy)]
-struct Rows16<'a> {
+struct FactorRows<'a> {
     elements: &'a [Element],
     step: usize,
 }
@@ -922,9 +966,10 @@ pub(crate) fn short_factors_reach_the_kernel() {
     let scale = [[0u8; 4]; 2];
     let elements = [[0u8; 4]; 16];
     let mut out = [[0u8; 4]; 96];
-    let at = Block { base: 0, stride: 16, cols: 16 };
+    let at = Block { base: 0, stride: 16, cols: 16, fresh: false };
+    let factors = FactorRows { elements: &elements, step: 16 };
     // SAFETY: the caller confirmed these features, and the kernel's assertion stops it before it reads.
-    unsafe { fused_6x16([&scale[..]; 6], Rows16 { elements: &elements, step: 16 }, &mut out, at) };
+    unsafe { fused_block::<6, 2, false>([&scale[..]; 6], factors, &mut out, at) };
 }
 /// One rounding per product and sum.
 #[cfg(target_arch = "x86_64")]
@@ -950,17 +995,20 @@ fn strict_step(
     _mm256_add_ps(sum, _mm256_mul_ps(scale, factor))
 }
 #[cfg(target_arch = "x86_64")]
-kernel_6x16!(fused_6x16, "avx2,fma", fused_step);
+block_kernel!(fused_block, "avx2,fma", fused_step);
 #[cfg(target_arch = "x86_64")]
-kernel_6x16!(strict_6x16, "avx2", strict_step);
+block_kernel!(strict_block, "avx2", strict_step);
 
 /// One pass's view of `b`: `WIDTH` elements per row of `b`, from column `column` of the pass, padded
 /// with zeros past `cols`.
 trait Factors: Copy {
     fn column<const WIDTH: usize>(self, column: usize, cols: usize) -> impl Iterator<Item = [Element; WIDTH]>;
-    /// The rows of the 16 columns from column `column`, as they lie in memory.
+    /// Whether the lanes past `cols` can't be read, as they belong to something else or to nothing.
     #[cfg(target_arch = "x86_64")]
-    fn rows16(&self, column: usize) -> Rows16<'_>;
+    const UNPADDED: bool;
+    /// The rows of the column block of `width` columns from column `column`, as they lie in memory.
+    #[cfg(target_arch = "x86_64")]
+    fn rows(&self, column: usize, width: usize) -> FactorRows<'_>;
 }
 /// Rows of `b` read in place: no copy, for the products too short to repay one.
 #[derive(Clone, Copy)]
@@ -973,9 +1021,11 @@ struct InPlace<'a> {
 }
 impl Factors for InPlace<'_> {
     #[cfg(target_arch = "x86_64")]
+    const UNPADDED: bool = true;
+    #[cfg(target_arch = "x86_64")]
     #[inline(always)]
-    fn rows16(&self, column: usize) -> Rows16<'_> {
-        Rows16 { elements: &self.b[self.start * self.n + self.first_column + column..], step: self.n }
+    fn rows(&self, column: usize, _width: usize) -> FactorRows<'_> {
+        FactorRows { elements: &self.b[self.start * self.n + self.first_column + column..], step: self.n }
     }
     #[inline(always)]
     fn column<const WIDTH: usize>(self, column: usize, cols: usize) -> impl Iterator<Item = [Element; WIDTH]> {
@@ -995,9 +1045,11 @@ struct Packed<'a> {
 }
 impl Factors for Packed<'_> {
     #[cfg(target_arch = "x86_64")]
+    const UNPADDED: bool = false;
+    #[cfg(target_arch = "x86_64")]
     #[inline(always)]
-    fn rows16(&self, column: usize) -> Rows16<'_> {
-        Rows16 { elements: &self.pack[column * self.rows..][..self.rows * 16], step: 16 }
+    fn rows(&self, column: usize, width: usize) -> FactorRows<'_> {
+        FactorRows { elements: &self.pack[column * self.rows..][..self.rows * width], step: width }
     }
     #[inline(always)]
     fn column<const WIDTH: usize>(self, column: usize, _cols: usize) -> impl Iterator<Item = [Element; WIDTH]> {
@@ -1038,27 +1090,32 @@ struct Pass<'a> {
 }
 /// One `ROWS x WIDTH` block of the output.
 #[inline(always)]
-fn group<const FUSED: bool, const ROWS: usize, const WIDTH: usize>(
+fn group<const FUSED: bool, const ROWS: usize, const WIDTH: usize, F: Factors>(
     pass: Pass<'_>,
-    factors: impl Factors,
+    factors: F,
     out: &mut [Element],
     row: usize,
     (column, cols): (usize, usize),
 ) {
     let Pass { a, k, start, rows, first, n, .. } = pass;
     let scales: [&[Element]; ROWS] = std::array::from_fn(|r| &a[(row + r) * k + start..][..rows]);
-    let at = Block { base: row * n + first + column, stride: n, cols };
+    let at = Block { base: row * n + first + column, stride: n, cols, fresh: start == 0 };
     #[cfg(target_arch = "x86_64")]
-    if pass.vectors && ROWS == 6 && WIDTH == 16 && cols == 16 {
-        let six: [&[Element]; 6] = scales[..].try_into().expect("six rows");
-        let factors = factors.rows16(column);
+    if pass.vectors {
+        let unpadded = F::UNPADDED && cols < WIDTH;
+        let factors = factors.rows(column, WIDTH);
         // SAFETY: `vectors` is only set by `matmul_avx2` and `matmul_fma`, which `matmul` reaches only
         // after `Isa::available` confirms their features, and only `matmul_fma` sets `FUSED`.
         unsafe {
-            if FUSED {
-                fused_6x16(six, factors, out, at);
-            } else {
-                strict_6x16(six, factors, out, at);
+            match (FUSED, WIDTH == NR, unpadded) {
+                (true, true, false) => fused_block::<ROWS, 2, false>(scales, factors, out, at),
+                (true, true, true) => fused_block::<ROWS, 2, true>(scales, factors, out, at),
+                (true, false, false) => fused_block::<ROWS, 1, false>(scales, factors, out, at),
+                (true, false, true) => fused_block::<ROWS, 1, true>(scales, factors, out, at),
+                (false, true, false) => strict_block::<ROWS, 2, false>(scales, factors, out, at),
+                (false, true, true) => strict_block::<ROWS, 2, true>(scales, factors, out, at),
+                (false, false, false) => strict_block::<ROWS, 1, false>(scales, factors, out, at),
+                (false, false, true) => strict_block::<ROWS, 1, true>(scales, factors, out, at),
             }
         }
         return;
@@ -1070,38 +1127,38 @@ fn group<const FUSED: bool, const ROWS: usize, const WIDTH: usize>(
 /// second. The other order, one block of `b` across all rows, measured 15% slower at 256x256x256:
 /// `a` and `out` then take the misses, and `out`'s are scattered.
 #[inline(always)]
-fn row_block<const FUSED: bool, const ROWS: usize>(
+fn row_block<const FUSED: bool, const ROWS: usize, F: Factors>(
     pass: Pass<'_>,
-    factors: impl Factors,
+    factors: F,
     out: &mut [Element],
     row: usize,
     cols: usize,
 ) {
     let whole = cols / NR * NR;
     for column in (0..whole).step_by(NR) {
-        group::<FUSED, ROWS, NR>(pass, factors, out, row, (column, NR));
+        group::<FUSED, ROWS, NR, F>(pass, factors, out, row, (column, NR));
     }
     let tail = cols - whole;
     match remainder_width(tail) {
         0 => {}
-        NR_NARROW => group::<FUSED, ROWS, NR_NARROW>(pass, factors, out, row, (whole, tail)),
-        _ => group::<FUSED, ROWS, NR>(pass, factors, out, row, (whole, tail)),
+        NR_NARROW => group::<FUSED, ROWS, NR_NARROW, F>(pass, factors, out, row, (whole, tail)),
+        _ => group::<FUSED, ROWS, NR, F>(pass, factors, out, row, (whole, tail)),
     }
 }
 /// Every row group of one pass over `b`, `cols` columns wide.
 #[inline(always)]
-fn whole_pass<const FUSED: bool>(pass: Pass<'_>, factors: impl Factors, out: &mut [Element], m: usize, cols: usize) {
+fn whole_pass<const FUSED: bool, F: Factors>(pass: Pass<'_>, factors: F, out: &mut [Element], m: usize, cols: usize) {
     let whole = m / MR * MR;
     for row in (0..whole).step_by(MR) {
-        row_block::<FUSED, MR>(pass, factors, out, row, cols);
+        row_block::<FUSED, MR, F>(pass, factors, out, row, cols);
     }
     match m - whole {
         0 => {}
-        1 => row_block::<FUSED, 1>(pass, factors, out, whole, cols),
-        2 => row_block::<FUSED, 2>(pass, factors, out, whole, cols),
-        3 => row_block::<FUSED, 3>(pass, factors, out, whole, cols),
-        4 => row_block::<FUSED, 4>(pass, factors, out, whole, cols),
-        _ => row_block::<FUSED, 5>(pass, factors, out, whole, cols),
+        1 => row_block::<FUSED, 1, F>(pass, factors, out, whole, cols),
+        2 => row_block::<FUSED, 2, F>(pass, factors, out, whole, cols),
+        3 => row_block::<FUSED, 3, F>(pass, factors, out, whole, cols),
+        4 => row_block::<FUSED, 4, F>(pass, factors, out, whole, cols),
+        _ => row_block::<FUSED, 5, F>(pass, factors, out, whole, cols),
     }
 }
 
@@ -1114,6 +1171,7 @@ fn stream_row<const FUSED: bool>(a: &[Element], b: &[Element], n: usize, out: &m
     };
     const STREAM_ROWS: usize = 4;
     const STREAM_WIDTH: usize = 8;
+    out.fill([0; 4]);
     let (scales, rest) = a.as_chunks::<STREAM_ROWS>();
     let mut rows = b.chunks_exact(n);
     for scale in scales {
@@ -1270,13 +1328,15 @@ fn panels_times_column<const FUSED: bool>(panels: &[Element], b: &[Element], k: 
         let end = (start + K_BLOCK).min(k);
         let rows = end - start;
         let scales = [&b[start..end]];
+        let fresh = start == 0;
         for row in (0..whole).step_by(PANEL) {
             let columns = &panels[row * k + start * PANEL..][..rows * PANEL];
             let factors = columns.as_chunks::<PANEL>().0.iter().copied();
-            micro::<FUSED, 1, PANEL>(scales, rows, factors, out, Block { base: row, stride: 0, cols: PANEL });
+            let at = Block { base: row, stride: 0, cols: PANEL, fresh };
+            micro::<FUSED, 1, PANEL>(scales, rows, factors, out, at);
         }
         let last = &panels[whole * k..];
-        let at = Block { base: whole, stride: 0, cols: tail };
+        let at = Block { base: whole, stride: 0, cols: tail, fresh };
         match remainder_width(tail) {
             0 => {}
             NR_NARROW => {
@@ -1311,6 +1371,7 @@ const TINY_PRODUCT: usize = 512;
 /// A small product by the textbook loop, each element adding its products in increasing `k`.
 #[inline(always)]
 fn tiny_product<const FUSED: bool>(a: &[Element], b: &[Element], k: usize, n: usize, out: &mut [Element]) {
+    out.fill([0; 4]);
     for (row, sums) in a.chunks_exact(k).zip(out.chunks_exact_mut(n)) {
         for (scale, factors) in row.iter().zip(b.chunks_exact(n)) {
             let scale = read(*scale);
@@ -1353,7 +1414,7 @@ fn matmul_body<const FUSED: bool>(
         // A single row group would read a packing once, which a copy cannot repay.
         if m <= MR && prepared.is_none() {
             let factors = InPlace { b, n, first_column: first, start, end };
-            whole_pass::<FUSED>(pass, factors, out, m, cols);
+            whole_pass::<FUSED, _>(pass, factors, out, m, cols);
             continue;
         }
         let pack: &[Element] = if let Some(weights) = prepared {
@@ -1364,7 +1425,7 @@ fn matmul_body<const FUSED: bool>(
             pack_pass(b, n, first, cols, start, end, scratch);
             scratch
         };
-        whole_pass::<FUSED>(pass, Packed { pack, rows: end - start }, out, m, cols);
+        whole_pass::<FUSED, _>(pass, Packed { pack, rows: end - start }, out, m, cols);
     }
 }
 /// A matmul's inputs: contiguous operands, unless weights packed ahead of time stand in for one.
@@ -1402,7 +1463,6 @@ fn matmul_baseline(operands: &Operands<'_>, out: &mut [Element], scratch: &mut [
 /// (`packed` by the caller when their views are not); `+0` starts every element, and no zero is
 /// skipped: `0 * inf` is NaN. `Isa::Fma` fuses, so `execute` only passes it for a `Numeric::Fast` program.
 pub(crate) fn matmul(operands: &Operands<'_>, out: &mut [u8], scratch: &mut [u8], isa: Isa) {
-    out.fill(0);
     let (out, _) = out.as_chunks_mut::<4>();
     let (scratch, _) = scratch.as_chunks_mut::<4>();
     assert!(isa.available(), "{isa:?} is not available on this host");
