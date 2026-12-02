@@ -264,19 +264,17 @@ unsafe extern "C-unwind" fn good_method_body(state: *mut ffi::lua_State) -> c_in
 
 ## The vector buffer writer
 
-Module `l3i::vector_writer`: the interpreter half of OpenMW's native vector buffer writer. Luau's
-`vector` metatable ships an `__index` but no `__namecall`; installing one lets a script write a
-vector into a buffer in a single call with exactly the semantics of three `buffer.writef32`
-calls. Any other method name resolves through the original `__index`, kept as upvalue 1. The code
-generation half, `native_code::vector_buffer::VectorBufferWriter`, lowers the call to three
+Module `l3i::vector_writer`: the interpreter half of OpenMW's native vector buffer writer. It is
+behind the `__index` of Luau's `vector` metatable, so a script can write a vector into a buffer in
+a single call with exactly the semantics of three `buffer.writef32` calls. Every other name goes to
+Luau's own `__index`. The code generation half, `native_code::vector_buffer::VectorBufferWriter`, lowers the call to three
 native f32 stores.
 
 {{ api_signature(value="fn install_vector_buffer_writer(&self) -> Result<()>") }}
 
 On `Runtime`: installs `vector:writef32x3(buffer, offset)` on the vector metatable, as a runtime
 does itself when it opens the `vector` library; installing it again does nothing. Fails when there
-is no vector metatable or it has another `__namecall`. Uses this VM's atom for `writef32x3` when
-its catalogue has one, else compares the method name.
+is no vector metatable or its `__index` is not Luau's own.
 
 ## Memory
 

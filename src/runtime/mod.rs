@@ -491,12 +491,12 @@ impl Runtime {
     /// Running out of memory, under the runtime's memory limit or the system's.
     pub fn open_standard_libraries(&self) -> Result<()> {
         // SAFETY: live main thread at host level; openlibs and the writer raise only on out of
-        // memory, which the protected call turns into `Err`. A host that put its own
-        // `__namecall` on vectors keeps it.
+        // memory, which the protected call turns into `Err`. Opening the vector library made a
+        // new metatable, so nothing is in the writer's way.
         unsafe {
             crate::raw::protect::protected_call(self.state, 0, 0, |state| {
                 ffi::luaL_openlibs(state);
-                let _ = crate::vector_writer::install(state, self.writer_atom());
+                let _ = crate::vector_writer::install(state);
                 0
             })
         }

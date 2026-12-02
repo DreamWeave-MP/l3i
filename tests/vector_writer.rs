@@ -32,6 +32,56 @@ fn writef32x3_matches_three_writef32_calls_and_keeps_other_methods_intact() {
     assert_eq!(probe.invoke::<f64, _>(&runtime.stack(), ()).unwrap(), -0.75);
 }
 
+/// A host's own methods, added through `__index` after the library opened, are called as Luau does.
+#[test]
+fn host_methods_still_work_and_may_yield() {
+    let runtime = Runtime::new().unwrap();
+    let metatable = runtime.eval::<l3i::value::Table>("return getmetatable(vector.zero)").unwrap();
+    {
+        let stack = runtime.stack();
+        let frame = stack.frame();
+        let view = metatable.push_to(&frame).unwrap();
+        view.set_read_only(false).unwrap();
+    }
+    for methods in [
+        "{ writef32x3 = before(vector.zero, 'writef32x3'), len = vector.magnitude, dot = vector.dot, n = 4,
+           two = function(v, a, ...) return a, select('#', ...) end, wait = function(v, a) return coroutine.yield(a), v.x end,
+           blame = function() error('blamed', 2) end, down = function(v, n) return if n == 0 then 0 else 1 + v:down(n - 1) end }",
+        "function(v, k) return methods[k] end",
+    ] {
+        runtime
+            .exec(&format!(
+                r"before = before or getmetatable(vector.zero).__index
+                getmetatable(vector.zero).__index = {methods}
+                methods = methods or getmetatable(vector.zero).__index
+                local v, b = vector.create(3, 4, 0), buffer.create(12)
+                assert(v:len() == 5)
+                local a, count = v:two(7, nil, nil) assert(a == 7 and count == 2)
+                local co = coroutine.create(function() return v:wait('out') end)
+                local _, out = coroutine.resume(co) assert(out == 'out')
+                local ok, back, x = coroutine.resume(co, 'in') assert(ok and back == 'in' and x == 3, back)
+                v:writef32x3(b, 0) assert(buffer.readf32(b, 4) == 4)
+                assert(v:down(300) == 300)
+                for _, call in {{function() v:none() end, function() v:dot() end, function() v:blame() end}} do
+                    local ok, e = pcall(call) assert(not ok and string.find(e, ':%d+:'), e)
+                end
+                local ok, e
+                ok, e = pcall(function() v:n() end) assert(not ok and string.find(e, 'attempt to call a number value'), e)"
+            ))
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_wrong_method_is_reported_on_its_line() {
+    for (call, expected) in
+        [("dot(v)", "attempt to index vector with 'dot'"), ("x()", "attempt to call a number value")]
+    {
+        let error = Runtime::new().unwrap().exec(&format!("local v = vector.one\n\nlocal x = v:{call}")).unwrap_err();
+        assert!(error.to_string().contains(&format!(":3: {expected}")), "{error}");
+    }
+}
+
 #[test]
 fn opening_the_vector_library_alone_brings_the_writer() {
     use l3i::libraries::Library;

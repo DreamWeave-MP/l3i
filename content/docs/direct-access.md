@@ -233,13 +233,16 @@ error. A planned direct field costs 69 instructions per read against 330 for a p
 
 ## The vector buffer writer
 
-Luau's `vector` metatable ships an `__index` but no `__namecall`.
-Every runtime installs one when it opens the `vector` library. It adds
+A runtime that opens the `vector` library adds
 `vector:writef32x3(buffer, offset)`: one call with exactly the semantics of three
 `buffer.writef32` calls, the same offset conversion, bounds check, message (`buffer access out
-of bounds`) and host byte order. Any other method name resolves through the original `__index`,
-kept as upvalue 1, so its diagnostics are unchanged. It uses this VM's atom for `writef32x3` when
-the catalogue has one, and leaves a `__namecall` the host put there first alone.
+of bounds`) and host byte order. The writer is behind the vector metatable's `__index`, which
+hands every other name to Luau's own.
+
+A host with vector methods of its own replaces `__index` after the library is open, and keeps the
+writer by passing `writef32x3` on to the `__index` it replaced. Its methods are called as Luau calls
+them. Native code does not look at the metatable: it lowers `writef32x3` on an annotated vector
+whatever is there. The type checker does not know the method, and reports it in strict code.
 `Runtime::install_vector_buffer_writer()` is for a runtime that opened the library some other way;
 where the writer is already installed it does nothing.
 
@@ -251,5 +254,5 @@ assert(buffer.readf32(b, 4) == 1.5 and buffer.readf32(b, 12) == 1e10)
 ```
 
 Under the `jit` feature, `native_code::vector_buffer::VectorBufferWriter` lowers the same call
-to three native f32 stores; natively compiled functions reach this shim only when a guard fails.
+to three native f32 stores; natively compiled functions reach this one only when a guard fails.
 [Native code](@/docs/native-code.md) covers the hooks.
