@@ -669,6 +669,17 @@ fn matmul_every_kernel_boundary_matches_the_ordered_triple_loop() {
             (7, 130, 272),
             (7, 300, 513),
             (2, 3, 513),
+            // Around the longest inner pass, the narrowest column pass and where a pass starts to widen.
+            (7, 255, 97),
+            (13, 256, 95),
+            (7, 256, 96),
+            (8, 257, 97),
+            (6, 257, 112),
+            (7, 513, 193),
+            (7, 95, 257),
+            (7, 96, 256),
+            (7, 97, 273),
+            (9, 200, 129),
             (1, 4097, 3),
             (1, 5, 257),
         ]);

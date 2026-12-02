@@ -21,8 +21,10 @@ use crate::compute::{Shape, View};
 
 /// Elements per dispatch. `benches/compute-results` holds the sweep behind this value.
 pub const CHUNK: usize = 1024;
-/// Inner-dimension rows per matmul pass, ascending so each element's addition order is intact.
-const K_BLOCK: usize = 128;
+/// Inner-dimension rows per matmul pass, ascending so each element's addition order is intact. One
+/// column block of a pass (`K_BLOCK * NR * 4` bytes) is half of a 32 KiB first-level cache, and a
+/// longer pass reads and writes the output fewer times.
+const K_BLOCK: usize = 256;
 
 /// Which instantiation of the kernels executes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -751,9 +753,19 @@ pub(crate) fn elementwise(
 const MR: usize = 6;
 const NR: usize = 16;
 const NR_NARROW: usize = 8;
-/// Columns per packed pass, so one pass of `b` (`K_BLOCK * N_BLOCK * 4` bytes) fits half of the
-/// smallest second-level cache this targets. `k` still ascends for every element, inside each pass.
-const N_BLOCK: usize = 256;
+/// Columns per packed pass, so one pass of `b` (`K_BLOCK * N_BLOCK * 4` bytes, 96 KiB) fits well inside
+/// the smallest second-level cache this targets. `k` still ascends for every element, inside each pass.
+const N_BLOCK: usize = 96;
+/// The most columns a pass of a short inner dimension covers. Wider ones pack more than they reuse.
+const N_BLOCK_SHORT: usize = 256;
+/// [`N_BLOCK`] for an inner dimension shorter than [`K_BLOCK`]: as many more columns as keep a pass the
+/// same size, up to a limit. A narrow pass would move along the output too often for so few products.
+const fn column_block(k: usize) -> usize {
+    if k * N_BLOCK_SHORT <= K_BLOCK * N_BLOCK { N_BLOCK_SHORT } else { K_BLOCK * N_BLOCK / min(k, K_BLOCK) / NR * NR }
+}
+const fn min(a: usize, b: usize) -> usize {
+    if a < b { a } else { b }
+}
 
 /// The width a remainder of `columns < NR` packs to: its lanes past `columns` hold zeros and their
 /// results are discarded, so a remainder costs one fixed kernel and never a scalar loop.
@@ -1191,8 +1203,9 @@ fn column_rows<const FUSED: bool>(a: &[Element], b: &[Element], k: usize, out: &
 /// One packing pass per block of rows of `b` and per block of its columns, in the order `matmul_body`
 /// reads them.
 fn passes(k: usize, n: usize) -> impl Iterator<Item = (usize, usize, usize, usize)> {
-    (0..n).step_by(N_BLOCK).flat_map(move |first| {
-        let cols = (n - first).min(N_BLOCK);
+    let widest = column_block(k);
+    (0..n).step_by(widest).flat_map(move |first| {
+        let cols = (n - first).min(widest);
         (0..k).step_by(K_BLOCK).map(move |start| (start, (start + K_BLOCK).min(k), first, cols))
     })
 }
@@ -1287,7 +1300,8 @@ pub(crate) fn matmul_scratch(m: usize, k: usize, n: usize) -> usize {
     if tiny || m <= MR || n <= 1 {
         return 0;
     }
-    let widest = if n >= N_BLOCK { N_BLOCK } else { n / NR * NR + remainder_width(n % NR) };
+    let block = column_block(k);
+    let widest = if n >= block { block } else { n / NR * NR + remainder_width(n % NR) };
     k.min(K_BLOCK) * widest * 4
 }
 
