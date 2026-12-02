@@ -632,35 +632,12 @@ private:
         }
     }
 
-    // Whether a statement may begin after this token: what tells the `export` of a declaration
-    // from a name spelled `export`, as in `local y = t.export` before the next declaration.
-    static bool endsStatement(int t)
-    {
-        switch (t)
-        {
-        case T::Name: case T::Number: case T::QuotedString: case T::RawString: case T::InterpStringSimple:
-        case T::InterpStringEnd: case T::Dot3: case T::ReservedNil: case T::ReservedTrue: case T::ReservedFalse:
-        case T::ReservedEnd: case T::ReservedThen: case T::ReservedDo: case T::ReservedElse: case T::ReservedRepeat:
-        case T::ReservedBreak: case ';': case ')': case ']': case '}': case '?':
-            return true;
-        default:
-            return false;
-        }
-    }
-
-    // A '>' ends a generic type or compares: before an `export` on a later line it ends a type.
-    bool closesType(const std::vector<Token>& all, size_t at) const
-    {
-        const size_t end = all[at].range.end;
-        return all[at].type == '>' && source.substr(end, all[at + 1].range.begin - end).find('\n') != std::string_view::npos;
-    }
-
     void localPattern(const std::vector<Token>& all, size_t at)
     {
         LocalPattern local;
         local.keyword = all[at].range;
-        if (at > 0 && all[at - 1].type == T::Name && text(all[at - 1].range) == "export" && (at == 1 || endsStatement(all[at - 2].type) || closesType(all, at - 2)))
-            local.exported = all[at - 1].range;
+        if (at > 0 && all[at - 1].type == T::Name && text(all[at - 1].range) == "export")
+            local.exportName = all[at - 1].range;
         size_t i = at + 1;
         local.pattern = recordPattern(all, i, 0);
         if (stopped) return;

@@ -2,7 +2,7 @@
 //! `LuauExportValueTypecheck`): what a module exports, the errors, and l3i's own syntax with them.
 
 use l3i::Runtime;
-use l3i::source::{CompileOptions, LoadScope, disassemble};
+use l3i::source::{CompileOptions, LoadScope, LoweringMode, disassemble, lowering_snapshot};
 
 /// `test` run with the global `chunk`, a function that runs `module`.
 fn with_module(module: &str, test: &str) -> Result<String, String> {
@@ -80,18 +80,139 @@ fn an_export_on_its_own_line_keeps_line_numbers() {
     assert_eq!(with_module(module, LIST).unwrap(), "a=number");
 }
 
-/// A name spelled `export` that ends the statement before a pattern is not the keyword.
+/// Programs in which `export` is an ordinary name right before a pattern, and what they return.
+const ORDINARY: &[(&str, &str)] = &[
+    ("local t = {export = {a = 7}}\nlocal y = t.export\nlocal {a} = y\nreturn a", "7"),
+    ("local export = {a = 7}\nlocal y = export\nlocal {a} = y\nreturn a", "7"),
+    ("local t = {export = {a = 7}}\nlocal y = t.export local {a} = y\nreturn a", "7"),
+    ("local export\nlocal {a} = {a = 7}\nreturn a", "7"),
+    ("local export = 7\nlocal y = if false then 0 else export\nlocal {a} = {a = 5}\nreturn y + a", "12"),
+    ("local export = 7\nlocal y = if true then export else export\nlocal {a} = {a = 5}\nreturn y + a", "12"),
+    (
+        "local export = 7\nlocal y = if false then 0 elseif true then if false then 1 else export else 2\nlocal {a} = {a = 5}\nreturn y + a",
+        "12",
+    ),
+    (
+        "local export = 7\nlocal y = if false then 0 elseif false then 1 else if false then 2 else\n-- why\nexport\nlocal {a} = {a = 5}\nreturn y + a",
+        "12",
+    ),
+    ("local export = 2\nlocal c = 3 >\n    export\nlocal {a} = {a = 7}\nreturn if c then a else 0", "7"),
+    ("local export = 2\nlocal c = 3 > export local {a} = {a = 7}\nreturn if c then a else 0", "7"),
+    ("local export = 2\nlocal c = 1 <\n    export\nlocal {a} = {a = 7}\nreturn if c then a else 0", "7"),
+    ("local export = 2\nlocal c = not export\nlocal {a} = {a = 7}\nreturn if c then 0 else a", "7"),
+    ("local export = 2\nlocal c = 1 ..\nexport\nlocal {a} = {a = 7}\nreturn c .. a", "127"),
+    ("local export = true\nlocal c = false or\nexport\nlocal {a} = {a = 7}\nreturn if c then a else 0", "7"),
+    ("type export = number\nlocal n: export\nlocal {a} = {a = 7}\nreturn a", "7"),
+    ("type export = number\ntype N = number |\nexport\nlocal {a} = {a = 7}\nreturn a", "7"),
+    ("type export = number\ntype F = (number) -> export\nlocal {a} = {a = 7}\nreturn a", "7"),
+    ("local export = 1\nlocal y = 2 :: typeof(export)\nexport = y\nlocal {a} = {a = 7}\nreturn a", "7"),
+    (
+        "local r = {}\nlocal n = 0\nrepeat n += 1 until n > 1\nlocal export = r\nr.x = export\nlocal {a} = {a = 7}\nreturn a",
+        "7",
+    ),
+];
+
+/// Text that may come right before a real export of a pattern, on its line or the next.
+const BEFORE: &[&str] = &[
+    "",
+    "local n = 1",
+    "local s = 'x'",
+    "local s = `x`",
+    "local t = {}",
+    "local t = {} local u = t[1]",
+    "type N = number",
+    "type N = number?",
+    "type N = 'x'",
+    "type B<T> = {v: T} type N = B<number>",
+    "type B<T> = {v: T} type N = B<B<number>>",
+    "type B<T> = {v: T} local b: B<number>",
+    "type N = typeof(1)",
+    "type F = () -> ()",
+    "type F = (number) -> {number}",
+    "local x = 1 :: number",
+    "local y = if true then 1 else 2",
+    "local c = 1 > 2",
+    "do end",
+    "local function f() end",
+    "local export = 1",
+    "print;",
+];
+
 #[test]
 fn a_name_spelled_export_before_a_pattern_stays_a_name() {
-    for source in [
-        "local t = {export = {a = 7}}\nlocal y = t.export\nlocal {a} = y\nreturn a",
-        "local export = {a = 7}\nlocal y = export\nlocal {a} = y\nreturn a",
-        "local t = {export = {a = 7}}\nlocal y = t.export local {a} = y\nreturn a",
-        "local export\nlocal {a} = {a = 7}\nreturn a",
-        "local a, export = 1, 0\nlocal y = a > export local {b} = {b = 7}\nreturn if y then b else 0",
-    ] {
-        assert_eq!(with_module(source, "return tostring(chunk())").unwrap(), "7", "{source}");
+    for (source, expected) in ORDINARY {
+        assert_eq!(with_module(source, "return tostring(chunk())").as_deref(), Ok(*expected), "{source}");
+        let lowered = lowering_snapshot(source, LoweringMode::Compile).unwrap();
+        assert!(!lowered.contains("export local a ="), "{lowered}");
     }
+}
+
+#[test]
+fn a_real_export_of_a_pattern_is_found_whatever_comes_before_it() {
+    for before in BEFORE {
+        // `print;` is not a statement; everything else is, with or without a line break.
+        let before = if *before == "print;" { "print();" } else { before };
+        for gap in [" ", "\n", " --[[c]] ", "\n\n-- c\n"] {
+            let source = format!("{before}{gap}export local {{x, y: {{z}}}} = {{x = 1, y = {{z = 2}}}}");
+            assert_eq!(with_module(&source, LIST).as_deref(), Ok("x=number z=number"), "{source}");
+            let lowered = lowering_snapshot(&source, LoweringMode::Compile).unwrap();
+            assert_eq!(lowered.matches("export local ").count(), 2, "{lowered}");
+            assert!(!lowered.contains("export local __l3i"), "{lowered}");
+        }
+    }
+}
+
+#[test]
+fn an_exported_pattern_that_binds_no_name_is_an_error() {
+    for (line, source) in [
+        (1, "export local {} = {}"),
+        (2, "local function f()\n    export local {} = {}\nend\nf()"),
+        (1, "export local {nested: {}} = {nested = {}}"),
+        (3, "type B<T> = {v: T}\ntype N = B<number>\nexport local {a: {b: {}}} = {}"),
+    ] {
+        let error = with_module(source, "return ''").unwrap_err();
+        let expected = format!("m:{line}: an exported record pattern must bind at least one name");
+        assert!(error.contains(&expected), "{source}: {error}");
+    }
+    let nested = with_module("\ndo\n  export local {a} = {a = 1}\nend", "return ''").unwrap_err();
+    assert!(nested.contains("m:3: 'export' may only be applied to top-level statements"), "{nested}");
+    assert_eq!(with_module("local {} = {}\nreturn 1", "return tostring(chunk())").as_deref(), Ok("1"));
+}
+
+#[cfg(feature = "syntax")]
+#[test]
+fn the_tree_tells_an_export_from_a_name() {
+    use l3i::extension::{RuntimePlan, RuntimePolicy};
+    use l3i::syntax::SyntaxExtension;
+    let plan = RuntimePlan::builder()
+        .policy(RuntimePolicy::new().compat_global("@dream/luau", "luau"))
+        .extension(SyntaxExtension)
+        .finalize()
+        .unwrap();
+    let runtime = Runtime::from_plan(&plan).unwrap();
+    let exported = |source: &str| -> String {
+        runtime.set_global("source", &source).unwrap();
+        runtime
+            .eval(
+                r"
+                local r = luau.parse(source)
+                local out = {}
+                for _, e in r.errors do table.insert(out, e.message) end
+                for _, s in r.root.body do
+                    if s.kind == 'StatLocalPattern' then table.insert(out, tostring(s.isExported)) end
+                end
+                return table.concat(out, ' | ')
+                ",
+            )
+            .unwrap()
+    };
+    for (source, _) in ORDINARY {
+        assert_eq!(exported(source), "false", "{source}");
+    }
+    for before in BEFORE.iter().filter(|b| **b != "print;") {
+        assert_eq!(exported(&format!("{before} export local {{x}} = {{x = 1}}")), "true", "{before}");
+    }
+    assert!(exported("export local {} = {}").starts_with("an exported record pattern must bind at least one name"));
 }
 
 #[cfg(feature = "syntax")]
@@ -209,7 +330,14 @@ fn exports_have_types_in_the_modules_that_require_them() {
         }
     }
 
+    // `export` as a name in the module that requires it is typed as a name.
     for (line, expected) in [
+        (
+            "local export = 2\nlocal c: boolean = 3 >\n    export\nlocal {a} = {a = 7}\nlocal n: number = a\nprint(c, n, m.n)",
+            None,
+        ),
+        ("local export = 7\nlocal y: number = if m.n > 0 then 0 else export\nlocal {a} = {a = 5}\nprint(y + a)", None),
+        ("export local {} = m", Some("an exported record pattern must bind at least one name")),
         ("local a: number, b: string, c: string = m.n, m.f(2), m.p; print(a, b, c)", None),
         ("local a: string = m.n; print(a)", Some("Expected this to be 'string', but got 'number'")),
         ("local a: number = m.p; print(a)", Some("Expected this to be 'number', but got 'string'")),

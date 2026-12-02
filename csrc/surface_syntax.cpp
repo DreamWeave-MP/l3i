@@ -1672,9 +1672,16 @@ void returnTypes(const Text& first, std::string_view source, Document& document)
     parsed.root->visit(&finder);
 }
 
+bool bindsName(const Pattern& pattern)
+{
+    return std::any_of(pattern.fields.begin(), pattern.fields.end(),
+        [](const PatternField& field) { return !field.target.record || bindsName(field.target); });
+}
+
 // Luau owns where a declaration's value ends and where a function body starts. The first
 // lowering names every pattern by its holder; Luau's parse of it finds each holder's declaration
-// or parameter, and the field reads go exactly there in the second lowering.
+// or parameter, and the field reads go exactly there in the second lowering. Luau also owns whether
+// a name `export` before a declaration is its keyword: the first lowering leaves it in place.
 void locate(const Text& first, const std::function<std::string(const Pattern&)>& holder, Document& document)
 {
     std::unordered_map<std::string, size_t> locals, parameters;
@@ -1707,6 +1714,12 @@ void locate(const Text& first, const std::function<std::string(const Pattern&)>&
         {
             const size_t at = originalBegin(first.segments, offset(node->values.data[1]->location.begin));
             document.errors.push_back({{at, at}, "a record pattern declaration binds exactly one pattern to one value"});
+        }
+        if (node->isExported)
+        {
+            local.exported = local.exportName;
+            if (local.pattern.complete && !bindsName(local.pattern))
+                document.errors.push_back({local.pattern.range, "an exported record pattern must bind at least one name"});
         }
         locals.erase(it); // A holder is declared once; later same-named locals are not it.
     };
@@ -1748,12 +1761,15 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
         result.document = std::move(document);
         return result;
     }
-    // The frontend's estimates are used only when every pattern has one; otherwise, or when
-    // not asked to estimate, Luau's parse of a first lowering locates every boundary.
+    // The frontend's estimates are used only when every pattern has one; otherwise, or when not
+    // asked to estimate, or when a name `export` comes right before a pattern, Luau's parse of a
+    // first lowering locates every boundary and says which of those names are the keyword.
     const auto known = [](const auto& list) {
         return std::all_of(list.begin(), list.end(), [](const auto& pattern) { return pattern.extract != SIZE_MAX; });
     };
-    result.estimated = patterns && estimated && known(document.locals) && known(document.parameters);
+    const bool exportNames = std::any_of(document.locals.begin(), document.locals.end(),
+        [](const LocalPattern& local) { return !local.exportName.empty(); });
+    result.estimated = patterns && estimated && !exportNames && known(document.locals) && known(document.parameters);
     if (patterns && !result.estimated)
     {
         for (auto& local : document.locals) local.extract = SIZE_MAX;

@@ -54,8 +54,9 @@ struct PatternField
 // value's first value is destructured, exactly as `local holder[: Type] = value` would bind it.
 struct LocalPattern
 {
-    Range exported; // The `export` before it; empty without one.
-    Range keyword;  // `local`
+    Range exportName; // The name `export` right before it, a keyword or an ordinary name; empty without one.
+    Range exported;   // The same once Luau's parse says it is the keyword: filled by lowering.
+    Range keyword;    // `local`
     Pattern pattern;
     Range colon;  // The whole-pattern annotation's ':'; empty without an annotation.
     Range equals; // '='; empty when missing.

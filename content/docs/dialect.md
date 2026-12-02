@@ -247,7 +247,8 @@ RecordField    := Identifier | Identifier ":" BindingPattern
 under the 128 limit; `{}` evaluates its source and reads nothing. `=` is never a rename, so it
 stays free for a nil-default form if one is ever added. Keys are Luau names.
 
-`export local {x, y} = position` at the top level of a module exports every name the pattern binds.
+`export local {x, y} = position` at the top level of a module exports every name the pattern binds, and it must bind at least one. Luau's
+parser decides whether `export` is the keyword or an ordinary name.
 
 ### What it means
 
@@ -294,6 +295,7 @@ Rejected, one diagnostic per mistake, at the offending token:
 | `local [a, b] = v` | `indexed destructuring is not supported; ...` |
 | `local {x}, y = v`, `local {x} = a, b` | `a record pattern declaration binds exactly one pattern to one value` |
 | `for {id} in pairs(t) do end` | `record patterns are not supported in generic for loops; ...` |
+| `export local {} = e` | `an exported record pattern must bind at least one name` |
 | `local {x}` | `expected '=' after record pattern; ...` |
 
 Assignment into existing bindings, structural matching, per-field annotations, defaults, rest,
