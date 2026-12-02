@@ -217,6 +217,12 @@ using namespace Luau;
     X(KStatBlock, "StatBlock") \
     X(KStatIf, "StatIf") \
     X(KStatWhile, "StatWhile") \
+    X(KStatMatch, "StatMatch") \
+    X(KMatchArm, "MatchArm") \
+    X(subject, "subject") \
+    X(arms, "arms") \
+    X(patterns, "patterns") \
+    X(guard, "guard") \
     X(KStatRepeat, "StatRepeat") \
     X(KStatBreak, "StatBreak") \
     X(KStatContinue, "StatContinue") \
@@ -499,10 +505,24 @@ struct LocalElseNode
     const L3i::Surface::LocalElse* record = nullptr;
     AstStatBlock* body = nullptr;
 };
+struct MatchNode
+{
+    const L3i::Surface::Match* record = nullptr;
+    AstExpr* subject = nullptr;
+    struct Arm
+    {
+        AstArray<AstExpr*> patterns{};
+        AstExpr* guard = nullptr;
+        AstStatBlock* body = nullptr;
+    };
+    std::vector<Arm> arms;
+    AstStatBlock* otherwise = nullptr;
+};
 struct ConstructNodes
 {
     std::unordered_map<AstStatLocal*, LocalElseNode> handlers;
     std::vector<L3i::Surface::NilOperator> operators;
+    std::unordered_map<AstStatBlock*, MatchNode> matches;
 
     // The operator between two nodes, when there is one. `positions` turns a Position into an offset.
     template<class Positions>
@@ -522,12 +542,65 @@ struct Constructs final : AstVisitor
         for (size_t i = 0; i < source.size(); ++i)
             if (source[i] == '\n') starts.push_back(i + 1);
         nodes.operators = document.nilOperators;
+        for (const auto& record : document.matches) matches.emplace(record.keyword.begin, &record);
         for (const auto& record : document.localElses) elses.emplace(record.token.begin + 2, &record);
     }
     size_t offset(Position p) const { return p.line < starts.size() ? starts[p.line] + p.column : SIZE_MAX; }
+    static void drop(AstStatBlock* block)
+    {
+        ++block->body.data;
+        --block->body.size;
+    }
+    void match(AstStatBlock* block, const L3i::Surface::Match& record)
+    {
+        MatchNode node;
+        node.record = &record;
+        if (auto* subject = block->body.data[0]->as<AstStatAssign>(); subject && subject->values.size) node.subject = subject->values.data[0];
+        for (size_t k = 1; k < block->body.size; ++k)
+        {
+            auto* body = block->body.data[k]->as<AstStatBlock>();
+            if (!body) continue;
+            if (node.arms.size() == record.arms.size())
+            {
+                if (!node.otherwise) node.otherwise = body;
+                continue;
+            }
+            MatchNode::Arm arm;
+            arm.body = body;
+            auto* patterns = body->body.size ? body->body.data[0]->as<AstStatAssign>() : nullptr;
+            if (patterns)
+            {
+                arm.patterns = patterns->values;
+                drop(body);
+                auto* guard = !record.arms[node.arms.size()].guard.empty() && body->body.size ? body->body.data[0]->as<AstStatAssign>() : nullptr;
+                if (guard && guard->values.size)
+                {
+                    arm.guard = guard->values.data[0];
+                    drop(body);
+                }
+            }
+            node.arms.push_back(std::move(arm));
+        }
+        for (const MatchNode::Arm& arm : node.arms)
+            arm.body->visit(this);
+        if (node.otherwise) node.otherwise->visit(this);
+        if (node.subject) node.subject->visit(this);
+        for (const MatchNode::Arm& arm : node.arms)
+            if (arm.guard) arm.guard->visit(this);
+        nodes.matches.emplace(block, std::move(node));
+    }
     // A handler's block belongs to its declaration, not to the block around both.
     bool visit(AstStatBlock* block) override
     {
+        // The block around a match may begin where it does; only the match's holds its subject.
+        if (!matches.empty() && block->body.size && block->body.data[0]->is<AstStatAssign>())
+            if (auto it = matches.find(offset(block->location.begin)); it != matches.end() && !nodes.matches.count(block))
+            {
+                const L3i::Surface::Match* record = it->second;
+                matches.erase(it);
+                match(block, *record);
+                return false;
+            }
         size_t kept = 0;
         for (size_t i = 0; i < block->body.size; ++i)
         {
@@ -550,6 +623,7 @@ struct Constructs final : AstVisitor
     ConstructNodes& nodes;
     std::vector<size_t> starts{0};
     std::unordered_map<size_t, const L3i::Surface::LocalElse*> elses;
+    std::unordered_map<size_t, const L3i::Surface::Match*> matches;
 };
 
 struct SurfaceClause
@@ -1356,8 +1430,45 @@ public:
         return false;
     }
 
+    void matchNode(AstStatBlock* node, const MatchNode& match)
+    {
+        const L3i::Surface::Match& record = *match.record;
+        stat(node, KStatMatch, 4);
+        setNode(subject, match.subject);
+        newTable(int(match.arms.size()), 0);
+        for (size_t i = 0; i < match.arms.size(); ++i)
+        {
+            const MatchNode::Arm& arm = match.arms[i];
+            // An arm ends where the next keyword of the match begins.
+            const Position close = i + 1 < record.arms.size() ? position(record.arms[i + 1].when.begin)
+                : !record.otherwise.empty()                   ? position(record.otherwise.begin)
+                : !record.end.empty()                         ? position(record.end.begin)
+                                                              : node->location.end;
+            open(KMatchArm, Location(position(record.arms[i].when.begin), close), 4);
+            setArray(patterns, arm.patterns);
+            if (arm.guard) setNode(guard, arm.guard);
+            arm.body->location = Location(position(record.arms[i].then.end), close);
+            setNode(body, arm.body);
+            span(keywordLocation, location(record.arms[i].when));
+            popAt(int(i + 1));
+        }
+        popInto(arms);
+        if (match.otherwise)
+        {
+            match.otherwise->location =
+                Location(position(record.otherwise.end), record.end.empty() ? node->location.end : position(record.end.begin));
+            setNode(elsebody, match.otherwise);
+            span(elseLocation, location(record.otherwise));
+        }
+    }
+
     bool visit(AstStatBlock* node) override
     {
+        if (auto found = constructs.matches.find(node); found != constructs.matches.end())
+        {
+            matchNode(node, found->second);
+            return false;
+        }
         stat(node, KStatBlock, 2);
         setArray(body, node->body);
         setBool(hasEnd, node->hasEnd);

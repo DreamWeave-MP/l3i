@@ -30,8 +30,9 @@ struct Candidates
     std::vector<Rewrite> masks;
     std::vector<ElseCandidate> elses;
     std::vector<NilOperator> operators;
+    std::vector<Match> matches;
     std::vector<size_t> brackets; // Every '[' token.
-    bool empty() const { return elses.empty() && operators.empty(); }
+    bool empty() const { return elses.empty() && operators.empty() && matches.empty(); }
 };
 
 // Negative-only and cheap: false when no construct can appear anywhere in the text.

@@ -206,6 +206,22 @@ struct NilOperator
     Range token; // The `?`, `??` or `??=`.
 };
 
+// `match subject when patterns [if guard] then block ... [else block] end`.
+struct MatchArm
+{
+    Range when;
+    std::vector<Range> commas; // Between its patterns.
+    Range guard;               // `if`; empty without one.
+    Range then;                // Empty when missing.
+};
+struct Match
+{
+    Range keyword; // `match`
+    std::vector<MatchArm> arms;
+    Range otherwise; // `else`; empty without one.
+    Range end;       // `end`; empty when missing.
+};
+
 // One piece of a rewrite's text: as written, after the name of the lowering's operations, or
 // after the generated name of the construct at `offset`.
 struct Part
@@ -220,7 +236,7 @@ struct Part
 struct Rewrite
 {
     Range range;
-    enum Kind { Close, Split, Raise, Open, Replace } kind; // `Raise` only compiles: types cannot see it.
+    enum Kind { Close, Split, Open, Replace } kind;
     Range anchor;
     std::vector<Part> parts;
     // What an insertion and its partner enclose. Empty: it stands alone.
@@ -244,6 +260,7 @@ struct Document
     // Constructs masked before this document was parsed (surface_constructs.h), and what lowers them.
     std::vector<LocalElse> localElses;
     std::vector<NilOperator> nilOperators;
+    std::vector<Match> matches;
     std::vector<Rewrite> rewrites;
     // Original Comment/BlockComment/BrokenComment token ranges, in source order.
     // The no-surface fast path may leave this empty; stock parsing owns trivia

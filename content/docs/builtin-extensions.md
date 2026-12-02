@@ -1482,6 +1482,8 @@ assert(comprehension.kind == 'ExprComprehension')
 | `ExprIndexName` with `op` `"?."` or `"?:"` | `a?.b`, and the `func` of `a?:m()` |
 | `ExprIndexExpr` with `safe` | `a?[k]` |
 | `ExprBinary`, `StatCompoundAssign` with `op` `"??"` | `a ?? b` and `x ??= v` |
+| `StatMatch` | `subject`, `arms`, and with an `else` its block `elsebody` and `elseLocation` |
+| `MatchArm` | `patterns`, optional `guard`, `body` and `keywordLocation` |
 | `StatLocal` with an `else` | `handler`, its block, and `elseLocation`; the declaration ends where the block does |
 | `StatLocalPattern` | `pattern`, `isExported`, optional `annotation`, `value` and `equalsSignLocation`; a declaration still missing its `=` has no `value` |
 | `PatternRecord` | `fields`, `openLocation`, optional `closeLocation`, `hasClose`, `complete`, and in parameter position the parameter's `annotation`; appears in `ExprFunction.args` and `ComprehensionGenerator.bindings` in the slot's position |

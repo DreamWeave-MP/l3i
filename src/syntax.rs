@@ -334,6 +334,14 @@ pub const TYPES: &[(&str, &str)] = &[
         "{ kind: \"StatIf\", line: number, column: number, endLine: number, endColumn: number, hasSemicolon: boolean, condition: dream_luau_Expr, thenbody: dream_luau_StatBlock, elsebody: (dream_luau_StatBlock | dream_luau_StatIf)?, thenLocation: dream_luau_Span?, elseLocation: dream_luau_Span?, conditionLocal: dream_luau_Local? }",
     ),
     (
+        "dream_luau_MatchArm",
+        "{ kind: \"MatchArm\", line: number, column: number, endLine: number, endColumn: number, patterns: { dream_luau_Expr }, guard: dream_luau_Expr?, body: dream_luau_StatBlock, keywordLocation: dream_luau_Span }",
+    ),
+    (
+        "dream_luau_StatMatch",
+        "{ kind: \"StatMatch\", line: number, column: number, endLine: number, endColumn: number, hasSemicolon: boolean, subject: dream_luau_Expr, arms: { dream_luau_MatchArm }, elsebody: dream_luau_StatBlock?, elseLocation: dream_luau_Span? }",
+    ),
+    (
         "dream_luau_StatWhile",
         "{ kind: \"StatWhile\", line: number, column: number, endLine: number, endColumn: number, hasSemicolon: boolean, condition: dream_luau_Expr, body: dream_luau_StatBlock, hasDo: boolean, conditionLocal: dream_luau_Local? }",
     ),
@@ -479,7 +487,7 @@ pub const TYPES: &[(&str, &str)] = &[
     ),
     (
         "dream_luau_Stat",
-        "dream_luau_StatBlock | dream_luau_StatIf | dream_luau_StatWhile | dream_luau_StatRepeat | dream_luau_StatBreak | dream_luau_StatContinue | dream_luau_StatReturn | dream_luau_StatExpr | dream_luau_StatLocal | dream_luau_StatLocalPattern | dream_luau_StatFor | dream_luau_StatForIn | dream_luau_StatAssign | dream_luau_StatCompoundAssign | dream_luau_StatFunction | dream_luau_StatLocalFunction | dream_luau_StatTypeAlias | dream_luau_StatTypeFunction | dream_luau_StatDeclareGlobal | dream_luau_StatDeclareFunction | dream_luau_StatDeclareExternType | dream_luau_StatClass | dream_luau_StatError",
+        "dream_luau_StatBlock | dream_luau_StatIf | dream_luau_StatMatch | dream_luau_StatWhile | dream_luau_StatRepeat | dream_luau_StatBreak | dream_luau_StatContinue | dream_luau_StatReturn | dream_luau_StatExpr | dream_luau_StatLocal | dream_luau_StatLocalPattern | dream_luau_StatFor | dream_luau_StatForIn | dream_luau_StatAssign | dream_luau_StatCompoundAssign | dream_luau_StatFunction | dream_luau_StatLocalFunction | dream_luau_StatTypeAlias | dream_luau_StatTypeFunction | dream_luau_StatDeclareGlobal | dream_luau_StatDeclareFunction | dream_luau_StatDeclareExternType | dream_luau_StatClass | dream_luau_StatError",
     ),
     (
         "dream_luau_Type",
@@ -488,7 +496,7 @@ pub const TYPES: &[(&str, &str)] = &[
     ("dream_luau_TypePack", "dream_luau_TypePackExplicit | dream_luau_TypePackVariadic | dream_luau_TypePackGeneric"),
     (
         "dream_luau_Node",
-        "dream_luau_Expr | dream_luau_Stat | dream_luau_Type | dream_luau_TypePack | dream_luau_Local | dream_luau_Attr | dream_luau_GenericType | dream_luau_GenericTypePack | dream_luau_TableItem | dream_luau_TableProp | dream_luau_TableIndexer | dream_luau_DeclaredProp | dream_luau_ArgumentName | dream_luau_ComprehensionClause | dream_luau_PatternRecord | dream_luau_PatternField | dream_luau_PatternIdentifier",
+        "dream_luau_Expr | dream_luau_Stat | dream_luau_Type | dream_luau_TypePack | dream_luau_Local | dream_luau_Attr | dream_luau_GenericType | dream_luau_GenericTypePack | dream_luau_TableItem | dream_luau_TableProp | dream_luau_TableIndexer | dream_luau_DeclaredProp | dream_luau_ArgumentName | dream_luau_ComprehensionClause | dream_luau_MatchArm | dream_luau_PatternRecord | dream_luau_PatternField | dream_luau_PatternIdentifier",
     ),
     (
         "dream_luau_Comment",
