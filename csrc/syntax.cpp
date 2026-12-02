@@ -70,6 +70,8 @@ using namespace Luau;
     X(SMax, "max") \
     X(SAny, "any") \
     X(SAll, "all") \
+    X(SFirst, "first") \
+    X(SKeyed, "keyed") \
     X(KStatLocalPattern, "StatLocalPattern") \
     X(KPatternRecord, "PatternRecord") \
     X(KPatternField, "PatternField") \
@@ -503,6 +505,7 @@ struct SurfaceExpression
     const L3i::Surface::Comprehension* record = nullptr;
     std::vector<SurfaceClause> clauses;
     AstExpr* projection = nullptr;
+    AstExpr* key = nullptr;
     AstExpr* sink = nullptr;
     AstExpr* sinkOffset = nullptr;
 };
@@ -601,6 +604,7 @@ public:
                     for (AstLocal* target : pattern.targets) local(target);
             }
         }
+        walk(it->second.key);
         walk(it->second.projection);
         loopDepth = saved;
         return false;
@@ -1799,11 +1803,13 @@ public:
             case L3i::Surface::Reducer::Max: setString(op, SMax); break;
             case L3i::Surface::Reducer::Any: setString(op, SAny); break;
             case L3i::Surface::Reducer::All: setString(op, SAll); break;
+            case L3i::Surface::Reducer::First: setString(op, SFirst); break;
+            case L3i::Surface::Reducer::Keyed: setString(op, SKeyed); break;
             case L3i::Surface::Reducer::Sum:
             case L3i::Surface::Reducer::None: setString(op, SSum); break;
             }
         }
-        open(KExprComprehension, location(record.range), 8);
+        open(KExprComprehension, location(record.range), 9);
         span(openLocation, location(record.open));
         if (!record.close.empty()) span(closeLocation, location(record.close));
         if (!record.arrow.empty()) span(arrowLocation, location(record.arrow));
@@ -1902,6 +1908,11 @@ public:
             popAt(int(i + 1));
         }
         popInto(clauses);
+        if (record.reducer == L3i::Surface::Reducer::Keyed)
+        {
+            surfaceExpr(surface.key, record.key);
+            popInto(key);
+        }
         surfaceExpr(surface.projection, record.projection);
         popInto(projection);
         if (reduction || sink) popInto(expr);
@@ -2168,6 +2179,7 @@ int l3i_luau_parse(lua_State* L, const char* source, size_t length, int flags)
                     }
                 }
                 surface.projection = index.expression(site.projection);
+                surface.key = index.expression(site.key);
                 surface.sink = index.expression(site.sink);
                 surface.sinkOffset = index.expression(site.sinkOffset);
                 surfaces.emplace(call, std::move(surface));

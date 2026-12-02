@@ -335,14 +335,19 @@ int main()
     {
         // Every reducer spelling is one record kind; member access and other names are not reducers.
         const std::pair<std::string_view, Reducer> reducers[] = {{"sum", Reducer::Sum}, {"min", Reducer::Min},
-            {"max", Reducer::Max}, {"any", Reducer::Any}, {"all", Reducer::All}};
+            {"max", Reducer::Max}, {"any", Reducer::Any}, {"all", Reducer::All}, {"first", Reducer::First},
+            {"keyed", Reducer::Keyed}};
         for (const auto& [name, kind] : reducers)
         {
-            const std::string s = std::string(name) + " -- trivia\n[for x in xs => x]";
+            const std::string s = std::string(name) + " -- trivia\n[for x in xs => " + (kind == Reducer::Keyed ? "x, x]" : "x]");
             const auto d = parseSurface(s);
             assert(d.errors.empty() && d.comprehensions.size() == 1);
             assert(d.comprehensions[0].reducer == kind && slice(s, d.comprehensions[0].reducerPrefix) == name);
             const std::string member = "t." + std::string(name) + "[for x in xs => x]";
+            if (kind == Reducer::Keyed)
+                assert(slice(s, d.comprehensions[0].key) == "x" && !d.comprehensions[0].projection.empty());
+            else
+                assert(d.comprehensions[0].key.empty());
             const auto m = parseSurface(member);
             assert(m.comprehensions.size() == 1 && m.comprehensions[0].reducer == Reducer::None && m.comprehensions[0].postfix);
         }

@@ -1083,7 +1083,7 @@ private:
             const std::string_view name = text(tokens[i].range);
             if (name == "into" && type(i + 1) == '(')
                 i = skipBalanced(tokens, i + 1);
-            else if (name == "min" || name == "max" || name == "any" || name == "all")
+            else if (name == "min" || name == "max" || name == "any" || name == "all" || name == "first" || name == "keyed")
                 ++i;
             else
                 return false;
@@ -1160,6 +1160,8 @@ private:
         if (name == "max") return Reducer::Max;
         if (name == "any") return Reducer::Any;
         if (name == "all") return Reducer::All;
+        if (name == "first") return Reducer::First;
+        if (name == "keyed") return Reducer::Keyed;
         return Reducer::None;
     }
     // The content of a quoted string token names an element kind, optionally `@stride`.
@@ -1758,14 +1760,28 @@ private:
         {
             c.arrow = {tokens[i].range.begin, tokens[i + 1].range.end};
             i += 2;
+            const size_t keyAt = i;
+            size_t keyEnd = i;
+            if (c.reducer == Reducer::Keyed)
+            {
+                c.key = expression(i, depth, true, c.keySuffix);
+                keyEnd = i;
+                if (c.key.empty()) error(c.key, "expected key expression after '=>'");
+                else if (type(i) == ',') ++i;
+                else if (!stopped) error(point(i), "expected ',' and a value after the keyed reducer's key");
+            }
             const size_t projectionAt = i;
-            c.projection = expression(i, depth, true, c.projectionSuffix);
+            c.projection = c.reducer == Reducer::Keyed && type(i - 1) != ',' ? point(i) : expression(i, depth, true, c.projectionSuffix);
             if (!c.projection.empty() && c.projectionSuffix.empty())
             {
                 if (strictClose.empty()) indexPartners();
-                c.neverNil = neverNil(projectionAt, i, numberBindings(c, openAt, i), 0);
+                const auto numbers = numberBindings(c, openAt, i);
+                c.neverNil = neverNil(projectionAt, i, numbers, 0);
+                c.keyNeverNil = !c.key.empty() && c.keySuffix.empty() && neverNil(keyAt, keyEnd, numbers, 0);
             }
-            if (c.projection.empty()) error(c.projection, "expected projection expression after '=>'");
+            if (c.projection.empty() && (c.reducer != Reducer::Keyed || type(projectionAt - 1) == ','))
+                error(c.projection, c.reducer == Reducer::Keyed ? "expected value expression after the keyed reducer's key"
+                                                               : "expected projection expression after '=>'");
         }
         else if (!stopped) error(c.arrow, "expected '=>' and projection expression");
         c.close = point(i);
