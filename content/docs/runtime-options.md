@@ -221,7 +221,7 @@ everything". Every flag on it is there for a stated reason, in the source next t
 - `LuauGcTraceUdata` and `LuauBufferCage`, which gate the embedder GC and memory cage APIs the
   binder exposes; both are inert until a host installs the callback.
 - `LuauPromoteProto`, so functions the inliner rebuilt run as rebuilt. Every script call checks for
-  one even with the inliner off, at 0.8 to 0.9% more instructions on the filter benchmarks.
+  one even with the inliner off: 3 more instructions, 0.8 to 0.9% on the filter benchmarks.
 - `LuauDeclarationFixCrashOnBadUnicode`, a parser crash fix, and, under `analysis`,
   `LuauBanGlobalsInTypeFunctions`, which keeps a type function's globals apart from its module's.
 - `LuauCoroutineFinally` is the one flag not on the list: the builder's `coroutine_finalizers`

@@ -69,7 +69,10 @@ equality, inequality under another tag and a table key, or the runtime is not ma
 **Bytecode from an older build is refused, not misread.** Luau 0.747 dropped the integer constant
 but kept bytecode version 14, so `load_bytecode` walks a chunk's constants first and refuses one
 holding an integer constant, a constant kind this build does not know, or a function cut short,
-with an error naming the chunk. Bytecode is otherwise trusted as Luau trusts it: load only what a
+with an error naming the chunk. The same version number does not mean the same bytecode: Luau
+0.748 writes call instructions 0.747 did not. Key a cache that outlives the build on the l3i
+version, `l3i::LUAU_VERSION` and the compile options; the compiler's flags are fixed for each l3i version.
+Bytecode is otherwise trusted as Luau trusts it: load only what a
 build of l3i compiled.
 
 **Buffers are copied, not sliced.** A script can pass one buffer to two parameters, so safe
