@@ -58,21 +58,31 @@ fn the_inliner_takes_a_hot_call_into_its_caller() {
 }
 
 /// `a < b` as a value is a `LOADB` that jumps over the next one, which the inliner has to follow.
+/// `less` names the function it runs in, so the result also says whether it was inlined.
 #[test]
 fn an_inlined_comparison_keeps_both_answers() {
-    let runtime = Runtime::new().unwrap();
-    runtime.sandbox_luau().unwrap();
-    runtime.set_jit_inliner(true);
-    let stack = runtime.stack();
-    let source = r"
-        local function less(a, b) return a < b end
-        local function ask(a, b) local r = less(a, b) return r end
-        for i = 1, 2000 do
-            assert(ask(i, i + 1) == true, i)
-            assert(ask(i + 1, i) == false, i)
+    const COMPARE: &str = r"
+        local function less(a, b)
+            local name = debug.info(1, 'n')
+            local r = a < b
+            return if r then name else 'not ' .. name
         end
+        local function ask(a, b) local r = less(a, b) return r end
+        for i = 1, 2000 do ask(i, i + 1) end
+        return ask(1, 2) .. ', ' .. ask(2, 1)
     ";
-    stack.load_source("=less", source, &calls_options()).unwrap().invoke::<(), _>(&stack, ()).unwrap();
+    let listing = disassemble(COMPARE, &calls_options()).unwrap();
+    let less = listing.split("Function 1").next().unwrap();
+    assert!(less.contains("LOADB") && less.contains(" +1\n"), "{listing}");
+    let answers = |inliner: bool| -> String {
+        let runtime = Runtime::new().unwrap();
+        runtime.sandbox_luau().unwrap();
+        runtime.set_jit_inliner(inliner);
+        let stack = runtime.stack();
+        stack.load_source("=less", COMPARE, &calls_options()).unwrap().invoke(&stack, ()).unwrap()
+    };
+    assert_eq!(answers(false), "less, not less");
+    assert_eq!(answers(true), "ask, not ask");
 }
 
 /// `LuauCompileCapturedCallTarget`: the call went straight into `f`'s own register, which `f`
