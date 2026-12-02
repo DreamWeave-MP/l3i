@@ -1354,10 +1354,10 @@ fn panels_times_column<const FUSED: bool>(panels: &[Element], b: &[Element], k: 
 /// Bytes of scratch `matmul` needs: one pass of `b`, packed by column block. Nothing when the call
 /// does no packing, which includes every product with no elements or no inner dimension and every
 /// product with a single row group to read the packing.
-pub(crate) fn matmul_scratch(m: usize, k: usize, n: usize) -> usize {
+pub(crate) fn matmul_scratch(m: usize, k: usize, n: usize, isa: Isa) -> usize {
+    let vectors = has_vectors(isa);
     // The textbook loop packs nothing, and allocating for it would cost more than it does.
-    let tiny = m.saturating_mul(k).saturating_mul(n) <= TINY_PRODUCT && k < RELAXED_FROM;
-    if tiny || m <= MR || n <= 1 {
+    if tiny_by_loop(m, k, n, vectors) || reads_in_place(m, k, n, vectors) || n <= 1 {
         return 0;
     }
     let block = column_block(k);
@@ -1365,9 +1365,39 @@ pub(crate) fn matmul_scratch(m: usize, k: usize, n: usize) -> usize {
     k.min(K_BLOCK) * widest * 4
 }
 
+/// Most elements of `b` a product reads where they are, however often: they all fit the first-level
+/// cache, so a packing would only copy them from one place in it to another.
+const IN_PLACE: usize = 8192;
+/// Most elements of `b` a product reads where they are when it reads them few times, and the most
+/// products it may do that for: past either, packing costs less than reading rows spread out.
+const IN_PLACE_BRIEFLY: usize = 40_960;
+const BRIEF_PRODUCTS: usize = 3 << 19;
+/// Whether a product packs nothing, because `b` is small or a packing would be read too few times to
+/// repay it. Only the explicit kernels read a partial column block of `b` in place at no extra cost,
+/// so without them only a single row group does.
+fn reads_in_place(m: usize, k: usize, n: usize, vectors: bool) -> bool {
+    let elements = k.saturating_mul(n);
+    m <= MR
+        || vectors
+            && (elements <= IN_PLACE || elements <= IN_PLACE_BRIEFLY && m.saturating_mul(elements) <= BRIEF_PRODUCTS)
+}
+/// Whether `isa` has the explicit kernels.
+const fn has_vectors(isa: Isa) -> bool {
+    cfg!(target_arch = "x86_64") && matches!(isa, Isa::Avx2 | Isa::Fma)
+}
+
 /// Most scalar products a plain loop beats the block machinery at, whose setup and partial blocks
 /// cost more than this many multiply-adds.
 const TINY_PRODUCT: usize = 512;
+/// The same where the explicit kernels are: they take over almost at once.
+const TINIEST_PRODUCT: usize = 16;
+/// Whether the textbook loop computes this product. The kernel for one column has its own bits for a
+/// long `k` under `Numeric::Fast`, which this loop must not take over.
+fn tiny_by_loop(m: usize, k: usize, n: usize, vectors: bool) -> bool {
+    let products = m.saturating_mul(k).saturating_mul(n);
+    let most = if vectors && m > 1 && n > 1 { TINIEST_PRODUCT } else { TINY_PRODUCT };
+    products <= most && k < RELAXED_FROM
+}
 /// A small product by the textbook loop, each element adding its products in increasing `k`.
 #[inline(always)]
 fn tiny_product<const FUSED: bool>(a: &[Element], b: &[Element], k: usize, n: usize, out: &mut [Element]) {
@@ -1395,7 +1425,7 @@ fn matmul_body<const FUSED: bool>(
 ) {
     let &Operands { a, b, k, n, left, right } = operands;
     let m = out.len() / n;
-    if m * k * n <= TINY_PRODUCT && k < RELAXED_FROM && left.is_none() && right.is_none() {
+    if tiny_by_loop(m, k, n, vectors) && left.is_none() && right.is_none() {
         return tiny_product::<FUSED>(a, b, k, n, out);
     }
     if n == 1 {
@@ -1411,8 +1441,7 @@ fn matmul_body<const FUSED: bool>(
     let mut prepared = right;
     for (start, end, first, cols) in passes(k, n) {
         let pass = Pass { a, k, start, rows: end - start, first, n, vectors };
-        // A single row group would read a packing once, which a copy cannot repay.
-        if m <= MR && prepared.is_none() {
+        if prepared.is_none() && reads_in_place(m, k, n, vectors) {
             let factors = InPlace { b, n, first_column: first, start, end };
             whole_pass::<FUSED, _>(pass, factors, out, m, cols);
             continue;

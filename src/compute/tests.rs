@@ -899,8 +899,8 @@ fn streaming_matvec_preserves_special_values_without_packing_budget() {
                 let mut out = vec![0x55; n * 4];
                 program.run_with(&[ta.borrow(), tb.borrow()], &mut out, &budget, isa, CHUNK).unwrap();
                 assert_same(&floats(&out), &expected, "streaming special values");
+                assert_eq!(crate::compute::kernels::matmul_scratch(1, k, n, isa), 0);
             }
-            assert_eq!(crate::compute::kernels::matmul_scratch(1, k, n), 0);
         }
     }
 }

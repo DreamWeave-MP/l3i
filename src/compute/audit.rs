@@ -16,6 +16,8 @@ fn programs() -> Vec<(&'static str, Program, Vec<Tensor>)> {
     let square = slot(0, 12, 12);
     let walked = laid_out(&values, 12, 12, 2, true);
     let plain = laid_out(&values, 12, 12, 1, false);
+    // More of `b` than any product reads in place.
+    let many: Vec<f32> = (0..256 * 192).map(|i| (i % 23) as f32 * 0.25 - 2.0).collect();
     vec![
         (
             "walked elementwise",
@@ -30,8 +32,8 @@ fn programs() -> Vec<(&'static str, Program, Vec<Tensor>)> {
         ),
         (
             "packed product",
-            square.matmul(&slot(1, 12, 12)).unwrap().compile().unwrap(),
-            vec![plain.clone(), plain.clone()],
+            slot(0, 7, 256).matmul(&slot(1, 256, 192)).unwrap().compile().unwrap(),
+            vec![laid_out(&many[..7 * 256], 7, 256, 1, false), laid_out(&many, 256, 192, 1, false)],
         ),
         (
             "strided product",
@@ -67,7 +69,9 @@ fn a_refused_budget_leaves_the_output_untouched_at_every_limit() {
         assert_eq!(roomy.used(), 0, "{name}");
         let peak = roomy.peak();
         assert!(peak > 0, "{name} never asks for anything, so this test proves nothing");
-        for limit in (0..=peak).step_by(4).chain([peak]) {
+        // Every four bytes where there are few of them, and a thousand limits where there are many.
+        let step = (peak / 1024).next_multiple_of(4).max(4);
+        for limit in (0..=peak).step_by(step).chain([peak - 1, peak]) {
             let budget = Budget::new(limit);
             let mut out = vec![0xa5u8; size];
             match program.run_into(&views, &mut out, &budget) {

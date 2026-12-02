@@ -669,6 +669,13 @@ fn matmul_every_kernel_boundary_matches_the_ordered_triple_loop() {
             (7, 130, 272),
             (7, 300, 513),
             (2, 3, 513),
+            // Around where a product stops reading `b` in place: at any number of rows, and at few.
+            (9, 64, 128),
+            (9, 64, 129),
+            (7, 160, 256),
+            (7, 160, 257),
+            (192, 128, 64),
+            (193, 128, 65),
             // Around the longest inner pass, the narrowest column pass and where a pass starts to widen.
             (7, 255, 97),
             (13, 256, 95),
@@ -879,7 +886,7 @@ fn prepared_weights_change_no_bit_in_any_mode_or_layout() {
 fn prepared_weights_are_charged_while_they_live_and_refused_past_the_budget() {
     let domain = Domain::new(64, 64);
     let setup = Budget::new(1 << 24);
-    let (m, k, n) = (16, 300, 20);
+    let (m, k, n) = (16, 300, 200);
     let bytes: Vec<u8> = (0..k * n).flat_map(|i| (i as f32).to_le_bytes()).collect();
     let weights = Tensor::import(&bytes, Shape::Matrix(k, n), &setup).unwrap();
     let left = Tensor::import(&vec![1u8; m * k * 4], Shape::Matrix(m, k), &setup).unwrap();

@@ -807,7 +807,7 @@ impl Program {
                     });
                     if let (true, Some(executor)) = (workers > 1, executor) {
                         let rows = m.div_ceil(workers).next_multiple_of(group);
-                        let needed = if right.is_some() { 0 } else { kernels::matmul_scratch(rows, k, n) };
+                        let needed = if right.is_some() { 0 } else { kernels::matmul_scratch(rows, k, n, isa) };
                         let (a_elements, b_elements) = (a_elements.elements(), b_elements.elements());
                         let pieces =
                             target.chunks_mut(rows * n * 4).enumerate().map(|(index, piece)| (index * rows, piece));
@@ -824,7 +824,7 @@ impl Program {
                             kernels::matmul(&operands, piece, scratch, isa);
                         })?;
                     } else {
-                        let needed = if right.is_some() { 0 } else { kernels::matmul_scratch(m, k, n) };
+                        let needed = if right.is_some() { 0 } else { kernels::matmul_scratch(m, k, n, isa) };
                         let _charge = charge(budget, needed)?;
                         let operands =
                             kernels::Operands { a: a_elements.elements(), b: b_elements.elements(), k, n, left, right };

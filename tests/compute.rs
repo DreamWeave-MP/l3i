@@ -330,7 +330,7 @@ fn a_call_that_raises_leaves_its_output_as_it_was() {
              for i = 0, 255 do buffer.writef32(a, i * 4, (i % 7) * 0.5) buffer.writef32(b, i * 4, (i % 5) * 0.25) end
              local x, y = compute.slot(0, 16, 16), compute.slot(1, 16, 16)
              local programs = {
-                 x:matmul(y):compile(), x:matmul(y):compileFast(),
+                 x:transpose():matmul(y):compile(), x:transpose():matmul(y):compileFast(),
                  x:matmul(y):add(x):relu():compile(), x:matmul(y):matmul(y):softmax():compile(),
              }
              local out = buffer.create(size)
