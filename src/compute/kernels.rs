@@ -16,7 +16,7 @@
 // `inline(always)` is the mechanism: it is how a body gets compiled under each instantiation's
 // target features. The matmul names (a, b, m, k, n, p) are the mathematics'.
 #![allow(clippy::inline_always, clippy::many_single_char_names, clippy::items_after_statements)]
-use crate::compute::program::{Dst, Elementwise, Op, Operand, TILE_STEPS, Tile, TileStep};
+use crate::compute::program::{Dst, Elementwise, MOST_DEGREE, Op, Operand, TILE_STEPS, Tile, TileStep};
 use crate::compute::{Shape, View};
 
 /// Elements per dispatch. `benches/compute-results` holds the sweep behind this value.
@@ -213,6 +213,7 @@ struct Binding<'a> {
     start: Bound<'a>,
     x: [Bound<'a>; TILE_STEPS],
     y: [Bound<'a>; TILE_STEPS],
+    coefficients: [f32; MOST_DEGREE],
 }
 /// Where this chunk's operands live. Registers are split around the destination, which is never
 /// an operand of its own tile (the planner guarantees it), so both borrows are safe.
@@ -339,6 +340,27 @@ fn fused<'c, S: Start, A: Step, B: Step, C: Step>(frame: &Frame<'c>, bind: &Bind
         *slot = v.to_le_bytes();
     }
 }
+/// One Horner loop: `v = v * x + c` for each coefficient, with `v` and `x` in registers throughout.
+#[inline(always)]
+fn horner<'c, S: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
+    frame: &Frame<'c>,
+    bind: &Binding<'c>,
+    out: &mut [Element],
+) {
+    let n = out.len();
+    let (s, x) = (cut(frame, n, S::SLICE, bind.start), cut(frame, n, X::SLICE, bind.x[0]));
+    let constant = |wanted: bool, bound: Bound<'_>| if wanted { bound.value() } else { 0.0 };
+    let (start_value, x_value) = (constant(!S::SLICE, bind.start), constant(!X::SLICE, bind.x[0]));
+    let coefficients: [f32; DEGREE] = *bind.coefficients.first_chunk().expect("at most the most a tile holds");
+    for (i, slot) in out.iter_mut().enumerate() {
+        let x = X::get(x, x_value, i);
+        let mut v = S::get(s, start_value, i);
+        for c in coefficients {
+            v = if FUSED { v.mul_add(x, c) } else { v * x + c };
+        }
+        *slot = v.to_le_bytes();
+    }
+}
 /// A bound operand's slice when a step reads it, asserted to be the output's length so `at`'s
 /// contract holds.
 #[inline(always)]
@@ -354,6 +376,11 @@ fn cut<'c>(frame: &Frame<'c>, n: usize, wanted: bool, bound: Bound<'c>) -> &'c [
 /// An instantiation of every fused loop under one set of target features.
 trait Arch {
     fn run<'c, S: Start, A: Step, B: Step, C: Step>(frame: &Frame<'c>, bind: &Binding<'c>, out: &mut [Element]);
+    fn horner<'c, S: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
+        frame: &Frame<'c>,
+        bind: &Binding<'c>,
+        out: &mut [Element],
+    );
 }
 struct Base;
 impl Arch for Base {
@@ -361,10 +388,34 @@ impl Arch for Base {
     fn run<'c, S: Start, A: Step, B: Step, C: Step>(frame: &Frame<'c>, bind: &Binding<'c>, out: &mut [Element]) {
         fused::<S, A, B, C>(frame, bind, out);
     }
+    #[inline(never)]
+    fn horner<'c, S: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
+        frame: &Frame<'c>,
+        bind: &Binding<'c>,
+        out: &mut [Element],
+    ) {
+        horner::<S, X, FUSED, DEGREE>(frame, bind, out);
+    }
 }
 #[cfg(target_arch = "x86_64")]
 mod x86 {
-    use super::{Arch, Binding, Element, Frame, Start, Step, fused};
+    use super::{Arch, Binding, Element, Frame, Start, Step, fused, horner};
+    #[target_feature(enable = "avx2")]
+    fn horner_avx2<'c, S: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
+        frame: &Frame<'c>,
+        bind: &Binding<'c>,
+        out: &mut [Element],
+    ) {
+        horner::<S, X, FUSED, DEGREE>(frame, bind, out);
+    }
+    #[target_feature(enable = "avx2,fma")]
+    fn horner_fma<'c, S: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
+        frame: &Frame<'c>,
+        bind: &Binding<'c>,
+        out: &mut [Element],
+    ) {
+        horner::<S, X, FUSED, DEGREE>(frame, bind, out);
+    }
     #[target_feature(enable = "avx2")]
     fn run_avx2<'c, S: Start, A: Step, B: Step, C: Step>(frame: &Frame<'c>, bind: &Binding<'c>, out: &mut [Element]) {
         fused::<S, A, B, C>(frame, bind, out);
@@ -380,6 +431,15 @@ mod x86 {
             // SAFETY: `Avx2` is only selected by `elementwise` after `Isa::available` confirms it.
             unsafe { run_avx2::<S, A, B, C>(frame, bind, out) }
         }
+        #[inline]
+        fn horner<'c, S: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
+            frame: &Frame<'c>,
+            bind: &Binding<'c>,
+            out: &mut [Element],
+        ) {
+            // SAFETY: as for `run`.
+            unsafe { horner_avx2::<S, X, FUSED, DEGREE>(frame, bind, out) }
+        }
     }
     pub(super) struct Fma;
     impl Arch for Fma {
@@ -387,6 +447,15 @@ mod x86 {
         fn run<'c, S: Start, A: Step, B: Step, C: Step>(frame: &Frame<'c>, bind: &Binding<'c>, out: &mut [Element]) {
             // SAFETY: as for `Avx2`.
             unsafe { run_fma::<S, A, B, C>(frame, bind, out) }
+        }
+        #[inline]
+        fn horner<'c, S: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
+            frame: &Frame<'c>,
+            bind: &Binding<'c>,
+            out: &mut [Element],
+        ) {
+            // SAFETY: as for `Avx2`.
+            unsafe { horner_fma::<S, X, FUSED, DEGREE>(frame, bind, out) }
         }
     }
 }
@@ -431,7 +500,7 @@ macro_rules! with_step {
                 type $T = Relu;
                 $body
             }
-            (Op::MulAdd, _) => unreachable!("strict tiles have no fused multiply-add"),
+            (Op::MulAdd | Op::Horner, _) => unreachable!("not a step of a strict tile's loop"),
         }
     };
     ($form:expr, $T:ident => $body:expr, fused) => {
@@ -476,8 +545,30 @@ macro_rules! with_step {
                 type $T = MaVV;
                 $body
             }
+            (Op::Horner, _, _) => unreachable!("chosen before any step is"),
         }
     };
+}
+
+/// Chooses the compiled loop for a Horner tile.
+fn select_horner<R: Arch, const FUSED: bool>(start: bool, x: bool, degree: usize) -> KernelFn {
+    fn of<R: Arch, S: Start, X: Start, const FUSED: bool>(degree: usize) -> KernelFn {
+        match degree {
+            3 => R::horner::<S, X, FUSED, 3>,
+            4 => R::horner::<S, X, FUSED, 4>,
+            5 => R::horner::<S, X, FUSED, 5>,
+            6 => R::horner::<S, X, FUSED, 6>,
+            7 => R::horner::<S, X, FUSED, 7>,
+            8 => R::horner::<S, X, FUSED, 8>,
+            _ => unreachable!("the planner's least and most degree"),
+        }
+    }
+    match (start, x) {
+        (true, true) => of::<R, FromSlice, FromSlice, FUSED>(degree),
+        (true, false) => of::<R, FromSlice, FromValue, FUSED>(degree),
+        (false, true) => of::<R, FromValue, FromSlice, FUSED>(degree),
+        (false, false) => of::<R, FromValue, FromValue, FUSED>(degree),
+    }
 }
 
 /// Chooses the compiled loop for a strict tile: up to three steps.
@@ -517,7 +608,7 @@ fn select_fast<R: Arch>(start: bool, f: [Form; TILE_STEPS]) -> KernelFn {
 
 /// The chunk loop, shared by every instantiation: one indirect call per tile per chunk. Loops and
 /// operands are bound once, here, because a run's bindings cannot change between chunks.
-fn elementwise_loop(
+fn elementwise_loop<R: Arch, const FUSED: bool>(
     tiles: &[Tile],
     registers_used: usize,
     sources: &[Source<'_>],
@@ -552,8 +643,13 @@ fn elementwise_loop(
     let bind = |tile: &Tile| {
         let (a, b, c) = (step(tile.steps[0]), step(tile.steps[1]), step(tile.steps[2]));
         let start = bound(tile.start);
-        let binding = Binding { start, x: [a.1, b.1, c.1], y: [a.2, b.2, c.2] };
-        (select(is_slice(start), [a.0, b.0, c.0]), binding)
+        let binding = Binding { start, x: [a.1, b.1, c.1], y: [a.2, b.2, c.2], coefficients: tile.coefficients };
+        let kernel = if tile.degree > 0 {
+            select_horner::<R, FUSED>(is_slice(start), a.0.x, tile.degree)
+        } else {
+            select(is_slice(start), [a.0, b.0, c.0])
+        };
+        (kernel, binding)
     };
     let any_walk = sources.iter().any(|source| matches!(source, Source::Walk(_)));
     let width = out.len().min(chunk);
@@ -758,18 +854,42 @@ pub(crate) fn elementwise(
     match (isa, stage.fast.is_empty()) {
         #[cfg(target_arch = "x86_64")]
         (Isa::Fma, false) => {
-            elementwise_loop(&stage.fast, r, sources, scratch, out, (first, chunk), select_fast::<x86::Fma>);
+            elementwise_loop::<x86::Fma, true>(
+                &stage.fast,
+                r,
+                sources,
+                scratch,
+                out,
+                (first, chunk),
+                select_fast::<x86::Fma>,
+            );
         }
         // AArch64's baseline already has the instruction `mul_add` compiles to.
         #[cfg(target_arch = "aarch64")]
         (Isa::Fma, false) => {
-            elementwise_loop(&stage.fast, r, sources, scratch, out, (first, chunk), select_fast::<Base>);
+            elementwise_loop::<Base, true>(&stage.fast, r, sources, scratch, out, (first, chunk), select_fast::<Base>);
         }
         #[cfg(target_arch = "x86_64")]
         (Isa::Avx2 | Isa::Fma, _) => {
-            elementwise_loop(&stage.tiles, r, sources, scratch, out, (first, chunk), select_strict::<x86::Avx2>);
+            elementwise_loop::<x86::Avx2, false>(
+                &stage.tiles,
+                r,
+                sources,
+                scratch,
+                out,
+                (first, chunk),
+                select_strict::<x86::Avx2>,
+            );
         }
-        _ => elementwise_loop(&stage.tiles, r, sources, scratch, out, (first, chunk), select_strict::<Base>),
+        _ => elementwise_loop::<Base, false>(
+            &stage.tiles,
+            r,
+            sources,
+            scratch,
+            out,
+            (first, chunk),
+            select_strict::<Base>,
+        ),
     }
 }
 

@@ -64,6 +64,8 @@ pub(crate) enum Op {
     Relu,
     /// `value * x + y`, fused. Only in `Numeric::Fast` tiles.
     MulAdd,
+    /// `value * x + c` for each of the tile's coefficients in turn: Horner's rule. A tile's only step.
+    Horner,
 }
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TileStep {
@@ -79,7 +81,13 @@ pub(crate) struct Tile {
     pub(crate) dst: Dst,
     pub(crate) start: Operand,
     pub(crate) steps: [TileStep; TILE_STEPS],
+    /// The first `degree` of these are what [`Op::Horner`] adds. Other tiles have none.
+    pub(crate) coefficients: [f32; MOST_DEGREE],
+    pub(crate) degree: usize,
 }
+/// The multiply-adds one Horner loop can hold. Below the least, an ordinary tile does as well.
+pub(crate) const MOST_DEGREE: usize = 8;
+pub(crate) const LEAST_DEGREE: usize = 3;
 /// A fused elementwise computation of one materialized value.
 #[derive(Debug)]
 pub(crate) struct Elementwise {
@@ -187,6 +195,47 @@ fn reads(operand: Operand, r: u16) -> bool {
     matches!(operand, Operand::Register(other) if other == r)
 }
 
+/// The tile for a run of `value * x + constant` beginning at `code[index]`, with the same `x` throughout
+/// and nothing else reading a value between, and how many kernels it covers.
+fn horner(code: &[Kernel], uses: &[usize], index: usize) -> Option<(Tile, usize)> {
+    let same = |a: Operand, b: Operand| match (a, b) {
+        (Operand::Register(a), Operand::Register(b)) | (Operand::Source(a), Operand::Source(b)) => a == b,
+        _ => false,
+    };
+    let first = code.get(index).filter(|kernel| kernel.kind == Kind::Mul)?;
+    let attempt = |start: Operand, x: Operand| {
+        let (mut value, mut at, mut degree, mut dst) = (start, index, 0, first.dst);
+        let mut coefficients = [0.0; MOST_DEGREE];
+        while degree < MOST_DEGREE
+            && let Some([mul, add]) = code.get(at..at + 2)
+            && mul.kind == Kind::Mul
+            && add.kind == Kind::Add
+            // Later multiplications read the running value, and the first reads the start.
+            && ((at == index) || (same(mul.a, value) && same(mul.b, x)) || (same(mul.b, value) && same(mul.a, x)))
+            && let Dst::Register(product) = mul.dst
+            && uses[product as usize] == 1
+            && let (Operand::Register(read), Operand::Constant(constant))
+            | (Operand::Constant(constant), Operand::Register(read)) = (add.a, add.b)
+            && read == product
+        {
+            coefficients[degree] = constant;
+            degree += 1;
+            at += 2;
+            dst = add.dst;
+            let Dst::Register(sum) = add.dst else { break };
+            if uses[sum as usize] != 1 || reads(x, sum) {
+                break;
+            }
+            value = Operand::Register(sum);
+        }
+        let steps = [TileStep { op: Op::Horner, x, y: Operand::Constant(0.0) }, NO_STEP, NO_STEP];
+        (Tile { dst, start, steps, coefficients, degree }, at - index)
+    };
+    let (one, other) = (attempt(first.a, first.b), attempt(first.b, first.a));
+    let best = if other.0.degree > one.0.degree { other } else { one };
+    (best.0.degree >= LEAST_DEGREE).then_some(best)
+}
+
 /// Merges single-operation kernels into tiles wherever one kernel's only reader is the next one.
 /// Add and multiply commute, except for NaN payload bits, which are not promised.
 fn tile(code: &[Kernel], numeric: Numeric) -> Vec<Tile> {
@@ -210,6 +259,11 @@ fn tile(code: &[Kernel], numeric: Numeric) -> Vec<Tile> {
     let mut tiles = Vec::with_capacity(code.len());
     let mut index = 0;
     while index < code.len() {
+        if let Some((tile, covered)) = horner(code, &uses, index) {
+            tiles.push(tile);
+            index += covered;
+            continue;
+        }
         let first = code[index];
         let mut dst = first.dst;
         let mut steps: Vec<TileStep> = Vec::with_capacity(TILE_STEPS);
@@ -231,7 +285,7 @@ fn tile(code: &[Kernel], numeric: Numeric) -> Vec<Tile> {
                 (false, true) => next.a,
                 _ => break,
             };
-            if uses[r as usize] != 1 {
+            if uses[r as usize] != 1 || horner(code, &uses, index + 1).is_some() {
                 break;
             }
             // A multiply followed by its add fuses, only when asked for.
@@ -256,7 +310,7 @@ fn tile(code: &[Kernel], numeric: Numeric) -> Vec<Tile> {
         }
         let mut array = [NO_STEP; TILE_STEPS];
         array[..steps.len()].copy_from_slice(&steps);
-        tiles.push(Tile { dst, start: first.a, steps: array });
+        tiles.push(Tile { dst, start: first.a, steps: array, coefficients: [0.0; MOST_DEGREE], degree: 0 });
         index += 1;
     }
     tiles

@@ -682,3 +682,94 @@ fn special_values_mean_the_same_on_every_path_of_a_dot_product() {
         }
     }
 }
+
+/// Horner's rule at every length, whatever `x` is bound to, against the same steps done one at a time.
+/// A partial sum that something else reads ends the run, and its value must still be right.
+#[test]
+fn polynomials_match_their_steps_at_every_length_and_for_every_kind_of_operand() {
+    let domain = Domain::new(1 << 12, 1 << 12);
+    let budget = Budget::new(1 << 24);
+    let (rows, cols) = (3, 431);
+    let count = rows * cols;
+    let shape = Shape::Matrix(rows, cols);
+    let x: Vec<f32> = (0..count).map(|i| (i % 97) as f32 * 0.021 - 1.0).collect();
+    let y: Vec<f32> = (0..count).map(|i| (i % 53) as f32 * 0.037 - 1.0).collect();
+    let ty = laid_out(&y, rows, cols, 1, false);
+    let scalar = laid_out(&[0.75], 1, 1, 1, false);
+    let coefficient = |step: usize| (step as f32 * 0.7).sin();
+    for (kind, tx, x_shape) in [
+        ("direct", laid_out(&x, rows, cols, 1, false), shape),
+        ("walked", laid_out(&x, rows, cols, 2, true), shape),
+        ("splat", scalar, Shape::Matrix(1, 1)),
+    ] {
+        let x_at = |i: usize| if kind == "splat" { 0.75 } else { x[i] };
+        for degree in 1..=19 {
+            // Where the partial sum is also read by the result, and whether `x` is a computed value.
+            for shared in [None, Some(1), Some(4), Some(degree)] {
+                for computed in [false, true] {
+                    let slot = Expr::slot(0, x_shape, domain.clone()).unwrap();
+                    let start = Expr::slot(1, shape, domain.clone()).unwrap();
+                    let base = if computed { slot.add(&start).unwrap().relu().unwrap() } else { slot };
+                    let mut graph = start.clone();
+                    let mut kept = None;
+                    for step in 0..degree {
+                        let c = Expr::constant(coefficient(step), domain.clone()).unwrap();
+                        // Both orders of each operation, since they commute.
+                        graph = if step % 2 == 0 { graph.mul(&base).unwrap() } else { base.mul(&graph).unwrap() };
+                        // At the end it's the last product that is read again, not the last sum.
+                        if shared == Some(step + 1) && step + 1 == degree {
+                            kept = Some(graph.clone());
+                        }
+                        graph = if step % 3 == 0 { graph.add(&c).unwrap() } else { c.add(&graph).unwrap() };
+                        if shared == Some(step + 1) && step + 1 < degree {
+                            kept = Some(graph.clone());
+                        }
+                    }
+                    if let Some(kept) = &kept {
+                        graph = graph.mul(kept).unwrap();
+                    }
+                    for numeric in [Numeric::Strict, Numeric::Fast] {
+                        let program = graph.compile_with(numeric).unwrap();
+                        for isa in [Isa::Baseline, Isa::Avx2, Isa::Fma].into_iter().filter(|isa| isa.available()) {
+                            let fused = numeric == Numeric::Fast && isa == Isa::Fma;
+                            let want: Vec<f32> = (0..count)
+                                .map(|i| {
+                                    let sum = x_at(i) + y[i];
+                                    let base = if !computed {
+                                        x_at(i)
+                                    } else if sum > 0.0 {
+                                        sum
+                                    } else {
+                                        0.0
+                                    };
+                                    let (mut value, mut kept) = (y[i], None);
+                                    for step in 0..degree {
+                                        let c = coefficient(step);
+                                        let again = shared == Some(step + 1);
+                                        let product = value * base;
+                                        // A product with another reader is rounded before its add.
+                                        let alone = !(again && step + 1 == degree);
+                                        value = if fused && alone { value.mul_add(base, c) } else { product + c };
+                                        if again {
+                                            kept = Some(if alone { value } else { product });
+                                        }
+                                    }
+                                    kept.map_or(value, |kept| value * kept)
+                                })
+                                .collect();
+                            let mut out = vec![0x5au8; count * 4];
+                            program.run_with(&[tx.borrow(), ty.borrow()], &mut out, &budget, isa, CHUNK).unwrap();
+                            for (i, (got, want)) in floats(&out).iter().zip(&want).enumerate() {
+                                assert_eq!(
+                                    got.to_bits(),
+                                    want.to_bits(),
+                                    "{kind} degree {degree} shared {shared:?} computed {computed} {numeric:?} {isa:?} {i}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
