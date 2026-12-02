@@ -223,14 +223,153 @@ fn matvec_native(weights: &[i8], input: &[i8], scales: &[f64], input_scale: f64,
         out.fill(0.0);
         return;
     }
-    for ((row, out), scale) in weights.chunks_exact(input.len()).zip(out.iter_mut()).zip(scales) {
+    let k = input.len();
+    let mut row = 0;
+    while out.len() - row >= SHARED {
+        let totals = rows_native(std::array::from_fn(|r| &weights[(row + r) * k..][..k]), input);
+        for (r, total) in totals.into_iter().enumerate() {
+            out[row + r] = scaled(total, scales[row + r], input_scale);
+        }
+        row += SHARED;
+    }
+    for ((row, out), scale) in weights[row * k..].chunks_exact(k).zip(&mut out[row..]).zip(&scales[row..]) {
         *out = scaled(dot_native(row, input), *scale, input_scale);
     }
+}
+/// Rows of int8 weights one pass over the activations serves, which are then widened once for all.
+#[cfg(target_arch = "x86_64")]
+const SHARED: usize = 8;
+/// [`dot_native`] of each of `rows`, all as long as `input`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::cast_ptr_alignment)] // Every load below tolerates any alignment.
+fn rows_native(rows: [&[i8]; SHARED], input: &[i8]) -> [i64; SHARED] {
+    use std::arch::x86_64::{
+        __m128i, _mm_loadu_si128, _mm256_add_epi32, _mm256_cvtepi8_epi16, _mm256_madd_epi16, _mm256_setzero_si256,
+    };
+    let (blocks, tail) = input.as_chunks::<16>();
+    let whole = blocks.len() * 16;
+    let row_blocks = rows.map(|row| row[..input.len()].as_chunks::<16>().0);
+    let mut totals = [0i64; SHARED];
+    for first in (0..blocks.len()).step_by(PARTIAL / 16) {
+        // A lane gains 2^15 at most per block and there are 2^12 of them, so none comes near overflowing.
+        let mut sums = [_mm256_setzero_si256(); SHARED];
+        for at in first..(first + PARTIAL / 16).min(blocks.len()) {
+            // SAFETY: sixteen bytes of an array that long; these loads tolerate any alignment.
+            let x = _mm256_cvtepi8_epi16(unsafe { _mm_loadu_si128(blocks[at].as_ptr().cast::<__m128i>()) });
+            for (sum, row) in sums.iter_mut().zip(&row_blocks) {
+                // SAFETY: as above.
+                let w = unsafe { _mm_loadu_si128(row[at].as_ptr().cast::<__m128i>()) };
+                *sum = _mm256_add_epi32(*sum, _mm256_madd_epi16(_mm256_cvtepi8_epi16(w), x));
+            }
+        }
+        for (total, sum) in totals.iter_mut().zip(sums) {
+            *total += lanes(sum);
+        }
+    }
+    for (total, row) in totals.iter_mut().zip(rows) {
+        *total += dot_body(&row[whole..], tail);
+    }
+    totals
+}
+/// The sum of eight i32 lanes that fits one.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn lanes(sum: std::arch::x86_64::__m256i) -> i64 {
+    use std::arch::x86_64::{
+        _mm_add_epi32, _mm_cvtsi128_si32, _mm_hadd_epi32, _mm256_castsi256_si128, _mm256_extracti128_si256,
+    };
+    let wide = _mm_add_epi32(_mm256_castsi256_si128(sum), _mm256_extracti128_si256::<1>(sum));
+    let pairs = _mm_hadd_epi32(wide, wide);
+    i64::from(_mm_cvtsi128_si32(_mm_hadd_epi32(pairs, pairs)))
 }
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 fn matvec_i4_native(weights: &[u8], input: &[i8], groups: Groups<'_>, input_scale: f64, out: &mut [f32]) {
-    matvec_i4_body(|row, input| dot_i4_native(row, input), weights, input, groups, input_scale, out);
+    if input.len() < 64 || out.len() < SHARED_I4 {
+        matvec_i4_body(|row, input| dot_i4_native(row, input), weights, input, groups, input_scale, out);
+        return;
+    }
+    let stride = input.len().div_ceil(2);
+    let whole = input.len() / 64 * 64;
+    // What offsetting every weight by eight adds to every row.
+    let offset = 8 * input[..whole].iter().map(|x| i64::from(*x)).sum::<i64>();
+    let mut row = 0;
+    while out.len() - row >= SHARED_I4 {
+        let totals =
+            rows_i4::<SHARED_I4>(std::array::from_fn(|r| &weights[(row + r) * stride..][..stride]), input, offset);
+        for (r, total) in totals.into_iter().enumerate() {
+            out[row + r] = scaled(total, groups.scales[(row + r) / groups.rows], input_scale);
+        }
+        row += SHARED_I4;
+    }
+    for at in row..out.len() {
+        let total = dot_i4_native(&weights[at * stride..][..stride], input);
+        out[at] = scaled(total, groups.scales[at / groups.rows], input_scale);
+    }
+}
+/// Rows of int4 weights one pass over the activations serves.
+#[cfg(target_arch = "x86_64")]
+const SHARED_I4: usize = 4;
+/// [`dot_i4_native`] of each of `rows`, packed as long as `input` needs. `vpmaddubsw` wants one unsigned
+/// side, so every weight has eight added to it, and `offset` is what that adds to a row's total: eight
+/// times the activations' sum over whole blocks of 64.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::cast_ptr_alignment)] // Every load below tolerates any alignment.
+fn rows_i4<const ROWS: usize>(rows: [&[u8]; ROWS], input: &[i8], offset: i64) -> [i64; ROWS] {
+    use std::arch::x86_64::{
+        __m256i, _mm256_add_epi16, _mm256_add_epi32, _mm256_and_si256, _mm256_loadu_si256, _mm256_madd_epi16,
+        _mm256_maddubs_epi16, _mm256_permute4x64_epi64, _mm256_set1_epi8, _mm256_set1_epi16, _mm256_setr_epi8,
+        _mm256_setzero_si256, _mm256_shuffle_epi8, _mm256_srli_epi16, _mm256_unpackhi_epi64, _mm256_unpacklo_epi64,
+        _mm256_xor_si256,
+    };
+    // Four blocks of sums of two products at most 15 * 128 each stay inside an i16: 30720.
+    const NARROW: usize = 4;
+    let (blocks, tail) = input.as_chunks::<64>();
+    let row_blocks = rows.map(|row| row[..input.len().div_ceil(2)].as_chunks::<32>().0);
+    let (mask, eight, ones) = (_mm256_set1_epi8(0x0f), _mm256_set1_epi8(0x88u8.cast_signed()), _mm256_set1_epi16(1));
+    let apart = _mm256_setr_epi8(
+        0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15, 0, 2, 4, 6, 8, 10, 12, 14, 1, 3, 5, 7, 9, 11, 13, 15,
+    );
+    let mut totals = [-offset; ROWS];
+    for first in (0..blocks.len()).step_by(PARTIAL / 64) {
+        let end = (first + PARTIAL / 64).min(blocks.len());
+        let mut sums = [_mm256_setzero_si256(); ROWS];
+        for narrow in (first..end).step_by(NARROW) {
+            let mut words = [_mm256_setzero_si256(); ROWS];
+            for at in narrow..(narrow + NARROW).min(end) {
+                // SAFETY: the first and second half of sixty-four bytes; these loads tolerate any alignment.
+                let (low, high) = unsafe {
+                    let start = blocks[at].as_ptr().cast::<__m256i>();
+                    (_mm256_loadu_si256(start), _mm256_loadu_si256(start.add(1)))
+                };
+                // Activations at even positions meet low nibbles and those at odd ones meet high nibbles.
+                let (low, high) = (_mm256_shuffle_epi8(low, apart), _mm256_shuffle_epi8(high, apart));
+                let even = _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_unpacklo_epi64(low, high));
+                let odd = _mm256_permute4x64_epi64::<0b11_01_10_00>(_mm256_unpackhi_epi64(low, high));
+                for (words, row) in words.iter_mut().zip(&row_blocks) {
+                    // SAFETY: thirty-two bytes of an array that long; the load tolerates any alignment.
+                    let packed = unsafe { _mm256_loadu_si256(row[at].as_ptr().cast::<__m256i>()) };
+                    // Flipping a nibble's sign bit adds eight to its value.
+                    let packed = _mm256_xor_si256(packed, eight);
+                    let p = _mm256_maddubs_epi16(_mm256_and_si256(packed, mask), even);
+                    let q = _mm256_maddubs_epi16(_mm256_and_si256(_mm256_srli_epi16::<4>(packed), mask), odd);
+                    *words = _mm256_add_epi16(*words, _mm256_add_epi16(p, q));
+                }
+            }
+            for (sum, words) in sums.iter_mut().zip(words) {
+                *sum = _mm256_add_epi32(*sum, _mm256_madd_epi16(words, ones));
+            }
+        }
+        for (total, sum) in totals.iter_mut().zip(sums) {
+            *total += lanes(sum);
+        }
+    }
+    for (total, row) in totals.iter_mut().zip(rows) {
+        *total += dot_i4_body(&row[blocks.len() * 32..], tail);
+    }
+    totals
 }
 #[cfg(target_arch = "aarch64")]
 instantiate!(dot_native, dot_i4_native, matvec_native, matvec_i4_native, "dotprod");
@@ -484,6 +623,57 @@ mod tests {
         }
         packed
     }
+    /// Rows that share a pass over the activations, and those left over, at every tail and at the
+    /// values that come nearest to overflowing.
+    #[test]
+    fn rows_that_share_a_pass_match_the_i128_oracle() {
+        let mut next = generator(0x5eed_0f5a_11ed_4a55);
+        for cols in [1, 15, 16, 17, 63, 64, 65, 127, 128, 191, 255, 256, 257, 320, 1000] {
+            for rows in 1..=19usize {
+                for extreme in [None, Some((-8i8, -128i8)), Some((7, -128)), Some((7, 127)), Some((-8, 127))] {
+                    let mut value = |extreme: Option<i8>, low: i8, span: u64| {
+                        extreme.unwrap_or_else(|| low.wrapping_add(i8::try_from(next() % span).unwrap_or(0)))
+                    };
+                    let narrow: Vec<i8> = (0..rows * cols).map(|_| value(extreme.map(|e| e.0), -8, 16)).collect();
+                    let wide: Vec<i8> = (0..rows * cols)
+                        .map(|_| value(extreme.map(|e| if e.0 < 0 { -128 } else { 127 }), -60, 120))
+                        .collect();
+                    let input: Vec<i8> = (0..cols).map(|_| value(extreme.map(|e| e.1), -64, 127)).collect();
+                    // A scale a group of three rows shares, each a power of two, which loses nothing.
+                    let scales: Vec<f64> = (0..rows).map(|row| f64::from(1u32 << (row % 5))).collect();
+                    let grouped: Vec<f64> = (0..rows.div_ceil(3)).map(|group| f64::from(1u32 << (group % 5))).collect();
+                    let packed: Vec<u8> = narrow.chunks(cols).flat_map(packed_i4).collect();
+                    for isa in isas() {
+                        let mut out = vec![0.0f32; rows];
+                        matvec_with(&wide, &input, &scales, 1.0, &mut out, isa).unwrap();
+                        for (row, got) in out.iter().enumerate() {
+                            let exact = oracle(&wide[row * cols..][..cols], &input) as f64;
+                            assert_eq!(*got, (exact * scales[row]) as f32, "int8 {rows}x{cols} {extreme:?} {row}");
+                        }
+                        let groups = Groups { rows: 3, scales: &grouped };
+                        matvec_i4_with(&packed, &input, groups, 1.0, &mut out, isa).unwrap();
+                        for (row, got) in out.iter().enumerate() {
+                            let exact = oracle(&narrow[row * cols..][..cols], &input) as f64;
+                            assert_eq!(*got, (exact * grouped[row / 3]) as f32, "int4 {rows}x{cols} {extreme:?} {row}");
+                        }
+                    }
+                }
+            }
+        }
+        // Past one partial sum, whose i32 lanes must be emptied on the way.
+        let cols = 3 * PARTIAL + 70;
+        let (wide, input) = (vec![-128i8; cols * 8], vec![-128i8; cols]);
+        let packed: Vec<u8> = vec![0x77; cols / 2 * 4];
+        for isa in isas() {
+            let mut out = [0.0f32; 8];
+            matvec_with(&wide, &input, &[1.0; 8], 1.0, &mut out, isa).unwrap();
+            assert_eq!(out, [(cols as f64 * 16384.0) as f32; 8]);
+            let mut out = [0.0f32; 4];
+            matvec_i4_with(&packed, &input, Groups { rows: 4, scales: &[1.0] }, 1.0, &mut out, isa).unwrap();
+            assert_eq!(out, [(cols as f64 * -896.0) as f32; 4]);
+        }
+    }
+
     #[test]
     fn packed_int4_weights_mean_what_their_int8_forms_mean() {
         let mut next = generator(0x0dd5_eed5_0000_0001);
