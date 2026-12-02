@@ -14,6 +14,7 @@
 )]
 #[cfg(l3i_compare)]
 mod cubecl;
+mod elementwise;
 #[path = "../../tests/compute/host.rs"]
 mod host;
 #[cfg(any(l3i_compare, l3i_matrix))]
@@ -1054,6 +1055,7 @@ pub fn main(filter: &str) {
         #[cfg(target_os = "linux")]
         "compute_overhead" => overhead(),
         "compute_int8" => quantized(),
+        "compute_elementwise" => elementwise::main(),
         #[cfg(feature = "jit")]
         "compute_luau_assembly" => luau_assembly(&argument.expect("a path to write the assembly to")),
         #[cfg(any(l3i_compare, l3i_matrix))]
