@@ -82,6 +82,7 @@ local a = f() else a.
 ----
 local a = f() else a.
 --prelude 0
+--error 19 21 Incomplete statement: expected assignment or a function call
 --error 14 18 expected 'end' to close the local declaration's 'else'
 ==== safe_name
 local a = f() return a?.b.c(1)
@@ -202,7 +203,7 @@ local __l3i_comp_44_error = error local __l3i_comp_44_buffer = buffer local __l3
 ==== coalesce
 local a = f() return a ?? b, f() ?? g() ?? h()
 ----
-local a = f() return (if a ~= nil then a  else  b), (function() local __l3i_comp_40 = (function() local __l3i_comp_33 = f()  return if __l3i_comp_33 ~= nil then __l3i_comp_33 else  g() end)()  return if __l3i_comp_40 ~= nil then __l3i_comp_40 else  h() end)()
+local a = f() return (if a ~= nil then a  else  b), (function() local __l3i_comp_33 = f()  local __l3i_comp_40 = if __l3i_comp_33 ~= nil then __l3i_comp_33 else  g()  return if __l3i_comp_40 ~= nil then __l3i_comp_40 else  h() end)()
 --prelude 0
 --segment 0 21 0 21 copied
 --segment 21 39 23 24 synthetic
@@ -211,16 +212,13 @@ local a = f() return (if a ~= nil then a  else  b), (function() local __l3i_comp
 --segment 47 49 25 27 copied
 --segment 49 50 23 24 synthetic
 --segment 50 52 27 29 copied
---segment 52 86 40 41 synthetic
---segment 86 120 33 34 synthetic
---segment 120 124 29 33 copied
---segment 124 180 33 35 synthetic
---segment 180 184 35 39 copied
---segment 184 191 33 34 synthetic
---segment 191 192 39 40 copied
---segment 192 248 40 42 synthetic
---segment 248 252 42 46 copied
---segment 252 259 40 41 synthetic
+--segment 52 86 33 34 synthetic
+--segment 86 90 29 33 copied
+--segment 90 161 33 35 synthetic
+--segment 161 166 35 40 copied
+--segment 166 222 40 42 synthetic
+--segment 222 226 42 46 copied
+--segment 226 233 33 34 synthetic
 ==== coalesce_slice
 return xs[1:2] ?? ys[3:4]
 ----

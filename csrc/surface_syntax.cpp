@@ -384,7 +384,9 @@ public:
                     bound.append(slice(index));
                     bound += " ";
                     result.append(bound);
-                    copy(result, sliceIt->loop, sliceIt->range.begin, input, sliceIt->range);
+                    // Past the `for`: what ends right before it was written above.
+                    result.copy(source, {sliceIt->loop, sliceIt->loop + 3});
+                    copy(result, sliceIt->loop + 3, sliceIt->range.begin, input, sliceIt->range);
                     Text read;
                     read.anchor = sliceIt->range;
                     read += name;

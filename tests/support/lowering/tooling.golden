@@ -89,6 +89,7 @@ local a = f() else a.
 local a = f()   do a.
 --prelude 0
 --segment 0 21 0 21 copied
+--error 19 21 Incomplete statement: expected assignment or a function call
 --error 14 18 expected 'end' to close the local declaration's 'else'
 ==== safe_name
 local a = f() return a?.b.c(1)

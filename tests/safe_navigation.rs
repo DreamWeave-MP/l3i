@@ -1,6 +1,124 @@
 //! `?.`, `?[`, `?:`, `??` and `??=`.
 
-use crate::dialect::{instructions, rejected, run};
+use crate::dialect::{compiles_in_linear_time, instructions, rejected, run};
+
+/// What independent reviewers broke.
+#[test]
+fn what_is_around_an_operator_does_not_change_it() {
+    run(r"
+        local a, b = nil, true
+        assert((function() local x = a ?? if b then 1 else 2 return x end)() == 1)
+        local y = a?.z
+        local function handled(v)
+            local x = v ?? if true then nil else 2 else return 3 end
+            return x
+        end
+        assert(y == nil and handled(nil) == 3 and handled(4) == 4)
+        local x x ??= if b then 5 else 6
+        assert(x == 5)
+        local item = {type='x'} local name
+        local kind = item.type
+        name = item.q ?? 'd'
+        assert(name == 'd' and kind == 'x')
+        local type = 7
+        local q = nil ?? type
+        name = q ?? 1
+        assert(name == 7)
+    ");
+    run(r"
+        local t = {{},{}} t[1:2][1].q ??= 5
+        assert(t[1].q == 5)
+        local calls = 0
+        local u = {xs={function() calls += 1 end}} u?.xs[1:1][1]()
+        local w = {xs={{foo=function() calls += 1 end}}} w.xs[1:1][1]?.foo()
+        assert(calls == 2)
+    ");
+    run(r"
+        local none, calls = nil, 0
+        local some = {get = function(v) return v end, run = function() calls += 1 end}
+        assert(none?.get<<number>>(1) == nil and some?.get<<number>>(1) == 1)
+        local function object() return some end
+        object() some?.run<<number>>()
+        none?.run<<number>>()
+        assert(calls == 1)
+        local type, c, t = 4, false, {b = 5}
+        local x = if c then 1 else type
+        name = t?.b
+        assert(x == 4 and name == 5)
+        local y y ??= (1)for _, v in {7, 8, 9}[1:2] do y += v end
+        assert(y == 16)
+        some?.run()calls += 1
+        local z z ??= (1)calls += 1
+        local s = {} s.q ??= (1)calls += 1
+        if c then else none?.run()calls += 1 end
+        object()?.run()calls += 1
+        assert(calls == 8 and z == 1 and s.q == 1, calls)
+    ");
+    for source in ["g(1) x?.y", "gg = {}\ngg?.x2", "t.a?.b", "print(1)\nt?.x"] {
+        let error = rejected(source);
+        assert!(error.contains("Incomplete statement"), "{source}: {error}");
+    }
+}
+
+#[test]
+fn a_long_chain_of_nil_coalescing_leaves_no_call() {
+    let chain = (0..40).map(|i| format!("t.a{i}")).collect::<Vec<_>>().join(" ?? ");
+    let source = format!("local t = ... return {chain} ?? 0");
+    let listing = l3i::source::disassemble(&source, &l3i::source::CompileOptions::default()).unwrap();
+    assert!(!listing.contains("CALL ") && !listing.contains("CLOSURE"), "{listing}");
+    let long = vec!["t.a"; 250].join(" ?? ");
+    run(&format!("local t = {{}} assert(({long} ?? 7) == 7) t.a = false assert(({long} ?? 7) == false)"));
+    run("local n = 0 local function f(v) n += 1 return v end
+         assert((f(nil) ?? f(nil) ?? f(3) ?? f(4)) == 3 and n == 3)
+         local l assert((l ?? f(nil) ?? f(5)) == 5 and n == 5)
+         local function v(...) return nil ?? (...) ?? 1 end assert(v(2) == 2 and v() == 1)");
+}
+
+/// What a `>` closes is known however much is before it.
+#[cfg(not(target_family = "wasm"))]
+#[test]
+fn deep_nesting_does_not_change_what_follows_it() {
+    let deep = format!("{}a{}", "(".repeat(160), " > if c then 1 else 2)".repeat(160));
+    run(&format!(
+        r"
+        local t, n = {{b = 2}}, 0
+        local function unused(a, c) return {deep} end
+        type List<T> = {{T}}
+        type Pair<A, B> = {{a: A, b: List<List<B>>}}
+        type Numbers = List<number>
+        if t?.b then n += 1 end
+        type Lists = List<List<(number, string?) -> List<number>>>
+        if t?.b == 2 then n += 1 end
+        local typed = t :: Pair<number, {{[string]: number}}>
+        if typed?.b then n += 1 end
+        local z z ??= if n > if c then 1 else 2 then 4 else 5
+        assert(n == 3 and z == 4)"
+    ));
+}
+
+#[test]
+fn many_operators_compile_in_linear_time() {
+    let source = |line: &str, count: usize| format!("local t, f, g = ...\n{}", format!("{line}\n").repeat(count));
+    for line in [
+        "t.x = t?.b",
+        "do local x = t?.b local y = t[1:2] end",
+        "do local x = [for y in t => y?.b] end",
+        "do local x = f(function(...) return f(...)?.b end) end",
+        "gl(gt?.xs[1:2])",
+        "a?.b function f(",
+        "a?.b local {",
+        "a?.b function f<",
+        "x = y :: ( t?.b",
+        "t?.b = 1",
+        "x = t :: a < b t?.b",
+    ] {
+        compiles_in_linear_time(line, &source(line, 500), &source(line, 4_000));
+    }
+    let typed = |count| format!("{} t?.b", "a > > type x < ".repeat(count));
+    compiles_in_linear_time("closing types", &typed(500), &typed(4_000));
+    let quoted = |count| format!("return '{}'", "?.".repeat(count));
+    compiles_in_linear_time("one long line", &quoted(8_000), &quoted(64_000));
+}
 
 #[test]
 fn a_nil_base_skips_the_rest_of_the_chain() {

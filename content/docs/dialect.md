@@ -394,7 +394,7 @@ is no `f?(...)`, and a safe access is not an assignment target.
 `x ??= v` is a statement. It assigns only when `x` is `nil`, and `v` is evaluated only then. The
 target's table and key are evaluated once.
 
-On a local name each is the `if` you would have written:
+On a local name, one operator is the `if` you would have written:
 
 ```luau
 (if a == nil then nil else a.b)   -- a?.b
@@ -404,8 +404,11 @@ if t.x == nil then t.x = v end    -- t.x ??= v
 
 Anything else is held in a local first. `??=` holds it in a `do` block, and so does a call that is
 a statement. An expression holds it in a wrapper function that `-O2` inlines: no closure, no call.
-Three things to know:
+Five things to know:
 
+- `-O1` inlines nothing, so a wrapper there is a closure and a call.
+- Luau does not unroll a loop around a wrapper. In a short hot loop put the value in a local:
+  `local s = t.q`, then `s ??= j`.
 - An operand that uses `...` hands it on to the wrapper, and Luau does not inline a function with
   varargs. Put the value in a local to avoid the call.
 - The new solver forgets what it knew about outer locals inside a wrapper.
