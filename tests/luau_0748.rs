@@ -36,6 +36,45 @@ fn bytecode_from_luau_0_747_loads_and_runs() {
     assert_eq!(function.invoke::<f64, _>(&stack, (100.0,)).unwrap(), 5050.0);
 }
 
+/// The inliner works only in a safe environment, hence the sandbox.
+#[test]
+fn the_inliner_takes_a_hot_call_into_its_caller() {
+    const NAMED: &str = r"
+        local function inner() local name = debug.info(1, 'n') return name end
+        local function outer() local name = inner() return name end
+        local before = outer()
+        for _ = 1, 500 do outer() end
+        return before .. ' ' .. outer()
+    ";
+    let names = |inliner: bool| -> String {
+        let runtime = Runtime::new().unwrap();
+        runtime.sandbox_luau().unwrap();
+        runtime.set_jit_inliner(inliner);
+        let stack = runtime.stack();
+        stack.load_source("=named", NAMED, &calls_options()).unwrap().invoke(&stack, ()).unwrap()
+    };
+    assert_eq!(names(false), "inner inner");
+    assert_eq!(names(true), "inner outer");
+}
+
+/// `a < b` as a value is a `LOADB` that jumps over the next one, which the inliner has to follow.
+#[test]
+fn an_inlined_comparison_keeps_both_answers() {
+    let runtime = Runtime::new().unwrap();
+    runtime.sandbox_luau().unwrap();
+    runtime.set_jit_inliner(true);
+    let stack = runtime.stack();
+    let source = r"
+        local function less(a, b) return a < b end
+        local function ask(a, b) local r = less(a, b) return r end
+        for i = 1, 2000 do
+            assert(ask(i, i + 1) == true, i)
+            assert(ask(i + 1, i) == false, i)
+        end
+    ";
+    stack.load_source("=less", source, &calls_options()).unwrap().invoke::<(), _>(&stack, ()).unwrap();
+}
+
 /// `LuauCompileCapturedCallTarget`: the call went straight into `f`'s own register, which `f`
 /// clears while it runs, so the frame lost the function it was running.
 #[test]

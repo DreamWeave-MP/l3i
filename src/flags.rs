@@ -57,6 +57,12 @@ pub const LUAU_FLAGS: &[&str] = &[
     // Luau 0.744: `table.create` and `table.clear` compile to fastcalls, 14 to 34% faster for
     // create and about 4 ns off a clear, measured here.
     "LuauCompileTableBuiltinsCreateClear",
+    // A function the inliner has rebuilt runs as the rebuilt version; without this flag
+    // `Runtime::set_jit_inliner` builds inlined versions that never run. With the inliner on, hot
+    // interpreted calls to one function were 12 to 33% faster, measured here. Every script call
+    // checks for a rebuilt version even with the inliner off: 0.8 to 0.9% more instructions on
+    // the filter benchmarks.
+    "LuauPromoteProto",
     // These two gate APIs the binder exposes (embedder GC integration with userdata marks and
     // weak references; the memory cage). Both are inert until a host installs the corresponding
     // callback.
