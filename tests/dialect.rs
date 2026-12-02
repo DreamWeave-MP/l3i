@@ -21,7 +21,11 @@ pub fn run(program: &str) {
         let policy = RuntimePolicy::new()
             .native_code(NativeCodePolicy { mode: NativeCodeMode::Eager, ..NativeCodePolicy::default() });
         let runtime = Runtime::from_plan(&RuntimePlan::builder().policy(policy).finalize().unwrap()).unwrap();
-        if let Err(error) = runtime.exec(program) {
+        // `exec` never generates native code; loading does.
+        use l3i::source::{CompileOptions, LoadScope};
+        let stack = runtime.stack();
+        let chunk = stack.load_source("=exec", program, &CompileOptions::default()).unwrap();
+        if let Err(error) = chunk.invoke::<(), _>(&stack, ()) {
             panic!("native: {error}\n{program}");
         }
     }
