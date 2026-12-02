@@ -11,7 +11,8 @@ use crate::counter::{
 };
 use crate::counting_alloc::ALLOCATIONS;
 use l3i::compute::{Budget, Domain, Executor, Expr, Limits, Numeric, Shape, Tensor};
-use std::{hint::black_box, sync::atomic::Ordering, time::Instant};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::{hint::black_box, time::Instant};
 
 /// A host's persistent workers, the same on every side's terms: threads stay alive between calls.
 #[derive(Debug)]
@@ -26,6 +27,102 @@ impl Executor for Pool {
                 scope.spawn(move |_| task(index));
             }
         });
+    }
+}
+
+/// Workers that stay awake between calls, as OpenMP's and OpenBLAS's may, with the caller as one of
+/// them. A worker idle for about a millisecond starts napping.
+#[derive(Debug)]
+struct Awake {
+    shared: std::sync::Arc<Call>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+}
+#[derive(Debug, Default)]
+struct Call {
+    /// Which call this is, counting from one. `u64::MAX` tells the workers to leave.
+    number: AtomicU64,
+    /// The task and how many times to run it, valid while `left` isn't zero.
+    task: std::sync::Mutex<Option<(TaskPointer, usize)>>,
+    next: AtomicUsize,
+    /// Workers yet to finish this call.
+    left: AtomicUsize,
+}
+#[derive(Clone, Copy, Debug)]
+struct TaskPointer(*const (dyn Fn(usize) + Sync));
+// SAFETY: the function behind it is `Sync`, and `Awake::run` outlives every use.
+unsafe impl Send for TaskPointer {}
+impl Call {
+    fn work(&self, task: &(dyn Fn(usize) + Sync), tasks: usize) {
+        loop {
+            let index = self.next.fetch_add(1, Ordering::Relaxed);
+            if index >= tasks {
+                break;
+            }
+            task(index);
+        }
+    }
+    fn wait(mut done: impl FnMut() -> bool) {
+        let mut spins = 0u32;
+        while !done() {
+            spins += 1;
+            if spins < 100_000 {
+                std::hint::spin_loop();
+            } else {
+                // Between one library's rows and the next's, so as not to slow the others down.
+                std::thread::sleep(std::time::Duration::from_micros(50));
+            }
+        }
+    }
+}
+impl Awake {
+    fn new(workers: usize) -> Self {
+        let shared = std::sync::Arc::new(Call::default());
+        let threads = (1..workers)
+            .map(|_| {
+                let call = shared.clone();
+                std::thread::spawn(move || {
+                    let mut seen = 0;
+                    loop {
+                        Call::wait(|| call.number.load(Ordering::Acquire) != seen);
+                        seen = call.number.load(Ordering::Acquire);
+                        if seen == u64::MAX {
+                            return;
+                        }
+                        let (task, tasks) = call.task.lock().unwrap().expect("set before the call began");
+                        // SAFETY: `run` keeps the function alive until `left` is zero.
+                        call.work(unsafe { &*task.0 }, tasks);
+                        call.left.fetch_sub(1, Ordering::Release);
+                    }
+                })
+            })
+            .collect();
+        Self { shared, threads }
+    }
+}
+impl Drop for Awake {
+    fn drop(&mut self) {
+        self.shared.number.store(u64::MAX, Ordering::Release);
+        for thread in self.threads.drain(..) {
+            thread.join().unwrap();
+        }
+    }
+}
+impl Executor for Awake {
+    fn workers(&self) -> usize {
+        self.threads.len() + 1
+    }
+    fn run(&self, tasks: usize, task: &(dyn Fn(usize) + Sync)) {
+        let call = &self.shared;
+        // SAFETY: only the lifetime changes, and this function returns after the last use.
+        let pointer = TaskPointer(unsafe {
+            std::mem::transmute::<*const (dyn Fn(usize) + Sync + '_), *const (dyn Fn(usize) + Sync + 'static)>(task)
+        });
+        *call.task.lock().unwrap() = Some((pointer, tasks));
+        call.next.store(0, Ordering::Relaxed);
+        call.left.store(self.threads.len(), Ordering::Relaxed);
+        call.number.fetch_add(1, Ordering::Release);
+        call.work(task, tasks);
+        Call::wait(|| call.left.load(Ordering::Acquire) == 0);
     }
 }
 
@@ -130,7 +227,15 @@ pub fn main() {
     let libraries = blas::load();
     // With `L3I_BENCH_THREADS`, cycles only count the calling thread: read these rows' elapsed times.
     let threads: usize = std::env::var("L3I_BENCH_THREADS").map_or(1, |n| n.parse().expect("a thread count"));
-    let pool = (threads > 1).then(|| Pool(rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap()));
+    // `L3I_BENCH_EXECUTOR=awake` lends workers that spin between calls in place of rayon's, which sleep.
+    let awake = std::env::var("L3I_BENCH_EXECUTOR").is_ok_and(|name| name == "awake");
+    let pool: Option<Box<dyn Executor>> = (threads > 1).then(|| -> Box<dyn Executor> {
+        if awake {
+            Box::new(Awake::new(threads))
+        } else {
+            Box::new(Pool(rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap()))
+        }
+    });
     println!(
         "prepared contiguous inputs; preallocated outputs; packing included; one thread; no cached packed weights"
     );
@@ -166,6 +271,7 @@ pub fn main() {
                 .collect()
         },
     );
+    let pool = pool.as_deref();
     for (m, k, n) in shapes {
         println!("shape m={m} k={k} n={n}");
         let a: Vec<f32> = (0..m * k).map(|i| (i % 29) as f32 * 0.013 - 0.17).collect();
@@ -191,7 +297,7 @@ pub fn main() {
             }) {
                 validation.check(&read(&output));
             }
-            if let Some(pool) = &pool
+            if let Some(pool) = pool
                 && timing(&format!("graph_{mode:?}_threads{threads}"), || {
                     plan.run_into_parallel(
                         black_box(&[ta.borrow(), tb.borrow()]),
@@ -224,7 +330,7 @@ pub fn main() {
                 }) {
                     validation.check(&read(&output));
                 }
-                if let Some(pool) = &pool
+                if let Some(pool) = pool
                     && timing(&format!("graph_{mode:?}_prepared_threads{threads}"), || {
                         plan.run_into_parallel(
                             black_box(&[left.borrow(), right.borrow()]),
