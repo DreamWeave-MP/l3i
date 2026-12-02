@@ -261,3 +261,108 @@ fn ratios() {
         }
     }
 }
+
+/// What both environments must agree on before the host gives the importer a module's summary: each
+/// library name that is copied is the same, frozen, table in both. `type` and `typeof` are functions.
+const AGREE: &str = r"
+function agree(names, a, b)
+    for _, name in names do
+        local x, y = a[name], b[name]
+        if not rawequal(x, y) or (type(x) == 'table' and not table.isfrozen(x)) then return false end
+    end
+    return true
+end";
+
+#[test]
+fn environments_must_agree() {
+    use l3i::source::LoadScope;
+    let source = "export function f(x: number): number return math.abs(x) end";
+    let inlined = "local R = require('r') local function copy(x) return math.abs(x) end return copy(...)";
+    let called = "local R = require('r') return R.f(...)";
+    // How the two environments differ, whether they agree, and what each importer returns.
+    for (change, agrees, same) in [
+        ("", true, true),
+        ("module.math = table.freeze({ abs = function(x) return 'other' end })", false, false),
+        ("importer.math = table.freeze({ abs = function(x) return 'other' end })", false, false),
+        // The same table in both: no difference today, but either script can make one.
+        ("local m = { abs = function(x) return 'other' end } module.math, importer.math = m, m", false, true),
+        (
+            "local m = table.freeze({ abs = function(x) return 'other' end }) module.math, importer.math = m, m",
+            true,
+            true,
+        ),
+        // Other names do not matter.
+        ("module.string = nil importer.print = nil module.own = 1", true, true),
+    ] {
+        let runtime = Runtime::new().unwrap();
+        runtime.exec(AGREE).unwrap();
+        runtime
+            .exec(
+                "local box = {} function put(k, v) box[k] = v end function get(k) return box[k] end table.freeze(math)",
+            )
+            .unwrap();
+        {
+            let put = runtime.eval::<l3i::value::Function>("return put").unwrap();
+            let stack = runtime.stack();
+            for (name, text) in [("reader", source), ("inlined", inlined), ("called", called)] {
+                let chunk = stack.load_source("=chunk", text, &CompileOptions::default()).unwrap();
+                put.invoke::<(), _>(&stack, (name, &chunk)).unwrap();
+            }
+        }
+        let (agreed, matches) = runtime
+            .eval::<(bool, bool)>(&format!(
+                "local module, importer = table.clone(getfenv()), table.clone(getfenv()) {change}
+                setfenv(get('reader'), module)
+                local made = get('reader')()
+                importer.require = function() return made end
+                local function run(name) return setfenv(get(name), importer)(-3) end
+                return agree({{ 'math' }}, module, importer), run('inlined') == run('called')"
+            ))
+            .unwrap();
+        assert_eq!((agreed, matches), (agrees, same), "{change}");
+        assert!(matches || !agreed, "a difference that the check missed: {change}");
+    }
+}
+
+#[test]
+fn agreeing_when_loaded_is_not_enough_for_an_open_environment() {
+    // Both libraries are the same frozen table when the importer loads. Its script then replaces its
+    // own name: the copy follows it, and the module does not. So the environment itself has to be
+    // frozen, or the importer must not assign the name (a file that names `_G` or `getfenv` might).
+    let run = |env: &str| {
+        Runtime::new()
+            .unwrap()
+            .eval::<(f64, String)>(&format!(
+                "table.freeze(math)
+            local env = {env}
+            local function real(x) return math.abs(x) end
+            local copy = setfenv(function(x) return math.abs(x) end, env)
+            pcall(function() env.math = {{ abs = function() return 'other' end }} end)
+            return real(-3), tostring(copy(-3))"
+            ))
+            .unwrap()
+    };
+    assert_eq!(run("table.clone(getfenv())"), (3.0, "other".to_owned()));
+    assert_eq!(run("table.freeze(table.clone(getfenv()))"), (3.0, "3".to_owned()));
+}
+
+#[test]
+#[ignore = "a measurement"]
+fn duplicate_copies() {
+    let body = "(b, i) local o = i * 12 return vector.create(buffer.readf32(b, o), buffer.readf32(b, o + 4), buffer.readf32(b, o + 8)) end";
+    let size = |text: &str| {
+        l3i::source::compile(text, &CompileOptions { optimization_level: 2, ..Default::default() }).unwrap().len()
+    };
+    for copies in [0usize, 1, 2, 4, 8] {
+        let text: Vec<String> = (0..copies).map(|k| format!("local function c{k}{body} ")).collect();
+        let text = text.concat();
+        let calls: Vec<String> = (0..8)
+            .map(|k| {
+                format!("t[{k}] = {}(b, {k}) ", if copies == 0 { "m".to_owned() } else { format!("c{}", k % copies) })
+            })
+            .collect();
+        let calls = calls.concat();
+        println!("COPIES {copies}: {} bytes with 8 calls", size(&format!("local t, b, m = ... {text}{calls}")));
+        println!("COPIES {copies}: {} bytes without calls", size(&format!("local t, b, m = ... {text}")));
+    }
+}

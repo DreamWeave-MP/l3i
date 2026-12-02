@@ -43,6 +43,20 @@ What it costs, for an importer with 400 functions that each call the export once
 A copy stays in the module even when every call of it is inlined, as a function that is compiled.
 These figures leave out making the summary and rewriting the importer.
 
+### Copies of the same function
+
+Bytecode of one chunk with eight calls of `vertexAt`, all inlined, by how many copies they share:
+
+| Copies | 0 (calls the module) | 1 | 2 | 4 | 8 |
+|---|---:|---:|---:|---:|---:|
+| Bytes | 248 | 1,567 | 1,782 | 2,212 | 3,072 |
+
+Each copy after the first costs 215 bytes and is never run. Luau does not merge equal functions, so
+stage B should keep one copy per digest of a summary and member, in a file. Two names for one module
+then share it. Between files there is nothing to share: each importer needs its own function for
+Luau to inline. The inlined bodies are 1,075 of the 1,319 bytes that the first copy adds, so
+sharing copies does not change how large a file with many calls gets.
+
 ## 1. Mechanism
 
 The importer is compiled with a **summary** of each module it requires: its constants, and the
@@ -81,6 +95,18 @@ The `require` stays, so a module still loads once and its load-time effects stil
   and `math.abs = ...` each change what a call means in one module and not in the other. A frozen
   library rules out the last only: `sandbox_globals` leaves `setfenv`, and code in a `Sandbox` may
   assign to its own `_G`. A file that names `setfenv`, `getfenv` or `_G` is therefore not eligible.
+- **The contract for the host.** Reading the files cannot establish the bullet above, as code in a
+  third file can change an environment. A host may give an importer a module's summary only when, for
+  every library name that the summary lists as used: the name is the same value in both chunks'
+  environments, a library is a frozen table, and neither environment can later give the name another
+  value (it is frozen itself, or has no writable table in front of the frozen one). Equal names are
+  not enough, nor is agreeing when the importer is loaded: `environments_must_agree` and
+  `agreeing_when_loaded_is_not_enough_for_an_open_environment` show a copy and its module
+  returning different results in each case. Each part is checked when the importer is loaded, and
+  the summary is dropped when one fails: the importer is then compiled without it. A `Sandbox`
+  gives each script a writable environment of its own, so it does not meet the contract today.
+  Where an environment differs, a copy's bytecode must not be shared either: what the environments
+  agree on is part of the cache key (section 4).
 - Only `M.f(...)` and reads of `M.CONST` are rewritten. A function used as a value is the module's.
 - `M` may be passed anywhere: the table is frozen.
 
@@ -101,7 +127,7 @@ importer, so types in copies are inlined: native code uses the types of locals.
 | Coverage and breakpoints | Off whenever either is asked for. A breakpoint is set on a loaded function, which is after it compiled, so the host has to say so beforehand. |
 | 200 locals | A copy is one local. Stop adding copies at a budget, and leave the rest as calls. |
 | Recursion | A function that reaches itself is not eligible. Copies go one way, from required to requirer, so modules that require each other copy nothing. |
-| Two names for one module | A summary belongs to a digest, not to a name. Two names give two identical copies. |
+| Two names for one module | A summary belongs to a digest, not to a name. They share one copy. |
 | A host that replaces a module | The copy would be stale. Summaries may be given only for modules the host promises are the source it summarized. |
 
 ## 4. Invalidation
