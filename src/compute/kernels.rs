@@ -624,9 +624,34 @@ fn run_tile(
     }
 }
 
+/// Most scratch that stays on the stack. The allocator's aligned path costs hundreds of cycles, as
+/// much as the arithmetic of a small run.
+const STACK_SCRATCH: usize = 8192;
+#[repr(align(64))]
+struct StackScratch(std::mem::MaybeUninit<[u8; STACK_SCRATCH]>);
 /// Scratch lives only for the charged call. No thread-local allocation survives its budget.
 /// The planner writes every register before reading it.
 pub(crate) fn with_scratch<R>(bytes: usize, body: impl FnOnce(&mut [u8]) -> R) -> crate::Result<R> {
+    if bytes == 0 {
+        return Ok(body(&mut []));
+    }
+    if bytes <= STACK_SCRATCH { Ok(on_stack(bytes, body)) } else { on_heap(bytes, body) }
+}
+/// Apart from [`with_scratch`], so that only a run using the buffer makes room for it.
+#[inline(never)]
+fn on_stack<R>(bytes: usize, body: impl FnOnce(&mut [u8]) -> R) -> R {
+    let mut scratch = StackScratch(std::mem::MaybeUninit::uninit());
+    assert!(bytes <= STACK_SCRATCH);
+    // SAFETY: the prefix is inside the buffer, as just checked, and every byte of it is initialized
+    // before the slice exists. The borrow ends with `body`, before the buffer does.
+    let prefix = unsafe {
+        let start = scratch.0.as_mut_ptr().cast::<u8>();
+        start.write_bytes(0, bytes);
+        std::slice::from_raw_parts_mut(start, bytes)
+    };
+    body(prefix)
+}
+fn on_heap<R>(bytes: usize, body: impl FnOnce(&mut [u8]) -> R) -> crate::Result<R> {
     if bytes > 0 && !crate::compute::may_allocate(bytes) {
         return Err(crate::compute::error("scratch allocation failed"));
     }

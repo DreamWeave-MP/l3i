@@ -18,11 +18,22 @@ fn programs() -> Vec<(&'static str, Program, Vec<Tensor>)> {
     let plain = laid_out(&values, 12, 12, 1, false);
     // More of `b` than any product reads in place.
     let many: Vec<f32> = (0..256 * 192).map(|i| (i % 23) as f32 * 0.25 - 2.0).collect();
+    let wide = laid_out(&many[..48 * 48], 48, 48, 2, true);
     vec![
         (
             "walked elementwise",
             square.add(&slot(1, 12, 12)).unwrap().relu().unwrap().compile().unwrap(),
             vec![walked.clone(), plain.clone()],
+        ),
+        (
+            // Two walked sources and a register, a chunk of each: more scratch than the stack holds.
+            "walked elementwise on the heap",
+            {
+                let (x, y) = (slot(0, 48, 48), slot(1, 48, 48));
+                let shared = x.add(&y).unwrap().relu().unwrap();
+                shared.mul(&shared).unwrap().add(&shared.mul(&y).unwrap()).unwrap().compile().unwrap()
+            },
+            vec![wide.clone(), wide],
         ),
         ("softmax with spread columns", square.softmax().unwrap().compile().unwrap(), vec![walked.clone()]),
         (
@@ -117,7 +128,7 @@ fn a_refused_allocation_leaves_the_output_untouched_wherever_it_happens() {
             failures += 1;
             assert!(out.iter().all(|byte| *byte == 0xa5), "{name}, request {fail_at}: wrote before failing");
         }
-        assert!(failures > 0, "{name} allocated nothing, so this test proves nothing");
+        assert!(failures > 0 || name == "walked elementwise", "{name} allocated nothing, so this test proves nothing");
     }
 }
 
@@ -163,7 +174,7 @@ fn every_allocation_during_a_run_is_already_charged() {
             || program.run_into(&views, &mut out, &budget),
         )
         .unwrap();
-        assert!(requests > 0, "{name} allocated nothing, so this test proves nothing");
+        assert!(requests > 0 || name == "walked elementwise", "{name} allocated nothing, so this test proves nothing");
         assert!(largest <= budget.peak(), "{name}");
         assert_eq!(budget.used(), 0, "{name}");
     }

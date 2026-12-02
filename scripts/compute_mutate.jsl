@@ -254,6 +254,9 @@ local mutations: { Mutation } = {
 	  old = "let widest = if n >= block { block } else { n / NR * NR + remainder_width(n % NR) };", new = "let widest = if n >= block { block } else { n / NR * NR };" },
 	{ label = "matmul: a widened pass outgrows its scratch", file = "kernels.rs",
 	  old = "let block = column_block(k);\n    let widest", new = "let block = N_BLOCK;\n    let widest" },
+
+	{ label = "elementwise: scratch isn't charged", file = "program.rs",
+	  old = "let needed = kernels::scratch_elements(e, &sources, elements, chunk) * 4;\n                        let _charge = charge(budget, needed)?;", new = "let needed = kernels::scratch_elements(e, &sources, elements, chunk) * 4;" },
 	{ label = "matmul: scratch never charged", file = "program.rs",
 	  old = "let needed = if right.is_some() { 0 } else { kernels::matmul_scratch(m, k, n, isa) };\n                        let _charge = charge(budget, needed)?;", new = "let needed = if right.is_some() { 0 } else { kernels::matmul_scratch(m, k, n, isa) };" },
 

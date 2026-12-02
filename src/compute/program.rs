@@ -737,8 +737,8 @@ impl Program {
                     let elements = target.len() / 4;
                     let workers =
                         executor.map_or(1, |executor| executor.workers().min(elements / PARALLEL_ELEMENTS).max(1));
-                    let needed = kernels::scratch_elements(e, &sources, elements / workers + chunk, chunk) * 4;
                     if let (true, Some(executor)) = (workers > 1, executor) {
+                        let needed = kernels::scratch_elements(e, &sources, elements / workers + chunk, chunk) * 4;
                         // Whole chunks to each, so every chunk is the one a single thread would run.
                         let share = (elements / workers).next_multiple_of(chunk);
                         let pieces =
