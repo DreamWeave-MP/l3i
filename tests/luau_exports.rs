@@ -94,6 +94,34 @@ fn a_name_spelled_export_before_a_pattern_stays_a_name() {
     }
 }
 
+#[cfg(feature = "syntax")]
+#[test]
+fn the_tree_marks_exported_declarations() {
+    use l3i::extension::{RuntimePlan, RuntimePolicy};
+    use l3i::syntax::SyntaxExtension;
+    let plan = RuntimePlan::builder()
+        .policy(RuntimePolicy::new().compat_global("@dream/luau", "luau"))
+        .extension(SyntaxExtension)
+        .finalize()
+        .unwrap();
+    Runtime::from_plan(&plan)
+        .unwrap()
+        .exec(
+            r#"
+            local source = "export local a = 1\nexport local {b} = r\nlocal {c} = r\nexport function f() end"
+            local result = luau.parse(source, { dialect = 'l3i' })
+            assert(#result.errors == 0, result.errors[1] and result.errors[1].message)
+            local seen = {}
+            for _, s in result.root.body do
+                table.insert(seen, `{s.kind} {s.isExported} {s.line}:{s.column}-{s.endLine}:{s.endColumn}`)
+            end
+            local got = table.concat(seen, " | ")
+            assert(got == "StatLocal true 1:1-1:18 | StatLocalPattern true 2:1-2:20 | StatLocalPattern false 3:1-3:13 | StatLocalFunction true 4:1-4:23", got)
+            "#,
+        )
+        .unwrap();
+}
+
 mod requires {
     use l3i::Runtime;
     use l3i::bind::Call;

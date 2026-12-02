@@ -383,11 +383,11 @@ pub const TYPES: &[(&str, &str)] = &[
     ),
     (
         "dream_luau_StatLocalPattern",
-        "{ kind: \"StatLocalPattern\", line: number, column: number, endLine: number, endColumn: number, hasSemicolon: boolean, pattern: dream_luau_PatternRecord, annotation: dream_luau_Type?, value: dream_luau_Expr?, equalsSignLocation: dream_luau_Span? }",
+        "{ kind: \"StatLocalPattern\", line: number, column: number, endLine: number, endColumn: number, hasSemicolon: boolean, pattern: dream_luau_PatternRecord, annotation: dream_luau_Type?, value: dream_luau_Expr?, isExported: boolean, equalsSignLocation: dream_luau_Span? }",
     ),
     (
         "dream_luau_StatLocalFunction",
-        "{ kind: \"StatLocalFunction\", line: number, column: number, endLine: number, endColumn: number, hasSemicolon: boolean, name: dream_luau_Local, func: dream_luau_ExprFunction, isConst: boolean }",
+        "{ kind: \"StatLocalFunction\", line: number, column: number, endLine: number, endColumn: number, hasSemicolon: boolean, name: dream_luau_Local, func: dream_luau_ExprFunction, isConst: boolean, isExported: boolean }",
     ),
     (
         "dream_luau_StatTypeAlias",
