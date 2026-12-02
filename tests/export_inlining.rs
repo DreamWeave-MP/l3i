@@ -194,7 +194,10 @@ fn rewritten() -> String {
 /// Runs `bench[name]` of `main` `runs` times; the best time in nanoseconds per iteration, and the result.
 fn measure(main: &str, name: &str, native: bool, n: u32) -> (f64, f64) {
     let mode = if native { NativeCodeMode::Eager } else { NativeCodeMode::Off };
-    let policy = RuntimePolicy::new().native_code(NativeCodePolicy { mode, ..NativeCodePolicy::default() });
+    // Counters would slow a measurement.
+    let counted = native && n <= 1000;
+    let native_code = NativeCodePolicy { mode, record_counters: counted, ..NativeCodePolicy::default() };
+    let policy = RuntimePolicy::new().native_code(native_code);
     let runtime = Runtime::from_plan(&RuntimePlan::builder().policy(policy).finalize().unwrap()).unwrap();
     // Fast paths need a safe environment, and imports resolve at load: sandbox, then load.
     runtime.exec("local box = {} function put(k, v) box[k] = v end function get(k) return box[k] end function require(_) box.made = box.made or box.reader() return box.made end").unwrap();
@@ -216,13 +219,20 @@ fn measure(main: &str, name: &str, native: bool, n: u32) -> (f64, f64) {
          for _ = 1, 7 do local t = os.clock() local result = run(data, {n}) put('result', result) best = math.min(best, os.clock() - t) end return best"
     );
     let best = runtime.eval::<f64>(&run).unwrap();
+    if counted {
+        let generator = runtime.native_code().unwrap();
+        assert!(generator.is_available(), "this platform has no Luau code generator");
+        assert!(generator.execution_stats(&runtime.stack()).regular_blocks_executed > 0, "{name} did not run natively");
+    }
     (best * 1e9 / f64::from(n), runtime.eval::<f64>("return get('result')").unwrap())
 }
 
 #[test]
 fn results_are_the_same_with_and_without() {
     let on = rewritten();
-    assert!(on.contains("__x_R_u16(b, cursor)") && on.contains("(12)") && !on.contains("R.STRIDE"), "{on}");
+    assert!(on.contains("__x_R_u16(b, cursor)") && on.contains("(12)"), "{on}");
+    // Every member was copied: nothing is read from the module.
+    assert!(!on.contains(" R.") && !on.contains("(R."), "{on}");
     for name in ["cursor", "vertex", "constants", "doubled"] {
         for native in [false, true] {
             let results: Vec<f64> =
