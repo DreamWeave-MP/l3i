@@ -225,6 +225,8 @@ struct Rewrite
     std::vector<Part> parts;
     // What an insertion and its partner enclose. Empty: it stands alone.
     Range span{};
+    // The lowering it belongs to: types and the program may be told the same thing differently.
+    enum Policy { Both, Compile, Types } policy = Both;
 };
 
 struct Document

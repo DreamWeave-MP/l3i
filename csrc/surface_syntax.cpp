@@ -186,6 +186,7 @@ public:
         for (size_t k = 0; k < document.rewrites.size(); ++k)
         {
             const Rewrite& rewrite = document.rewrites[k];
+            if (rewrite.policy != Rewrite::Both && (rewrite.policy == Rewrite::Compile) != dynamicGenerators) continue;
             if (rewrite.kind == Rewrite::Raise && !dynamicGenerators) continue;
             raises = raises || rewrite.kind == Rewrite::Raise;
             edits.push_back({rewrite.range.begin, rewrite.range.end, false, false, k, false, 1 + int(rewrite.kind)});

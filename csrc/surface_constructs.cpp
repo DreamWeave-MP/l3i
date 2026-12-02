@@ -617,6 +617,7 @@ public:
             Range range;
             size_t at; // The operator, outermost first within one range.
             std::vector<Part> open, close;
+            Rewrite::Policy policy = Rewrite::Both;
         };
         std::vector<Piece> pieces;
         // Chains by their range: the operators of one share it, and are lowered together.
@@ -769,7 +770,23 @@ public:
                     for (Part part : {literal("if "), stem(id(k), " ~= nil then "), stem(id(k), " else ")}) token.push_back(std::move(part));
                 }
                 const Range at = candidates.operators[coalesces[links[k]].at].token;
-                document.rewrites.push_back({at, Rewrite::Replace, at, std::move(token), {}});
+                document.rewrites.push_back({at, Rewrite::Replace, at, std::move(token), {}, wrapped ? Rewrite::Types : Rewrite::Both});
+            }
+            if (wrapped)
+            {
+                // What runs tests one local and assigns it: no move or jump when it is not nil.
+                // Types take the if-expression, whose result both solvers know.
+                piece.policy = Rewrite::Types;
+                Piece runs{range, id(0), {}, {}, Rewrite::Compile};
+                runs.open = {literal(variadic ? "(function(...) local " : "(function() local "), stem(id(0), " = ")};
+                for (size_t k = 0; k < count; ++k)
+                {
+                    const Range at = candidates.operators[coalesces[links[k]].at].token;
+                    document.rewrites.push_back({at, Rewrite::Replace, at,
+                        {literal(k ? " end if " : " if "), stem(id(0), " == nil then "), stem(id(0), " = ")}, {}, Rewrite::Compile});
+                }
+                runs.close = {literal(" end return "), stem(id(0), variadic ? " end)(...)" : " end)()")};
+                pieces.push_back(std::move(runs));
             }
             pieces.push_back(std::move(piece));
         }
@@ -780,10 +797,10 @@ public:
         });
         const auto anchor = [&](size_t at) { return Range{at, at + 1}; };
         for (const Piece& piece : pieces)
-            document.rewrites.push_back({{piece.range.begin, piece.range.begin}, Rewrite::Open, anchor(piece.at), piece.open, piece.range});
+            document.rewrites.push_back({{piece.range.begin, piece.range.begin}, Rewrite::Open, anchor(piece.at), piece.open, piece.range, piece.policy});
         // The last to open is the first to close.
         for (auto it = pieces.rbegin(); it != pieces.rend(); ++it)
-            document.rewrites.push_back({{it->range.end, it->range.end}, Rewrite::Close, anchor(it->at), it->close, it->range});
+            document.rewrites.push_back({{it->range.end, it->range.end}, Rewrite::Close, anchor(it->at), it->close, it->range, it->policy});
         for (const auto& [node, at] : assigns)
             assign(node, candidates.operators[at]);
         std::unordered_map<const Luau::AstExpr*, size_t> accessAt;
