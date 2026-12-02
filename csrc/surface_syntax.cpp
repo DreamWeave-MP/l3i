@@ -693,7 +693,13 @@ private:
         out.anchor = node.projection;
         out += "local " + name + "_value" + (type.empty() ? "" : ": " + type) + " = ";
         site.projection = expression(out, node.projection, "(nil :: any)", node.projectionSuffix);
-        out += " if " + name + "_value == nil then " + operations
+        out += " ";
+    }
+
+    void nilGuard(Text& out, const Comprehension& node, const std::string& name)
+    {
+        out.anchor = node.projection;
+        out += "if " + name + "_value == nil then " + operations
             + "_error(\"L3i comprehension projection produced nil; filter nil explicitly\") end ";
     }
 
@@ -1280,12 +1286,18 @@ private:
     {
         projection(out, e.node, e.name, e.site, e.type.empty() ? std::string() : "typeof(" + e.output + "[1])");
         const std::string value = e.name + "_value";
+        // The result is private to the wrapper and lost when the guard raises, so compiled code
+        // stores first: the value is then in its table slot's path and the check is cheap. A
+        // sink's destination is the caller's, so its guard comes before the write.
+        const bool storeFirst = dynamicGenerators && e.pipeline.consumer == Consumer::Materialize;
+        if (!storeFirst) nilGuard(out, e.node, e.name);
         switch (e.pipeline.consumer)
         {
         case Consumer::Materialize:
             if (e.needsCursor)
                 out += e.cursor + " += 1 ";
             out += e.output + "[" + (e.directIndex ? e.pipeline.stages.front().prefix + "_i" : e.cursor) + "] = " + value + " ";
+            if (storeFirst) nilGuard(out, e.node, e.name);
             return;
         case Consumer::Count:
             out += e.cursor + " += 1 ";
