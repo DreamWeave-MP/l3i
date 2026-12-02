@@ -50,6 +50,6 @@ std::vector<Range> comments(std::string_view source);
 // Fills the document's constructs and the rewrites that lower them, from Luau's parse of the
 // masked source's lowering (`text`, with its provenance). `calls` pairs each generated slice call
 // with the slice's source range.
-void locateConstructs(const Candidates& candidates, const std::string& text, const std::vector<Segment>& segments,
+void locateConstructs(const Candidates& candidates, std::string_view source, const std::string& text, const std::vector<Segment>& segments,
     const std::vector<std::pair<Range, Range>>& calls, Document& document);
 }

@@ -222,11 +222,11 @@ struct Match
     Range end;       // `end`; empty when missing.
 };
 
-// One piece of a rewrite's text: as written, after the name of the lowering's operations, or
-// after the generated name of the construct at `offset`.
+// One piece of a rewrite's text: as written, after the name of the lowering's operations, after
+// the generated name of the construct at `offset`, or a copy of that much source at `offset`.
 struct Part
 {
-    enum Kind { Literal, Operation, Stem } kind;
+    enum Kind { Literal, Operation, Stem, Source } kind;
     std::string text;
     size_t offset;
 };

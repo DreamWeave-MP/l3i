@@ -896,14 +896,22 @@ int db_analysis_check(db_analysis* analysis, const char* name, size_t name_lengt
         const auto indexOf = [&](const SourceSnapshot& snapshot) -> const SiteIndex& {
             return indexes.try_emplace(&snapshot, snapshot).first->second;
         };
+        std::unordered_set<std::string> reported; // By place: a lowering may name one thing twice.
         for (const Luau::TypeError& error : result.errors)
         {
             const auto* snapshot = analysis->files.snapshot(error.moduleName);
             if (snapshot && (recoveryNoise(indexOf(*snapshot), error.location) || probe(indexOf(*snapshot), error.location) ||
                 (Luau::get_if<Luau::UnknownSymbol>(&error.data) && synthetic(indexOf(*snapshot), error.location))))
                 continue;
-            ++errors;
             std::string text;
+            if (snapshot && snapshot->lowered.constructs && !Luau::get_if<Luau::SyntaxError>(&error.data))
+            {
+                const Luau::Location place = analysis->files.originalLocation(error.moduleName, error.location);
+                const std::string key = error.moduleName + '\n' + Luau::toString(place) + '\n' +
+                    Luau::toString(error, Luau::TypeErrorToStringOptions{analysis->frontend->fileResolver});
+                if (!reported.insert(key).second) continue;
+            }
+            ++errors;
             if (const Luau::SyntaxError* syntax = Luau::get_if<Luau::SyntaxError>(&error.data))
             {
                 text = analysis->files.parseMessage(error.moduleName, *syntax, error.location);

@@ -581,28 +581,30 @@ local x = f() do local __l3i_comp_14 = x  if x == 'a' or x == K.b then g() else 
 --segment 0 14 0 14 copied
 --segment 14 38 14 19 synthetic
 --segment 38 41 19 22 copied
---segment 41 49 22 26 synthetic
+--segment 41 49 20 21 synthetic
 --segment 49 53 26 30 copied
---segment 53 61 30 31 synthetic
+--segment 53 61 20 21 synthetic
 --segment 61 84 31 54 copied
 --segment 84 91 54 57 synthetic
 ==== match_held
 match f() when 1 then g() when 2 if h() then g() end
 ----
-do local __l3i_comp_0 = f()  if __l3i_comp_0 == 1 then g() elseif (__l3i_comp_0 == 2 ) and ( h() ) then g()  else local __l3i_comp_0_case: never = __l3i_comp_0 error("JSL match had no matching case") end end
+do local __l3i_comp_0: typeof(f()) = f()  if __l3i_comp_0 == 1 then g() elseif (__l3i_comp_0 == 2 ) and ( h() ) then g()  else local __l3i_comp_0_case: never = __l3i_comp_0 error("JSL match had no matching case") end end
 --prelude 0
---segment 0 23 0 5 synthetic
---segment 23 28 5 10 copied
---segment 28 47 10 14 synthetic
---segment 47 59 14 26 copied
---segment 59 82 26 30 synthetic
---segment 82 85 30 33 copied
---segment 85 92 33 35 synthetic
---segment 92 97 35 40 copied
---segment 97 103 40 44 synthetic
---segment 103 108 44 49 copied
---segment 108 200 0 5 synthetic
---segment 200 207 49 52 synthetic
+--segment 0 30 0 5 synthetic
+--segment 30 33 6 9 copied
+--segment 33 36 0 5 synthetic
+--segment 36 41 5 10 copied
+--segment 41 60 10 14 synthetic
+--segment 60 72 14 26 copied
+--segment 72 95 26 30 synthetic
+--segment 95 98 30 33 copied
+--segment 98 105 33 35 synthetic
+--segment 105 110 35 40 copied
+--segment 110 116 40 44 synthetic
+--segment 116 121 44 49 copied
+--segment 121 213 0 5 synthetic
+--segment 213 220 49 52 synthetic
 ==== match_path
 local s: S = f() match s.kind when 'a' then return s.r when true, false then end
 ----
@@ -611,11 +613,11 @@ local s: S = f() do local __l3i_comp_17 = s.kind  if s.kind == 'a' then return s
 --segment 0 17 0 17 copied
 --segment 17 41 17 22 synthetic
 --segment 41 49 22 30 copied
---segment 49 62 30 34 synthetic
+--segment 49 62 23 29 synthetic
 --segment 62 83 34 55 copied
---segment 83 99 55 59 synthetic
+--segment 83 99 23 29 synthetic
 --segment 99 104 59 64 copied
---segment 104 117 64 65 synthetic
+--segment 104 117 23 29 synthetic
 --segment 117 129 65 77 copied
 --segment 129 264 17 22 synthetic
 --segment 264 271 77 80 synthetic
@@ -627,13 +629,13 @@ local x = 1 do local __l3i_comp_12 = x  if (x == 1 ) and ( (function() x = 2 end
 --segment 0 12 0 12 copied
 --segment 12 36 12 17 synthetic
 --segment 36 39 17 20 copied
---segment 39 48 20 24 synthetic
+--segment 39 48 18 19 synthetic
 --segment 48 51 24 27 copied
 --segment 51 58 27 29 synthetic
 --segment 58 84 29 55 copied
 --segment 84 90 55 59 synthetic
 --segment 90 95 59 64 copied
---segment 95 106 64 68 synthetic
+--segment 95 106 18 19 synthetic
 --segment 106 114 68 76 copied
 --segment 114 196 12 17 synthetic
 --segment 196 203 76 79 synthetic
@@ -644,11 +646,11 @@ do local __l3i_comp_0 = a  if a == 1 then do local __l3i_comp_20 = b  if b == 2 
 --prelude 0
 --segment 0 23 0 5 synthetic
 --segment 23 26 5 8 copied
---segment 26 34 8 12 synthetic
+--segment 26 34 6 7 synthetic
 --segment 34 42 12 20 copied
 --segment 42 66 20 25 synthetic
 --segment 66 69 25 28 copied
---segment 69 77 28 32 synthetic
+--segment 69 77 26 27 synthetic
 --segment 77 85 32 40 copied
 --segment 85 167 20 25 synthetic
 --segment 167 174 40 43 synthetic
@@ -707,18 +709,18 @@ local __l3i_comp_70_error = error local __l3i_comp_70_table_create = table.creat
 ==== match_shadowed_error
 local error, type = 1, 2 match a when true, false then end
 ----
-local __l3i_comp_58_error = error local error, type = 1, 2 do local __l3i_comp_25 = a  if a == true or a == false then  else local __l3i_comp_25_case: never = a __l3i_comp_58_error("JSL match had no matching case") end end
+local __l3i_comp_58_error = error local error, type = 1, 2 do local __l3i_comp_25 = a  if a == true or a == false then  elseif typeof(a) == "boolean" then __l3i_comp_58_error("") else local __l3i_comp_25_case: never = a __l3i_comp_58_error("JSL match had no matching case") end end
 --prelude 1
 --segment 0 34 25 30 synthetic
 --segment 34 59 0 25 copied
 --segment 59 83 25 30 synthetic
 --segment 83 86 30 33 copied
---segment 86 94 33 37 synthetic
+--segment 86 94 31 32 synthetic
 --segment 94 99 37 42 copied
---segment 99 107 42 43 synthetic
+--segment 99 107 31 32 synthetic
 --segment 107 119 43 55 copied
---segment 119 215 25 30 synthetic
---segment 215 222 55 58 synthetic
+--segment 119 274 25 30 synthetic
+--segment 274 281 55 58 synthetic
 ==== match_bad_pattern
 match x when {a} then end
 ----
@@ -726,7 +728,7 @@ do local __l3i_comp_0 = x  if x == {a} then  else local __l3i_comp_0_case: never
 --prelude 0
 --segment 0 23 0 5 synthetic
 --segment 23 26 5 8 copied
---segment 26 34 8 12 synthetic
+--segment 26 34 6 7 synthetic
 --segment 34 44 12 22 copied
 --segment 44 125 0 5 synthetic
 --segment 125 132 22 25 synthetic
@@ -743,7 +745,7 @@ do local __l3i_comp_0 = x  if x == 1 then
 --prelude 0
 --segment 0 23 0 5 synthetic
 --segment 23 26 5 8 copied
---segment 26 34 8 12 synthetic
+--segment 26 34 6 7 synthetic
 --segment 34 36 12 14 copied
 --segment 36 42 8 12 synthetic
 --error 0 5 expected 'end' to close 'match'
@@ -755,7 +757,7 @@ do local __l3i_comp_0 = x  if x == 1 then f(
 --prelude 0
 --segment 0 23 0 5 synthetic
 --segment 23 26 5 8 copied
---segment 26 34 8 12 synthetic
+--segment 26 34 6 7 synthetic
 --segment 34 44 12 22 copied
 --error 0 5 expected 'end' to close 'match'
 ==== match_typing_guard
@@ -765,7 +767,7 @@ do local __l3i_comp_0 = x  if (x == 1 ) and ( ) then  else local __l3i_comp_0_ca
 --prelude 0
 --segment 0 23 0 5 synthetic
 --segment 23 26 5 8 copied
---segment 26 35 8 12 synthetic
+--segment 26 35 6 7 synthetic
 --segment 35 38 12 15 copied
 --segment 38 45 15 17 synthetic
 --segment 45 46 17 18 copied

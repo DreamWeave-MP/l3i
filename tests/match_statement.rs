@@ -1,6 +1,137 @@
 //! `match subject when patterns [if guard] then block ... [else block] end`.
 
-use crate::dialect::{instructions, rejected, run};
+use crate::dialect::{compiles_in_linear_time, instructions, rejected, run};
+
+/// What independent reviewers broke.
+#[test]
+fn what_is_around_a_match_does_not_change_it() {
+    // Stock calls stay calls, whatever else the file has.
+    run(r"
+        local q = nil ?? 1
+        local log = {}
+        local function match(v) table.insert(log, v) return match end
+        local when = match
+        match(1)
+        when(2)
+        if q == 1 then match(3) end
+        match(4)(5)
+        when 'c'
+        if q == 1 then match 'd' end
+        match 'a' -- c
+        when 'e'
+        if q == 1 then match 'f' 'g' end
+        match 'h' 'i'
+        when {}
+        if q == 1 then match 'j' end
+        assert(#log == 15)
+    ");
+    run(r"
+        local ok
+        match (function() match 1 when 1 then return 2 end end)() when 2 then ok = 1 end
+        match --[[c]] ok when 1 then ok = 2 end
+        type O<T> = T?
+        match ok :: number? when 2 then ok = 3 end
+        match ok :: O<number> when 3 then ok = 4 end
+        local typed: string?
+        match ok when 4 then ok = 5 end
+        assert(ok == 5)
+    ");
+    run(r"
+        local p = setmetatable({}, {__eq = function() return false end})
+        local x: any = setmetatable({}, getmetatable(p))
+        getmetatable(p).__eq = function() x = 1 return false end
+        local seen
+        match x when p then seen = 'p' when 1 then seen = 'reread' else seen = 'once' end
+        assert(seen == 'once')
+        local function y() end
+        local function set() function y() end return false end
+        local old = y
+        match y when 1 if set() then seen = 1 when nil if set() then seen = 2 else seen = 3 end
+        assert(seen == 3 and y == old)
+    ");
+    run(r"
+        local log = ''
+        local function f(x)
+            match x
+            when 1 then
+                return
+            when 'b' then
+                return
+            when 'c' if log == '' then
+                log ..= 'c'
+                return
+            else
+                log ..= 'else'
+            end
+        end
+        f(1) f('b') f('c') f(2)
+        assert(log == 'celse', log)
+        local when, c = 1, true
+        local function g(x)
+            match x when 1 then return when + if c then 1 else 2 else return 0 end
+        end
+        assert(g(1) == 2 and g(2) == 0)
+    ");
+    run(r"
+        type function T(t)
+            match t.tag
+            when 'string' then return t
+            when 'number' then return t
+            end
+        end
+        local x: T<string> = 'a'
+        match x when 'a' then x = 'b' end
+        assert(x == 'b')
+    ");
+}
+
+#[cfg(feature = "analysis")]
+#[test]
+fn the_checker_takes_shadowed_names_and_safe_subjects() {
+    use crate::dialect::{SOLVERS, diagnostics};
+    for solver in SOLVERS {
+        for source in [
+            "local s: { kind: string }? = nil :: any match s?.kind when 'a' then else end",
+            "local function error() end local x: 'a' | 'b' = 'a' :: any match x when 'a' then when 'b' then end",
+            "for error = 1, 2 do end local x: 'a' | 'b' = 'a' :: any match x when 'a' then when 'b' then end",
+            "local function type(x: string) end local x: boolean = true :: any match x when true then when false then end",
+            "local function f(): 'a' | 'b' return 'a' end match f() when 'a' then when 'b' then end",
+            "local t: { 'a' | 'b' } = {} match t[1] when 'a' then when 'b' then end",
+            "local x: any = 1 match x :: 'a' | 'b' when 'a' then when 'b' then end",
+            "local function g() local ok, error = pcall(print) return ok, error end
+             local function f(k: 'a' | 'b'): number match k when 'a' then return 1 when 'b' then return 2 end end
+             return f, g",
+        ] {
+            let found = diagnostics(&format!("--!strict\n{source}"), solver);
+            assert!(found.is_empty(), "{solver:?} {source}: {found:?}");
+        }
+        let found = diagnostics(
+            "--!strict\nlocal s: { kind: string } = {} :: any match s.knd when 'a' then when 'b' then when 'c' then else end",
+            solver,
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+    }
+}
+
+#[test]
+fn many_of_them_compile_in_linear_time() {
+    for (first, line, last) in [
+        ("", "match x when 1 then f() when 2 then g() else end\n", ""),
+        ("", "do local y = x?.b match x when K.a, K.b then else end end\n", ""),
+        ("match x when 1 then ", "when(f) --c\n", "end"),
+        ("local q = a ?? b ", "match(x).f(1) when(x).f(2) --c\n", ""),
+        ("", "match(function() ", "when 1 then"),
+        ("", "match `{ function() ", "when 1 then"),
+        ("", "match x ", ""),
+        ("local w = 'when' ", "match if a then ", ""),
+        ("local w = 'when' ", "match -1 ? ", ""),
+        ("match x ", "when -1 ? ", ""),
+        ("local w, x = 'when', a", " > match", ""),
+    ] {
+        let source = |count: usize| format!("{first}{}{last}", line.repeat(count));
+        compiles_in_linear_time(line, &source(500), &source(4_000));
+    }
+}
 
 #[test]
 fn the_first_arm_that_fits_runs() {
