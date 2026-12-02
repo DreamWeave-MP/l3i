@@ -50,6 +50,17 @@ unsafe extern "C-unwind" fn vector_index(state: *mut ffi::lua_State) -> c_int {
             ffi::lua_pushvalue(state, ffi::lua_upvalueindex(2));
             return 1;
         }
+        // A component, as Luau's function reads it: code reads those, when not by a constant name.
+        let vector = ffi::lua_tovector(state, 1);
+        if !vector.is_null() && ffi::lua_type(state, 2) == ffi::LUA_TSTRING {
+            let mut length = 0usize;
+            let name = ffi::lua_tolstring(state, 2, &raw mut length);
+            let component = usize::from((name.cast::<u8>().read() | b' ').wrapping_sub(b'x'));
+            if length == 1 && component < 3 {
+                ffi::lua_pushnumber(state, f64::from(vector.cast::<f32>().add(component).read()));
+                return 1;
+            }
+        }
         match ffi::lua_tocfunction(state, ffi::lua_upvalueindex(3)) {
             Some(original) => original(state),
             None => 0,

@@ -73,6 +73,24 @@ fn host_methods_still_work_and_may_yield() {
 }
 
 #[test]
+fn every_other_name_is_luaus_own() {
+    Runtime::new()
+        .unwrap()
+        .exec(
+            r"local v = vector.create(1, -2.5, 3)
+            local function at(k) return v[k] end
+            assert(at('x') == 1 and at('Y') == -2.5 and at('z') == 3 and at('X') == 1 and at('Z') == 3)
+            for _, k in {'w', 'W', '', 'xy', 'a', '\0', 1, true, {}, vector.one} do
+                local ok, e = pcall(at, k)
+                assert(not ok and (string.find(e, 'attempt to index vector with', 1, true) or string.find(e, 'invalid argument #2', 1, true)), e)
+            end
+            local index = getmetatable(v).__index
+            assert(index(v, 'y') == -2.5 and not pcall(index, 'v', 'y') and not pcall(index))",
+        )
+        .unwrap();
+}
+
+#[test]
 fn a_wrong_method_is_reported_on_its_line() {
     for (call, expected) in
         [("dot(v)", "attempt to index vector with 'dot'"), ("x()", "attempt to call a number value")]
