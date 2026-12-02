@@ -29,6 +29,9 @@ pub const LUAU_FLAGS: &[&str] = &[
     // Luau 0.747: an unrolled loop's first iteration binds the loop variable to `from` exactly,
     // where it used to compute `from + 0 * step`, which turned a -0 start into +0.
     "LuauCompileLoopUnrollNegativeZero",
+    // Luau 0.748: an inlined call whose result goes to a captured local is made in a fresh
+    // register, where it used to run in the local's own, which the called function could clear.
+    "LuauCompileCapturedCallTarget",
     // Luau 0.742's fix for a miscompile: table constant folding, which no flag gates, kept folding
     // `t.a` after `t` had been an operand whose metamethod could write to it.
     "LuauCompileTableFoldFix",

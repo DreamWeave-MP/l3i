@@ -36,6 +36,21 @@ fn bytecode_from_luau_0_747_loads_and_runs() {
     assert_eq!(function.invoke::<f64, _>(&stack, (100.0,)).unwrap(), 5050.0);
 }
 
+/// `LuauCompileCapturedCallTarget`: the call went straight into `f`'s own register, which `f`
+/// clears while it runs, so the frame lost the function it was running.
+#[test]
+fn an_inlined_function_does_not_clobber_a_captured_variable() {
+    let source = "local function test(g)\n    local f\n    f = function() f = nil g() return 7 end\n    f = (function() return f() end)()\n    return f\nend\nreturn test(...)";
+    let listing = disassemble(source, &CompileOptions::default()).unwrap();
+    let function = listing.split("(test):").nth(1).unwrap().split("Function ").next().unwrap();
+    assert!(function.contains("MOVE R2 R1") && function.contains("CALLFB R2 "), "{listing}");
+    let runtime = Runtime::new().unwrap();
+    let stack = runtime.stack();
+    let chunk = stack.load_source("=test", source, &CompileOptions::default()).unwrap();
+    let callback = stack.load_source("=callback", "return", &CompileOptions::default()).unwrap();
+    assert_eq!(chunk.invoke::<f64, _>(&stack, (&callback,)).unwrap(), 7.0);
+}
+
 /// `IrBuilder::namecall_call` emits the call after a lowered namecall, which is now two words.
 #[cfg(feature = "jit")]
 #[test]
