@@ -132,7 +132,8 @@ pub const LUAU_CODEGEN_FLAGS: &[&str] = &[
 
 /// The flags defined in Luau's Analysis component, which only the `analysis` feature compiles.
 /// `LuauExperimentalWhileLocalAnalysis` (0.745's `DebugLuauWhileLocalAnalysis`) types the
-/// `while local` binding the parser flag lets through. The linker keeps the file that defines it
+/// `while local` binding the parser flag lets through. `LuauBanGlobalsInTypeFunctions`, which 0.748
+/// finishes, keeps a type function's globals apart from its module's. The linker keeps the file that defines it
 /// only in a binary that uses the type checker, so a binary that doesn't has no such flag, and
 /// none of its checks to apply it to.
 pub const LUAU_ANALYSIS_FLAGS: &[&str] = &["LuauExperimentalWhileLocalAnalysis", "LuauBanGlobalsInTypeFunctions"];

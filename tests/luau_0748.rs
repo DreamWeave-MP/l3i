@@ -111,6 +111,20 @@ mod checker {
         }
     }
 
+    /// `LuauBanGlobalsInTypeFunctions`: without it inference gives up on this module.
+    #[test]
+    fn a_global_in_a_type_function_is_not_a_global_of_the_module() {
+        let source = "--!strict\ntype function foobar()\n    X = 42\nend\n\nprint(X)\n";
+        let analysis = Analysis::new(One(source), AnalysisOptions::default()).unwrap();
+        let report = analysis.check("script", false);
+        let text: Vec<&str> = report.diagnostics.iter().map(|d| d.text.as_str()).collect();
+        assert!(text.iter().all(|t| !t.contains("failed to complete")), "{text:?}");
+        assert!(
+            report.diagnostics.iter().any(|d| d.span.begin_line == 5 && d.text.contains("Unknown global 'X'")),
+            "{text:?}"
+        );
+    }
+
     /// `LuauDeclarationFixCrashOnBadUnicode`: the parser compared names it did not have.
     #[test]
     fn bad_unicode_in_a_declaration_is_an_error() {
