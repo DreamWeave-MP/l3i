@@ -87,6 +87,12 @@ fn a_product_shared_among_workers_matches_one_thread_to_the_bit() {
     let domain = Domain::with_limits(64, 64, limits());
     let budget = Budget::with_elements(1 << 30, 1 << 24);
     for (m, k, n) in [
+        // Wide enough to be shared by columns. In the first, four workers would leave one column over.
+        (50, 300, 145),
+        (100, 300, 400),
+        (50, 260, 519),
+        (2, 700, 1001),
+        (7, 513, 600),
         (200, 200, 200),
         (40, 257, 150),
         (200, 128, 128),
@@ -196,6 +202,8 @@ fn shareable((m, k, n): (usize, usize, usize)) -> (Program, [Tensor; 2], Arc<Bud
 /// Workers pack `b` together first, unless each of them has so many rows that it packs for itself.
 const TOGETHER: (usize, usize, usize) = (256, 256, 256);
 const APART: (usize, usize, usize) = (2100, 64, 200);
+/// Wide, so that each worker takes columns.
+const COLUMNS: (usize, usize, usize) = (40, 300, 400);
 
 /// Every worker's scratch is under its charge and in hand before anything is written, so failing on
 /// the last worker's still leaves the output alone.
@@ -203,6 +211,7 @@ const APART: (usize, usize, usize) = (2100, 64, 200);
 fn a_refused_worker_leaves_the_output_untouched() {
     refuse_each_request(TOGETHER, &Backward(8));
     refuse_each_request(APART, &Backward(2));
+    refuse_each_request(COLUMNS, &Backward(4));
 }
 fn refuse_each_request(shape: (usize, usize, usize), executor: &Backward) {
     let (program, tensors, _, size) = shareable(shape);

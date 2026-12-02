@@ -20,6 +20,9 @@ const PARALLEL_FROM: usize = 1 << 19;
 /// and the most rows a worker may have for that to pay.
 const SHARED_PACKING: usize = 1 << 23;
 const SHARED_ROWS: usize = 1000;
+/// The most rows for each worker, and fewer than the elements of `b`, for sharing a product by columns.
+const COLUMN_ROWS: usize = 64;
+const COLUMNS_FROM: usize = 1 << 14;
 
 /// Fewest elements per worker for elementwise work, whose every chunk costs little and whose limit is
 /// memory rather than arithmetic.
@@ -864,12 +867,20 @@ impl Program {
                     let workers = executor.map_or(1, |executor| {
                         executor.workers().min(work / PARALLEL_FROM).min(m.div_ceil(group)).max(1)
                     });
-                    if let (true, Some(executor)) = (workers > 1, executor) {
+                    if let (true, Some(executor)) = (workers > 1, executor)
+                        && right.is_none()
+                        && kernels::has_vectors(isa)
+                        && let Some(cols) = column_share(m, k, n, workers)
+                    {
+                        let operands = (a_elements.elements(), b_elements.elements());
+                        by_columns(budget, executor, operands, (m, k, n), cols, target, isa)?;
+                    } else if let (true, Some(executor)) = (workers > 1, executor) {
                         // The explicit kernels even out any number of rows among their groups.
                         let even = n > 1 && kernels::has_vectors(isa);
                         let rows = m.div_ceil(workers).next_multiple_of(if even { 1 } else { group });
                         let (a_elements, b_elements) = (a_elements.elements(), b_elements.elements());
                         let packs = kernels::matmul_scratch(rows, k, n, isa) > 0;
+
                         let shares = right.is_none()
                             && rows <= SHARED_ROWS
                             && packs
@@ -892,6 +903,7 @@ impl Program {
                                 b: b_elements,
                                 k,
                                 n,
+                                stride: n,
                                 left: left.map(|panels| &panels[row * k..]),
                                 right,
                             };
@@ -900,8 +912,15 @@ impl Program {
                     } else {
                         let needed = if right.is_some() { 0 } else { kernels::matmul_scratch(m, k, n, isa) };
                         let _charge = charge(budget, needed)?;
-                        let operands =
-                            kernels::Operands { a: a_elements.elements(), b: b_elements.elements(), k, n, left, right };
+                        let operands = kernels::Operands {
+                            a: a_elements.elements(),
+                            b: b_elements.elements(),
+                            k,
+                            n,
+                            stride: n,
+                            left,
+                            right,
+                        };
                         kernels::with_scratch(needed, |scratch| kernels::matmul(&operands, target, scratch, isa))?;
                     }
                 }
@@ -921,14 +940,14 @@ impl Program {
 /// its own `scratch` bytes. Everything that can fail happens before any piece starts, except a host
 /// breaking [`Executor::run`]'s contract by not running a task: that is reported, with whatever the
 /// other tasks wrote left in place.
-fn shared<'p, T: Send + 'p>(
+fn shared<P: Send>(
     budget: &Budget,
     executor: &dyn Executor,
     scratch: usize,
-    pieces: impl Iterator<Item = (usize, &'p mut [T])>,
-    work: impl Fn(usize, &mut [T], &mut [u8]) + Sync,
+    pieces: impl Iterator<Item = (usize, P)>,
+    work: impl Fn(usize, P, &mut [u8]) + Sync,
 ) -> Result<()> {
-    let pieces: Vec<(usize, &'p mut [T])> = pieces.collect();
+    let pieces: Vec<(usize, P)> = pieces.collect();
     // One block for all of it, freed where it was allocated: blocks a worker frees go to that thread's
     // arena, and the next run then pays page faults for new ones. Each share starts on a cache line.
     let share = scratch.next_multiple_of(64);
@@ -937,18 +956,69 @@ fn shared<'p, T: Send + 'p>(
     if total > 0 && !crate::compute::may_allocate(total) {
         return Err(error("scratch allocation failed"));
     }
-    let mut block = Aligned::zeroed(total).ok_or_else(|| error("scratch allocation failed"))?;
-    let shares = block.chunks_mut(share.max(1)).map(Some).chain(std::iter::repeat_with(|| None));
+    // Each worker clears its own, which one thread would otherwise do while the rest wait.
+    let mut block = Unwritten::new(total).ok_or_else(|| error("scratch allocation failed"))?;
+    let shares = block.bytes().chunks_mut(share.max(1)).map(Some).chain(std::iter::repeat_with(|| None));
     let tasks: Vec<_> =
         pieces.into_iter().zip(shares).map(|((first, piece), bytes)| Mutex::new(Some((first, piece, bytes)))).collect();
     executor.run(tasks.len(), &|index| {
         let task = tasks.get(index).and_then(|task| task.lock().ok()?.take());
         if let Some((first, piece, bytes)) = task {
-            work(first, piece, bytes.unwrap_or_default());
+            let bytes = bytes.unwrap_or_default();
+            bytes.fill(std::mem::MaybeUninit::new(0));
+            // SAFETY: every byte of it was just written, and the borrow is exclusive.
+            work(first, piece, unsafe { &mut *(std::ptr::from_mut(bytes) as *mut [u8]) });
         }
     });
     let finished = tasks.iter().all(|task| task.lock().is_ok_and(|task| task.is_none()));
     if finished { Ok(()) } else { Err(error("the host's executor skipped a task")) }
+}
+
+/// The columns each worker takes of a product shared by columns rather than rows: each would have few
+/// rows to repay the packing of a large `b`, and this way it packs only the columns it needs. A share of
+/// one column would need a kernel that reads `b` as a vector.
+fn column_share(m: usize, k: usize, n: usize, workers: usize) -> Option<usize> {
+    let cols = n.div_ceil(workers).next_multiple_of(16);
+    // In a product as tall as it is wide, narrow shares cost more than packing once does.
+    let wide = m <= n / 2 && n >= 32 * workers;
+    let splits = m > 1 && m <= COLUMN_ROWS * workers && wide && k.saturating_mul(n) > COLUMNS_FROM;
+    (splits && n % cols != 1).then_some(cols)
+}
+/// `a @ b` shared by columns. Each worker's columns aren't adjacent in the output, so it computes them
+/// apart and then copies them in.
+#[allow(clippy::many_single_char_names)] // The matmul names are the mathematics'.
+fn by_columns(
+    budget: &Budget,
+    executor: &dyn Executor,
+    (a, b): (&[Element], &[Element]),
+    (m, k, n): (usize, usize, usize),
+    cols: usize,
+    target: &mut [u8],
+    isa: Isa,
+) -> Result<()> {
+    let widths = || (0..n).step_by(cols).map(|first| (first, (n - first).min(cols)));
+    let mut rows: Vec<Vec<&mut [u8]>> = widths().map(|_| Vec::with_capacity(m)).collect();
+    for row in target.chunks_exact_mut(n * 4) {
+        for (piece, rows) in row.chunks_mut(cols * 4).zip(&mut rows) {
+            rows.push(piece);
+        }
+    }
+    let packing = kernels::matmul_scratch(m, k, cols, isa).next_multiple_of(64);
+    shared(
+        budget,
+        executor,
+        packing + m * cols * 4,
+        widths().zip(rows).map(|((first, width), rows)| (first, (width, rows))),
+        |first, (width, rows), scratch| {
+            let (packing, apart) = scratch.split_at_mut(packing);
+            let apart = &mut apart[..m * width * 4];
+            let operands = kernels::Operands { a, b: &b[first..], k, n: width, stride: n, left: None, right: None };
+            kernels::matmul(&operands, apart, packing, isa);
+            for (row, values) in rows.into_iter().zip(apart.chunks_exact(width * 4)) {
+                row.copy_from_slice(values);
+            }
+        },
+    )
 }
 
 /// All of `b`, `k` by `n`, packed once by `workers` workers together for them to share. The caller holds

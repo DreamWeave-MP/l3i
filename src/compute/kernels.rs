@@ -1620,9 +1620,11 @@ fn matmul_body<const FUSED: bool>(
     scratch: &mut [Element],
     vectors: bool,
 ) {
-    let &Operands { a, b, k, n, left, right } = operands;
+    let &Operands { a, b, k, n, left, right, stride } = operands;
     let m = out.len() / n;
-    if tiny_by_loop(m, k, n, vectors) && left.is_none() && right.is_none() {
+    // Only the blocks below read `b` by its own stride: some columns of a wider one are never so few.
+    assert!(stride == n || (m > 1 && n > 1 && vectors));
+    if stride == n && tiny_by_loop(m, k, n, vectors) && left.is_none() && right.is_none() {
         return tiny_product::<FUSED>(a, b, k, n, out);
     }
     if n == 1 {
@@ -1639,7 +1641,7 @@ fn matmul_body<const FUSED: bool>(
     for (start, end, first, cols) in passes(k, n) {
         let pass = Pass { a, k, start, rows: end - start, first, n, vectors };
         if prepared.is_none() && reads_in_place(m, k, n, vectors) {
-            let factors = InPlace { b, n, first_column: first, start, end };
+            let factors = InPlace { b, n: stride, first_column: first, start, end };
             whole_pass::<FUSED, _>(pass, factors, out, m, cols);
             continue;
         }
@@ -1648,7 +1650,7 @@ fn matmul_body<const FUSED: bool>(
             prepared = Some(rest);
             this
         } else {
-            pack_pass(b, n, first, cols, start, end, scratch);
+            pack_pass(b, stride, first, cols, start, end, scratch);
             scratch
         };
         whole_pass::<FUSED, _>(pass, Packed { pack, rows: end - start }, out, m, cols);
@@ -1660,6 +1662,8 @@ pub(crate) struct Operands<'a> {
     pub(crate) b: &'a [Element],
     pub(crate) k: usize,
     pub(crate) n: usize,
+    /// Elements from one row of `b` to the next, more than `n` when these are some of its columns.
+    pub(crate) stride: usize,
     pub(crate) left: Option<&'a [Element]>,
     pub(crate) right: Option<&'a [Element]>,
 }
