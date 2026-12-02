@@ -416,10 +416,14 @@ pub trait LoadScope: Scope + Sized {
     /// in debug records, as Luau does. A load failure is `Error::Runtime` with Luau's message;
     /// a chunk name containing NUL is a logic error.
     ///
-    /// Bytecode from a cache may come from an older build. Luau 0.746 and 0.747 both write
+    /// Bytecode from a cache may come from an older build. Luau 0.746 through 0.748 all write
     /// version 14, so before loading, the chunk's constants are walked: one holding a 64-bit
     /// integer constant (which 0.747 removed and would misread), a constant kind this build does
     /// not know, or a function cut short is refused with `Error::Runtime` naming the chunk.
+    ///
+    /// The same version number does not mean the same bytecode: 0.748 writes call instructions
+    /// 0.747 did not. Only a chunk from this build is supported, so a cache that outlives the
+    /// build should be keyed on the l3i version, [`crate::LUAU_VERSION`] and the compile options.
     fn load_bytecode(&self, chunk_name: &str, bytecode: &[u8]) -> Result<Function> {
         crate::bytecode_scan::check(bytecode).map_err(|refusal| refusal.into_error(chunk_name))?;
         load_checked(self, chunk_name, bytecode)

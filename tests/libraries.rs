@@ -259,7 +259,7 @@ fn gsub_with_a_literal_pattern_substitutes_as_the_pattern_matcher_does() {
 
 #[test]
 fn table_find_finds_what_a_walk_of_the_array_does() {
-    // LuauTableFindImprovement scans the array part directly when the value has no `__eq`.
+    // Since 0.748 Luau always scans the array part directly when the value has no `__eq`.
     // These hold on either path: the same answers came from Luau 0.742's walk, which has no
     // such scan. A walk stops at the first nil, wherever the elements live.
     let runtime = Runtime::new().unwrap();

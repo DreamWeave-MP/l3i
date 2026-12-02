@@ -11,7 +11,7 @@ kind = "reference"
 
 l3i is on 3.x: every release in 3.x keeps the Rust API compatible, as Cargo's semver rules
 expect, and the [changelog](@/home/_changelog.md) lists what 3.0 changed against 2.11 (Luau
-0.747's removal of the integer type) and how to move. The Luau it embeds is release 0.747, as
+0.747's removal of the integer type) and how to move. The Luau it embeds is release 0.748, as
 the `luau/` submodule; bumping it is a
 deliberate change that re-audits the hand-declared C API and the flag list.
 

@@ -141,7 +141,9 @@ encodes an address with the VM's pointer-encoding key, as `tostring` does.
   `push_value` (`tostring`-style text of a slot), then `finish()` pushes the result. It keeps its
   spill storage on the stack below anything pushed after it, so finish it before popping through
   it.
-- `set_jit_inliner(enabled)` toggles Luau's experimental inliner for the VM.
+- `set_jit_inliner(enabled)` toggles Luau's experimental inliner for the VM. It rebuilds hot
+  interpreted functions with their small calls inlined, in a safe environment only (see
+  `sandbox_luau`); native code is unaffected. Off by default.
 - `Runtime::load_with_env` loads a chunk whose globals resolve through a table; `CompileOptions`
   with `known_libraries` and a `LibraryMembers` implementation let the compiler fold constant
   library members at compile time.
@@ -206,4 +208,4 @@ unsafe extern "C-unwind" fn twice(state: *mut ffi::lua_State) -> c_int {
 }
 ```
 
-`l3i::TAG_LIMIT` and `l3i::LUAU_VERSION` (`"0.747"`) describe the linked VM.
+`l3i::TAG_LIMIT` and `l3i::LUAU_VERSION` (`"0.748"`) describe the linked VM.

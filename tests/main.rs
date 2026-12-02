@@ -96,6 +96,7 @@ mod iterator;
 mod libraries;
 mod lowering;
 mod luau_0747;
+mod luau_0748;
 mod memory;
 mod metatable;
 mod module;
