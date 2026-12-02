@@ -1301,6 +1301,39 @@ pub(crate) fn prepare_right(b: &[Element], k: usize, n: usize, mut pack: &mut [E
         pack = rest;
     }
 }
+/// The column blocks of every pass, in the order a whole packing holds them.
+fn packed_blocks(k: usize, n: usize) -> impl Iterator<Item = (usize, usize, usize, usize)> {
+    passes(k, n).flat_map(|(start, end, first, cols)| {
+        (0..cols).step_by(NR).map(move |column| (start, end, first + column, (cols - column).min(NR)))
+    })
+}
+/// Where `shares` workers packing all of `b` together divide it: each one's first column block, and
+/// how many elements it writes. Shares that would be empty are left out.
+pub(crate) fn packing_shares(k: usize, n: usize, shares: usize) -> Vec<(usize, usize)> {
+    let total = prepared_right_elements(k, n);
+    let mut divided: Vec<(usize, usize)> = Vec::with_capacity(shares);
+    let mut before = 0;
+    for (index, (start, end, _, cols)) in packed_blocks(k, n).enumerate() {
+        let elements = pass_elements(start, end, cols);
+        if divided.len() * total <= before * shares {
+            divided.push((index, 0));
+        }
+        divided.last_mut().expect("the first block starts a share").1 += elements;
+        before += elements;
+    }
+    divided
+}
+/// Packs one worker's share, from column block `block` until `pack` is full.
+pub(crate) fn prepare_right_share(b: &[Element], k: usize, n: usize, block: usize, mut pack: &mut [Element]) {
+    for (start, end, first, cols) in packed_blocks(k, n).skip(block) {
+        if pack.is_empty() {
+            break;
+        }
+        let (this, rest) = pack.split_at_mut(pass_elements(start, end, cols));
+        pack_pass(b, n, first, cols, start, end, this);
+        pack = rest;
+    }
+}
 /// Rows of `a` per column panel, one lane each.
 pub(crate) const PANEL: usize = NR;
 /// Rows of `a` per row group of the block kernels. Sharing a product out at a multiple of this, or of

@@ -16,6 +16,11 @@ use std::sync::{Arc, Mutex};
 /// Fewest multiply-adds worth sharing with another worker: below it, handing work over costs more than
 /// the work. Benches `compute_matrix` with `L3I_BENCH_THREADS` hold the measurements.
 const PARALLEL_FROM: usize = 1 << 19;
+/// Most bytes of `b` packed once for every worker of a product to read, and the most rows a worker may
+/// have for that to pay. Past the first, a fresh packing costs its page faults; past the second, each
+/// worker reads its own packing often enough to repay it.
+const SHARED_PACKING: usize = 1 << 19;
+const SHARED_ROWS: usize = 40;
 /// Fewest elements per worker for elementwise work, whose every chunk costs little and whose limit is
 /// memory rather than arithmetic.
 const PARALLEL_ELEMENTS: usize = 1 << 17;
@@ -809,8 +814,15 @@ impl Program {
                         // The explicit kernels even out any number of rows among their groups.
                         let even = n > 1 && kernels::has_vectors(isa);
                         let rows = m.div_ceil(workers).next_multiple_of(if even { 1 } else { group });
-                        let needed = if right.is_some() { 0 } else { kernels::matmul_scratch(rows, k, n, isa) };
                         let (a_elements, b_elements) = (a_elements.elements(), b_elements.elements());
+                        let packs = kernels::matmul_scratch(rows, k, n, isa) > 0;
+                        let packed = if right.is_none() && rows <= SHARED_ROWS && packs {
+                            pack_among(budget, executor, b_elements, (k, n), workers)?
+                        } else {
+                            None
+                        };
+                        let right = right.or(packed.as_ref().map(|pack| pack.bytes.as_chunks::<4>().0));
+                        let needed = if right.is_some() { 0 } else { kernels::matmul_scratch(rows, k, n, isa) };
                         let pieces =
                             target.chunks_mut(rows * n * 4).enumerate().map(|(index, piece)| (index * rows, piece));
                         shared(budget, executor, needed, pieces, |row, piece, scratch| {
@@ -877,6 +889,33 @@ fn shared<'p>(
     });
     let finished = tasks.iter().all(|task| task.lock().is_ok_and(|task| task.is_none()));
     if finished { Ok(()) } else { Err(error("the host's executor skipped a task")) }
+}
+
+/// All of `b`, `k` by `n`, packed once by `workers` workers together for them to share, unless that
+/// takes too much memory.
+fn pack_among(
+    budget: &Arc<Budget>,
+    executor: &dyn Executor,
+    b: &[Element],
+    (k, n): (usize, usize),
+    workers: usize,
+) -> Result<Option<Allocation>> {
+    let elements = kernels::prepared_right_elements(k, n);
+    if elements > SHARED_PACKING / 4 {
+        return Ok(None);
+    }
+    let mut pack = budget.allocate(elements * 4)?;
+    let shares = kernels::packing_shares(k, n, workers);
+    let mut rest = &mut pack.bytes[..];
+    let pieces = shares.into_iter().map(|(block, elements)| {
+        let (piece, after) = std::mem::take(&mut rest).split_at_mut(elements * 4);
+        rest = after;
+        (block, piece)
+    });
+    shared(budget, executor, 0, pieces, |block, piece, _| {
+        kernels::prepare_right_share(b, k, n, block, piece.as_chunks_mut::<4>().0);
+    })?;
+    Ok(Some(pack))
 }
 
 /// A charge for what a stage needs beyond its output, which small stages often don't: then the

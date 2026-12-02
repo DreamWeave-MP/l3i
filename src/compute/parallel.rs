@@ -34,10 +34,10 @@ impl Executor for Backward {
     }
 }
 #[derive(Debug)]
-struct Careless;
+struct Careless(usize);
 impl Executor for Careless {
     fn workers(&self) -> usize {
-        8
+        self.0
     }
     fn run(&self, tasks: usize, task: &(dyn Fn(usize) + Sync)) {
         for index in 1..tasks {
@@ -86,9 +86,17 @@ fn values(count: usize, seed: f32) -> Vec<f32> {
 fn a_product_shared_among_workers_matches_one_thread_to_the_bit() {
     let domain = Domain::with_limits(64, 64, limits());
     let budget = Budget::with_elements(1 << 30, 1 << 24);
-    for (m, k, n) in
-        [(200, 128, 128), (97, 300, 80), (48, 400, 256), (49, 400, 256), (513, 70, 64), (300, 2000, 8), (5000, 512, 1)]
-    {
+    for (m, k, n) in [
+        (200, 200, 200),
+        (40, 257, 150),
+        (200, 128, 128),
+        (97, 300, 80),
+        (48, 400, 256),
+        (49, 400, 256),
+        (513, 70, 64),
+        (300, 2000, 8),
+        (5000, 512, 1),
+    ] {
         let (a, b) = (values(m * k, 1.0), values(k * n, 0.7));
         let (shape_a, shape_b) = (Shape::Matrix(m, k), Shape::Matrix(k, n));
         let ta = Tensor::import(&bytes_of(&a), shape_a, &budget).unwrap();
@@ -188,18 +196,23 @@ fn shareable() -> (Program, Tensor, Arc<Budget>) {
 /// the last worker's still leaves the output alone.
 #[test]
 fn a_refused_worker_leaves_the_output_untouched() {
+    // Each of few workers packs `b` for itself. More of them pack it together first.
+    for workers in [4, 8] {
+        refuse_each_request(&Backward(workers));
+    }
+}
+fn refuse_each_request(executor: &Backward) {
     let (program, tensor, _) = shareable();
     let view = [tensor.borrow()];
     let mut want = vec![0u8; 256 * 256 * 4];
-    let executor = Backward(4);
     let room = Budget::new(1 << 26);
-    program.run_into_parallel(&view, &mut want, &room, &executor).unwrap();
+    program.run_into_parallel(&view, &mut want, &room, executor).unwrap();
     let peak = room.peak();
     assert!(peak > 0);
     for limit in (0..peak).step_by(peak / 64) {
         let budget = Budget::new(limit);
         let mut out = vec![0x5au8; want.len()];
-        assert!(program.run_into_parallel(&view, &mut out, &budget, &executor).is_err(), "{limit} of {peak}");
+        assert!(program.run_into_parallel(&view, &mut out, &budget, executor).is_err(), "{limit} of {peak}");
         assert!(out.iter().all(|byte| *byte == 0x5a), "{limit} of {peak}: wrote before failing");
         assert_eq!(budget.used(), 0);
     }
@@ -212,7 +225,7 @@ fn a_refused_worker_leaves_the_output_untouched() {
                 seen += 1;
                 seen - 1 != fail_at
             },
-            || program.run_into_parallel(&view, &mut out, &budget, &executor),
+            || program.run_into_parallel(&view, &mut out, &budget, executor),
         );
         assert_eq!(budget.used(), 0);
         if result.is_err() {
@@ -223,7 +236,7 @@ fn a_refused_worker_leaves_the_output_untouched() {
     }
     let budget = Budget::new(peak);
     let mut out = vec![0u8; want.len()];
-    program.run_into_parallel(&view, &mut out, &budget, &executor).unwrap();
+    program.run_into_parallel(&view, &mut out, &budget, executor).unwrap();
     assert!(out == want, "the peak is enough");
 }
 
@@ -237,7 +250,7 @@ fn a_host_that_skips_a_task_gets_an_error_and_one_that_repeats_gets_the_answer()
     let mut want = vec![0u8; 256 * 256 * 4];
     program.run_into(&[tensor.borrow()], &mut want, &budget).unwrap();
     let mut out = vec![0x5au8; 256 * 256 * 4];
-    let message = program.run_into_parallel(&[tensor.borrow()], &mut out, &budget, &Careless).unwrap_err();
+    let message = program.run_into_parallel(&[tensor.borrow()], &mut out, &budget, &Careless(4)).unwrap_err();
     assert!(message.to_string().contains("skipped a task"), "{message}");
     assert_eq!(budget.used(), before, "a skipped task keeps no charge");
     assert!(out.iter().any(|byte| *byte != 0x5a), "the tasks that ran wrote their shares, as documented");
@@ -246,4 +259,39 @@ fn a_host_that_skips_a_task_gets_an_error_and_one_that_repeats_gets_the_answer()
     assert_eq!(out, want, "nothing lingers from the broken attempt");
     program.run_into_parallel(&[tensor.borrow()], &mut out, &budget, &Overeager).unwrap();
     assert_eq!(out, want);
+
+    // With more workers `b` is packed first, by all of them: a task skipped there writes no output.
+    let mut out = vec![0x5au8; 256 * 256 * 4];
+    let message = program.run_into_parallel(&[tensor.borrow()], &mut out, &budget, &Careless(8)).unwrap_err();
+    assert!(message.to_string().contains("skipped a task"), "{message}");
+    assert_eq!(budget.used(), before, "a skipped task keeps no charge");
+    assert!(out.iter().all(|byte| *byte == 0x5a), "a packing that wasn't finished was used");
+    program.run_into_parallel(&[tensor.borrow()], &mut out, &budget, &Backward(8)).unwrap();
+    assert_eq!(out, want);
+}
+
+/// The packing every worker reads is divided into shares that cover it exactly, at any number of them.
+#[test]
+fn shares_of_a_packing_make_up_the_whole_packing() {
+    use crate::compute::kernels::{packing_shares, prepare_right, prepare_right_share, prepared_right_elements};
+    for (k, n) in [(1, 2), (5, 17), (255, 96), (256, 97), (257, 200), (300, 300), (513, 33), (700, 64)] {
+        let bytes = bytes_of(&values(k * n, 0.7));
+        let b = bytes.as_chunks::<4>().0;
+        let mut want = vec![[0x5a; 4]; prepared_right_elements(k, n)];
+        prepare_right(b, k, n, &mut want);
+        for workers in [1, 2, 3, 7, 8, 64, 1000] {
+            let shares = packing_shares(k, n, workers);
+            assert!(shares.len() <= workers && shares.iter().all(|(_, elements)| *elements > 0));
+            // The same fill, because neither packing writes the lanes past the last column.
+            let mut got = vec![[0x5a; 4]; want.len()];
+            let mut rest = &mut got[..];
+            for (block, elements) in shares {
+                let (piece, after) = rest.split_at_mut(elements);
+                prepare_right_share(b, k, n, block, piece);
+                rest = after;
+            }
+            assert!(rest.is_empty(), "{k}x{n} among {workers}");
+            assert!(got == want, "{k}x{n} among {workers}");
+        }
+    }
 }
