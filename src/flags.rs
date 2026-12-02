@@ -67,8 +67,9 @@ pub const LUAU_FLAGS: &[&str] = &[
     // A function the inliner has rebuilt runs as the rebuilt version; without this flag
     // `Runtime::set_jit_inliner` builds inlined versions that never run. With the inliner on, hot
     // interpreted calls to one function were 12 to 33% faster, measured here. Every script call
-    // checks for a rebuilt version even with the inliner off: 0.8 to 0.9% more instructions on
-    // the filter benchmarks.
+    // checks for a rebuilt version even with the inliner off: 3 more instructions, 0.8 to 0.9% on
+    // the filter benchmarks. It is not raised by `set_jit_inliner`: the flag is process-wide, and
+    // other threads may be running VMs that read it.
     "LuauPromoteProto",
     // These two gate APIs the binder exposes (embedder GC integration with userdata marks and
     // weak references; the memory cage). Both are inert until a host installs the corresponding

@@ -420,6 +420,10 @@ pub trait LoadScope: Scope + Sized {
     /// version 14, so before loading, the chunk's constants are walked: one holding a 64-bit
     /// integer constant (which 0.747 removed and would misread), a constant kind this build does
     /// not know, or a function cut short is refused with `Error::Runtime` naming the chunk.
+    ///
+    /// The same version number does not mean the same bytecode: 0.748 writes call instructions
+    /// 0.747 did not. Only a chunk from this build is supported, so a cache that outlives the
+    /// build should be keyed on the l3i version, [`crate::LUAU_VERSION`] and the compile options.
     fn load_bytecode(&self, chunk_name: &str, bytecode: &[u8]) -> Result<Function> {
         crate::bytecode_scan::check(bytecode).map_err(|refusal| refusal.into_error(chunk_name))?;
         load_checked(self, chunk_name, bytecode)
