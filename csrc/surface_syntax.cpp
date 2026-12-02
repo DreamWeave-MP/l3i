@@ -169,6 +169,8 @@ public:
         for (size_t k = 0; k < document.locals.size(); ++k)
         {
             const LocalPattern& local = document.locals[k];
+            if (!local.exported.empty())
+                edits.push_back({local.exported.begin, local.exported.end, false, false, k, true});
             edits.push_back({local.pattern.range.begin, local.pattern.range.end, false, false, k});
             if (local.extract != SIZE_MAX)
                 edits.push_back({local.extract, local.extract, false, true, k});
@@ -416,6 +418,7 @@ private:
         bool parameter = false; // Indexes document.parameters, else document.locals.
         bool extract = false;   // Inserts the field reads, else replaces the pattern by its holder.
         size_t index = 0;
+        bool unexport = false; // Drops a declaration's `export`: its names are exported, not its holder.
     };
     std::vector<Edit> edits;
     std::vector<size_t> sinkParent;
@@ -455,6 +458,7 @@ private:
     void edit(Text& out, const Edit& e)
     {
         const Pattern& pattern = e.parameter ? document.parameters[e.index].pattern : document.locals[e.index].pattern;
+        if (e.unexport) return;
         PatternSite site;
         const Range saved = out.anchor;
         out.anchor = pattern.range;
@@ -476,7 +480,7 @@ private:
             site.boundary = out.size();
             // Inserted between source tokens: each read leads with its separator, so nothing
             // trails into the source text that follows.
-            reads(out, pattern, holder(pattern), site, true);
+            reads(out, pattern, holder(pattern), site, true, !e.parameter && !document.locals[e.index].exported.empty());
         }
         out.anchor = saved;
         (e.parameter ? out.parameterSites : out.localSites).emplace_back(e.index, std::move(site));
@@ -487,7 +491,8 @@ private:
     // indexing, no record and no call; each read is attributed to its field. `lead` puts each
     // declaration's separator before it (insertions into copied source) instead of after it
     // (the comprehension emitter's convention).
-    void reads(Text& out, const Pattern& record, const std::string& from, PatternSite& site, bool lead)
+    void reads(Text& out, const Pattern& record, const std::string& from, PatternSite& site, bool lead,
+        bool exported = false)
     {
         const Range saved = out.anchor;
         bool read = false;
@@ -497,7 +502,9 @@ private:
                 continue; // Recovery: nothing to bind yet.
             read = true;
             out.anchor = field.range;
-            out += lead ? " local " : "local ";
+            out += lead ? " " : "";
+            if (exported && !field.target.record) out += "export ";
+            out += "local ";
             const size_t name = out.size();
             const std::string nested = field.target.record ? holder(field.target) : std::string();
             if (field.target.record)
@@ -519,7 +526,7 @@ private:
             // with `(g)()`, would otherwise continue it as a call.
             out += lead ? ";" : " ";
             if (field.target.record)
-                reads(out, field.target, nested, site, lead);
+                reads(out, field.target, nested, site, lead, exported);
         }
         if (recovery && !read)
         {
@@ -1665,9 +1672,16 @@ void returnTypes(const Text& first, std::string_view source, Document& document)
     parsed.root->visit(&finder);
 }
 
+bool bindsName(const Pattern& pattern)
+{
+    return std::any_of(pattern.fields.begin(), pattern.fields.end(),
+        [](const PatternField& field) { return !field.target.record || bindsName(field.target); });
+}
+
 // Luau owns where a declaration's value ends and where a function body starts. The first
 // lowering names every pattern by its holder; Luau's parse of it finds each holder's declaration
-// or parameter, and the field reads go exactly there in the second lowering.
+// or parameter, and the field reads go exactly there in the second lowering. Luau also owns whether
+// a name `export` before a declaration is its keyword: the first lowering leaves it in place.
 void locate(const Text& first, const std::function<std::string(const Pattern&)>& holder, Document& document)
 {
     std::unordered_map<std::string, size_t> locals, parameters;
@@ -1700,6 +1714,12 @@ void locate(const Text& first, const std::function<std::string(const Pattern&)>&
         {
             const size_t at = originalBegin(first.segments, offset(node->values.data[1]->location.begin));
             document.errors.push_back({{at, at}, "a record pattern declaration binds exactly one pattern to one value"});
+        }
+        if (node->isExported)
+        {
+            local.exported = local.exportName;
+            if (local.pattern.complete && !bindsName(local.pattern))
+                document.errors.push_back({local.pattern.range, "an exported record pattern must bind at least one name"});
         }
         locals.erase(it); // A holder is declared once; later same-named locals are not it.
     };
@@ -1741,12 +1761,15 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
         result.document = std::move(document);
         return result;
     }
-    // The frontend's estimates are used only when every pattern has one; otherwise, or when
-    // not asked to estimate, Luau's parse of a first lowering locates every boundary.
+    // The frontend's estimates are used only when every pattern has one; otherwise, or when not
+    // asked to estimate, or when a name `export` comes right before a pattern, Luau's parse of a
+    // first lowering locates every boundary and says which of those names are the keyword.
     const auto known = [](const auto& list) {
         return std::all_of(list.begin(), list.end(), [](const auto& pattern) { return pattern.extract != SIZE_MAX; });
     };
-    result.estimated = patterns && estimated && known(document.locals) && known(document.parameters);
+    const bool exportNames = std::any_of(document.locals.begin(), document.locals.end(),
+        [](const LocalPattern& local) { return !local.exportName.empty(); });
+    result.estimated = patterns && estimated && !exportNames && known(document.locals) && known(document.parameters);
     if (patterns && !result.estimated)
     {
         for (auto& local : document.locals) local.extract = SIZE_MAX;

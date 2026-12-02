@@ -9,9 +9,10 @@ kind = "reference"
 
 ## Versions
 
-l3i is on 2.x: every release in 2.x keeps the Rust API compatible, as Cargo's semver rules
-expect, and the [changelog](@/home/_changelog.md) lists what 2.0 changed against 1.3.1 and how
-to move. The Luau it embeds is release 0.745, as the `luau/` submodule; bumping it is a
+l3i is on 3.x: every release in 3.x keeps the Rust API compatible, as Cargo's semver rules
+expect, and the [changelog](@/home/_changelog.md) lists what 3.0 changed against 2.11 (Luau
+0.747's removal of the integer type) and how to move. The Luau it embeds is release 0.748, as
+the `luau/` submodule; bumping it is a
 deliberate change that re-audits the hand-declared C API and the flag list.
 
 ## Rust and dependencies
@@ -22,13 +23,16 @@ deliberate change that re-audits the hand-declared C API and the flag list.
 
 | Dependency | Version | For |
 |---|---|---|
-| `dream-net` | `=1.1.1` | The `dream.udp` bridge every plan carries |
+| `dream-net` | `=2.1.0` | The `dream.udp` bridge every plan carries; compiles Más Bandwidth's C netcode and reliable with clang |
 | `dream-soft-render` | `=2.0.0`, optional (`soft-render`) | The `dream.soft_render` extension |
-| `memchr`, `miniz_oxide`, `lz4_flex`, `ruzstd`, `lzma-rs`, `crc32fast`, `adler2`, `xxhash-rust`, `md-5`, `sha1`, `sha2`, `blake3`, `encoding_rs` | Optional, behind `bytes` and its `bytes-*` features | `@dream/bytes`'s searches, codecs, digests and text encodings |
+| `memchr`, `miniz_oxide`, `lz4_flex`, `ruzstd`, `lzma-rs`, `crc32fast`, `adler2`, `xxhash-rust`, `md-5`, `sha1`, `sha2`, `blake3`, `encoding_rs`, `regex` | Optional, behind `bytes` and its `bytes-*` features (`ruzstd` from `0.9.1`) | `@dream/bytes`'s searches, codecs, digests, text encodings and regular expressions |
+| `ring`, `zeroize` | `0.17`, `1.8`, optional, behind `bytes-crypto` | `@dream/bytes`'s random bytes, HMAC and signatures |
+| `memmap2`, `walkdir`, `same-file` | `0.9`, `2.5`, `1.0.6`, optional, behind `fs` (`sha2` too, behind `fs-authenticated`) | `@dream/fs`'s mapped reads, walks and file identity |
+| `nanomp3`, `lewton` | `0.2`, `0.10.2`, optional, behind `audio` | `@dream/audio`'s MP3 and Vorbis decoders; Opus is the `opus` submodule |
 | `icu_locale_core`, `icu_plurals`, `icu_decimal`, `fixed_decimal`, `writeable` | `2.3` (`fixed_decimal` `0.7` with `ryu`, `writeable` `0.6`), optional, behind `intl` | `@dream/intl`'s locales, plural rules and decimal formatting, with ICU4X's compiled CLDR data |
-| `mio`, `socket2` | `1.2` (`os-poll`, `net`), `0.6` (`all`), optional, behind `tcp` | `@dream/tcp`'s nonblocking sockets and OS readiness; `socket2` is already in the tree through `dream-net` |
+| `mio`, `socket2` | `1.2` (`os-poll`, `net`), `0.6` (`all`), optional, behind `tcp` | `@dream/tcp`'s nonblocking sockets and OS readiness |
 | `idna`, `libc` (Unix) | `1.1`, `0.2`, optional, behind `dns` (`idna` also behind `tls`) | Host names mapped to A-labels; `getaddrinfo` |
-| `rustls`, `rustls-platform-verifier`, `zeroize` | `0.23.40` (ring, std, tls12), `0.7`, `1.8`, optional, behind `tls` | `@dream/tls`'s sessions, the platform trust store, the zeroed copy of key input |
+| `rustls`, `rustls-platform-verifier`, `zeroize` | `0.23.46` (ring, std, tls12), `0.7`, `1.8`, optional, behind `tls` | `@dream/tls`'s sessions, the platform trust store, the zeroed copy of key input |
 | `cc` | `1`, `parallel` feature, build only | Compiling the Luau submodule and `csrc/` |
 | `criterion` | `0.8.2`, dev only | The benchmarks |
 | `rcgen` | `0.14` (ring, pem), dev only | Test PKIs for `@dream/tls`, made per run |
@@ -42,6 +46,11 @@ l3i is **MIT OR Apache-2.0**, at your option.
 
 Luau is Roblox's, under the MIT license; its notice ships in the package as `luau/LICENSE.txt`
 and `luau/lua_LICENSE.txt` and travels with any product that ships l3i.
+
+dream-net, which every build links, is `(MIT OR Apache-2.0) AND BSD-3-Clause AND ISC`: its own
+code is MIT OR Apache-2.0, and the C it vendors and compiles is netcode and reliable (BSD
+3-Clause, Más Bandwidth LLC) and netcode's libsodium subset (ISC). Its `NOTICE.md` carries every
+notice, and a product that ships l3i reproduces them.
 
 The `dns` and `tls` features link ICU4X's normalizer data through `idna`, also under the
 Unicode License v3. `tls` links rustls (Apache-2.0, ISC or MIT), rustls-webpki (ISC) and ring
@@ -286,26 +295,31 @@ Past a few nanoseconds wall time is noise, so the binder's own cost is tracked i
 instructions and cycles per call, read from the CPU's counters by `cargo bench -- instructions`
 (Linux, `perf_event_paranoid` at 2 or lower, no `perf` binary needed). The loop is
 subtracted, the minimum over seven rounds is reported, and the floors are measured the same way:
-a hand-written `lua_CFunction` and a typed direct handler. On Luau 0.740:
+a hand-written `lua_CFunction` and a typed direct handler. On Luau 0.747, light userdata carrier:
 
 | Per call | Instructions | Cycles |
 |---|---:|---:|
-| hand-written `lua_CFunction (f64, f64)` | 277 | 69 |
-| bound `() -> f64` | 292 | 73 |
-| bound `(f64, f64) -> f64` | 369 | 89 |
-| bound `(Vector3) -> f64` | 332 | 85 |
-| bound `(Packed<Color>) -> f64` | 364 | 89 |
-| typed direct namecall, the VM's leanest method path | 368 | 98 |
-| planned method `() -> f64` | 431 | 107 |
-| planned getter | 397 | 101 |
-| planned direct field | 78 | 12 |
-| planned sequence `[i]` | 547 | 148 |
-| planned sequence `#` | 563 | 148 |
+| hand-written `lua_CFunction (f64, f64)` | 182 | 50 |
+| bound `() -> f64` | 266 | 61 |
+| bound `(f64, f64) -> f64` | 320 | 73 |
+| bound `(Vector3) -> f64` | 290 | 65 |
+| bound `(Bits64) -> f64` | 294 | 67 |
+| bound `(Packed<Color>) -> f64` | 309 | 72 |
+| bound `(Vector3, Vector3, Packed, Packed) -> f64` | 475 | 157 |
+| typed direct namecall, the VM's leanest method path | 313 | 82 |
+| planned method `() -> f64` | 375 | 96 |
+| planned method `(f64, f64) -> f64` | 429 | 113 |
+| planned getter | 330 | 84 |
+| planned direct field | 69 | 9 |
+| planned sequence `[i]` | 454 | 118 |
+| planned sequence `#` | 457 | 119 |
 
-A bound call is within about forty instructions of a bare C function; a planned method is within
-sixty of the typed direct handler. The rest is Luau's own call and return machinery. A packed
-argument pays eleven instructions for the kind registry check (one owner load and a type
-compare) on top of its bit decode.
+A bound call costs about 140 instructions more than a bare C function, the argument checks, the
+error protocol and the result push; a planned method is about sixty over the typed direct
+handler. The rest is Luau's own call and return machinery. A packed argument costs about twenty
+instructions more than a vector: the carrier read, the kind check and the bit decode, with no
+registry lookup for l3i's own kinds. Moving from Luau 0.746 to 0.747 changed no row by more than
+1.5 percent, and on 0.746 the light carrier counted the same as the integer it replaced.
 
 The `jit` build adds a second table: packed rotations and colors inside `--!native` code, where
 the lowered receivers (`quat.math()`, `raster.math()`) skip the call entirely. Each body computes
@@ -315,14 +329,83 @@ drop the work; the bare native loop is subtracted.
 | Per call, native | Instructions | Cycles |
 |---|---:|---:|
 | four numbers in locals (no packing) | 9 | 2 |
-| a table `{ x, y, z, w }` | 616 | 196 |
-| `quat.fromXYZW` through the binder | 459 | 196 |
-| `Q:fromXYZW`, lowered | 93 | 70 |
-| `Q:rotate` of a packed rotation, lowered | 104 | 77 |
-| `Q:fromXYZW` then `Q:rotate`, lowered | 185 | 164 |
-| the same rotation as plain `vector` math on four numbers | 59 | 60 |
-| `raster.rgba8` through the binder | 432 | 129 |
-| `C:rgba8`, lowered | 20 | 11 |
+| a table `{ x, y, z, w }` | 478 | 155 |
+| `quat.fromXYZW` through the binder | 469 | 188 |
+| `Q:fromXYZW`, lowered | 96 | 73 |
+| `Q:rotate` of a packed rotation, lowered | 104 | 76 |
+| `Q:fromXYZW` then `Q:rotate`, lowered | 190 | 175 |
+| the same rotation as plain `vector` math on four numbers | 59 | 59 |
+| `Q:mul` into a local, lowered | 208 | 149 |
+| `Q:mul` reassigned, `acc = Q:mul(acc, r)`, lowered | 211 | 178 |
+| `raster.rgba8` through the binder | 303 | 86 |
+| `C:rgba8`, lowered | 23 | 18 |
+| `C:rgba8` into a fresh local, then `C:red`, lowered | 33 | 22 |
+
+Producing a packed result in native code is where the light userdata carrier costs. Luau does
+not track a light userdata's `extra` word, so a lowered result is written as three stores (value,
+`extra`, tag) where an integer took one value-and-tag store the optimizer could forward, and the
+next read of the whole value stalls on store forwarding. On Luau 0.746, against the integer it
+replaced: `C:rgba8` 23 instructions against 20 (+15 percent) and 65 percent more cycles;
+`C:rgba8` then `C:red` 33 against 28 (+18 percent); `Q:fromXYZW` 96 against 93 (+3.2 percent);
+the reassigned `Q:mul` 211 against 208 and about 18 cycles (12 percent) more; `Q:mul` into a local
++1.5 percent; `Q:rotate`, whose result is a vector, unchanged. #32 budgets non-copying native
+calls at 3 percent: the smallest operations that produce a packed value exceed it, by two or three
+instructions that l3i cannot remove until Luau tracks `extra` (#34).
+
+### The carrier budgets under Cachegrind
+
+`tests/carrier_cost.rs` was built on the branch, on Luau 0.746 with the light carrier, and on Luau
+0.746 with the integer carrier the light one replaced, and each call's instructions counted under
+Cachegrind on x86-64 and AArch64 Linux runners. #32 budgets what l3i adds to Luau's own call (a
+row minus a raw `lua_CFunction`) at 2 percent over the integer carrier. `CARRIER_BUDGETS.md` in
+the repository root has every measurement and the commands that reproduce them. At the Luau
+0.747 release, per call:
+
+| Row | x86-64: total, l3i's share | integer 0.746 | AArch64: total, l3i's share | integer 0.746 |
+|---|---:|---:|---:|---:|
+| raw `lua_CFunction` (Luau alone) | 260 | 259 | 243 | 234 |
+| bound `(f64) -> f64` | 363, 103 | 362, 103 | 343, 100 | 334, 100 |
+| bound `(Vector3) -> f64` | 501, 241 | 498, 239 | 468, 225 | 458, 224 |
+| bound `(Packed<Color>) -> f64` | 504, 244 | 502, 243 | 471, 228 | 461, 227 |
+| bound `(Bits64) -> f64` | 463, 203 | 461, 202 | 436, 193 | 427, 193 |
+| returns a packed `Color` | 365, 105 | 377, 118 | 334, 91 | 340, 106 |
+
+The light carrier costs l3i nothing it did not cost as an integer, and returning a packed value
+costs less. Luau 0.747 itself adds about 9 instructions to every C function call on AArch64, bound
+or not, and none on x86-64: an upstream change, carried as it is.
+
+The lowered calls in `--!native` code, the native loop subtracted, against #32's 3 percent:
+
+| Lowered call | x86-64: current, integer 0.746 | AArch64: current, integer 0.746 |
+|---|---:|---:|
+| `Q:fromXYZW` | 96, 93 | 189, 185 |
+| `Q:rotate` | 104, 103 | 153, 153 |
+| `Q:mul` into a local | 207, 205 | 371, 367 |
+| `C:rgba8` | 22, 20 (over) | 32, 29 (over) |
+
+`C:rgba8` exceeds the budget on both: the result's three stores against the integer's one (the
+paragraph after the native table under "Instructions and cycles"). It is an accepted exception
+until Luau tracks a light userdata's `extra` word (#34).
+
+### The carriers in wall time
+
+wasm32 under Node has no CPU counters, so the carriers are also compared in wall time by
+`tests/carrier_cost.rs` (`cargo test --release --test integration carrier_cost -- --ignored
+--nocapture`): nanoseconds per bound call, the loop subtracted, minimum of five rounds of
+200,000. The desktop rows are one x86-64 Linux machine, release; the wasm32 column is the CI
+runner under Node, release, as the range over two runs, and is a record rather than a budget.
+
+| Per call | light, x86-64 | boxed, x86-64 | boxed, wasm32 |
+|---|---:|---:|---:|
+| bound `(f64) -> f64` | 19.5 | 19.0 | 36.9 to 40.9 |
+| bound `(Vector3) -> f64` | 28.5 | 27.6 | 37.5 to 41.3 |
+| bound `(Packed<Color>) -> f64` | 28.0 | 28.4 | 40.2 to 48.7 |
+| bound `(Bits64) -> f64` | 23.5 | 26.8 | 36.7 to 39.8 |
+| a bound function returns a packed `Color` (the same value each call) | 19.6 | 56.2 | 67.1 to 85.2 |
+
+Reading a packed argument costs the same on both carriers. Returning one costs the interned
+carrier a weak-table lookup, about three times the light carrier's push in this row, where the
+value is already live; a value that is not also pays an allocation.
 
 A packed rotation built natively costs a sixth of a table and a fifth of a binder call, and
 allocates nothing. Rotating by four numbers already in locals is still cheaper than unpacking one;
@@ -471,7 +554,7 @@ the same defaults: optimisation 2, debug 1, no type information, no coverage.
 
 Further: the flags are set by name through `luau_setfflag`, and a name the linked Luau does not
 have is a logic error for required linked components. L3i also enables its own policy choices:
-`LuauExperimentalIfLocalSyntax`, `DebugLuauWhileLocalSyntax`, `LuauGcTraceUdata`,
+`LuauExperimentalIfLocalSyntax`, `LuauExperimentalWhileLocalSyntax`, `LuauGcTraceUdata`,
 `LuauBufferCage`, `LuauCageSplitData`, and the Analysis and CodeGen fixes listed in `flags`.
 The options own their strings instead of borrowing pointers for the duration of a compile.
 
@@ -492,7 +575,7 @@ Only a host-level scope pays for one.
 ### Conversion
 
 One checked conversion per value, with rules that do not guess: a number becomes an integer by
-rounding and a range check, a Luau integer by range check alone, and a Rust integer is pushed
+rounding and a range check, and a Rust integer is pushed
 as a number only when a double can hold it exactly ([`convert.hpp` 201-214](https://gitlab.com/magicaldave1/openmw/-/blob/f69579c8d54fb2ae4d7a79a4d7033205effaec0e/components/luau/convert.hpp#L201-214),
 [`convert.hpp` 216-236](https://gitlab.com/magicaldave1/openmw/-/blob/f69579c8d54fb2ae4d7a79a4d7033205effaec0e/components/luau/convert.hpp#L216-236), [`convert.hpp` 589-626](https://gitlab.com/magicaldave1/openmw/-/blob/f69579c8d54fb2ae4d7a79a4d7033205effaec0e/components/luau/convert.hpp#L589-626)).
 
@@ -544,8 +627,8 @@ No C++ ancestor, for better or worse:
   moves a byte fails at once instead of misreading.
 - **One call on entry.** `l3i_native_enter` returns the argument count, the thread record and
   the closure context together, where a bound function would otherwise ask Luau three times.
-  The instruction counts above are what is left: a bound call within about forty instructions
-  of a bare C function.
+  The instruction counts above are what is left: a bound call about 140 instructions over a bare
+  C function, for argument checks, the error protocol and the result push.
 - **Packed 64-bit scalars** and their kind registry: values that never allocate.
 - **The shared block's layout.** One cache line holds the slot table, the plan and the
   profiler switch.

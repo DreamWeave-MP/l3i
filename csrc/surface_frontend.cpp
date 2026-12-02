@@ -636,6 +636,8 @@ private:
     {
         LocalPattern local;
         local.keyword = all[at].range;
+        if (at > 0 && all[at - 1].type == T::Name && text(all[at - 1].range) == "export")
+            local.exportName = all[at - 1].range;
         size_t i = at + 1;
         local.pattern = recordPattern(all, i, 0);
         if (stopped) return;

@@ -15,6 +15,7 @@ that requires its module type checks against the plan's definitions.
 | Extension | Module | Rust | Feature |
 |---|---|---|---|
 | `dream.udp` | `@dream/udp` | `l3i::udp` | always |
+| `dream.bits64` | `@dream/bits64` | `l3i::bits64` | always |
 | `dream.quat` | `@dream/quat` | `l3i::quat::QuatExtension` | always (`quat.math()` needs `jit`) |
 | `dream.raster` | `@dream/raster` | `l3i::raster::RasterExtension` | always |
 | `dream.soft_render` | `@dream/soft-render` | `l3i::soft_render::SoftRenderExtension` | `soft-render` |
@@ -39,13 +40,16 @@ which is what the tests do; `require("@dream/quat")` is the canonical path.
 The game transport is runtime infrastructure, not a feature: l3i depends on dream-net and owns
 the Luau bridge. (Raw TCP is a separate, optional extension, [dream.tcp](#dream-tcp).) The planner adds `UdpExtension` to every plan and reserves the id `dream.udp`, so no
 runtime lacks the network and the policy's capabilities decide what scripts may do with it.
-dream-net stays pure Rust and knows peers, event ids, channels and bytes; this module owns the
-Luau-facing shape.
+dream-net knows peers, event ids, channels and bytes; this module owns the Luau-facing shape.
+Since dream-net 2.0 its transport is Más Bandwidth's C netcode and reliable, vendored in the
+crate and compiled with clang, so a build of l3i compiles that C too (l3i needs clang anyway).
 
-- Peer, event, channel and client ids are Luau integers, exact and compared with `==`; a peer id is a `Bits64` pattern, all 64 bits. Sizes and counters are plain numbers, because scripts threshold them.
+- Peer, event and channel ids are numbers, exact or an error, never rounded: a peer id is a generation above a 16-bit slot, exact while the generation stays below 2^37. The protocol id, client ids and the schema's fingerprint halves are opaque 64-bit patterns, [`Bits64`](#dream-bits64) values compared with `==`. Sizes and counters are plain numbers.
 - Payloads are Luau buffers, or strings on send. `pollInto` copies one received payload into a caller-owned buffer and `sendEvent` copies out of one before returning, so the transport retains no Lua memory.
 - The transport clock is the plan's: `update()` reads a monotonic clock started with the bridge, or the clock the host gave `RuntimePlanBuilder::network_clock`, so a script cannot spoof time and a simulation can drive it.
 - The server private key never reaches Luau. A host may still hand scripts a `udp::Server` handle, or Luau may create one with `udp.server{}`; both `udp.server{}` and `udp.client{}` require the `network.transport` capability (`udp::TRANSPORT_CAPABILITY`). A Luau-created server keeps its generated key in native userdata and mints client tokens with `server:connectToken(clientId, expiresInSeconds?, timeoutSeconds?)`.
+- A connect token admits one session and one connection attempt: once a session is established with it, the server refuses it again, from any address, even after the session ends. Mint a fresh token for every attempt. A refused token is never answered, so the client reports `connectFailed` with the reason `"timeout"`. A Luau-created server's key is generated with it and never outlives it, so it accepts a token in the second it started: dream-net's restart floor, which guards servers whose key survives a restart, is set to its one-second minimum there. A host-created server keeps whatever floor the host built it with.
+- The protocol is NETCODE 1.03 (dream-net 2.1): peers on dream-net 2.0 or 1.x speak NETCODE 1.02 and never connect to it. Upgrade servers and clients together.
 - Nothing calls into Luau from inside dream-net; the host drives one network phase per frame.
 
 ### The module
@@ -54,7 +58,7 @@ Luau-facing shape.
 |---|---|
 | `schema(options)` | `(options: { version: number, maxMessagesPerPacket: number?, channels: { { [string]: any } }, events: { { [string]: any } } }) -> dream_udp_Schema` |
 | `client(options)` | `(options: { schema: dream_udp_Schema, bind: string? }) -> dream_udp_Client`, bound at install because it depends on the capability |
-| `server(options)` | `(options: { schema: dream_udp_Schema, address: string, protocolId: integer, maxClients: number? }) -> dream_udp_Server`, bound at install because it depends on the capability |
+| `server(options)` | `(options: { schema: dream_udp_Schema, address: string, protocolId: Bits64, maxClients: number? }) -> dream_udp_Server`, bound at install because it depends on the capability |
 | `CONNECT_TOKEN_BYTES`, `MAX_EVENT_PAYLOAD`, `MAX_CHANNELS` | Folded numbers: 2048, dream-net's payload limit, 64 |
 
 `udp.schema{}` is a strict option table. A channel is `{ name, delivery, capacity?, overflow?,
@@ -78,7 +82,7 @@ local schema = udp.schema{
 }
 assert(schema.eventCount == 2 and schema.channelCount == 2)
 assert(schema:eventName(schema:eventId("Ping")) == "Ping")
-assert(schema:maxPayload(schema:eventId("Move")) == 12i)
+assert(schema:maxPayload(schema:eventId("Move")) == 12)
 ```
 
 ### Schema, client, server
@@ -88,18 +92,20 @@ required is the host-granted `network.transport` capability; token bytes are saf
 clients, while the signing key remains private to the server userdata:
 
 ```luau
+local bits64 = require("@dream/bits64")
 local server = udp.server{
     schema = schema,
     address = "127.0.0.1:0", -- the bound and advertised address
-    protocolId = 0x12345678,
+    protocolId = bits64.fromHex("0000000012345678"),
     maxClients = 4,
 }
-local token = server:connectToken(1) -- buffer; expires after 300 seconds by default
+local token = server:connectToken(bits64.fromNumber(1)) -- buffer; expires after 300 seconds by default
 ```
 
 `dream_udp_Schema` is untagged: getters `version`, `fingerprint` (32 hex digits), `eventCount`,
-`channelCount`; methods `eventId(name)`, `channelId(name)` (`integer?`), `eventName(id)`,
-`channelName(id)` (`string?`), `maxPayload(eventId)` (`integer?`), `fingerprintHalves()`.
+`channelCount`; methods `eventId(name)`, `channelId(name)` (`number?`), `eventName(id)`,
+`channelName(id)` (`string?`), `maxPayload(eventId)` (`number?`), `fingerprintHalves()` (two
+`Bits64`).
 
 `dream_udp_Client` and `dream_udp_Server` are tagged when tags allow. The hot calls are the same
 on both:
@@ -119,7 +125,7 @@ on both:
 | `"rejected"` | peer | client id | reason | |
 | `"connectFailed"` | `0` | reason | | |
 
-A client polls with `peer` 0 and `client id` 0. The client also has `connect(token)`,
+`client id` is a `Bits64`; a client polls with `peer` 0. The client also has `connect(token)`,
 `disconnect()`, `counters()`, `memoryUsage()`, the getters `status` (`disconnected`,
 `connecting`, `handshaking`, `connected`), `port`, `serverAddress`, and the direct fields
 `connected`, `rtt`, `jitter`, `packetLoss`, `sentKbps`, `receivedKbps`, `ackedKbps` (`number?`,
@@ -158,34 +164,64 @@ Misuse is a script error prefixed `dream.udp:`, never a panic: an unknown event 
 range past its buffer (`payload range 0..40 exceeds the 7-byte buffer`), a peer that is not
 connected. `benches/udp.rs` measures the bridge over localhost UDP.
 
+## dream.bits64
+
+Luau has no 64-bit integer type since 0.747, and a double holds whole numbers exactly only up to
+2^53. A digest, a client id or a protocol id is therefore a `Bits64`: all 64 bits as a wide packed
+scalar, `typeof` `Bits64`, equal and a table key by value, with no arithmetic and no ordering. The
+planner adds `Bits64Extension` to every plan, beside the network bridge that hands such values out,
+and reserves the id `dream.bits64`.
+
+| Member | Type |
+|---|---|
+| `fromNumber(n)` | `(n: number) -> Bits64`, an exact whole number in `0..2^64` |
+| `toNumber(value)` | `(value: Bits64) -> number`, an error above 2^53 |
+| `fromParts(hi, lo)`, `parts(value)` | Two exact 32-bit halves, high first |
+| `hex(value)`, `fromHex(text)` | Sixteen lower-case digits; one to sixteen digits in, with or without `0x` |
+| `read(buffer, offset, order?)`, `write(buffer, offset, value, order?)` | Eight bytes, `"little"` (the default) or `"big"` |
+
+```luau
+local bits64 = require("@dream/bits64")
+local id = bits64.fromHex("0x9e3779b97f4a7c15")
+assert(bits64.hex(id) == "9e3779b97f4a7c15" and typeof(id) == "Bits64")
+local hi, lo = bits64.parts(id)
+assert(bits64.fromParts(hi, lo) == id)
+local seen = { [id] = true }
+assert(seen[bits64.fromHex("9E3779B97F4A7C15")])
+assert(not pcall(bits64.toNumber, id)) -- above 2^53
+```
+
+A computation on 64-bit quantities (a hash mix, a counter past 2^53) runs on 32-bit halves or in a
+buffer; `Bits64` is how its result crosses to native code, a file or the wire.
+
 ## dream.quat
 
-`QuatExtension` provides rotations as packed Luau integers. A unit quaternion is compressed
+`QuatExtension` provides rotations as packed scalars. A unit quaternion is compressed
 smallest-three into the 56-bit payload of `quat::Quaternion` (kind 1): two bits name the largest
 component, the other three are 18-bit lanes over `[-1/√2, 1/√2]`, and the omitted one is rebuilt
 from the unit norm. The grid has an exact zero, so the identity and axis-aligned rotations round
 trip exactly; a random rotation comes back within 1.6e-5 rad (mean 5.7e-6). Scripts see one
-integer: no allocation, no GC object, and a type error rather than garbage when an integer of
-another kind is passed.
+`Quaternion` value: on x86-64 and AArch64 no allocation and no GC object, and everywhere a type
+error rather than garbage when a value of another kind is passed.
 
 `quat::AnimationKey` (kind 2) is the rotation plus four opaque flag bits: a pose key, an
-animation frame, a network snapshot, in one integer. l3i keeps the nibble opaque; the system that
+animation frame, a network snapshot, in one value. l3i keeps the nibble opaque; the system that
 produces the keys defines the bits.
 
 | Member | Type |
 |---|---|
-| `IDENTITY` | `integer`, a compiler-folded constant |
-| `axisAngle(axis, angle)` | `(axis: vector, angle: number) -> integer` |
-| `fromXYZW(x, y, z, w)` | `(x: number, y: number, z: number, w: number) -> integer`, normalised |
-| `toXYZW(q)` | `(q: integer) -> (number, number, number, number)` |
-| `mul(a, b)` | `(a: integer, b: integer) -> integer`, the Hamilton product: apply `b`, then `a` |
-| `inverse(q)` | `(q: integer) -> integer` |
-| `slerp(a, b, t)` | `(a: integer, b: integer, t: number) -> integer`, the shorter arc, `t` clamped to `0..=1` |
-| `rotate(q, v)` | `(q: integer, v: vector) -> vector` |
-| `angleTo(a, b)` | `(a: integer, b: integer) -> number`, radians |
-| `key(q, flags)` | `(q: integer, flags: number) -> integer`, an `AnimationKey` from the low four bits of an exact integer |
-| `keyRotation(k)` | `(k: integer) -> integer` |
-| `keyFlags(k)` | `(k: integer) -> number` |
+| `IDENTITY` | `Quaternion`, a module value |
+| `axisAngle(axis, angle)` | `(axis: vector, angle: number) -> Quaternion` |
+| `fromXYZW(x, y, z, w)` | `(x: number, y: number, z: number, w: number) -> Quaternion`, normalised |
+| `toXYZW(q)` | `(q: Quaternion) -> (number, number, number, number)` |
+| `mul(a, b)` | `(a: Quaternion, b: Quaternion) -> Quaternion`, the Hamilton product: apply `b`, then `a` |
+| `inverse(q)` | `(q: Quaternion) -> Quaternion` |
+| `slerp(a, b, t)` | `(a: Quaternion, b: Quaternion, t: number) -> Quaternion`, the shorter arc, `t` clamped to `0..=1` |
+| `rotate(q, v)` | `(q: Quaternion, v: vector) -> vector` |
+| `angleTo(a, b)` | `(a: Quaternion, b: Quaternion) -> number`, radians |
+| `key(q, flags)` | `(q: Quaternion, flags: number) -> AnimationKey`, from the low four bits of an exact integer |
+| `keyRotation(k)` | `(k: AnimationKey) -> Quaternion` |
+| `keyFlags(k)` | `(k: AnimationKey) -> number` |
 | `math()` | `() -> dream_quat_Math` (`jit` feature) |
 
 ```luau
@@ -206,12 +242,15 @@ Malformed input is refused: `axisAngle` with a zero or non-finite axis or a non-
 `fromXYZW` with non-finite components or all zeros (a scaled identity normalises), `slerp` with
 a non-finite weight (finite weights outside `0..1` clamp), `key` with a fractional flag value
 (`Exact` refuses it; higher bits are dropped). A quaternion where a key is expected, or the
-reverse, fails naming `Quaternion` or `AnimationKey`; a plain integer fails too.
+reverse, fails naming `Quaternion` or `AnimationKey`; a number fails too.
 
 The interpolation uses polynomial trigonometry, `acos` to 2e-8 and sine to 6e-8 on their
 domains, so the bound path and the native lowering compute the same formulas; the angular error
 against exact slerp stays below 1e-7 rad, three orders of magnitude under the packed form's own
-quantisation.
+quantisation. `mul`, `slerp` and `rotate`, on the module and on `quat.math()`, run the lowering's
+operations in the lowering's order, so a bound call and a lowered one return the same 64 bits
+for every operand, malformed payloads included; `tests/carrier_equivalence.rs` holds them to it.
+The host's `quat::Quat` arithmetic is separate and normalises differently.
 
 The packed form is storage and transport, never the live accumulator: re-encoding after every
 blend step random-walks (1.7e-3 rad over 100k slerp steps), while packing an f64 state each step
@@ -239,9 +278,10 @@ local k = Q:key(a, 3)
 local back = Q:keyRotation(k)
 ```
 
-No C call: the integer is unpacked with shifts and masks, the arithmetic runs on doubles, and the
-result is stored as a vector, a number, or a fresh packed integer. The lowering checks the
-receiver's tag, the operands' integer tags and packed kinds, a non-finite weight, a fractional
+No C call: the 64 bits are loaded from the light userdata and unpacked with shifts and masks, the
+arithmetic runs on doubles, and the result is stored as a vector, a number, or a fresh light
+userdata with its kind's tag. The lowering checks the receiver's tag, the operands' light userdata
+type and kind nibbles, a non-finite weight, a fractional
 flag value, and `fromXYZW` components that are zero, not finite, or so small their squared norm
 is below 1e-290 (the binder rescales those); a mismatch exits to the interpreter, whose bound method raises the same error. Only
 single-result, fixed-arity call sites lower: `return Q:mul(a, b)` and `Q:keyRotation(Q:key(q, 3))`
@@ -260,7 +300,7 @@ its quotient and square root run side by side.
 
 ## dream.raster
 
-`RasterExtension` provides raster scalars as packed integers.
+`RasterExtension` provides raster scalars as packed values.
 
 `raster::Color` (kind 3) is an RGBA8 color. Its 32-bit form, red in bits 0 to 7 through alpha
 in bits 24 to 31, is exactly the four bytes `[r, g, b, a]` a vertex color field or a texture
@@ -275,23 +315,25 @@ a clip type of its own. Construction and unpacking both require `min <= max` on 
 `ClipRect::ALL` has every field at the maximum, which a clamping renderer treats as no clip.
 
 `raster::Color16` is the wide form for formats that require 16 bits per channel: red in bits 0
-to 15 through alpha in bits 48 to 63, the little-endian `u64` being an RGBA16 pixel. It fills the
-whole Luau integer and so has no kind nibble: any integer is accepted as a `Color16`, and nothing
-at runtime distinguishes it from an RGBA8 color or an id. That is the deliberate price of exact
-interchange; `widen` (`x * 257`) and `narrow` (`round(x / 257)`) convert exactly.
+to 15 through alpha in bits 48 to 63, the little-endian `u64` being an RGBA16 pixel. It fills all
+64 bits and so has no kind nibble. It is its own type to scripts (`typeof` answers `Color16`),
+but a parameter that takes one reads the bits of any packed value (or light userdata), so a
+`Color` passed by mistake reads as an RGBA16 pixel rather than failing; a number is refused. That
+is the deliberate price
+of exact interchange; `widen` (`x * 257`) and `narrow` (`round(x / 257)`) convert exactly.
 
 | Member | Type |
 |---|---|
-| `TRANSPARENT`, `BLACK`, `WHITE`, `CLIP_ALL`, `TRANSPARENT16`, `BLACK16`, `WHITE16` | Folded `integer` constants |
+| `TRANSPARENT`, `BLACK`, `WHITE`, `CLIP_ALL`, `TRANSPARENT16`, `BLACK16`, `WHITE16` | `Color`, `ClipRect` and `Color16` module values |
 | `CLIP_MAX_COORD` | `number`, 16383 |
-| `rgba8(r, g, b, a)`, `rgb8(r, g, b)` | `-> integer`; each channel clamped to `0..=255` and rounded to nearest, NaN as 0 |
+| `rgba8(r, g, b, a)`, `rgb8(r, g, b)` | `-> Color`; each channel clamped to `0..=255` and rounded to nearest, NaN as 0 |
 | `red(color)`, `green`, `blue`, `alpha` | `-> number`, one channel |
 | `packed(color)` | `-> number`, the `u32` for `buffer.writeu32` |
 | `channels(color)` | `-> (number, number, number, number)` |
-| `withAlpha(color, a)`, `lerp(a, b, t)`, `mul(a, b)`, `add(a, b)`, `scale(color, factor)`, `premultiply(color)` | `-> integer` |
+| `withAlpha(color, a)`, `lerp(a, b, t)`, `mul(a, b)`, `add(a, b)`, `scale(color, factor)`, `premultiply(color)` | `-> Color` |
 | `rgba16`, `rgb16`, `red16`, `green16`, `blue16`, `alpha16`, `channels16`, `withAlpha16`, `lerp16`, `mul16`, `add16`, `scale16`, `premultiply16` | The same on `Color16` |
-| `widen(color)`, `narrow(color)` | `-> integer` between the two widths |
-| `clip(minX, minY, maxX, maxY)` | `-> integer`; exact integers in `0..=16383`, `min <= max` |
+| `widen(color)`, `narrow(color)` | `-> Color16` and `-> Color` |
+| `clip(minX, minY, maxX, maxY)` | `-> ClipRect`; exact integers in `0..=16383`, `min <= max` |
 | `clipBounds(clip)` | `-> (number, number, number, number)` |
 | `math()` | `() -> dream_raster_Math` |
 
@@ -338,8 +380,8 @@ input yields channel 0; `M:rgba8(-4, 255.4, 254.5, 1e9)` is `raster.rgba8(0, 255
 The module's functions and the receiver's methods expand from one list in `raster.rs`, so a name
 means the same arguments and the same arithmetic on both. The lowering,
 `raster::lowering::ColorMath`, unpacks with shifts and masks, computes on doubles, clamps, rounds
-and packs into one integer store; the 8-bit form is tag- and kind-checked, the 16-bit form
-tag-checked only.
+and packs into one light userdata store; the 8-bit form checks the light userdata type and the
+kind nibble, the 16-bit form the type only.
 
 Measured per call (`benches/raster.rs`): `rgba8` 71 ns through the module against 2.6 ns lowered,
 `lerp` 72 ns against 15 ns, `mul` 61 ns against 17 ns, `premultiply` 52 ns against 16 ns, `lerp16`
@@ -349,9 +391,9 @@ Measured per call (`benches/raster.rs`): `rgba8` 71 ns through the module agains
 
 With the `soft-render` feature, `SoftRenderExtension` binds
 [dream-soft-render](https://github.com/DreamWeave-MP/dream-soft-render) as a small software
-rendering device. It requires `dream.raster` in the same plan: colors are `raster` integers the
-renderer reads as premultiplied (`soft.premultiply` converts straight alpha), clip rectangles are
-`ClipRect` integers. Luau describes raster work in native-shaped values and Rust does it: nothing
+rendering device. It requires `dream.raster` in the same plan: colors are `raster` `Color` values
+the renderer reads as premultiplied (`soft.premultiply` converts straight alpha), clip rectangles
+are `ClipRect` values. Luau describes raster work in native-shaped values and Rust does it: nothing
 is per-pixel and nothing is a table.
 
 dream-net (runtime infrastructure) and dream-soft-render (an experimental rendering primitive
@@ -363,7 +405,7 @@ does not depend on the renderer unless the feature is on.
 |---|---|
 | `renderer()` | `() -> dream_soft_render_Renderer` |
 | `vertices()` | `() -> dream_soft_render_Vertices` |
-| `premultiply(color)` | `(color: integer) -> integer` |
+| `premultiply(color)` | `(color: Color) -> Color` |
 | `MAX_SURFACE_PIXELS`, `MAX_TEXTURE_BYTES`, `VERTEX_BYTES` | Folded numbers; `VERTEX_BYTES` is 20 |
 
 | Type | Members |
@@ -371,7 +413,7 @@ does not depend on the renderer unless the feature is on.
 | `Renderer` | `beginFrame(width, height): Frame`, `createTexture(width, height, pixels: buffer \| string): Texture`, `readInto(buffer, offset?): number` (the byte count, `width * height * 4`), fields `width`, `height` |
 | `Frame` | `clear(color)`, `rect(min: vector, max: vector, color, clip)`, `image(min, max, uvMin, uvMax, texture, tint, clip)`, `mesh(vertices: buffer, indices: buffer, texture: Texture?, clip)`, `finish()`, fields `width`, `height` |
 | `Texture` | `update(x, y, width, height, pixels)`, `free()`, fields `width`, `height` |
-| `Vertices` | `write(buffer, offset: number, pos: vector, uv: vector, color: integer): number`, the next offset |
+| `Vertices` | `write(buffer, offset: number, pos: vector, uv: vector, color: Color): number`, the next offset |
 
 Draws rasterize immediately in call order, as the crate does; a `Frame` is a token that goes
 stale on `finish()` or the next `beginFrame`. A mesh is a buffer of 20-byte vertices (`x, y, u, v`
@@ -438,8 +480,8 @@ writer (cos, sin, and `vector.create` included).
 
 Feature `bytes`; module `@dream/bytes`, `l3i::bytes::BytesExtension`. The extension for scripts
 that parse foreign file formats, which is most of what a preserved game engine does. Luau's own
-`buffer` library already reads and writes every little-endian width, 64-bit integers (`readinteger`)
-and bit fields (`readbits`), and its code generator lowers all of them to native loads and stores,
+`buffer` library already reads and writes every little-endian width and bit fields (`readbits`),
+and its code generator lowers all of them to native loads and stores,
 so a parser written against `buffer` under `--!native` already runs at native speed. This module
 adds what a script cannot do fast, or at all, on top of that. Every "some bytes" input is a
 `buffer | string`, every bytes output is a new `buffer` of exactly its length, offsets are
@@ -472,8 +514,10 @@ local count, after = bytes.readVarint(header, next)
 | `toBase64(source, offset?, length?)`, `fromBase64(text)` | Standard padded base64 (RFC 4648) of a range, the whole source by default, and back; `fromBase64` refuses anything else, naming the byte |
 | `readCString(source, offset, fieldLength?)` | The text up to the first NUL and the offset after the terminator, or after the fixed-width field when `fieldLength` is given |
 | `writeCString(target, offset, text, fieldLength?)` | Writes the text and a NUL, NUL-padded to the field; returns the offset after it |
-| `readVarint`, `readSignedVarint(source, offset)` | LEB128: the value as an integer and the offset after it |
-| `writeVarint`, `writeSignedVarint(target, offset, value)` | The offset after the encoding |
+| `readVarint`, `readSignedVarint(source, offset)` | LEB128: the value as an exact number and the offset after it; an error beyond 2^53, never a rounded value |
+| `readVarint64(source, offset)` | Unsigned LEB128, all 64 bits as a [`Bits64`](#dream-bits64), and the offset after it |
+| `writeVarint`, `writeSignedVarint(target, offset, value)` | The offset after the encoding of an exact whole number |
+| `writeVarint64(target, offset, value)` | The offset after the encoding of a `Bits64` |
 
 Every bounds failure names the call, the width and the offset: `bytes.readu32be: 4 bytes at
 offset 30 past the end (length 32)`.
@@ -551,13 +595,13 @@ print((setting:replaceAll('a=1', '${value}=${key}'))) --> 1=a
 ### The widths and orders buffer lacks
 
 `readu16be`, `readi16be`, `readu24`, `readi24`, `readu24be`, `readi24be`, `readu32be`,
-`readi32be`, `readf32be`, `readf64be`, `readi64be` (an integer), `readf16` and `readf16be` (IEEE
+`readi32be`, `readf32be`, `readf64be`, `readi64be` (a `Bits64`), `readf16` and `readf16be` (IEEE
 half floats), each `(source, offset)`, and the matching `write*(target, offset, value)`. A value
 written through a `u` or `i` form is truncated to the width exactly as `buffer.writeu16`
 truncates, so both paths of a lowered call agree by construction.
 
 The same methods live on `bytes.math()`, the `dream_bytes_Math` receiver. Under `jit`, when the
-script annotates it (`local B: dream_bytes_Math = bytes.math()`), the integer forms lower to
+script annotates it (`local B: dream_bytes_Math = bytes.math()`), the integer widths lower to
 native code: the receiver's tag check, Luau's own buffer bounds check, one load or store, and a
 byte swap, which is what `buffer.readu32` compiles to plus the swap. A bad offset exits to the
 interpreter, whose bound method raises the error. The float forms stay on the binder path, since
@@ -580,6 +624,7 @@ end
 |---|---|
 | `inflate(source, { format?, maxSize? }?)` | DEFLATE: `zlib` (default), `raw` or `gzip`; the gzip trailer's CRC and size are checked |
 | `deflate(source, { format?, level? }?)` | Levels 0 to 10, default 6 |
+| `deflater({ format?, level? }?)` | The same stream written in pieces: a `dream_bytes_Deflater` (below) |
 | `lz4Decompress(source, decompressedSize, { maxSize? }?)`, `lz4Compress(source)` | LZ4 blocks; the block format carries no size, so the caller supplies it, and `maxSize` caps what the caller may ask for |
 | `lz4FrameDecompress(source, { maxSize? }?)`, `lz4FrameCompress(source)` | LZ4 frames |
 | `zstdDecompress(source, { maxSize? }?)`, `zstdCompress(source, { level? }?)` | Zstandard; the encoder is ruzstd's, whose only implemented level is 1 (roughly zstd's own level 1), so any other `level` is an error. Frames carry a content checksum |
@@ -589,6 +634,50 @@ The decoders' options records are named, for a caller that reaches a decoder thr
 the `regex` options are: `dream_bytes_DecompressOptions` is `inflate`'s and `lzmaDecompress`'s
 `{ format?, maxSize? }`, and `dream_bytes_DecompressLimit` is the LZ4 and zstd decoders'
 `{ maxSize? }`.
+
+For data too large to hold whole, raw and compressed at once, `deflater(options)` takes the
+input in pieces and returns one stream in pieces. It accepts `deflate`'s options and checks them
+the same way. `write(source, flush?)` compresses `source` and returns a buffer of whatever
+compressed bytes are ready, often none, since the compressor holds back up to a block.
+`finish(source?)` compresses the last of the input, ends the stream (adding gzip's CRC-32 and
+length trailer), returns the rest and frees the compressor; any call after it is an error. The
+returned buffers, concatenated, are exactly one zlib, raw or gzip stream, so a PNG writer can
+emit each non-empty one as an `IDAT` chunk. `close()` abandons the stream without producing
+anything, for a caller that cancels or whose own write failed: it frees the compressor, can be
+called any number of times, changes nothing on a stream that already ended, and makes every
+later `write` or `finish` an error.
+
+A deflater holds about 300 KiB of window, hash chains and buffers in Rust's heap, which Luau's
+memory limit does not see, so a runtime may hold only so many live at once: 32 unless the host
+says otherwise with `BytesExtension.with_max_deflaters(max)` (1 to 1024). Past that,
+`bytes.deflater()` raises `at most N deflaters may be live at once`. A deflater stops counting
+when it is finished, closed, fails, or is collected, so `finish` or `close` every one rather than
+leave it to the collector, which does not know what it holds.
+
+A write or finish whose output Luau cannot take, because the heap is at its limit, raises; the
+compressor has already moved past those bytes, so the stream fails for good and frees its
+compressor rather than carry on without them. Every later call says the stream failed, as it
+does if the compressor itself ever fails.
+
+`flush` is `'none'` (the default), `'sync'` or `'full'`. A sync flush ends the pending block and
+appends an empty stored block (`00 00 ff ff`), so everything written so far can be decoded from
+what has been returned; a full flush does the same and also forgets the window, so decoding can
+restart there. Both cost a few bytes and some ratio every time, even on a write of nothing.
+Without a flush, the stream is byte for byte what `deflate` makes of the whole input at the same
+format and level, however the input was split, down to a byte at a time:
+
+```luau
+local deflater = bytes.deflater({ format = 'zlib', level = 9 })
+for _, band in bands do
+    local ready = deflater:write(band)
+    if buffer.len(ready) > 0 then
+        writeChunk('IDAT', ready)
+    end
+end
+writeChunk('IDAT', deflater:finish())
+```
+
+There is no incremental inflater: `inflate` decodes a whole stream.
 
 Every decoder takes `maxSize`, the most it will produce (default 1 GiB), and enforces it while
 producing, never only afterwards: DEFLATE and zstd through their libraries' limits, LZMA and XZ
@@ -600,11 +689,13 @@ result. All of it is pure Rust: `miniz_oxide`, `lz4_flex`, `ruzstd`, `lzma-rs`.
 ### Digests (`bytes-digests`)
 
 `crc32(data, seed?)`, `adler32`, `fnv1a32`, `xxh32(data, seed?)` return numbers; `fnv1a64`,
-`xxh64(data, seed?)`, `xxh3` return integers carrying the 64 bits; `md5`, `sha1`, `sha256` and
+`xxh64(data, seed?)` (a `Bits64` seed), `xxh3` return a [`Bits64`](#dream-bits64) carrying the 64
+bits; `md5`, `sha1`, `sha256` and
 `blake3` return lower-case hex; `digest(data, algorithm)` returns the raw bytes of any of them
 (checksums big-endian). For data that arrives in pieces, `hasher(algorithm)` returns a
 `dream_bytes_Hasher`: `update(data)` any number of times, `finish()` for the hex, `finishBytes()`
-for the bytes, `value()` for the integer of a checksum, `reset()` to start over. `finish` leaves
+for the bytes, `value()` for a checksum's value (a number for the 32-bit ones, a `Bits64` for the
+64-bit ones), `reset()` to start over. `finish` leaves
 the state intact, so a running digest can be read at any point.
 
 ### Randomness, HMAC and signatures (`bytes-crypto`)
@@ -1082,10 +1173,9 @@ rule a byte map and these switches can't say, stay the domain's, applied before 
 ### Tokens
 
 A token is the identity's 1-based position in its pool, `1, 2, 3, ...` in first-seen order, as a
-Luau number. A number and not an `integer`, because Luau keeps dense number keys in a table's
-array part and always hashes an `integer` key: reading a table by token costs about a fifth of
-the instructions of reading it by an `integer` or a string, and a third of an `integer` key's L1
-misses (below). Dense tokens also fit a `u32` column, `buffer.writeu32(column, i * 4, id)`.
+Luau number. Luau keeps dense number keys in a table's array part and always hashes a string or a
+`Bits64` key, so reading a table by token costs a fraction of reading it by either (below). Dense
+tokens also fit a `u32` column, `buffer.writeu32(column, i * 4, id)`.
 
 Tokens are pool-relative: two pools hand out the same numbers, and a token means something only
 to the pool that made it. A pool only grows (nothing is removed or reused), so a token never
@@ -1163,10 +1253,11 @@ folds it or it is already normal; 2178 when a run of `/` sends it to the binder;
 `map[string.gsub(string.lower(path), "\\", "/")]`, is 5008. From Rust, `Interner::intern` on the
 same key is 898 and 551.
 
-The lowered call costs about what the Rust lookup does: the C-call protocol, 277 instructions
+The lowered call costs about what the Rust lookup does: the C-call protocol, 182 instructions
 for even a hand-written `lua_CFunction`, is gone. Reading a table keyed by tokens is 25
-instructions and a quarter to one L1 miss, against 140 and 2.5 to 4 for `integer` keys and 122
-and 3 to 5.5 for strings. `resolve` is about 900 instructions, most of it making the string.
+instructions and a quarter to one L1 miss, against 122 and 3 to 5.5 for strings (measured before
+3.0.0; the harness's `Bits64` key row replaces the integer one). `resolve` is about 900
+instructions, most of it making the string.
 
 ## dream.intl
 
@@ -1208,8 +1299,8 @@ print(french:format("1234567.895"))                  -- 1 234 567,90, narrow no-
 | `formatter:format(value)` | The number as text for the locale |
 | `formatter:locale()`, `formatter:resolvedOptions()` | The canonical tag; the options with defaults filled in |
 
-A locale argument is a `dream_intl_Locale` or a tag string. Values are a Luau number, a Luau
-`integer`, or a decimal string. Handles are built once and reused; build them where the locale is
+A locale argument is a `dream_intl_Locale` or a tag string. Values are a Luau number or a decimal
+string, which keeps digits a double cannot. Handles are built once and reused; build them where the locale is
 chosen, not per value.
 
 ### Locales
@@ -1438,7 +1529,7 @@ assert(comprehension.kind == 'ExprComprehension')
 | `ExprReduction` | `op` (`"sum"`, `"min"`, `"max"`, `"any"`, `"all"`) and `expr`, the `ExprComprehension`; the span includes the reducer name |
 | `ExprSink` | `destination`, optional `elementKind` and `offset`, and `expr`; the span starts at `into`, and the destination and offset keep their own nodes |
 | `ExprUnary` with a comprehension operand | `#[for ...]`; count fusion is a lowering decision, not a tree shape |
-| `StatLocalPattern` | `pattern`, optional `annotation`, `value` and `equalsSignLocation`; a declaration still missing its `=` has no `value` |
+| `StatLocalPattern` | `pattern`, `isExported`, optional `annotation`, `value` and `equalsSignLocation`; a declaration still missing its `=` has no `value` |
 | `PatternRecord` | `fields`, `openLocation`, optional `closeLocation`, `hasClose`, `complete`, and in parameter position the parameter's `annotation`; appears in `ExprFunction.args` and `ComprehensionGenerator.bindings` in the slot's position |
 | `PatternField` | `key`, `keyLocation`, optional `colonLocation`, `shorthand`, and `target`, a `PatternIdentifier { name, local }` or a nested `PatternRecord`, absent while missing |
 
@@ -1519,20 +1610,21 @@ handle.
 | `readAt(path, offset, length)` | `length` bytes from `offset` as a buffer, fewer at the end |
 | `open(path)` | A `dream_fs_Reader` over a memory map of the file; refuses what `readFile` refuses |
 | `openPositional(path)` | A `dream_fs_PositionalReader`: a retained, unmapped handle for a file that may change (below); refuses what `readFile` refuses |
-| `stat(path)`, `lstat(path)` | `{ kind, size, isFile, isDir, isSymlink, readonly, modified, modifiedSeconds, modifiedNanoseconds }`; `lstat` describes a link instead of following it |
+| `stat(path)`, `lstat(path)` | `{ kind, size, isFile, isDir, isSymlink, readonly, mode?, modified, modifiedSeconds, modifiedNanoseconds }`; `lstat` describes a link instead of following it |
 | `exists(path)` | Whether something is there, following links |
 | `isFile(path)`, `isDir(path)` | Whether a regular file or a directory is there, following links; `false` when nothing is, or it can't be read |
 | `list(path)` | The names in a directory, sorted by their bytes |
 | `walk(root, options?)` | Everything under `root`, depth first, as parallel arrays (below) |
 | `canonicalize(path)`, `absolute(path)` | The path with every link resolved, or made absolute without touching the disk |
 | `readLink(path)`, `sameFile(a, b)`, `cwd()` | A link's target as written, whether two paths are one file, the working directory |
-| `writeFile(path, data, { offset?, append?, create?, exclusive?, atomic?, createParents? }?)` | The count written; truncates unless `offset` or `append`. `exclusive` refuses a file that exists (`alreadyExists`); `atomic` writes a temporary beside the file and renames it over, so a reader sees the old file or the new one, keeping the old one's permissions; `createParents` makes missing parent directories |
-| `openWrite(path, { append?, truncate?, create?, exclusive?, writeThrough? }?)` | A buffered `dream_fs_Writer` |
-| `createDurable(path, data)` | The count written: a new file whose contents and name have been synchronized (below) |
+| `writeFile(path, data, { offset?, append?, create?, exclusive?, atomic?, createParents?, mode? }?)` | The count written; truncates unless `offset` or `append`. `exclusive` refuses a file that exists (`alreadyExists`); `atomic` writes a temporary beside the file and renames it over, so a reader sees the old file or the new one, keeping the old one's permissions unless `mode` gives others; `createParents` makes missing parent directories |
+| `openWrite(path, { append?, truncate?, create?, exclusive?, writeThrough?, mode? }?)` | A buffered `dream_fs_Writer` |
+| `createDurable(path, data, { mode? }?)` | The count written: a new file whose contents and name have been synchronized (below) |
 | `syncDirectory(path)`, `replace(source, destination)` | `true`: a directory's entries synchronized, or `source` atomically renamed over `destination` (below) |
-| `mkdir(path, { recursive? }?)`, `remove(path, { recursive? }?)` | `true`; `remove` never follows a link |
+| `mkdir(path, { recursive?, mode? }?)`, `remove(path, { recursive? }?)` | `true`; `remove` never follows a link |
+| `chmod(path, mode)` | `true`: the Unix permission bits of what `path` names, set (below) |
 | `rename(from, to)`, `copy(from, to)`, `hardLink(source, link)`, `symlink(target, link, { directory? }?)` | `true`, or the byte count for `copy` |
-| `lock(path, { shared?, createParents? }?)` | A `dream_fs_Lock`: the operating system's lock on the file, made if it isn't there; a lock held elsewhere is `wouldBlock` (below) |
+| `lock(path, { shared?, createParents?, mode? }?)` | A `dream_fs_Lock`: the operating system's lock on the file, made if it isn't there; a lock held elsewhere is `wouldBlock` (below) |
 
 `walk` takes `{ followLinks?, include?, metadata?, sort?, maxDepth?, skipErrors? }` and returns
 `{ paths, kinds, sizes?, modifiedSeconds?, modifiedNanoseconds?, errors }`: one table per column,
@@ -1548,6 +1640,49 @@ with `read`, `readInto`, `seek` and `skip`. A writer's `write`, `writeAt`, `seek
 script never flushes or closes reaches the file when the writer is collected, when the runtime
 drops, or at `Runtime::shutdown()`, which a host that exits without dropping the runtime calls
 first.
+
+### Permission bits
+
+`mode` is the Unix permission bits of what a call creates: a number from 0 to 511 for a file,
+its nine permission bits. Luau has no octal literal, so write one with `tonumber`:
+
+```luau
+local Private = tonumber('600', 8)
+assert(fs.mkdir(root, { recursive = true, mode = tonumber('700', 8) }))
+assert(fs.writeFile(fs.join(root, 'token'), secret, { atomic = true, mode = Private }))
+```
+
+The bits are exact, whatever the process umask, and nobody but the owner is given more on the
+way there. The file is created with them, so the umask can only take some away, and those are put
+back through the handle just opened, before anything is written. A file for its owner alone is at
+no moment readable by anyone else. `writeFile`, `openWrite`, `createDurable`, `mkdir` and `lock`
+all take it. A file whose bits can't be set, on a filesystem that has none, is an error and is
+not left behind.
+
+A file's mode stops at the permission bits because the system clears set-user-ID and set-group-ID
+from a file as it is written. A directory's `mode` may go to 4095 and carry those and sticky, and
+`chmod` sets any of them on anything; the system may still refuse set-group-ID to a process
+outside the group.
+
+A mode is for what the call creates:
+
+- A file that is already there keeps its own bits, as it does under `open(2)`. `chmod(path, mode)`
+  changes those, following symbolic links, and `stat(path).mode` reads them.
+- An atomic `writeFile` always makes the file anew, so with a `mode` the new file has it; without
+  one it keeps the old file's permissions. Its temporary is created with the permission bits the
+  file will keep.
+- `mkdir` gives the mode to the directory it names. With `recursive`, a parent it creates has the
+  mode and the owner's write and search bits, without which nothing could be made inside it, and
+  a directory that exists is left as it is. A directory keeps the set-group-ID bit it takes from
+  its parent.
+- `createParents` makes parents with the default bits. Make them with `mkdir` first when they
+  matter.
+- With a mode, a file is not created through a dangling symbolic link: the call answers
+  `alreadyExists`.
+- `mode` with `create = false` raises: there is nothing it could apply to.
+
+Only Unix has these bits. On Windows a `mode` is checked and then changes nothing, `stat` reports
+no `mode`, and `chmod` answers `unsupported`.
 
 ### Locks
 
@@ -1823,13 +1958,36 @@ if not result.success then error(`tes3cmd exited with {result.code}`) end
 
 | Function | Returns |
 |---|---|
-| `run(program, args?, { cwd?, env?, clearEnv?, stdin?, stdout?, stderr? }?)` | `{ success, code?, signal?, stdout?, stderr? }`; `stdout` and `stderr` are `"inherit"` (the default), `"capture"` or `"null"` |
+| `run(program, args?, { cwd?, env?, clearEnv?, stdin?, stdout?, stderr?, timeoutMs?, maxStdoutBytes?, maxStderrBytes? }?)` | `{ success, code?, signal?, stdout?, stderr?, held? }`; `stdout` and `stderr` are `"inherit"` (the default), `"capture"` or `"null"`. A limit that passes answers `nil, message, "timeout"` or `"outputLimit"` (see below) |
+| `start(program, args?, { cwd?, env?, clearEnv?, stdin?, stdout?, stderr?, timeoutMs?, maxStdoutBytes?, maxStderrBytes? }?)` | A process handle (see below), or `nil, message, kind` when the program can't start |
 | `env(name)` | An environment variable, or nil |
 | `knownFolder(name)` | A folder the OS defines for the user, or nil when it can't name it. `"home"`: `HOME`, or on Windows `USERPROFILE`, then `HOMEDRIVE` with `HOMEPATH`, then `HOME`. `"documents"`: the Windows Documents known folder from `SHGetKnownFolderPath`, wherever the user (or OneDrive) moved it; nil on every other platform. What an application keeps there is its own business |
 | `platform()` | The OS the host was built for, as Rust's `std::env::consts::OS` names it: `"windows"`, `"macos"`, `"linux"`, `"android"`, and so on. A call, not a constant, so compiled code never carries another platform's answer |
 | `write(stream, data)` | `true`: data to `"stdout"` or `"stderr"`, unbuffered, without `print`'s newline. A closed pipe is not an error in a host that ignores `SIGPIPE`, which every Rust binary does on startup; a host that has restored the default disposition dies on it, as `| head` has always killed writers |
 | `isTerminal(stream)` | Whether the stream is a terminal |
-| `sleep(seconds)` | Nothing: blocks the script's thread for `seconds` (finite, at least 0). Never past the runtime's execution time limit: a sleep the deadline cuts short ends there and the watchdog stops the script at its next instruction |
+| `sleep(seconds)` | Nothing: blocks the script's thread for `seconds` (finite, at least 0). Never past the runtime's execution time limit: a sleep the deadline cuts short ends there and the watchdog stops the script at its next instruction. No capability, since waiting grants nothing, but a host's policy may refuse it (below) |
+
+The clock to measure a sleep with is Luau's own `os.clock()`. Unlike conventional Lua's, it is
+not CPU time: Luau reads it from `CLOCK_MONOTONIC` on Linux, Android and FreeBSD, from
+`QueryPerformanceCounter` on Windows, from `mach_absolute_time` on Apple platforms and from
+`emscripten_get_now` on wasm32, with no start of its own, so a sleep that spends no CPU still
+counts and two runtimes in one process read the same clock. Only a platform outside that list
+falls back to C's `clock()`. A command that has to wait, say for a server that answered
+`429 Too Many Requests`, sleeps and measures with the two:
+
+```luau
+local deadline = os.clock() + 60
+local delay = 0.5
+while os.clock() < deadline do
+    local response = fetch()
+    if response.status ~= 429 then
+        return response
+    end
+    process.sleep(math.clamp(deadline - os.clock(), 0, delay))
+    delay *= 2
+end
+error('still rate limited after 60 seconds')
+```
 
 The program is found the way the OS finds one, and its arguments reach it as they are, with no
 shell in between. A program the OS can't start returns `nil`, the message and the kind, as
@@ -1847,6 +2005,331 @@ running a program that prints it. `clearEnv = true` clears `PATH` too.
 `run` waits no longer than the runtime's execution time limit: a child still running at the
 deadline is killed and reaped, a capture still open then (a process the child started can hold
 the pipe after the child is gone) is abandoned, and the script stops with the time limit.
+
+Three optional limits bound a run further. Each one that passes kills the child and reaps it,
+discards whatever it wrote, and answers `nil, message, kind`:
+
+| Option | Limit | Kind on failure |
+|---|---|---|
+| `timeoutMs` | A whole number from 1 to 86,400,000 (a day): the child may run this many milliseconds | `"timeout"` |
+| `maxStdoutBytes` | A whole number from 0 to 2^53 - 1: the most bytes a captured `stdout` may produce | `"outputLimit"` |
+| `maxStderrBytes` | A whole number from 0 to 2^53 - 1: the most bytes a captured `stderr` may produce | `"outputLimit"` |
+
+A value that is not a finite whole number in its range raises, as does a ceiling for a stream that
+is not `"capture"`. The raise comes before the child starts, so a refused call starts nothing. The
+ceilings are separate: each applies to its own stream only. Reading stops as soon as a ceiling is
+crossed, so memory stays within the ceiling however much the child writes. A captured stream given
+no ceiling has one of 64 MiB: a capture is held outside the Luau heap, where the runtime's memory
+limit does not see it. A run that needs more names its own ceiling.
+
+A process the child started can keep a captured pipe open after the child has exited. On Unix `run`
+does not wait for it: once the child is gone it reads until that process has written nothing for
+250 milliseconds, or for 2 seconds whatever it writes, and then answers the child's own result with
+`held = true`. What that process writes later is not in the result. `held` says what the reading
+saw, not what `run` expected: a process that writes and exits just as `run` stops reading leaves
+whole captures and no `held`. Whether anything still holds
+the pipe is asked of the pipe, not guessed from the time: a run whose captures nothing holds reads
+them to their end and is never `held`, however slow the machine is to read them, and a holder that
+exits while `run` is still reading leaves whole captures, not a held run. `held` is the run's, not
+one stream's: with one stream held and the other not, both are read as far as they go and the run
+says `held`. A run with a limit of its own
+kills the child's process group at that point; one without leaves it running. Elsewhere the wait
+lasts until the pipe closes or a limit passes. A `timeoutMs` that passes first still answers
+`"timeout"`.
+
+Under an execution time limit, a run that shares neither `stdout` nor `stderr` with the host is put
+in a process group of its own, as a run with a limit is, so the limit reaches what it started. Such
+a run is a background job to a controlling terminal and cannot use it; one that shares a stream
+stays in the host's group. A `cwd` that is not a directory answers `nil, message, "notFound"` with
+a message that names the `cwd`.
+
+On Unix a bounded child starts in a process group of its own. On Linux, Android, macOS and FreeBSD
+a limit signals that whole group, so a process it started and kept in the group cannot hold the
+pipes open past the limit; on other systems only the child is killed. Termination covers the child's
+process group and nothing more: a descendant that left the group (with `setsid` or `setpgid`) is
+not stopped, and may hold an inherited pipe open; the call stops waiting for that pipe at its
+limit, and answers `"timeout"` even if the child itself had exited. On Unix, whatever holds a
+pipe, the call leaves no thread and no descriptor behind when it returns. On Windows a thread
+blocked on a pipe that something else holds cannot be ended: the call still returns at its limit,
+and that thread stays until the pipe closes. A bounded run whose child exits normally
+does not signal the group: what the child left running in it keeps running. An unbounded run does
+not get a group of its own, so it keeps receiving the terminal's signals; a bounded one does not
+receive them, and a child that reads the terminal from its own group is stopped by it. A run holds
+one of the runtime's live-child slots while it runs (see [Started processes](#started-processes)).
+
+A host that ignores `SIGCHLD`, or reaps children itself, takes the child's exit status before this
+module can read it. The call then fails, saying the child was reaped by the host, and signals
+nothing: the child's pid, and the group it led, may belong to another process by then.
+
+### Started processes
+
+`start` launches a child and returns at once, with a handle to it. It needs `process.spawn`, as
+`run` does, and takes `run`'s `cwd`, `env` and `clearEnv`, with its own stream options:
+
+| Option | Meaning |
+|---|---|
+| `stdin` | `"pipe"` to write to the child, or `"null"` (the default) |
+| `stdout`, `stderr` | `"inherit"` (the default), `"pipe"` to read, or `"null"` |
+| `timeoutMs`, `maxStdoutBytes`, `maxStderrBytes` | The limits of `run`, checked the same way. A ceiling is a lifetime total for a piped stream |
+
+| Method | Answers |
+|---|---|
+| `readStdout(maxBytes)`, `readStderr(maxBytes)` | Between 1 and `maxBytes` bytes that are buffered now. `nil, message, "wouldBlock"` when none are yet; `nil` alone at end of stream |
+| `write(data)` | The number of bytes queued for the child's stdin, or `nil, message, "wouldBlock"` when the queue is full |
+| `closeStdin()` | Closes the child's stdin once the queued bytes are written |
+| `wait(timeoutMs?)` | `{ success, code?, signal? }` once the child has exited; `nil, message, "wouldBlock"` while it runs. It waits up to `timeoutMs` (at most 60,000, and never past the execution time limit); omitted or `0` only looks |
+| `kill()` | Kills the process group, or the child where groups are unavailable. Idempotent; returns `true`. It does not reap: `close` does |
+| `close()` | Kills the child if it still runs, reaps it and releases its pipes. Idempotent; every other method raises afterwards |
+
+Reads and writes never block. `wait` is the only method that can wait, and only when given a
+timeout. A `wait` with a timeout blocks the calling thread for up to that long, so a cooperative
+caller, such as a frame-driven host, polls with `wait()` or `wait(0)` instead. Each piped output
+keeps at most 64 KiB buffered: when that is full its reader stops, so an unread child blocks on its
+own pipe instead of growing the host's memory. The stdin queue holds 1 MiB of bytes not yet written,
+and `write` answers `wouldBlock` beyond that.
+
+When a limit passes, the child is killed and reaped, its buffered output is discarded, and later
+reads or writes answer with the limit's kind: `"timeout"` or `"outputLimit"`. `wait` then reports the
+child as ended by signal, unless it had already exited on its own, whose status it keeps. The
+handle's threads end with the limit, and its slot is free from then. Killing the process group reaches what the child started too, on Linux,
+Android, macOS and FreeBSD, and only while the child is unreaped: the group is signalled before the
+child is reaped, and never after. On those systems `wait` answers the child's status without reaping
+it, so a `kill` or `close` after a `wait` still stops what the child left in its group, such as a
+process holding one of its pipes open; `close`, a limit, collection of the handle and runtime
+shutdown are what reap. Once the handle is closed nothing signals that group again. A descendant
+that left the group is never stopped. On other systems only the child itself is killed, and `wait`
+reaps it. Closing the handle, collecting it, or shutting the runtime down does what `close` does, so
+no direct child outlives its handle. A handle with no `close` still runs its child until it is
+collected, and holds an exited child's process table entry until then.
+
+Each started child, and each `run` while it runs, holds one of the runtime's live-child slots. The
+default is 32. A host sets it with `ProcessExtension::with_max_children(n)` (1 to 1024), and a
+script cannot change it. A started child holds its slot until its handle is closed, a limit stops
+it, its handle is collected or the runtime shuts down. An exited child that has been waited for
+still holds its slot until then, because the handle can still stop what it left behind. So close a
+handle when you are done with it: the collector does not know what an unclosed handle costs, and a
+script that starts children without closing them meets the limit before any is collected. A start
+past the limit raises, and a start that fails to spawn holds no slot. The limit is per runtime:
+each runtime has its own.
+
+The reader and writer threads of a handle are an interim design, pending the readiness substrate of
+RFC #11. On Unix they end the moment the handle is closed or a limit stops the child, whoever holds
+their pipes, so the live-child limit bounds them: at most four threads a slot. On Windows a thread
+blocked on a pipe that something still holds stays until that pipe closes. `close`, and a `kill` or
+read that meets a limit's kill in progress, wait for the child to be reaped; that is brief after a
+`SIGKILL`, and is the one way a call here other than `wait` can take time.
+
+A started child is always in a process group of its own, so the terminal's signals do not reach it
+and a child that reads the terminal is stopped by it; start what needs the terminal with `run`.
+
+A host that ignores `SIGCHLD`, or reaps children itself, takes a child's exit status first. `wait`
+then fails, saying so, and `kill`, `close` and the timer signal nothing.
+
+A child started without the environment capability gets the same environment `run` gives it.
+
+### A secret for a child
+
+A child's arguments are in every process listing, its environment is copied to everything it
+starts, and a file is a file: none of them is a place for a credential. `run` and `start` take
+`secret = { env = NAME, data = bytes }` instead:
+
+```luau
+local result = process.run('git', { 'fetch', '--quiet', 'origin' }, {
+    secret = { env = 'APP_TOKEN_FD', data = token },
+    timeoutMs = 60000,
+})
+```
+
+The bytes are written into a new pipe and its write end is closed. The child inherits the read
+end; the variable named by `env` holds its **number**, never the bytes: a file descriptor on Unix,
+a handle's value on Windows. Whoever reads it first gets the secret and then end of file: the
+child, or a helper it starts (a credential helper, say), which inherits it in its turn. So the
+secret is in no argument, no environment value and no file, and once read it is in no pipe.
+
+| | |
+|---|---|
+| `env` | A variable name of capitals, digits and underscores, at most 64 bytes, not starting with a digit; not `PATH`, and not a loader variable (`LD_*`, `DYLD_*`). Naming one that `env` also sets raises |
+| `data` | A string or a buffer of 1 to 4096 bytes: what every supported system's pipe takes in one write that cannot wait |
+
+Anything else raises before the child starts, and no refusal repeats the bytes. On a system that
+is neither Unix nor Windows a call with `secret` answers `nil, message, "unsupported"`.
+
+A reader takes the number from the variable and reads until end of file: on Unix `read(fd)`, or
+from a shell `cat "/dev/fd/$APP_TOKEN_FD"`. Read it by that path, not by a redirection such as
+`<&"$APP_TOKEN_FD"`: the number can be 10 or more, and a POSIX shell is only required to accept
+a single digit there (dash, the `sh` of Debian and Ubuntu, refuses more). `/dev/fd` reaches every
+descriptor on Linux, Android and macOS; on FreeBSD it holds only 0 to 2 unless `fdescfs` is
+mounted, and other BSDs provide a fixed range, so there read the descriptor from a program, or
+from a shell that accepts any number after `<&` (bash, ksh, zsh). On Windows a native program calls `ReadFile` on the handle
+(or wraps it, as .NET's `SafeFileHandle` does). A shell script run by Git for Windows' bundled
+shell cannot open a handle by its value, so a Windows credential helper has to be a native
+program.
+
+Whether a helper **the child starts** gets the descriptor is the child's decision, not this
+module's. Git for Windows starts its own children with only their standard streams (its
+`core.restrictInheritedHandles` setting, which by default restricts on Windows 7 and later; see
+Git for Windows' own documentation), so a credential helper it runs
+does not receive the handle unless that is turned off for the call
+(`git -c core.restrictInheritedHandles=false ...`), which lets Git's children inherit every
+inheritable handle Git has. Other launchers restrict inheritance the same way. Where that is not
+wanted, make the program that needs the secret the direct child.
+
+A secret needs no capability of its own: `process.spawn` is what starts a child, with a secret
+or without one, and a runtime without it can pass none. Nothing about the existing capabilities
+changes, and a child is given no more of the host's environment for having a secret.
+
+**One secret, one read, one attempt.** The descriptor gives the bytes to its first reader and end
+of file to every later one, so a program that asks for the credential a second time in the same
+call (after a redirect, or because the first answer was rejected) gets nothing, provided the
+first reader read to end of file: a reader that stops early leaves the rest for the next. A helper must
+treat an empty read as "no credential" and say so, never invent or cache one; the program then
+fails, and the caller sees that as an ordinary failed call. **A retry is a new call with a new
+`secret`**: the caller, which holds the credential, decides whether to try again, and it can
+mint a fresh token for it. Nothing here retries on its own, and nothing remembers a secret
+between calls.
+
+With Git, the helper is a credential helper, which Git starts itself:
+
+```luau
+-- The helper answers `get`, for https and the one host the token is for, from the descriptor.
+-- No part of this is the token.
+local helper = [[!f() { test "$1" = get || exit 0; ]]
+    .. [[while IFS='=' read -r key value; do case $key in protocol) protocol=$value;; host) host=$value;; esac; done; ]]
+    .. [[test "$protocol" = https && test "$host" = github.com || exit 0; ]]
+    .. [[token=$(cat "/dev/fd/$APP_TOKEN_FD"); test -n "$token" || exit 1; ]]
+    .. [[printf 'username=x-access-token\npassword=%s\n' "$token"; }; f]]
+local result, message, kind = process.run('git',
+    { '-c', 'credential.helper=', '-c', 'credential.helper=' .. helper, 'fetch', '--quiet', 'origin' },
+    { secret = { env = 'APP_TOKEN_FD', data = token }, timeoutMs = 60000,
+      env = { GIT_TERMINAL_PROMPT = '0', GIT_CONFIG_NOSYSTEM = '1', GIT_CONFIG_GLOBAL = '/dev/null' } })
+```
+
+The first `credential.helper=` clears any helper configured elsewhere, so the token is offered to
+this one only and stored by none; `GIT_TERMINAL_PROMPT=0` makes a missing credential a failure
+instead of a prompt. If the helper hangs, `timeoutMs` ends the call and the process group, the
+helper with it.
+
+**The helper must check what it is asked for.** Git tells a helper the protocol and host it wants
+a credential for, on the helper's standard input, and it asks for whatever host it ends up
+talking to: the one in the remote's URL, the one a `url.<base>.insteadOf` in the repository's own
+configuration rewrites that to, or the one a redirect sends the first request to. A helper that
+answers every request hands the token to any of them, and over `http` in clear text. So the
+helper above answers only for `https` and one host, and reads the descriptor only then. The
+recipe still trusts the repository's own configuration for everything else (`http.proxy`,
+`http.sslVerify`): run it on repositories whose configuration you wrote, or pass the settings
+that matter with `-c`. And do not give a child with a secret the host's environment unless you
+know what is in it: Git's tracing variables (`GIT_TRACE_CURL` with `GIT_TRACE_REDACT=0`) print
+request headers.
+
+What this does **not** do:
+
+- **It does not hide the secret from other processes of the same user.** On Linux such a process
+  can open `/proc/<child>/fd/<n>` and read the pipe before the child does, or hold it open for
+  writing so that the child never meets end of file; on Windows it can duplicate the handle out
+  of the child, whose value is in the child's environment. That is no worse than the environment,
+  which the same process could read, but it is not secrecy from the user's own processes. Read the
+  secret first thing, treat an empty read as a secret that was taken, and give the call a
+  `timeoutMs`.
+- **It does not overwrite the script's copy.** The host overwrites the copy it made; the Luau
+  string or buffer the secret came from lives until it is collected.
+- **It does not stop the child passing it on.** Everything the child starts inherits the
+  descriptor unless the child closes it, including a process that outlives the child (Git's
+  credential cache daemon is one). A helper should close it after reading, and a secret should go
+  only to a program whose children you would also give it to.
+
+Keeping it to the one child:
+
+- **Linux, Android and the BSDs**: both ends are close-on-exec from the moment they exist, so a
+  child another thread starts inherits neither; the flag is cleared in this child alone.
+- **macOS**: there is no call that makes the pipe close-on-exec in one step. A child another
+  thread starts in the moment between making the pipe and marking it inherits both ends: it could
+  read the secret later, and while it lives the intended reader never meets end of file, so it
+  waits until its `timeoutMs`.
+- **Windows**: a handle is inherited by any child started while it is marked inheritable, and
+  there is no stable way to name the handles one child gets. Every child this module starts is
+  started under one lock and the handle is inheritable only inside it, so no other child of this
+  library inherits it. A child anything else in the host starts in that moment can: an ordinary
+  `std::process::Command` in another crate is enough, since the standard library's own lock does
+  not cover this handle. The lock also means this module starts one child at a time on Windows:
+  a start the system holds up (a program on a stalled share, a scanner) holds up the others.
+- The number is never 0, 1 or 2, even in a host that has closed its own standard streams: those
+  are the child's own input and outputs.
+
+The host closes its end as soon as the child has been started, or has failed to start. A child
+that never reads the descriptor takes the secret with it when it and what it started have exited.
+
+### Reading standard input
+
+With `process.stdio`, `@dream/process` exposes `openStdin()`. It claims an exclusive
+consumer across all L3i runtimes and worker threads in the host process. A second claim
+returns `nil, message, "wouldBlock"`. Host code must coordinate any direct stdin reads
+with L3i; stdin is a single stream, not a broadcast channel.
+
+```luau
+local process = require('@dream/process')
+local input = assert(process.openStdin())
+while true do
+    local line, message, kind = input:readLine(65536)
+    if kind == 'wouldBlock' then
+        input:wait(1000) -- explicit blocking wait, suitable for standalone commands
+    elseif message then
+        input:close()
+        error(message)
+    elseif line == nil then
+        break -- EOF, distinct from an empty line ('')
+    else
+        print(line)
+    end
+end
+input:close()
+```
+
+For frame-driven applications, call `readLine` or `read` from the existing scheduler and
+retry `wouldBlock` on a later frame. Do not call `wait` in a frame handler. The reader
+never invokes Luau or schedules callbacks. Hosts should close the handle when its owning
+context or generation ends; runtime destruction also releases it through userdata teardown.
+
+- `read(maxBytes)` returns up to the requested number of bytes in a binary Luau string.
+  The integer bound is 1–1,048,576. Short reads are normal.
+- `readLine(maxBytes?)` defaults to 65,536 bytes before LF, with the same maximum bound.
+  It strips LF and a preceding CR; a final unterminated line is returned unchanged.
+  It preserves UTF-8 and arbitrary non-UTF-8 bytes exactly. Text validation is the caller's
+  choice. Empty input returns EOF; an empty line returns `''`.
+- Pending reads return `nil, message, "wouldBlock"`; EOF returns nil without an error.
+  OS failures return `nil, message, kind`, as other process operations do.
+- A pending line must be retried with the same bound before switching to raw reads.
+  An oversized line returns `invalidInput`, consuming the prefix through the first excess
+  byte. It does not drain an arbitrarily long line: the next `readLine` carries on with what
+  is left of it, so to skip the line, call again until one comes back instead of
+  `invalidInput` (that one is its tail). Or close the handle. A bound includes CR before LF.
+- `wait(timeoutMs)` waits up to 60,000 milliseconds, capped by the execution time limit.
+  It returns whether input, EOF, or an error is available, and does not initiate a read.
+- `close()` is idempotent and immediately releases ownership. A pending partial line is
+  discarded. Bytes not yet consumed remain in the process buffer for the next owner.
+
+One lazy OS-reader thread serves the process, with at most 8 KiB of shared buffering and
+one bounded partial line for the owner. It reads only on demand. Closing or destroying a
+runtime never joins a thread blocked in terminal input. That single thread may remain
+blocked until input arrives or the process exits; a new consumer can use its eventual
+result. No new thread is created on restart.
+
+`process.stdio` is checked when stdin is opened. The handle is then the authority to read:
+passing it to less privileged code delegates reading. `Runtime::shutdown()` releases the claim
+even while a script still holds the handle, whose reads then report a closed consumer.
+
+A host can add its own check with `ProcessExtension.with_input_policy(policy)`, an
+`Rc<dyn process::input::Policy>` asked about `Open` and `Wait` at every such call. What it
+refuses raises in the caller. It runs after the `process.stdio` gate, which it cannot bypass;
+reads and `close()` are never checked. The same policy's `check_sleep` is asked before every
+`process.sleep`, after its argument is checked; it admits every sleep unless the host overrides
+it, so a host that drives frames can refuse what would freeze them while a command-line host
+lets its scripts wait. The live-child limit is set the same way, and the two
+combine: `ProcessExtension.with_max_children(8).with_input_policy(policy)`. Both return a
+`process::ProcessConfig`, which is itself an extension.
+
+Windows console reads use Rust's standard
+input behavior (Unicode console input); redirected pipes preserve binary bytes on all
+platforms. No terminal, raw terminal mode, or network capability is required.
 
 ## dream.tcp
 
@@ -2100,8 +2583,7 @@ is about 210 VM bytes and 90 native bytes, a listener 96 and 120, a watch 79 nat
 no VM bytes; kernel socket buffers are the OS's and not counted.
 
 The bottleneck is the system calls themselves, one per `readInto` or `write`, by design: there
-is no hidden queue to batch them. The feature adds one crate, mio (socket2 is already in the tree
-through dream-net).
+is no hidden queue to batch them. The feature adds two crates, mio and socket2.
 
 Sockets are native memory the VM's memory limit does not see. Streams a script connects have no
 per-runtime cap beyond the `network.tcp.connect` grant, and accepted streams are capped per

@@ -28,7 +28,7 @@ crate = "l3i"
 [[requires]]
 id = "f82752ac-e7f6-43c0-8c2f-d91b7f6b3dda"
 name = "dream-net"
-version = "=1.1.0"
+version = "=2.1.0"
 url = "https://DreamWeave-MP.github.io/dream-net/"
 reason = "Runtime infrastructure: the @dream/udp module is in every plan, and l3i owns the bridge."
 
@@ -36,7 +36,7 @@ reason = "Runtime infrastructure: the @dream/udp module is in every plan, and l3
 [[recommends]]
 id = "f7b9633b-b7cb-4db9-a19f-63556586a81d"
 name = "dream-soft-render"
-version = "=1.0.0"
+version = "=2.0.0"
 url = "https://DreamWeave-MP.github.io/dream-soft-render/"
 reason = "The @dream/soft-render module, when the soft-render feature is on."
 
@@ -47,7 +47,7 @@ url = "https://luau.org"
 
 [[credits]]
 name = "Más Bandwidth LLC"
-role = "netcode, reliable and serialize, beneath dream-net"
+role = "netcode and reliable, the C beneath dream-net (BSD-3-Clause; a binary that ships it reproduces dream-net's NOTICE.md)"
 url = "https://mas-bandwidth.com"
 
 [[credits]]
@@ -396,4 +396,200 @@ migration = """
 Nothing to change. Take 2.6.0 in place of 2.5.0.
 
 Check an ECDSA signature by verifying it, never by comparing its bytes with another: two signatures of the same data by the same key differ. A key on the other curve, an RSA key, or anything else is refused with a message that never quotes the key, as `rsaSign` refuses one.
+"""
+
+[[releases]]
+version = "2.7.0"
+date = 2026-11-05
+summary = "Luau 0.745; durable filesystem operations and authenticated ranged reads; optional script garbage collection; bounded nonblocking standard input; public userdata payload access; and faster typed data operations."
+added = [
+    "Durable filesystem creation, replacement, synchronization and retained-file operations, with recovery and failure handling across supported operating systems.",
+    "Authenticated ranged reads against a trusted file commitment, with bounded verification caches and native memory use.",
+    "An opt-in collectgarbage global for scripts, and a public host API for garbage collection.",
+    "Bounded nonblocking standard input consumers with host-controlled access and runtime shutdown cleanup.",
+    "Public userdata payload offset access for native lowering and shared-buffer integrations.",
+]
+changed = [
+    "Update the bundled Luau runtime to 0.745, including its native-code fixes and updated syntax support.",
+    "Improve typed data loops, overlapping span operations, contiguous-array kernels and native execution performance.",
+    "Require dream-net 1.1.1 and update the optional dream-soft-render integration to 2.0.0.",
+    "Raise the minimum supported Rust version to 1.95.",
+]
+migration = """
+Take 2.7.0 in place of 2.6.0.
+
+The optional soft-render integration now uses dream-soft-render 2.0.0. Applications enabling that feature should check the renderer's 2.0.0 compatibility requirements.
+
+The collectgarbage global remains opt-in. Standard input access remains controlled by host capabilities and policies.
+
+Review any existing application-specific assumptions about filesystem durability and retained file handles before adopting the new APIs.
+"""
+
+[[releases]]
+version = "2.8.0"
+date = 2026-11-11
+summary = "Bounded process.run by time and captured output; process.start, a nonblocking process handle with bounded standard streams and a bounded stdin queue."
+added = [
+    "process.run accepts timeoutMs, maxStdoutBytes and maxStderrBytes. A limit that passes kills the child and, on Linux, Android, macOS and FreeBSD, the process group it leads, and fails with timeout or outputLimit. Termination covers that group only: a descendant that left it is not stopped, but on Unix it cannot keep a thread or a descriptor of the host: every thread of a run or a handle ends with it, whoever holds its pipe.",
+    "process.start launches a child without waiting and returns a handle: nonblocking stdout and stderr reads, a 1 MiB stdin queue, wait with an optional timeout, kill and close, with the same limits as run. On Linux, Android, macOS and FreeBSD wait answers without reaping, so kill or close after it still stops what the child left in its process group; the child's slot and process table entry are held until the handle is closed.",
+    "Live child processes are bounded per runtime: ProcessExtension::with_max_children sets the limit (default 32, at most 1024; scripts cannot change it). A start past the limit raises, and a run counts while it runs. ProcessExtension::with_input_policy now returns a ProcessConfig, which carries both settings.",
+    "timeoutMs is refused above 86400000 (a day), and byte ceilings above 2^53 - 1, before the child starts.",
+    "A child that the host reaped itself (SIGCHLD ignored, or a reaper of its own) is reported as lost and never signalled, nor is the group it led. A started child's stdin writer no longer raises SIGPIPE when the child exits without reading. A run that cannot start one of its threads fails instead of aborting the host.",
+]
+migration = """
+Take 2.8.0 in place of 2.7.0.
+
+Nothing to change for existing process.run calls: without the new options it behaves as before.
+
+A runtime that keeps more than 32 children live at once needs ProcessExtension::with_max_children. A timeoutMs above a day, or a byte ceiling above 2^53 - 1, raises before the child starts.
+"""
+
+[[releases]]
+version = "2.9.0"
+date = 2026-11-11
+summary = "A one-shot secret for a child process: bytes it reads once from an inherited descriptor (Unix) or handle (Windows), never from its arguments, its environment or a file."
+added = [
+    "process.run and process.start accept secret = { env, data }. The bytes (1 to 4096, a string or a buffer) are written into a pipe whose read end the child inherits; the variable named by env holds its number: a descriptor on Unix, a handle's value on Windows. Whoever reads it first, the child or a helper it starts, gets the secret and then end of file.",
+    "On Linux, Android and the BSDs both ends of the pipe are close-on-exec from creation and the flag is cleared in that child alone. On Windows every child is started under one lock and the handle is inheritable only inside it. On macOS a child started by another thread in the moment between making the pipe and marking it inherits it. The number is never 0, 1 or 2.",
+    "The host closes its end once the child is started and overwrites its own copy of the bytes. It does not hide the secret from other processes of the same user, overwrite the script's copy, or stop the child passing the descriptor on: see the documentation.",
+]
+migration = """
+Take 2.9.0 in place of 2.8.0. Nothing changes for calls that do not pass secret.
+"""
+
+[[releases]]
+version = "2.10.0"
+date = 2026-11-12
+summary = "process.run no longer waits on a capture that a process its child started still holds, and bounds a capture given no ceiling."
+added = [
+    "The result of process.run carries held = true when reading stopped while something other than the child still held a captured stream open. It is absent otherwise.",
+]
+changed = [
+    "On Unix, once its child has exited, process.run reads its captures until nothing has arrived for 250 ms, or for 2 s whatever arrives, then answers the child's own result. It used to wait for every holder of the pipe to close it: forever without a limit, and until timeoutMs, answering timeout, with one. A run with a limit of its own kills the child's process group at that point. What a process the child started writes after that is not in the result.",
+    "A captured stream of process.run given no maxStdoutBytes or maxStderrBytes has a ceiling of 64 MiB, and fails with outputLimit past it. Captures are held outside the Luau heap, where the runtime's memory limit does not see them.",
+    "Under an execution time limit, a process.run that shares neither stdout nor stderr with the host runs in a process group of its own, so the limit stops what it started as well. Such a run is a background job to a controlling terminal.",
+]
+fixed = [
+    "A cwd that is not a directory is reported as that by process.run and process.start, not as a program that could not be found.",
+    "A reader stopped at the end of a call takes what its pipe already holds first, and a ceiling passed in a reader's last read is reported as outputLimit.",
+]
+migration = """
+Take 2.10.0 in place of 2.9.0.
+
+A process.run that captures more than 64 MiB from one stream must now say so with maxStdoutBytes or maxStderrBytes.
+
+A caller that relied on process.run collecting what a background process wrote after the child exited must wait for that process in the child, or use process.start and read until the stream ends. Check held when it matters whether a capture was read to its end.
+
+Not changed in this release: on Windows a run still waits for a held pipe until a limit, and a descendant still survives a timeout there.
+"""
+
+[[releases]]
+version = "2.11.0"
+date = 2026-11-13
+summary = "Unix permission bits for what @dream/fs creates, set exactly and from the moment it exists, and fs.chmod. process.run no longer cuts a capture short, or calls a run held, because the machine was slow to read it."
+added = [
+    "fs.writeFile, fs.openWrite, fs.createDurable, fs.mkdir and fs.lock take mode: the Unix permission bits of what the call creates, such as tonumber('600', 8): a file's nine permission bits (0 to 511), and for mkdir set-user-ID, set-group-ID and sticky as well (0 to 4095). The bits are exact, whatever the process umask, and nobody but the owner is given more on the way there: the file is created with them, and what the umask took away is put back through the handle just opened before anything is written. A file that is already there keeps its own bits. mkdir with recursive gives a parent it creates the mode and the owner's write and search bits.",
+    "fs.writeFile with atomic and a mode gives the new file that mode in place of the old file's permissions.",
+    "fs.chmod(path, mode) sets the bits of what path names, following symbolic links. It needs filesystem.write, as every call that changes the disk does.",
+    "fs.stat and fs.lstat report mode, the permission bits, on Unix.",
+]
+changed = [
+    "On Unix the temporary of an atomic fs.writeFile is created with the permission bits the file will keep. It used to be created under the umask, written, and narrowed afterwards, so the new contents of a file private to its owner could be read by others until the write finished.",
+    "On Unix, whether something still holds a captured stream after the child of process.run has exited is asked of the pipe. The 250 ms and 2 s that end the reading time a process that holds a capture: they start when one is seen, and bytes waiting unread count as that process not being quiet. A run whose captures nothing holds reads them to their end, with only its own limits over it.",
+    "A process that held a capture and exits while process.run is still reading leaves whole captures and no held: the reading used to stop 250 ms after the child's exit whatever happened next.",
+]
+fixed = [
+    "process.run answered held = true, with a capture cut short, for a child nothing was holding, when the threads reading its captures had not run for 250 ms after it exited. A stalled or heavily loaded machine was enough: a run that only echoed a line could come back held.",
+]
+migration = """
+Take 2.11.0 in place of 2.10.0. Nothing a caller wrote changes.
+
+A file that should be its owner's alone is created that way with mode, in place of a umask set from outside the program:
+
+```luau
+local Private = tonumber('600', 8)
+assert(fs.writeFile(path, secret, { atomic = true, mode = Private }))
+```
+
+On Windows there are no such bits: a mode is checked and then changes nothing, a stat has no mode, and fs.chmod answers unsupported. A file made with a mode through a name that is a dangling symbolic link is refused with alreadyExists, where the same call without a mode creates the link's target.
+
+A run that 2.10.0 called held is still held when a process its child started really does keep the pipe open and stays quiet. One that was called held only because the machine was slow is now read whole.
+
+Not changed in this release: on Windows a run still waits for a held pipe until a limit.
+"""
+
+[[releases]]
+version = "3.0.0"
+date = 2026-11-21
+summary = "Luau 0.747, which removed the integer type: packed scalars ride in tagged light userdata on x86-64 and AArch64 and in interned userdata elsewhere, each kind is its own nominal type, and every other 64-bit value is an exact number or a Bits64. The transport moves to dream-net 2.1, on Más Bandwidth's C netcode with its handshake nonce fix, and a started child's stdin is fed about ten times faster."
+breaking = [
+    "dream-net 2.1.0 (from 1.1.1). `@dream/udp` speaks NETCODE 1.03, which fixes AEAD nonce reuse in the netcode handshake (GHSA-8mrq-q9c6-h23v): a peer on l3i 3.0 never connects to one on l3i 2.x, whose dream-net speaks NETCODE 1.02, and the attempt ends in `connectFailed` with `\"timeout\"`. Upgrade servers and clients together.",
+    "Connect tokens admit one session: once a session is established with a token, the server refuses it again, from any address, even after the session ends. A client that reconnects needs a fresh token from `server:connectToken`. A server created from Luau still accepts a token minted in the second it started; a host-created `dream_net::Server` keeps the restart floor dream-net 2.0 added (a token expiring within the server's maximum token lifetime of its start is refused, 30 seconds with `Server::new`).",
+    "A Rust host that depends on dream-net itself, to build the `dream_net::Server` it hands `udp::Server::new`, moves to dream-net 2.1.0 too, since that is the `Server` the bridge takes, and gets dream-net 2's types: `Error::Netcode` and `generate_connect_token` carry `dream_net::NetcodeError`, and `TransportConfig::reliable_config` and `Connection::reliable_counters` return `ReliableConfig` and `ReliableCounters`. Reliable's packet buffers are capped at 16384.",
+    "Luau 0.747 (from 0.745). The `integer` type, `42i` literals, the `integer` library and `buffer.readinteger`/`writeinteger` are gone from the language: `42i` is a syntax error (`Malformed number`) and `integer` an unknown type to the checker.",
+    "Fast flags: the integer flags left with the type, and `LuauCompileNoFoldVectorEqW`, `LuauCompileMoveElision`, `LuauCompileFastpcall`, `LuauFastpcall`, `LuauTableRobustOom` and `LuauCodegenPropagateFallbackTags` graduated and left the list, so `memory::fast_flag` answers `None` for them. The while-local flags lost their `Debug` prefix (`LuauExperimentalWhileLocalSyntax`, `LuauExperimentalWhileLocalAnalysis`).",
+    "A packed scalar is no longer a Luau integer. `typeof` answers its kind's name (`Quaternion`, `AnimationKey`, `Color`, `ClipRect`, `Color16`, `Bits64`, a host kind's `NAME`); it compares and keys tables by its 64 bits and kind, and arithmetic or ordering on one raises. Its bits are unchanged, so `BufferPack` bytes, saved files and wire formats read the same.",
+    "Signatures and definitions name each packed kind as a nominal type instead of `integer`, so a strict script that passes a `Color` where a `Quaternion` is expected no longer type checks. A plan whose userdata class or type alias takes a kind's name does not finalize.",
+    "The packed constants (`quat.IDENTITY`, raster's `TRANSPARENT`, `BLACK`, `WHITE`, `CLIP_ALL` and the three 16-bit colours) are module values, no longer folded by the compiler.",
+    "`@dream/udp`: peer, event and channel ids are numbers, exact or an error, never rounded; the protocol id, client ids and connect-token fingerprint halves are `Bits64`. `udp.server{ protocolId = ... }` takes a `Bits64` (`bits64.fromNumber(n)` or `bits64.fromHex(s)`).",
+    "`@dream/bytes`: `readVarint` and `readSignedVarint` answer an exact number or raise above 2^53, and `readVarint64`/`writeVarint64` carry all 64 bits as a `Bits64`; `readi64be`/`writei64be`, `fnv1a64`, `xxh64`, `xxh3` and a 64-bit hasher's `value()` are `Bits64`. 32-bit checksums stay numbers.",
+    "Rust: `convert::Integer`, `FieldValue::Integer`, `CompileConstant::Integer`, `stack::Type::Integer`, `ValueView::is_integer`, `Library::Integer` and the integer arms of the number readers are gone; `Library::STANDARD` has 11 entries. `Bits64` is a wide packed scalar. `FieldValue::Bits64` replaces `FieldValue::Integer` where the light carrier is in use.",
+    "Rust FFI: Luau 0.747 renumbers the type tags after `LUA_TNUMBER` (`LUA_TVECTOR` is 4 through `LUA_TOBJECT` 12), and the integer entry points (`lua_pushinteger64`, `lua_tointeger64`, `lua_isinteger64`, `luaL_checkinteger64`, `luaL_optinteger64`, `luaopen_integer`, `luau_set_compile_constant_integer64`, `lua_userdatadirectfield_setinteger64`) are gone.",
+    "Host light userdata: `LightUserdata` pushes and `set_light_userdata_name` refuse tags at or above 128, which packed kinds own, and a pointer with a non-zero top nibble.",
+    "`@dream/luau` trees: `ExprConstantInteger` is gone, a `StatClass` name is a `Local` or an `Expr` (Luau 0.747's `class a.b`), and `TypeTable` lost `isExact` with Luau's exact table types.",
+    "Bytecode with a 64-bit integer constant, which an l3i built on Luau 0.746 or older could write, is refused by `load_bytecode` with an error naming the chunk. Luau 0.747 keeps bytecode version 14, so its own version check would not catch it.",
+]
+added = [
+    "`@dream/bits64` in every plan: `fromNumber`, `toNumber` (exact, an error past 2^53), `fromParts`, `parts`, `hex`, `fromHex`, and `read` and `write` on a buffer in little or big byte order. A `Bits64` has no arithmetic.",
+    "`l3i::packed::carrier`: one seam for how a packed scalar is stored, checked by a self-test at every runtime creation (every single bit, all ones and the non-canonical patterns through a push, a read, equality, inequality under another tag and a table key). `L3I_CARRIER=boxed` at build time forces the interned carrier on a desktop for testing, without `jit`.",
+    "`ffi::luau_loadlazy`, Luau 0.747's loader that builds each function on first call. l3i does not use it.",
+    "`Runtime::lint_native_annotations` and `source::lint_native_annotations`: the parameters of native functions whose annotation still compiles to a userdata guard after the packed-kind erasure (a kind missing from `packed_types`, a misspelt type), each with its position. Such a guard refuses a packed scalar on every call and leaves the function at interpreter speed.",
+    "Luau 0.747's compiler and code generator fixes are on: `LuauCompileLoopUnrollNegativeZero`, `LuauCodegenExitSyncExpectedTag` and `LuauCodegenFastcallAnalysisLimit`, with 0.746's `LuauCompileRequireNoInline`, `LuauLoadExplicitGcDisable`, `LuauSaltedInterningTable` and `LuauCodegenX64ConflictCheck`.",
+]
+changed = [
+    "dream-net runs on Más Bandwidth's C netcode 1.5.0 and reliable, vendored in dream-net and compiled with clang (18 or newer; l3i already builds only with clang), in place of the netcode-official, reliable and serialize-official crates. Those crates leave l3i's dependency graph, and with them netcode-official 1.0.0, which is yanked: a fresh resolution of l3i 2.11.0 or older no longer builds. The wire format above netcode is unchanged.",
+    "Every build now links C under BSD-3-Clause (netcode and reliable, Más Bandwidth LLC) and ISC (netcode's libsodium subset), dream-net's license being `(MIT OR Apache-2.0) AND BSD-3-Clause AND ISC`. A product that ships l3i reproduces dream-net's `NOTICE.md`.",
+    "A started child's stdin (`process.start`, `child:write`) is written in pieces of up to 256 KiB copied out of the queue as slices, where it went 8 KiB at a time, a byte at a time, under the lock `write` needs. Feeding 8 MB frames to a child went from 18.09 ms to 1.83 ms a frame in one build without LTO, so read it as relative: about ten times faster, enough to stream raw 1080p60 video to an encoder. The 1 MiB queue bound, `wouldBlock`, close and cancel behave as before.",
+    "Every dependency is at its latest compatible release (cc 1.11, ICU4X 2.4, rustls-webpki 0.103.17, webpki-root-certs 1.0.12, among others). No requirement in the manifest moved but dream-net's.",
+    "Luau 0.747 adds about 9 instructions to every C function call on AArch64 (a raw `lua_CFunction` counts 243 against 234 on 0.746 under Cachegrind) and none on x86-64; l3i's own share of a bound call is unchanged. The measurements and how to repeat them are in `CARRIER_BUDGETS.md`.",
+    "Native lowering of `@dream/quat`, `@dream/raster` and `@dream/bytes` reads and writes the light carrier directly and checks the kind nibble, so a lowered call stays native. A lowered call that produces a packed value writes three stores where the integer took one (Luau does not track a light userdata's `extra` word), so the smallest such operations cost more than they did: `C:rgba8` 2 to 3 instructions (+10 to 15 percent) and about 65 percent more cycles, `Q:fromXYZW` +2 to +3 percent, a reassigned `acc = Q:mul(acc, r)` about 18 cycles, reassigned raster operations 3 to 5 ns. `C:rgba8` exceeds the 3 percent native budget the migration set and is accepted as an exception until Luau tracks `extra` (#34). Binder instruction counts are unchanged.",
+    "On targets other than x86-64 and AArch64 (wasm32 first) a packed scalar is an interned userdata: the same semantics, at the cost of a lookup and, for a new value, an allocation. `jit` is refused there. CI builds `wasm32-unknown-emscripten` and runs the integration suite there under Node with every feature emscripten can back (all but `jit`, `process`, `tcp`, `dns`, `tls`, `bytes-crypto`), but for UDP sockets, child processes, threads and filesystem semantics its Node filesystem lacks; the boxed carrier reproduces the integer carrier's corpus and BufferPack goldens byte for byte. A wasm32 host links with a `-sSTACK_SIZE` well above emscripten's 64 KiB default and with `ALLOW_MEMORY_GROWTH`.",
+    "Packed type names are erased to `any` before bytecode, so native type guards never reject a packed value; analysis still sees the names.",
+]
+fixed = [
+    "A lowered colour operation accepted a `Color` whose payload exceeded 32 bits, which the bound call refuses; it now exits to the bound call.",
+    "`quat.key`, `keyRotation` and `keyFlags` canonicalized a non-canonical payload where their lowering did not; both now compute on the bits.",
+    "`data.selection` with a length the host cannot allocate aborted the process (Rust's infallible allocation); it raises. On 32-bit targets a span's count, offset or stride past the address space was reported as negative or as a short stride; it is refused as a 64-bit target refuses it.",
+    "l3i did not build for wasm32: the value mirror pinned a 64-bit `TString` layout (its asserts refused the build rather than misread), the toolchain config handed emscripten's target to plain clang, and the value mirror's self-test compared a light userdata's whole value word where a 32-bit pointer fills half of it, and `data` pinned a 64-bit offset for its selections' word pointer.",
+    "`quat.mul`, `slerp` and `rotate` (module and `quat.math()`) agreed with their native lowering only to the angle: the bound path decoded, renormalised and branched differently. They now run the lowering's operations in its order and return the same bits; results from well-formed rotations are unchanged.",
+    "`process.run` could answer `held = true` with whole captures: a process holding a capture that wrote and exited just as the run gave up on it after 250 ms quiet had its output read, but the run still said held. `held` now says a reader was stopped before its stream's end (#37).",
+]
+migration = """
+Rebuild every bytecode cache: a chunk with an integer constant is refused, and chunks without one load but were compiled with the old flags.
+
+Scripts that wrote integer literals write numbers (`7` for `7i`) where the value is a count or a size, and `bits64.fromNumber(n)` or `bits64.fromHex(s)` where it is an id or a hash. `typeof(x) == "integer"` checks become `typeof(x) == "Quaternion"` (or the kind expected). Comparing a udp client id or a digest with a number never succeeds; compare it with another `Bits64`.
+
+Hosts that pushed light userdata with tags at or above 128, or with high pointer bits set, move those tags below 128. A host that matched on `stack::Type::Integer`, read `convert::Integer` or set `CompileConstant::Integer` uses numbers or `Bits64` instead.
+
+Packed values written to files, buffers or sockets keep their bytes; nothing needs converting.
+
+Ship servers and clients built on 3.0 together: they do not connect to 2.x peers. Mint a new connect token for every connection attempt, and keep none to present again after a reconnect or a restart. A Rust host that matched netcode-official's `Error` matches `dream_net::NetcodeError`, which has the same variants and texts.
+"""
+
+[[releases]]
+version = "3.1.0"
+date = 2026-11-26
+summary = "bytes.deflater: one zlib, raw or gzip stream written in pieces, so a large output never needs its whole input and whole compressed form in memory at once, with a per-runtime limit on live deflaters. A host policy that can refuse process.sleep, and os.clock documented as the clock to measure it with (#56)."
+added = [
+    "`bytes.deflater(options)` (`bytes-codecs`) takes `deflate`'s options and returns a `dream_bytes_Deflater`. `write(source, flush?)` returns the compressed bytes that are ready, `finish(source?)` ends the stream and returns the rest; together they are one stream. Without a flush it is byte for byte what `bytes.deflate` makes of the whole input at the same format and level, however the input was split. `flush` is `'sync'` or `'full'` for a decodable point mid-stream. `close()` abandons the stream without output and is idempotent. Any `write` or `finish` after `finish`, `close`, a compressor failure or an output Luau's heap could not take is an error. `l3i::bytes::codecs::Deflater` is its userdata.",
+    "A deflater holds about 300 KiB outside the Luau heap, so a runtime holds at most 32 live at once, or what the host sets with `BytesExtension.with_max_deflaters(max)` (1 to 1024), which returns a `bytes::BytesConfig`. A deflater stops counting when it is finished, closed, fails or is collected.",
+    "`process::input::Policy::check_sleep`, asked before every `process.sleep`, so a frame-driven host can refuse a sleep that would freeze its frames. Its default admits every sleep, so a policy written for 3.0 behaves as it did.",
+]
+changed = [
+    "`bytes.deflater` and `process.sleep` are installed per runtime rather than described as plain functions, so a host extension that reuses `BytesExtension`'s or `ProcessExtension`'s `describe` with an `install` of its own must install them too. `BytesExtension`, `BytesConfig`, `ProcessExtension` and `ProcessConfig` themselves need nothing.",
+]
+migration = """
+Take 3.1.0 in place of 3.0.0. Nothing a caller wrote changes.
+
+A script that waits measures the wait with `os.clock()`, which Luau reads from a monotonic wall clock, not CPU time, on Windows, Apple platforms, Linux, Android, FreeBSD and wasm32. A host whose frames must not block overrides `check_sleep` in the policy it already passes to `with_input_policy`.
 """

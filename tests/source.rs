@@ -337,8 +337,16 @@ fn large_modules_compile_past_the_former_frontend_budgets() {
 /// scanned once, never once per candidate, and spellings like generated names are checked in
 /// constant time per generated name. Four times the input may take about four times as long;
 /// a scan that rescans would take sixteen.
+///
+/// Nested function bodies run Luau's parser to its recursion limit, about 500 levels here at
+/// about 3 KiB each in an unoptimized build: more than a test thread's default 2 MiB on macOS
+/// AArch64. The cases run on a thread with the 8 MiB a host's main thread has.
 #[test]
 fn hostile_source_is_scanned_in_linear_time() {
+    std::thread::Builder::new().stack_size(8 << 20).spawn(hostile_source_cases).unwrap().join().unwrap();
+}
+
+fn hostile_source_cases() {
     use l3i::source::{LoweringMode, lowering_snapshot};
     use std::time::Instant;
     type Case = (&'static str, fn(usize) -> String);
@@ -413,8 +421,8 @@ fn member_callbacks_may_compile_with_members_of_their_own() {
 #[test]
 fn a_call_argument_is_evaluated_before_its_target_register_is_reused() {
     // Move elision computed `f` straight into the register of `x`, the assignment's target,
-    // while `x` was still an argument: `f` received itself. Luau 0.742 fixes it behind
-    // LuauCompileMoveElisionFix.
+    // while `x` was still an argument: `f` received itself. Luau 0.742 fixed it behind a flag that
+    // 0.748 graduated.
     let runtime = l3i::Runtime::new().unwrap();
     let received: String = runtime
         .eval(
@@ -439,8 +447,8 @@ fn a_table_a_metamethod_could_write_to_is_not_constant_folded() {
 
 #[test]
 fn a_chain_of_short_lived_locals_compiles_past_the_local_limit() {
-    // Each local is dead once the next one is computed. With LuauCompileReuseLocalRegs and
-    // LuauCompileReuseLowersLimit off this was "Out of local registers when trying to allocate
+    // Each local is dead once the next one is computed. Before Luau 0.741's
+    // register reuse this was "Out of local registers when trying to allocate
     // v201: exceeded limit 200".
     use std::fmt::Write as _;
     let mut source = String::from("local v1 = tonumber(\"1\")\n");
@@ -455,7 +463,7 @@ fn a_chain_of_short_lived_locals_compiles_past_the_local_limit() {
 
 #[test]
 fn a_register_is_reused_only_once_its_local_is_dead() {
-    // LuauCompileReuseLocalRegs frees a local's register after the statement that last reads
+    // The compiler frees a local's register after the statement that last reads
     // it. Each case keeps a local alive past where a careless free would hand its register on:
     // a loop reading a local from outside it, a closure capturing one, a swap, a `repeat`
     // whose condition reads the body, shadowing, and a local read once more after others die.

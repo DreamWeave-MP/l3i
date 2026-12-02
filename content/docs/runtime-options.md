@@ -206,23 +206,34 @@ emits, so `flags::initialize()` freezes one policy before the first VM is create
 (`flags::LUAU_FLAGS`, plus `flags::LUAU_CODEGEN_FLAGS` under `jit`), never Luau's "enable
 everything". Every flag on it is there for a stated reason, in the source next to its name:
 
-- The compiler and runtime optimizations and fixes that Luau 0.745 still gates, including the
-  two 0.742 miscompile fixes (`LuauCompileMoveElisionFix`, `LuauCompileTableFoldFix`) and the
+- The compiler and runtime optimizations and fixes that Luau 0.748 still gates, including the
+  0.742 miscompile fix (`LuauCompileTableFoldFix`), 0.748's fix for an inlined call that
+  overwrote a captured local (`LuauCompileCapturedCallTarget`), the
   0.741 GC pacing fix (`LuauGcHeapShrinkFix`), which read a heap that shrank between
-  measurements as an enormous allocation rate.
+  measurements as an enormous allocation rate, and the 0.746 and 0.747 fixes to `require`
+  inlining, the loader's GC pause, string interning, x64 register conflicts, negative zero in
+  unrolled loops, exit synchronisation and fastcall analysis.
 - `LuauExperimentalIfLocalSyntax`, so `if local x = f() then .. end` parses. The C++ binder
   leaves it off.
-- `DebugLuauWhileLocalSyntax`, so `while local x = f() do .. end` parses, with `while const`, and,
-  under `analysis`, `DebugLuauWhileLocalAnalysis` (`flags::LUAU_ANALYSIS_FLAGS`) to type it. Luau
+- `LuauExperimentalWhileLocalSyntax`, so `while local x = f() do .. end` parses, with `while const`, and,
+  under `analysis`, `LuauExperimentalWhileLocalAnalysis` (`flags::LUAU_ANALYSIS_FLAGS`) to type it. Luau
   still calls this syntax experimental, so it can change with a Luau release.
 - `LuauGcTraceUdata` and `LuauBufferCage`, which gate the embedder GC and memory cage APIs the
   binder exposes; both are inert until a host installs the callback.
+- `LuauPromoteProto`, so functions the inliner rebuilt run as rebuilt. Every script call checks for
+  one even with the inliner off: 3 more instructions, 0.8 to 0.9% on the filter benchmarks.
+- `LuauDeclarationFixCrashOnBadUnicode`, a parser crash fix, and, under `analysis`,
+  `LuauBanGlobalsInTypeFunctions`, which keeps a type function's globals apart from its module's.
+- `LuauExportValueSyntax`, so `export local`, `export const` and `export function` parse: the module
+  returns its exports as a frozen table, and cannot also `return` a value. `LuauOptimizeExportTable`
+  builds constant exports into that table, and, under `analysis`, `LuauExportValueTypecheck` types
+  them in the modules that `require` it.
 - `LuauCoroutineFinally` is the one flag not on the list: the builder's `coroutine_finalizers`
   raises it, once per process, before the first VM.
 
 A flag name the linked Luau lacks is a logic error rather than a silent no-op, so drift against
 the linked Luau release is caught at once; flags that graduate, as `LuauCompileIifeInline` did in
-0.741, come off the list with the bump. `memory::fast_flags()`, `fast_flag(name)`, `fast_int(name)`,
+0.741 and `LuauFastpcall` in 0.747, come off the list with the bump. `memory::fast_flags()`, `fast_flag(name)`, `fast_int(name)`,
 `set_fast_flag` and `set_fast_int` read and set flags by name; setting is for Luau's `Debug*`
 flags only once a runtime exists.
 
