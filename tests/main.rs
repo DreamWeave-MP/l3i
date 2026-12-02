@@ -115,6 +115,7 @@ mod process;
 mod quat;
 mod raster;
 mod require;
+mod safe_navigation;
 mod sandbox;
 #[cfg(feature = "soft-render")]
 mod soft_render;

@@ -373,6 +373,46 @@ local entry, why = open(path) if not entry then return nil, why end
   last branch.
 - It takes plain names. A record pattern, `const` and `export local` cannot have an `else`.
 
+## Safe navigation and nil defaults
+
+```luau
+local depth = options?.inner?.depth ?? 0
+local name = entry?:name()
+local first = rows?[1]
+options.limit ??= 100
+```
+
+`a?.b`, `a?[k]` and `a?:m(...)` give `nil` when `a` is `nil`, and skip **the rest of the chain**:
+`a?.b.c(f())` then indexes nothing and calls nothing, `f` included. Only `nil` skips, so `false?.b`
+raises as `false.b` does. The chain ends at parentheses: `(a?.b).c` raises when `a` is `nil`. There
+is no `f?(...)`, and a safe access is not an assignment target.
+
+`a ?? b` is `a` unless that is `nil`, and otherwise `b`, evaluated only then. Unlike `or`, it keeps
+`false`. It binds as `or` does, so `a ?? 1 + 2` is `a ?? (1 + 2)` and `a ?? b == c` is
+`a ?? (b == c)`. Mixing it with `and` or `or` takes parentheses.
+
+`x ??= v` is a statement. It assigns only when `x` is `nil`, and `v` is evaluated only then. The
+target's table and key are evaluated once.
+
+On a local name each is the `if` you would have written:
+
+```luau
+(if a == nil then nil else a.b)   -- a?.b
+(if a ~= nil then a else b)       -- a ?? b
+if t.x == nil then t.x = v end    -- t.x ??= v
+```
+
+Anything else is held in a local first. `??=` holds it in a `do` block, and so does a call that is
+a statement. An expression holds it in a wrapper function that `-O2` inlines: no closure, no call.
+Three things to know:
+
+- An operand that uses `...` hands it on to the wrapper, and Luau does not inline a function with
+  varargs. Put the value in a local to avoid the call.
+- The new solver forgets what it knew about outer locals inside a wrapper.
+- A chain that goes on through a slice, `a?.xs[1:2]`, takes one operator, on a local name.
+
+`?` in a type annotation is still a type's.
+
 ## Recognized data pipelines
 
 When [`@dream/data`](@/docs/builtin-extensions.md#dream-data) is in the plan, a compiled chunk
@@ -424,10 +464,11 @@ shadows it in its own environment only.
 
 ## How it lowers
 
-Local declarations with `else` are not stock Luau, so they are only looked for in a source that
-stock Luau cannot parse. A program that compiles as stock Luau keeps its meaning, and pays nothing.
-Each is masked by stock Luau of the same length (`else` by `  do`); Luau's parse of that says where
-the values and the block end, and then the source is lowered.
+Local declarations with `else`, safe navigation, `??` and `??=` are not stock Luau, so they are only
+looked for in a source that stock Luau cannot parse. A program that compiles as stock Luau keeps its
+meaning, and pays nothing. Each is masked by stock Luau of the same length (`else` by `  do`, `?.` by
+` .`); Luau's parse of that says where the values, blocks and operands end, and then the source is
+lowered.
 
 ```text
 source → surface frontend (csrc/surface_frontend.cpp, Luau's lexer)
@@ -491,6 +532,7 @@ a deliberate original span.
 | Record pattern holder | the pattern; field declarations to their fields |
 | `if not name then` of a local declaration's `else` | the `else` |
 | The raise when its block does not leave | its `end` |
+| The nil test, holders and wrapper of `?.`, `?[`, `?:`, `??` and `??=` | the operator; a chain's wrapper to its first |
 | Field read `holder.key` | the field's key, so a missing field is diagnosed at its name |
 
 What that buys, concretely:

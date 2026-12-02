@@ -6,6 +6,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <map>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace L3i::Surface
@@ -69,8 +72,11 @@ public:
     Candidates run()
     {
         open.push_back({Kind::Block});
-        for (size_t i = 0; i < tokens.size() && !broken; ++i)
+        for (size_t i = 0; i < tokens.size() && !broken; i = std::max(next, i + 1))
+        {
+            next = 0;
             step(i);
+        }
         return std::move(out);
     }
 
@@ -91,6 +97,7 @@ private:
     std::vector<Open> open;
     Candidates out;
     bool broken = false;
+    size_t next = 0; // Where the pass goes on when a step read more than its token.
     size_t expressionElse = SIZE_MAX; // The last `else` an if-expression took.
 
     int type(size_t i) const { return i < tokens.size() ? tokens[i].type : int(T::Eof); }
@@ -167,12 +174,136 @@ private:
             out.masked[at] = at - range.begin < text.size() ? text[at - range.begin] : ' ';
     }
 
+    bool adjacent(size_t i) const { return i + 1 < tokens.size() && tokens[i].range.end == tokens[i + 1].range.begin; }
+
+    // Past the closer of the bracket at i; SIZE_MAX when it never closes.
+    size_t balanced(size_t i) const
+    {
+        int nested = 0;
+        for (; i < tokens.size(); ++i)
+        {
+            const int t = tokens[i].type;
+            if (t == '(' || t == '[' || t == '{') ++nested;
+            else if ((t == ')' || t == ']' || t == '}') && --nested == 0) return i + 1;
+        }
+        return SIZE_MAX;
+    }
+
+    // Past the type at i, so that no `?` in it is taken for an operator. Luau's parse of the
+    // masked source has the last word.
+    size_t pastType(size_t i) const
+    {
+        for (;;)
+        {
+            while (type(i) == '|' || type(i) == '&') ++i;
+            const size_t from = i;
+            if (type(i) == '(' || type(i) == '{') i = balanced(i);
+            else if (type(i) == T::Dot3) ++i;
+            else if (type(i) == T::Name)
+            {
+                ++i;
+                while (type(i) == '.' && type(i + 1) == T::Name) i += 2;
+                if (tokens[from].range.end - tokens[from].range.begin == 6 && source.substr(tokens[from].range.begin, 6) == "typeof" &&
+                    type(i) == '(')
+                    i = balanced(i);
+                else if (type(i) == '<') i = pastAngles(i);
+                if (i != SIZE_MAX && type(i) == T::Dot3) ++i;
+            }
+            else if (type(i) == T::QuotedString || type(i) == T::RawString || type(i) == T::ReservedNil || type(i) == T::ReservedTrue ||
+                type(i) == T::ReservedFalse)
+                ++i;
+            if (i == SIZE_MAX || i == from) return from;
+            while (type(i) == '?') ++i;
+            if (type(i) == T::SkinnyArrow) ++i;
+            else if (type(i) != '|' && type(i) != '&') return i;
+        }
+    }
+
+    size_t pastAngles(size_t i) const
+    {
+        int nested = 0;
+        for (; i < tokens.size(); ++i)
+        {
+            const int t = tokens[i].type;
+            if (t == '(' || t == '{' || t == '[')
+            {
+                i = balanced(i);
+                if (i == SIZE_MAX) return SIZE_MAX;
+                --i;
+            }
+            else if (t == '<') ++nested;
+            else if (t == '>' && --nested == 0) return i + 1;
+        }
+        return SIZE_MAX;
+    }
+
+    // Past `names [: type], ...` after `local` or `for`.
+    size_t pastBindings(size_t i) const
+    {
+        for (;;)
+        {
+            if (type(i) == '{') i = balanced(i);
+            else if (type(i) == T::Name) ++i;
+            else return i;
+            if (i == SIZE_MAX) return 0;
+            if (type(i) == ':') i = pastType(i + 1);
+            if (type(i) != ',') return i;
+            ++i;
+        }
+    }
+
+    void nilOperator(size_t i)
+    {
+        if (!adjacent(i)) return;
+        const int after = type(i + 1);
+        const size_t begin = tokens[i].range.begin;
+        if (after == '.' || after == '[' || after == ':')
+        {
+            out.operators.push_back({after == '.' ? NilOperator::Name : after == '[' ? NilOperator::Index : NilOperator::Method, tokens[i].range});
+            mask(tokens[i].range, " ");
+        }
+        else if (after == '?' && adjacent(i + 1) && type(i + 2) == '=')
+        {
+            out.operators.push_back({NilOperator::Assign, {begin, tokens[i + 2].range.end}});
+            mask({begin, tokens[i + 2].range.end}, "  =");
+            next = i + 3;
+        }
+        else if (after == '?')
+        {
+            const Range token{begin, tokens[i + 1].range.end};
+            out.operators.push_back({NilOperator::Coalesce, token});
+            mask(token, "^ ");
+            out.masks.push_back({token, Rewrite::Replace, token, {{Part::Literal, " or ", 0}}});
+            next = i + 2;
+        }
+    }
+
     void step(size_t i)
     {
         Open& top = open.back();
         switch (tokens[i].type)
         {
+        case '?':
+            nilOperator(i);
+            return;
+        case T::DoubleColon:
+            next = pastType(i + 1);
+            return;
+        case T::ReservedFor:
+            if (!(top.kind == Kind::Bracket && top.comprehension)) next = pastBindings(i + 1);
+            return;
+        case T::Name:
+            // `type Name [<...>] = ...`
+            if (source.substr(tokens[i].range.begin, tokens[i].range.end - tokens[i].range.begin) == "type" && type(i + 1) == T::Name &&
+                (type(i + 2) == '=' || type(i + 2) == '<') && !expressionExpected(previous(i)) && block(top.kind))
+            {
+                size_t at = i + 2;
+                if (type(at) == '<') at = pastAngles(at);
+                if (at != SIZE_MAX && type(at) == '=') next = pastType(at + 1);
+            }
+            return;
         case '(': case '[': case '{':
+            if (tokens[i].type == '[') out.brackets.push_back(tokens[i].range.begin);
             open.push_back({Kind::Bracket, tokens[i].type == '(' ? ')' : tokens[i].type == '[' ? ']' : '}',
                 tokens[i].type == '[' && type(i + 1) == T::ReservedFor});
             return;
@@ -187,14 +318,29 @@ private:
             if (open.back().kind != Kind::Bracket || open.back().close != tokens[i].type) broken = true;
             else open.pop_back();
             return;
-        case T::ReservedFunction: case T::ReservedDo:
+        case T::ReservedFunction:
+        {
+            open.push_back({Kind::Block});
+            // The signature holds types and patterns only.
+            size_t at = i + 1;
+            while (type(at) == T::Name || type(at) == '.' || type(at) == ':') ++at;
+            if (type(at) == '<') at = pastAngles(at);
+            if (at == SIZE_MAX || type(at) != '(') return;
+            at = balanced(at);
+            if (at == SIZE_MAX) return;
+            next = type(at) == ':' ? pastType(at + 1) : at;
+            return;
+        }
+        case T::ReservedDo:
             open.push_back({Kind::Block});
             return;
         case T::ReservedRepeat:
             open.push_back({Kind::Repeat});
             return;
         case T::ReservedLocal:
-            if (block(top.kind) && type(i + 1) != T::ReservedFunction) top.local = i;
+            if (type(i + 1) == T::ReservedFunction) return;
+            if (block(top.kind)) top.local = i;
+            next = pastBindings(i + 1);
             return;
         case T::ReservedIf:
             // A comprehension's filter is neither kind of `if`.
@@ -249,15 +395,21 @@ private:
 class Mapping
 {
 public:
-    Mapping(const std::string& text, const std::vector<Segment>& segments)
+    Mapping(const std::string& text, const std::vector<Segment>& segments, const std::vector<std::pair<Range, Range>>& calls)
         : segments(segments), size(text.size())
     {
+        for (const auto& [generated, original] : calls)
+        {
+            begins.emplace(generated.begin, original.begin);
+            ends.emplace(generated.end, original.end);
+        }
         for (size_t i = 0; i < text.size(); ++i)
             if (text[i] == '\n') starts.push_back(i + 1);
     }
     size_t begin(Luau::Position position) const
     {
         const size_t at = offset(position);
+        if (auto call = begins.find(at); call != begins.end()) return call->second;
         auto it = std::upper_bound(segments.begin(), segments.end(), at, [](size_t value, const Segment& s) { return value < s.begin; });
         if (it == segments.begin()) return SIZE_MAX;
         const Segment& segment = *--it;
@@ -268,6 +420,7 @@ public:
     {
         const size_t at = offset(position);
         if (at == 0) return 0;
+        if (auto call = ends.find(at); call != ends.end()) return call->second;
         auto it = std::upper_bound(segments.begin(), segments.end(), at - 1, [](size_t value, const Segment& s) { return value < s.begin; });
         if (it == segments.begin()) return SIZE_MAX;
         const Segment& segment = *--it;
@@ -278,19 +431,117 @@ public:
 private:
     size_t offset(Luau::Position p) const { return p.line < starts.size() ? starts[p.line] + p.column : size; }
     const std::vector<Segment>& segments;
+    std::unordered_map<size_t, size_t> begins, ends;
     std::vector<size_t> starts{0};
     size_t size;
 };
 
 Part literal(std::string text) { return {Part::Literal, std::move(text), 0}; }
 Part operation(std::string text) { return {Part::Operation, std::move(text), 0}; }
+Part stem(size_t offset, std::string text) { return {Part::Stem, std::move(text), offset}; }
 
 class Locator final : public Luau::AstVisitor
 {
 public:
     Locator(const Candidates& candidates, const Mapping& map, bool clean, Document& document)
-        : candidates(candidates), map(map), clean(clean), document(document), found(candidates.elses.size())
+        : candidates(candidates), map(map), clean(clean), document(document), found(candidates.elses.size()),
+          used(candidates.operators.size())
     {
+    }
+
+    bool visit(Luau::AstExprFunction* node) override
+    {
+        Luau::AstExprFunction* outer = function;
+        function = node;
+        for (Luau::AstLocal* argument : node->args)
+            if (argument->annotation) argument->annotation->visit(this);
+        node->body->visit(this);
+        function = outer;
+        return false;
+    }
+
+    bool visit(Luau::AstExprVarargs* node) override
+    {
+        varargs.emplace_back(map.begin(node->location.begin), function);
+        return true;
+    }
+
+    bool visit(Luau::AstExprIndexName* node) override
+    {
+        link(node->expr, node);
+        access(node, node->expr, map.begin(node->indexLocation.begin));
+        return true;
+    }
+
+    bool visit(Luau::AstExprIndexExpr* node) override
+    {
+        link(node->expr, node);
+        access(node, node->expr, map.begin(node->index->location.begin));
+        return true;
+    }
+
+    bool visit(Luau::AstExprCall* node) override
+    {
+        link(node->func, node);
+        return true;
+    }
+
+    bool visit(Luau::AstStatExpr* node) override
+    {
+        statements.insert(node->expr);
+        return true;
+    }
+
+    bool visit(Luau::AstExprBinary* node) override
+    {
+        if (node->op != Luau::AstExprBinary::Or && node->op != Luau::AstExprBinary::And) return true;
+        const size_t at = operatorBetween(map.end(node->left->location.end), map.begin(node->right->location.begin), NilOperator::Coalesce,
+            NilOperator::Coalesce);
+        const bool coalesce = at != SIZE_MAX && node->op == Luau::AstExprBinary::Or;
+        for (Luau::AstExpr* operand : {node->left, node->right})
+            if (auto* inner = operand->as<Luau::AstExprBinary>();
+                inner && (inner->op == Luau::AstExprBinary::Or || inner->op == Luau::AstExprBinary::And))
+                if ((operatorBetween(map.end(inner->left->location.end), map.begin(inner->right->location.begin), NilOperator::Coalesce,
+                         NilOperator::Coalesce) != SIZE_MAX) != coalesce)
+                    error(map.range(node->location), "'\?\?' cannot be mixed with 'and' or 'or' without parentheses");
+        if (coalesce)
+        {
+            used[at] = true;
+            coalesces.push_back({node, at, function});
+        }
+        return true;
+    }
+
+    bool visit(Luau::AstStatAssign* node) override
+    {
+        for (Luau::AstExpr* target : node->vars)
+        {
+            assigned(target);
+            targets.push_back(target);
+        }
+        if (node->vars.size == 0 || node->values.size == 0) return true;
+        const size_t at = operatorBetween(map.end(node->vars.data[node->vars.size - 1]->location.end),
+            map.begin(node->values.data[0]->location.begin), NilOperator::Assign, NilOperator::Assign);
+        if (at == SIZE_MAX) return true;
+        used[at] = true;
+        if (node->vars.size != 1 || node->values.size != 1)
+            error(candidates.operators[at].token, "'\?\?=' assigns one value to one target");
+        else
+            assigns.emplace_back(node, at);
+        return true;
+    }
+
+    bool visit(Luau::AstStatCompoundAssign* node) override
+    {
+        targets.push_back(node->var);
+        return true;
+    }
+
+    bool visit(Luau::AstStatFunction* node) override
+    {
+        assigned(node->name);
+        targets.push_back(node->name);
+        return true;
     }
 
     bool visit(Luau::AstStatBlock* node) override
@@ -310,15 +561,154 @@ public:
         return false;
     }
 
-    bool visit(Luau::AstStatAssign* node) override
+
+    // What the tree says once all of it was seen: chains are followed outward.
+    void operators()
     {
-        for (Luau::AstExpr* target : node->vars) assigned(target);
-        return true;
-    }
-    bool visit(Luau::AstStatFunction* node) override
-    {
-        assigned(node->name);
-        return true;
+        struct Piece
+        {
+            Range range;
+            size_t at; // The operator, outermost first within one range.
+            std::vector<Part> open, close;
+        };
+        std::vector<Piece> pieces;
+        // Chains by their range: the operators of one share it, and are lowered together.
+        std::map<std::pair<size_t, size_t>, Chain> chains;
+        for (const Access& access : accesses)
+        {
+            Luau::AstExpr* top = access.node;
+            bool sliced = false;
+            const size_t begin = map.begin(access.base->location.begin);
+            size_t end = map.end(top->location.end);
+            for (;;)
+            {
+                if (auto it = chain.find(top); top && it != chain.end())
+                    top = it->second;
+                else if (auto slice = std::find_if(document.slices.begin(), document.slices.end(),
+                             [&](const Slice& s) { return s.source.begin <= begin && s.source.end == end && s.range.end > end; });
+                         slice != document.slices.end())
+                {
+                    // The lowered slice is a call of its own in Luau's tree, found by its range.
+                    slice->loop = SIZE_MAX;
+                    sliced = true;
+                    end = slice->range.end;
+                    auto next = bases.find({slice->range.begin, end});
+                    top = next == bases.end() ? nullptr : next->second;
+                    if (!top) break;
+                }
+                else
+                    break;
+                end = map.end(top->location.end);
+            }
+            Chain& whole = chains[{begin, end}];
+            whole.statement = top && statements.count(top) && top->is<Luau::AstExprCall>();
+            whole.links.push_back(&access);
+            whole.sliced = whole.sliced || sliced;
+        }
+        for (auto& entry : chains)
+        {
+            const std::pair<size_t, size_t> range = entry.first;
+            Chain& whole = entry.second;
+            std::sort(whole.links.begin(), whole.links.end(), [](const Access* a, const Access* b) { return a->at < b->at; });
+            const size_t count = whole.links.size();
+            const auto* local = whole.links[0]->base->as<Luau::AstExprLocal>();
+            // A statement of a wrapper cannot begin outside a slice and end inside its source.
+            if (whole.sliced && (!local || count > 1))
+                error(candidates.operators[whole.links[0]->at].token,
+                    "a safe access that goes on through a slice takes one operator, after a local: put what comes before it in one");
+            const auto id = [&](size_t k) { return candidates.operators[whole.links[k]->at].token.begin; };
+            // The value link k tests.
+            const auto held = [&](size_t k, std::string text) {
+                return k == 0 && local ? literal(local->local->name.value + text) : stem(id(k), std::move(text));
+            };
+            // What tests it: the next link's value, or the chain's.
+            const auto test = [&](size_t k, std::vector<Part>& out) {
+                if (k + 1 < count)
+                    for (Part part : {literal("local "), stem(id(k + 1), " = if "), held(k, " == nil then nil else ")}) out.push_back(std::move(part));
+                else if (whole.statement)
+                    for (Part part : {literal("if "), held(k, " ~= nil then ")}) out.push_back(std::move(part));
+                else
+                    for (Part part : {literal(local && count == 1 ? "if " : "return if "), held(k, " == nil then nil else ")})
+                        out.push_back(std::move(part));
+            };
+            Piece piece{{range.first, range.second}, id(0), {}, {}};
+            if (local && count == 1)
+            {
+                if (!whole.statement) piece.open.push_back(literal("("));
+                piece.close = {literal(whole.statement ? " end" : ")")};
+            }
+            else if (whole.statement)
+            {
+                piece.open.push_back(literal("do "));
+                piece.close = {literal(" end end")};
+            }
+            else
+            {
+                const bool variadic = usesVarargs(piece.range, whole.links[0]->function);
+                piece.open.push_back(literal(variadic ? "(function(...) " : "(function() "));
+                piece.close = {literal(variadic ? " end)(...)" : " end)()")};
+            }
+            if (local) test(0, piece.open);
+            else
+            {
+                piece.open.push_back(literal("local "));
+                piece.open.push_back(stem(id(0), " = "));
+            }
+            for (size_t k = 0; k < count; ++k)
+            {
+                std::vector<Part> token;
+                if (k > 0 || !local)
+                {
+                    token.push_back(literal(" "));
+                    test(k, token);
+                    token.push_back(held(k, ""));
+                }
+                const Range at = candidates.operators[whole.links[k]->at].token;
+                document.rewrites.push_back({at, Rewrite::Replace, at, std::move(token), {}});
+            }
+            pieces.push_back(std::move(piece));
+        }
+        for (const Coalesced& coalesced : coalesces)
+        {
+            const Luau::AstExprBinary* node = coalesced.node;
+            const NilOperator& op = candidates.operators[coalesced.at];
+            const Range range{map.begin(node->left->location.begin), map.end(node->right->location.end)};
+            const size_t id = op.token.begin;
+            Piece piece{range, id, {}, {}};
+            std::vector<Part> token;
+            if (const auto* local = node->left->as<Luau::AstExprLocal>())
+            {
+                piece.open = {literal("(if " + std::string(local->local->name.value) + " ~= nil then ")};
+                token = {literal(" else ")};
+                piece.close = {literal(")")};
+            }
+            else
+            {
+                const bool variadic = usesVarargs(range, coalesced.function);
+                piece.open = {literal(variadic ? "(function(...) local " : "(function() local "), stem(id, " = ")};
+                token = {literal(" return if "), stem(id, " ~= nil then "), stem(id, " else ")};
+                piece.close = {literal(variadic ? " end)(...)" : " end)()")};
+            }
+            document.rewrites.push_back({op.token, Rewrite::Replace, op.token, std::move(token)});
+            pieces.push_back(std::move(piece));
+        }
+        std::stable_sort(pieces.begin(), pieces.end(), [](const Piece& a, const Piece& b) {
+            return a.range.begin != b.range.begin ? a.range.begin < b.range.begin
+                : a.range.end != b.range.end      ? a.range.end > b.range.end
+                                                  : a.at < b.at;
+        });
+        const auto anchor = [&](size_t at) { return Range{at, at + 1}; };
+        for (const Piece& piece : pieces)
+            document.rewrites.push_back({{piece.range.begin, piece.range.begin}, Rewrite::Open, anchor(piece.at), piece.open, piece.range});
+        // The last to open is the first to close.
+        for (auto it = pieces.rbegin(); it != pieces.rend(); ++it)
+            document.rewrites.push_back({{it->range.end, it->range.end}, Rewrite::Close, anchor(it->at), it->close, it->range});
+        for (const auto& [node, at] : assigns)
+            assign(node, candidates.operators[at]);
+        for (Luau::AstExpr* target : targets)
+            for (const Access& access : accesses)
+                if (within(target, access.node))
+                    error(candidates.operators[access.at].token, "a safe access is not an assignment target");
     }
 
     void finish()
@@ -329,6 +719,9 @@ public:
 
     void unfound()
     {
+        for (size_t k = 0; k < used.size(); ++k)
+            if (!used[k])
+                error(candidates.operators[k].token, "'" + std::string(spelling(candidates.operators[k].kind)) + "' is an operator of expressions");
         for (size_t k = 0; k < found.size(); ++k)
             if (!found[k])
                 error(candidates.elses[k].token, "expected 'else' right after the values of a local declaration");
@@ -350,6 +743,138 @@ private:
         return global && global->name == "error";
     }
     void assigned(const Luau::AstExpr* target) { errorAssigned = errorAssigned || isError(target); }
+
+    std::vector<bool> used;
+    struct Access
+    {
+        Luau::AstExpr* node;
+        Luau::AstExpr* base;
+        size_t at;
+        Luau::AstExprFunction* function;
+    };
+    struct Chain
+    {
+        std::vector<const Access*> links;
+        bool statement = false;
+        bool sliced = false;
+    };
+    struct Coalesced
+    {
+        Luau::AstExprBinary* node;
+        size_t at;
+        Luau::AstExprFunction* function;
+    };
+    Luau::AstExprFunction* function = nullptr;
+    std::vector<std::pair<size_t, Luau::AstExprFunction*>> varargs;
+    std::unordered_map<Luau::AstExpr*, Luau::AstExpr*> chain; // A postfix expression's base to it.
+    std::map<std::pair<size_t, size_t>, Luau::AstExpr*> bases; // The same, by the base's range.
+    std::unordered_set<Luau::AstExpr*> statements;
+    std::vector<Access> accesses;
+    std::vector<Coalesced> coalesces;
+    std::vector<std::pair<Luau::AstStatAssign*, size_t>> assigns;
+    std::vector<Luau::AstExpr*> targets;
+
+    static const char* spelling(NilOperator::Kind kind)
+    {
+        switch (kind)
+        {
+        case NilOperator::Name: return "?.";
+        case NilOperator::Index: return "?[";
+        case NilOperator::Method: return "?:";
+        case NilOperator::Coalesce: return "??";
+        case NilOperator::Assign: return "\?\?=";
+        }
+        return "?";
+    }
+
+    size_t operatorBetween(size_t begin, size_t end, NilOperator::Kind first, NilOperator::Kind last) const
+    {
+        auto it = std::lower_bound(candidates.operators.begin(), candidates.operators.end(), begin,
+            [](const NilOperator& op, size_t at) { return op.token.begin < at; });
+        return it != candidates.operators.end() && it->token.end <= end && it->kind >= first && it->kind <= last
+            ? size_t(it - candidates.operators.begin())
+            : SIZE_MAX;
+    }
+
+    void link(Luau::AstExpr* base, Luau::AstExpr* node)
+    {
+        chain[base] = node;
+        if (!document.slices.empty()) bases[{map.begin(base->location.begin), map.end(base->location.end)}] = node;
+    }
+
+    void access(Luau::AstExpr* node, Luau::AstExpr* base, size_t member)
+    {
+        const size_t at = operatorBetween(map.end(base->location.end), member, NilOperator::Name, NilOperator::Method);
+        if (at == SIZE_MAX || used[at]) return;
+        used[at] = true;
+        accesses.push_back({node, base, at, function});
+    }
+
+    bool usesVarargs(Range range, Luau::AstExprFunction* owner) const
+    {
+        return std::any_of(varargs.begin(), varargs.end(),
+            [&](const auto& use) { return use.second == owner && use.first >= range.begin && use.first < range.end; });
+    }
+
+    // Whether `node` is `target` or a base of it.
+    static bool within(Luau::AstExpr* target, Luau::AstExpr* node)
+    {
+        for (;;)
+        {
+            if (target == node) return true;
+            if (auto* name = target->as<Luau::AstExprIndexName>()) target = name->expr;
+            else if (auto* index = target->as<Luau::AstExprIndexExpr>()) target = index->expr;
+            else if (auto* called = target->as<Luau::AstExprCall>()) target = called->func;
+            else return false;
+        }
+    }
+
+    void insert(size_t at, Range anchor, std::vector<Part> parts, Range span)
+    {
+        document.rewrites.push_back({{at, at}, Rewrite::Open, anchor, std::move(parts), span});
+    }
+
+    // `x ??= v`: the target's table and key are evaluated once.
+    void assign(Luau::AstStatAssign* node, const NilOperator& op)
+    {
+        Luau::AstExpr* target = node->vars.data[0];
+        const size_t id = op.token.begin, begin = map.begin(target->location.begin), end = map.end(node->values.data[0]->location.end);
+        const Range span{begin, end};
+        std::string close = " end";
+        auto* name = target->as<Luau::AstExprIndexName>();
+        auto* index = target->as<Luau::AstExprIndexExpr>();
+        Luau::AstExpr* base = name ? name->expr : index ? index->expr : nullptr;
+        const auto* local = base ? base->as<Luau::AstExprLocal>() : nullptr;
+        if (name && local)
+            insert(begin, op.token, {literal("if " + std::string(local->local->name.value) + "." + name->index.value + " == nil then ")}, span);
+        else if (name)
+        {
+            insert(begin, op.token, {literal("do local "), stem(id, " = ")}, span);
+            document.rewrites.push_back({{map.end(base->location.end), map.end(base->location.end)}, Rewrite::Split, op.token,
+                {literal(" if "), stem(id, "." + std::string(name->index.value) + " == nil then "), stem(id, "")}, span});
+            close = " end end";
+        }
+        else if (index)
+        {
+            const size_t after = map.end(base->location.end);
+            const auto bracket = std::lower_bound(candidates.brackets.begin(), candidates.brackets.end(), after);
+            const size_t last = map.end(index->location.end);
+            if (bracket == candidates.brackets.end() || last <= *bracket) return;
+            insert(begin, op.token, {literal("do local "), stem(id, " = ")}, span);
+            document.rewrites.push_back({{*bracket, *bracket + 1}, Rewrite::Replace, op.token, {literal(" local "), stem(id, "_key = ")}});
+            document.rewrites.push_back({{last - 1, last}, Rewrite::Replace, op.token,
+                {literal(" if "), stem(id, "["), stem(id, "_key] == nil then "), stem(id, "["), stem(id, "_key]")}});
+            close = " end end";
+        }
+        else if (auto* variable = target->as<Luau::AstExprLocal>())
+            insert(begin, op.token, {literal("if " + std::string(variable->local->name.value) + " == nil then ")}, span);
+        else if (auto* global = target->as<Luau::AstExprGlobal>())
+            insert(begin, op.token, {literal("if " + std::string(global->name.value) + " == nil then ")}, span);
+        else
+            return; // Luau rejects the target.
+        document.rewrites.push_back({op.token, Rewrite::Replace, op.token, {literal("=")}});
+        document.rewrites.push_back({{end, end}, Rewrite::Close, op.token, {literal(close)}, span});
+    }
 
     void error(Range range, std::string message) { document.errors.push_back({range, std::move(message)}); }
 
@@ -427,25 +952,46 @@ std::vector<Range> comments(std::string_view source)
     }
 }
 
+// Whether a '?' is followed by one of `after`.
+bool questioned(std::string_view source, std::string_view after)
+{
+    for (size_t at = source.find('?'); at != std::string_view::npos; at = source.find('?', at + 1))
+        if (at + 1 < source.size() && after.find(source[at + 1]) != std::string_view::npos) return true;
+    return false;
+}
+
 bool mayHaveConstructs(std::string_view source)
 {
-    return source.find("else") != std::string_view::npos && source.find("local") != std::string_view::npos;
+    return (source.find("else") != std::string_view::npos && source.find("local") != std::string_view::npos) || questioned(source, ".[:?");
+}
+
+bool surelyConstructs(std::string_view source)
+{
+    if (!questioned(source, ".[:")) return false;
+    const Candidates candidates = Scanner(source).run();
+    return std::any_of(candidates.operators.begin(), candidates.operators.end(), [](const NilOperator& op) { return op.kind <= NilOperator::Method; });
 }
 
 Candidates scanConstructs(std::string_view source)
 {
-    return mayHaveConstructs(source) ? Scanner(source).run() : Candidates{std::string(source), {}};
+    if (mayHaveConstructs(source)) return Scanner(source).run();
+    Candidates none;
+    none.masked = std::string(source);
+    return none;
 }
 
-void locateConstructs(const Candidates& candidates, const std::string& text, const std::vector<Segment>& segments, Document& document)
+void locateConstructs(const Candidates& candidates, const std::string& text, const std::vector<Segment>& segments,
+    const std::vector<std::pair<Range, Range>>& calls, Document& document)
 {
     Luau::Allocator allocator;
     Luau::AstNameTable names(allocator);
     const Luau::ParseResult parsed = Luau::Parser::parse(text.data(), text.size(), names, allocator);
     if (!parsed.root) return;
-    const Mapping map(text, segments);
+    const Mapping map(text, segments, calls);
     Locator locator(candidates, map, parsed.errors.empty(), document);
+    document.nilOperators = candidates.operators;
     parsed.root->visit(&locator);
+    locator.operators();
     locator.finish();
     if (parsed.errors.empty()) locator.unfound();
     std::stable_sort(document.rewrites.begin(), document.rewrites.end(), [](const Rewrite& a, const Rewrite& b) {
