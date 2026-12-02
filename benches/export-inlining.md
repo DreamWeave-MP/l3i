@@ -56,7 +56,7 @@ importer, so types in copies are dropped or inlined.
 
 | Observable | Plan |
 |---|---|
-| Error lines and tracebacks | A copy's bytes map to the importer's `require` line today. Luau keeps one chunk name per function, so an inlined error can name only the importer. Either accept that for code that can raise, or allow only functions that cannot. **This needs a decision.** |
+| Error lines and tracebacks | A copy's bytes map to the importer's `require` line today. Luau keeps one chunk name per function, so an inlined error can name only the importer. This is accepted, so functions that can raise stay eligible. |
 | `debug.info` | Copies are never values, so no function can be asked about. Levels differ, as Luau's own inlining already makes them differ. |
 | Coverage and breakpoints | Off whenever either is asked for. |
 | 200 locals | A copy is one local. Stop adding copies at a budget, and leave the rest as calls. |
@@ -81,6 +81,6 @@ It changes meaning where a module returns anything but that table, or changes it
 ## What stage B would need
 
 The summary type and how a host produces it from source, the rewriting in the frontend with a source
-map, the option (off by default), tests for every row above, and a decision on error positions.
+map, the option (off by default), and tests for every row above.
 A buffer layout could travel in the same summary: a name, a size, and each field's kind and offset.
 What it would take is an `export layout` form and a namespace for `M.Layout`.
