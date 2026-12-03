@@ -1992,7 +1992,8 @@ public:
             group.wrapped = !group.first->is<Luau::AstExprLocal>() || group.links.size() > 1;
             std::vector<Luau::AstExpr*> rest;
             for (const size_t k : group.links) rest.push_back(coalesces[k].node->right);
-            group.taken = taker(coalesces[outer].node, operatorOf(group.links.front()).begin, coalesces[outer].function, rest);
+            // A first local alone is an if-expression, which Luau folds.
+            if (group.wrapped) group.taken = taker(coalesces[outer].node, operatorOf(group.links.front()).begin, coalesces[outer].function, rest);
 
             groups.push_back(std::move(group));
         }
@@ -2006,6 +2007,14 @@ public:
             chained.push_back(&whole);
         }
         withholdCaptured(groups, chained);
+        // Native code would give a local its first value's type, which is not the result's.
+        const auto untyped = [&](const Taker& taken) {
+            if (!taken.declares || taken.local->annotation) return;
+            const Range name = map.range(taken.local->location);
+            document.rewrites.push_back({{name.end, name.end}, Rewrite::Split, name, {literal(": any")}, {}, Rewrite::Compile});
+        };
+        for (const Group& group : groups) untyped(group.taken);
+        for (const Chain* whole : chained) untyped(whole->taken);
         for (auto& entry : chains)
         {
             const std::pair<size_t, size_t> range = entry.first;
@@ -2279,13 +2288,14 @@ private:
         Luau::AstLocal* local = nullptr; // Null for a `return`, whose value is held in a local of its own.
         Range keyword{};                 // The `return`.
         size_t id = 0;                   // Names that local.
+        bool declares = false;
         explicit operator bool() const { return local || !keyword.empty(); }
         Part held(std::string after) const { return local ? literal(local->name.value + after) : stem(id, std::move(after)); }
     };
     struct Chain
     {
         std::vector<const Access*> links;
-        Luau::AstExpr* top = nullptr;
+        Luau::AstExpr* top = nullptr; // Where the chain ends.
         Taker taken;
         bool statement = false;
         bool sliced = false;
@@ -2330,15 +2340,18 @@ private:
     // `rest` is what is evaluated once the variable is written.
     Taker taker(Luau::AstExpr* value, size_t id, Luau::AstExprFunction* owner, const std::vector<Luau::AstExpr*>& rest) const
     {
-        const auto it = alone.find(value);
+        // What follows the statement must not become one of its own where Luau reads an error.
+        const auto it = clean ? alone.find(value) : alone.end();
         if (it == alone.end()) return {};
         const Luau::AstStat* statement = it->second;
         Luau::AstLocal* local = nullptr;
+        bool declares = false;
         if (const auto* declaration = statement->as<Luau::AstStatLocal>())
         {
             // A pattern, or a name that is not assigned: what is written is not a plain local.
             const Range range = map.range(declaration->vars.data[0]->location);
             local = declaration->vars.data[0];
+            declares = true;
             if (declaration->isConst || declaration->isExported || source.substr(range.begin, range.end - range.begin) != local->name.value) return {};
         }
         else if (const auto* assignment = statement->as<Luau::AstStatAssign>())
@@ -2358,7 +2371,7 @@ private:
         if (!local || captured.count(local)) return {};
         for (Luau::AstExpr* expression : rest)
             if (names(expression, local->name)) return {};
-        return {local, {}, id};
+        return {local, {}, id, declares};
     }
     // Everything but its first operand that a coalescing is taken with.
     struct Group
