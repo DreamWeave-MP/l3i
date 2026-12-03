@@ -992,3 +992,110 @@ fn every_three_steps_in_one_loop_match_the_steps_one_at_a_time() {
         }
     }
 }
+
+/// A sum of two products, for every mix of elements and single values and everything that may follow it,
+/// against the same steps done one at a time. Values something else reads too must stay right.
+#[test]
+fn sums_of_two_products_match_their_steps() {
+    let domain = Domain::new(1 << 12, 1 << 12);
+    let budget = Budget::new(1 << 24);
+    let (rows, cols) = (3, 431);
+    let count = rows * cols;
+    let values = |seed: usize| -> Vec<f32> { (0..count).map(|i| ((i * seed) % 97) as f32 * 0.021 - 1.0).collect() };
+    let data: Vec<Vec<f32>> = [1, 5, 7, 11, 13, 17].map(values).to_vec();
+    // One bit each for the four factors and what the steps after them read: elements, or a single value.
+    for mix in 0..64usize {
+        let single = |which: usize| mix >> which & 1 == 1;
+        let at = |which: usize, i: usize| if single(which) { data[which][3] } else { data[which][i] };
+        let tensors: Vec<Tensor> = (0..6)
+            .map(|which| {
+                if single(which) {
+                    laid_out(&[data[which][3]], 1, 1, 1, false)
+                } else {
+                    laid_out(&data[which], rows, cols, 1, false)
+                }
+            })
+            .collect();
+        let slots: Vec<Expr> = (0..6)
+            .map(|which| {
+                let shape = if single(which) { Shape::Matrix(1, 1) } else { Shape::Matrix(rows, cols) };
+                Expr::slot(which, shape, domain.clone()).unwrap()
+            })
+            .collect();
+        let constant = |value: f32| Expr::constant(value, domain.clone()).unwrap();
+        for after in ["", "+", "*", "*+", "c+", "c*", "c*+", "polynomial"] {
+            // Each program names only the inputs it reads.
+            let used = match after {
+                "*+" => 6,
+                "+" | "*" | "polynomial" => 5,
+                _ => 4,
+            };
+            for shared in ["", "first", "second", "sum", "third"] {
+                for variant in 0..4 {
+                    let (swapped, rectified) = (variant & 1 == 1, variant & 2 == 2);
+                    let one = slots[0].mul(&slots[1]).unwrap();
+                    let two = if swapped { slots[3].mul(&slots[2]) } else { slots[2].mul(&slots[3]) }.unwrap();
+                    let sum = one.add(&two).unwrap();
+                    let third = match after {
+                        "+" => slots[4].add(&sum),
+                        "*" => sum.mul(&slots[4]),
+                        "*+" => slots[5].add(&slots[4].mul(&sum).unwrap()),
+                        "c+" => sum.add(&constant(0.25)),
+                        "c*" => constant(0.75).mul(&sum),
+                        "c*+" => sum.mul(&constant(0.75)).unwrap().add(&constant(0.25)),
+                        "polynomial" => (0..3).try_fold(sum.clone(), |v, _| v.mul(&slots[4])?.add(&constant(0.25))),
+                        _ => Ok(sum.clone()),
+                    }
+                    .unwrap();
+                    let mut graph = if rectified { third.relu().unwrap() } else { third.clone() };
+                    graph = match shared {
+                        "first" => graph.mul(&one).unwrap(),
+                        "second" => graph.mul(&two).unwrap(),
+                        "sum" => graph.mul(&sum).unwrap(),
+                        "third" => graph.mul(&third).unwrap(),
+                        _ => graph,
+                    };
+                    for numeric in [Numeric::Strict, Numeric::Fast] {
+                        let program = graph.compile_with(numeric).unwrap();
+                        let size = program.output_shape().elements().unwrap();
+                        for isa in [Isa::Baseline, Isa::Avx2, Isa::Fma].into_iter().filter(|isa| isa.available()) {
+                            let fused = numeric == Numeric::Fast && isa == Isa::Fma;
+                            let step = |v: f32, x: f32, c: f32| if fused { v.mul_add(x, c) } else { v * x + c };
+                            let views: Vec<View<'_>> = tensors[..used].iter().map(Tensor::borrow).collect();
+                            let mut out = vec![0x5au8; size * 4];
+                            program.run_with(&views, &mut out, &budget, isa, CHUNK).unwrap();
+                            for (i, got) in floats(&out).iter().enumerate() {
+                                let (one, two) = (at(0, i) * at(1, i), at(2, i) * at(3, i));
+                                // A product read twice is never fused away.
+                                let sum = if shared == "second" { one + two } else { step(at(2, i), at(3, i), one) };
+                                let third = match after {
+                                    "+" => sum + at(4, i),
+                                    "*" => sum * at(4, i),
+                                    "*+" => step(sum, at(4, i), at(5, i)),
+                                    "c+" => sum + 0.25,
+                                    "c*" => sum * 0.75,
+                                    "c*+" => step(sum, 0.75, 0.25),
+                                    "polynomial" => (0..3).fold(sum, |v, _| step(v, at(4, i), 0.25)),
+                                    _ => sum,
+                                };
+                                let mut want = if rectified && third <= 0.0 { 0.0 } else { third };
+                                want *= match shared {
+                                    "first" => one,
+                                    "second" => two,
+                                    "sum" => sum,
+                                    "third" => third,
+                                    _ => 1.0,
+                                };
+                                assert_eq!(
+                                    got.to_bits(),
+                                    want.to_bits(),
+                                    "{mix:06b} {after} {shared} {variant} {numeric:?} {isa:?} at {i}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

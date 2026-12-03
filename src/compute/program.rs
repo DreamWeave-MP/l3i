@@ -68,6 +68,9 @@ pub(crate) enum Op {
     /// `value * x + y`, fused. Only in `Numeric::Fast` tiles, or leading a Horner tile, whose steps it
     /// rounds like.
     MulAdd,
+    /// `x * y + value`, fused in `Numeric::Fast` tiles. Only the second step, after a multiplication: the
+    /// sum of two products.
+    AddMul,
     /// `value * x + c` for each of the tile's coefficients in turn: Horner's rule. A tile's only step.
     Horner,
 }
@@ -88,12 +91,18 @@ pub(crate) struct Tile {
     /// The first `degree` of these are what [`Op::Horner`] adds. Other tiles have none.
     pub(crate) coefficients: [f32; MOST_DEGREE],
     pub(crate) degree: usize,
+    /// Whether a sum of two products ends with one more step, a rectifier.
+    pub(crate) rectified: bool,
 }
 impl Tile {
     /// Whether this is a Horner tile beginning from `start * x + y`, with the second step's operands, and
     /// not from `start` itself.
     pub(crate) fn led(&self) -> bool {
         self.degree > 0 && self.steps[1].op == Op::MulAdd
+    }
+    /// Whether this is a sum of two products.
+    pub(crate) fn sums_products(&self) -> bool {
+        self.steps[1].op == Op::AddMul
     }
 }
 /// The multiply-adds one Horner loop can hold. Below the least, an ordinary tile does as well.
@@ -240,7 +249,7 @@ fn horner(code: &[Kernel], uses: &[usize], index: usize) -> Option<(Tile, usize)
             value = Operand::Register(sum);
         }
         let steps = [TileStep { op: Op::Horner, x, y: Operand::Constant(0.0) }, NO_STEP, NO_STEP];
-        (Tile { dst, start, steps, coefficients, degree }, at - index)
+        (Tile { dst, start, steps, coefficients, degree, rectified: false }, at - index)
     };
     let (one, other) = (attempt(first.a, first.b), attempt(first.b, first.a));
     let best = if other.0.degree > one.0.degree { other } else { one };
@@ -261,6 +270,63 @@ fn lead(before: &Tile, horner: &Tile, uses: &[usize]) -> Option<(Operand, TileSt
         _ => return None,
     };
     Some((before.start, lead))
+}
+
+/// The sum of two products at `index`, with one more step and a rectifier if they follow, and how many
+/// kernels that covers. The second product fuses with the addition in `Numeric::Fast`, as it does in an
+/// ordinary tile.
+fn products(code: &[Kernel], uses: &[usize], index: usize, numeric: Numeric) -> Option<(Tile, usize)> {
+    let [first, second, sum] = code.get(index..index + 3)? else { return None };
+    let (Dst::Register(one), Dst::Register(two)) = (first.dst, second.dst) else { return None };
+    let kinds = (first.kind, second.kind, sum.kind) == (Kind::Mul, Kind::Mul, Kind::Add);
+    let sums = (reads(sum.a, one) && reads(sum.b, two)) || (reads(sum.a, two) && reads(sum.b, one));
+    if !kinds || !sums || uses[one as usize] != 1 || uses[two as usize] != 1 {
+        return None;
+    }
+    let (mut dst, mut at) = (sum.dst, index + 3);
+    // The next kernel, and what else it reads, if it continues from the value so far and nothing else
+    // reads that.
+    let next = |dst: Dst, at: usize| -> Option<(&Kernel, Operand)> {
+        let Dst::Register(r) = dst else { return None };
+        let kernel = code.get(at).filter(|kernel| kernel.kind != Kind::Copy && uses[r as usize] == 1)?;
+        let binary = kernel.kind != Kind::Relu;
+        match (reads(kernel.a, r), binary && reads(kernel.b, r)) {
+            (true, false) => Some((kernel, if binary { kernel.b } else { Operand::Constant(0.0) })),
+            (false, true) => Some((kernel, kernel.a)),
+            _ => None,
+        }
+    };
+    let mut third = NO_STEP;
+    if horner(code, uses, at).is_none()
+        && let Some((kernel, x)) = next(dst, at)
+        && kernel.kind != Kind::Relu
+    {
+        let op = if kernel.kind == Kind::Add { Op::Add } else { Op::Mul };
+        third = TileStep { op, x, y: Operand::Constant(0.0) };
+        (dst, at) = (kernel.dst, at + 1);
+        if numeric == Numeric::Fast
+            && op == Op::Mul
+            && let Some((kernel, y)) = next(dst, at)
+            && kernel.kind == Kind::Add
+        {
+            third = TileStep { op: Op::MulAdd, x, y };
+            (dst, at) = (kernel.dst, at + 1);
+        }
+    }
+    let mut rectified = false;
+    if let Some((kernel, _)) = next(dst, at)
+        && kernel.kind == Kind::Relu
+    {
+        rectified = true;
+        (dst, at) = (kernel.dst, at + 1);
+    }
+    let steps = [
+        TileStep { op: Op::Mul, x: first.b, y: Operand::Constant(0.0) },
+        TileStep { op: Op::AddMul, x: second.a, y: second.b },
+        third,
+    ];
+    let tile = Tile { dst, start: first.a, steps, coefficients: [0.0; MOST_DEGREE], degree: 0, rectified };
+    Some((tile, at - index))
 }
 
 /// Merges single-operation kernels into tiles wherever one kernel's only reader is the next one.
@@ -292,6 +358,11 @@ fn tile(code: &[Kernel], numeric: Numeric) -> Vec<Tile> {
                 tile.start = start;
                 tile.steps[1] = lead;
             }
+            tiles.push(tile);
+            index += covered;
+            continue;
+        }
+        if let Some((tile, covered)) = products(code, &uses, index, numeric) {
             tiles.push(tile);
             index += covered;
             continue;
@@ -342,7 +413,14 @@ fn tile(code: &[Kernel], numeric: Numeric) -> Vec<Tile> {
         }
         let mut array = [NO_STEP; TILE_STEPS];
         array[..steps.len()].copy_from_slice(&steps);
-        tiles.push(Tile { dst, start: first.a, steps: array, coefficients: [0.0; MOST_DEGREE], degree: 0 });
+        tiles.push(Tile {
+            dst,
+            start: first.a,
+            steps: array,
+            coefficients: [0.0; MOST_DEGREE],
+            degree: 0,
+            rectified: false,
+        });
         index += 1;
     }
     tiles

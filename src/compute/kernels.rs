@@ -384,6 +384,31 @@ fn led<'c, S: Start, C: Start, Y: Start, X: Start, const FUSED: bool, const DEGR
         *slot = v.to_le_bytes();
     }
 }
+/// `start * x + c * d`, then one more step, then a rectifier if `RECTIFIED`.
+#[inline(always)]
+fn products<'c, S: Start, X: Start, C: Start, D: Start, T: Step, const FUSED: bool, const RECTIFIED: bool>(
+    frame: &Frame<'c>,
+    bind: &Binding<'c>,
+    out: &mut [Element],
+) {
+    let n = out.len();
+    let (s, x) = (cut(frame, n, S::SLICE, bind.start), cut(frame, n, X::SLICE, bind.x[0]));
+    let (c, d) = (cut(frame, n, C::SLICE, bind.x[1]), cut(frame, n, D::SLICE, bind.y[1]));
+    let (tx, ty) = (cut(frame, n, T::SX, bind.x[2]), cut(frame, n, T::SY, bind.y[2]));
+    let (start_value, x_value) = (bind.start.value(), bind.x[0].value());
+    let (c_value, d_value) = (bind.x[1].value(), bind.y[1].value());
+    let (tvx, tvy) = (bind.x[2].value(), bind.y[2].value());
+    for (i, slot) in out.iter_mut().enumerate() {
+        let one = S::get(s, start_value, i) * X::get(x, x_value, i);
+        let (c, d) = (C::get(c, c_value, i), D::get(d, d_value, i));
+        let mut v = if FUSED { c.mul_add(d, one) } else { c * d + one };
+        v = T::apply(v, tx, ty, tvx, tvy, i);
+        if RECTIFIED {
+            v = relu(v);
+        }
+        *slot = v.to_le_bytes();
+    }
+}
 /// A bound operand's slice when a step reads it, asserted to be the output's length so `at`'s
 /// contract holds.
 #[inline(always)]
@@ -405,6 +430,11 @@ trait Arch {
         out: &mut [Element],
     );
     fn led<'c, S: Start, C: Start, Y: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
+        frame: &Frame<'c>,
+        bind: &Binding<'c>,
+        out: &mut [Element],
+    );
+    fn products<'c, S: Start, X: Start, C: Start, D: Start, T: Step, const FUSED: bool, const RECTIFIED: bool>(
         frame: &Frame<'c>,
         bind: &Binding<'c>,
         out: &mut [Element],
@@ -432,10 +462,34 @@ impl Arch for Base {
     ) {
         led::<S, C, Y, X, FUSED, DEGREE>(frame, bind, out);
     }
+    #[inline(never)]
+    fn products<'c, S: Start, X: Start, C: Start, D: Start, T: Step, const FUSED: bool, const RECTIFIED: bool>(
+        frame: &Frame<'c>,
+        bind: &Binding<'c>,
+        out: &mut [Element],
+    ) {
+        products::<S, X, C, D, T, FUSED, RECTIFIED>(frame, bind, out);
+    }
 }
 #[cfg(target_arch = "x86_64")]
 mod x86 {
-    use super::{Arch, Binding, Element, Frame, Start, Step, fused, horner, led};
+    use super::{Arch, Binding, Element, Frame, Start, Step, fused, horner, led, products};
+    #[target_feature(enable = "avx2")]
+    fn products_avx2<'c, S: Start, X: Start, C: Start, D: Start, T: Step, const FUSED: bool, const RECTIFIED: bool>(
+        frame: &Frame<'c>,
+        bind: &Binding<'c>,
+        out: &mut [Element],
+    ) {
+        products::<S, X, C, D, T, FUSED, RECTIFIED>(frame, bind, out);
+    }
+    #[target_feature(enable = "avx2,fma")]
+    fn products_fma<'c, S: Start, X: Start, C: Start, D: Start, T: Step, const FUSED: bool, const RECTIFIED: bool>(
+        frame: &Frame<'c>,
+        bind: &Binding<'c>,
+        out: &mut [Element],
+    ) {
+        products::<S, X, C, D, T, FUSED, RECTIFIED>(frame, bind, out);
+    }
     #[target_feature(enable = "avx2")]
     fn led_avx2<'c, S: Start, C: Start, Y: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
         frame: &Frame<'c>,
@@ -501,6 +555,15 @@ mod x86 {
             // SAFETY: as for `run`.
             unsafe { led_avx2::<S, C, Y, X, FUSED, DEGREE>(frame, bind, out) }
         }
+        #[inline]
+        fn products<'c, S: Start, X: Start, C: Start, D: Start, T: Step, const FUSED: bool, const RECTIFIED: bool>(
+            frame: &Frame<'c>,
+            bind: &Binding<'c>,
+            out: &mut [Element],
+        ) {
+            // SAFETY: as for `run`.
+            unsafe { products_avx2::<S, X, C, D, T, FUSED, RECTIFIED>(frame, bind, out) }
+        }
     }
     pub(super) struct Fma;
     impl Arch for Fma {
@@ -526,6 +589,15 @@ mod x86 {
         ) {
             // SAFETY: as for `run`.
             unsafe { led_fma::<S, C, Y, X, FUSED, DEGREE>(frame, bind, out) }
+        }
+        #[inline]
+        fn products<'c, S: Start, X: Start, C: Start, D: Start, T: Step, const FUSED: bool, const RECTIFIED: bool>(
+            frame: &Frame<'c>,
+            bind: &Binding<'c>,
+            out: &mut [Element],
+        ) {
+            // SAFETY: as for `run`.
+            unsafe { products_fma::<S, X, C, D, T, FUSED, RECTIFIED>(frame, bind, out) }
         }
     }
 }
@@ -570,7 +642,7 @@ macro_rules! with_step {
                 type $T = Relu;
                 $body
             }
-            (Op::MulAdd | Op::Horner, _) => unreachable!("not a step of a strict tile's loop"),
+            (Op::MulAdd | Op::AddMul | Op::Horner, _) => unreachable!("not a step of a strict tile's loop"),
         }
     };
     ($form:expr, $T:ident => $body:expr, fused) => {
@@ -615,7 +687,7 @@ macro_rules! with_step {
                 type $T = MaVV;
                 $body
             }
-            (Op::Horner, _, _) => unreachable!("chosen before any step is"),
+            (Op::AddMul | Op::Horner, _, _) => unreachable!("chosen before any step is"),
         }
     };
 }
@@ -669,6 +741,57 @@ fn select_led<R: Arch, const FUSED: bool>((s, c, y): (bool, bool, bool), x: bool
     }
 }
 
+/// Chooses the compiled loop for a sum of two products. Each one's factors commute, so a lone slice among
+/// them is always the first.
+fn select_products_plain<R: Arch>(a: (bool, bool), b: (bool, bool), third: Form, rectified: bool) -> KernelFn {
+    fn of<R: Arch, S: Start, X: Start, C: Start, D: Start>(third: Form, rectified: bool) -> KernelFn {
+        if rectified {
+            with_step!(third, T => R::products::<S, X, C, D, T, false, true>, plain)
+        } else {
+            with_step!(third, T => R::products::<S, X, C, D, T, false, false>, plain)
+        }
+    }
+    fn second<R: Arch, S: Start, X: Start>(b: (bool, bool), third: Form, rectified: bool) -> KernelFn {
+        match b {
+            (true, true) => of::<R, S, X, FromSlice, FromSlice>(third, rectified),
+            (true, false) => of::<R, S, X, FromSlice, FromValue>(third, rectified),
+            (false, false) => of::<R, S, X, FromValue, FromValue>(third, rectified),
+            (false, true) => unreachable!("swapped when bound"),
+        }
+    }
+    match a {
+        (true, true) => second::<R, FromSlice, FromSlice>(b, third, rectified),
+        (true, false) => second::<R, FromSlice, FromValue>(b, third, rectified),
+        (false, false) => second::<R, FromValue, FromValue>(b, third, rectified),
+        (false, true) => unreachable!("swapped when bound"),
+    }
+}
+/// [`select_products_plain`] for `Numeric::Fast` tiles.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn select_products_fused<R: Arch>(a: (bool, bool), b: (bool, bool), third: Form, rectified: bool) -> KernelFn {
+    fn of<R: Arch, S: Start, X: Start, C: Start, D: Start>(third: Form, rectified: bool) -> KernelFn {
+        if rectified {
+            with_step!(third, T => R::products::<S, X, C, D, T, true, true>, fused)
+        } else {
+            with_step!(third, T => R::products::<S, X, C, D, T, true, false>, fused)
+        }
+    }
+    fn second<R: Arch, S: Start, X: Start>(b: (bool, bool), third: Form, rectified: bool) -> KernelFn {
+        match b {
+            (true, true) => of::<R, S, X, FromSlice, FromSlice>(third, rectified),
+            (true, false) => of::<R, S, X, FromSlice, FromValue>(third, rectified),
+            (false, false) => of::<R, S, X, FromValue, FromValue>(third, rectified),
+            (false, true) => unreachable!("swapped when bound"),
+        }
+    }
+    match a {
+        (true, true) => second::<R, FromSlice, FromSlice>(b, third, rectified),
+        (true, false) => second::<R, FromSlice, FromValue>(b, third, rectified),
+        (false, false) => second::<R, FromValue, FromValue>(b, third, rectified),
+        (false, true) => unreachable!("swapped when bound"),
+    }
+}
+
 /// Chooses the compiled loop for a strict tile: up to three steps.
 fn select_strict<R: Arch>(start: bool, f: [Form; TILE_STEPS]) -> KernelFn {
     fn third<R: Arch, S: Start, A: Step, B: Step>(f: [Form; TILE_STEPS]) -> KernelFn {
@@ -710,18 +833,11 @@ fn select_fast<R: Arch>(start: bool, f: [Form; TILE_STEPS]) -> KernelFn {
     if start { first::<R, FromSlice>(f) } else { first::<R, FromValue>(f) }
 }
 
-/// The chunk loop, shared by every instantiation: one indirect call per tile per chunk. Loops and
-/// operands are bound once, here, because a run's bindings cannot change between chunks.
-fn elementwise_loop<R: Arch, const FUSED: bool>(
-    tiles: &[Tile],
-    registers_used: usize,
-    sources: &[Source<'_>],
-    scratch: &mut [Element],
-    out: &mut [Element],
-    (first, chunk): (usize, usize),
-    select: impl Fn(bool, [Form; TILE_STEPS]) -> KernelFn,
-) {
-    let bound = |operand: Operand| match operand {
+/// Chooses a loop from which factors of each product are slices, the third step and the rectifier.
+type SelectProducts = fn((bool, bool), (bool, bool), Form, bool) -> KernelFn;
+#[inline(always)]
+fn bound<'a>(operand: Operand, sources: &[Source<'a>]) -> Bound<'a> {
+    match operand {
         Operand::Constant(value) => Bound::Value(value),
         Operand::Register(r) => Bound::Register(r as usize),
         Operand::Source(s) => match &sources[s as usize] {
@@ -729,8 +845,43 @@ fn elementwise_loop<R: Arch, const FUSED: bool>(
             Source::Splat(value) => Bound::Value(*value),
             Source::Walk(walk) => Bound::Walked(walk.register),
         },
+    }
+}
+fn is_slice(bound: Bound<'_>) -> bool {
+    !matches!(bound, Bound::Value(_))
+}
+/// [`bind_tile`] for a sum of two products. Apart, so binding other tiles doesn't pay for it.
+#[inline(never)]
+fn bind_products<'a>(tile: &Tile, sources: &[Source<'a>], select: SelectProducts) -> (KernelFn, Binding<'a>) {
+    let [one, two, third] = tile.steps;
+    // Each product's lone slice goes first.
+    let pair = |a: Operand, b: Operand| {
+        let (a, b) = (bound(a, sources), bound(b, sources));
+        if is_slice(a) { (a, b) } else { (b, a) }
     };
-    let is_slice = |bound: Bound<'_>| !matches!(bound, Bound::Value(_));
+    let ((start, x), (c, d)) = (pair(tile.start, one.x), pair(two.x, two.y));
+    let unused = Bound::Value(0.0);
+    let tx = if third.op == Op::None { unused } else { bound(third.x, sources) };
+    let ty = if third.op == Op::MulAdd { bound(third.y, sources) } else { unused };
+    let form = Form {
+        op: third.op,
+        x: is_slice(tx),
+        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+        y: is_slice(ty),
+    };
+    let kernel = select((is_slice(start), is_slice(x)), (is_slice(c), is_slice(d)), form, tile.rectified);
+    (kernel, Binding { start, x: [x, c, tx], y: [unused, d, ty], coefficients: tile.coefficients })
+}
+
+/// The compiled loop for `tile` and its operands. Always inlined: a small call would pay for handing the
+/// result back through memory.
+#[inline(always)]
+fn bind_tile<'a, R: Arch, const FUSED: bool>(
+    tile: &Tile,
+    sources: &[Source<'a>],
+    select: impl Fn(bool, [Form; TILE_STEPS]) -> KernelFn,
+) -> (KernelFn, Binding<'a>) {
+    let bound = |operand: Operand| bound(operand, sources);
     // Most tiles leave steps unused, and most steps leave `y` unused: those bind nothing at all.
     let step = |step: TileStep| {
         let unused = Bound::Value(0.0);
@@ -744,23 +895,34 @@ fn elementwise_loop<R: Arch, const FUSED: bool>(
         };
         (form, x, y)
     };
-    let bind = |tile: &Tile| {
-        let (a, b, c) = (step(tile.steps[0]), step(tile.steps[1]), step(tile.steps[2]));
-        let start = bound(tile.start);
-        let mut binding = Binding { start, x: [a.1, b.1, c.1], y: [a.2, b.2, c.2], coefficients: tile.coefficients };
-        let kernel = if tile.led() {
-            if !is_slice(binding.start) {
-                std::mem::swap(&mut binding.start, &mut binding.x[1]);
-            }
-            let forms = (is_slice(binding.start), is_slice(binding.x[1]), is_slice(binding.y[1]));
-            select_led::<R, FUSED>(forms, a.0.x, tile.degree)
-        } else if tile.degree > 0 {
-            select_horner::<R, FUSED>(is_slice(start), a.0.x, tile.degree)
-        } else {
-            select(is_slice(start), [a.0, b.0, c.0])
-        };
-        (kernel, binding)
+    let (a, b, c) = (step(tile.steps[0]), step(tile.steps[1]), step(tile.steps[2]));
+    let start = bound(tile.start);
+    let mut binding = Binding { start, x: [a.1, b.1, c.1], y: [a.2, b.2, c.2], coefficients: tile.coefficients };
+    let kernel = if tile.led() {
+        if !is_slice(binding.start) {
+            std::mem::swap(&mut binding.start, &mut binding.x[1]);
+        }
+        let forms = (is_slice(binding.start), is_slice(binding.x[1]), is_slice(binding.y[1]));
+        select_led::<R, FUSED>(forms, a.0.x, tile.degree)
+    } else if tile.degree > 0 {
+        select_horner::<R, FUSED>(is_slice(start), a.0.x, tile.degree)
+    } else {
+        select(is_slice(start), [a.0, b.0, c.0])
     };
+    (kernel, binding)
+}
+/// The chunk loop, shared by every instantiation: one indirect call per tile per chunk. Loops and
+/// operands are bound once, here, because a run's bindings cannot change between chunks.
+fn elementwise_loop<R: Arch, const FUSED: bool>(
+    tiles: &[Tile],
+    registers_used: usize,
+    sources: &[Source<'_>],
+    scratch: &mut [Element],
+    out: &mut [Element],
+    (first, chunk): (usize, usize),
+    (select, select_products): (impl Fn(bool, [Form; TILE_STEPS]) -> KernelFn, SelectProducts),
+) {
+    let bind = |tile: &Tile| bind_tile::<R, FUSED>(tile, sources, &select);
     let any_walk = sources.iter().any(|source| matches!(source, Source::Walk(_)));
     let width = out.len().min(chunk);
     let (registers, walked) = scratch.split_at_mut(registers_used * width);
@@ -775,6 +937,11 @@ fn elementwise_loop<R: Arch, const FUSED: bool>(
             }
         }
         for tile in tiles {
+            if tile.sums_products() {
+                let (kernel, binding) = bind_products(tile, sources, select_products);
+                run_tile(kernel, tile.dst, &binding, (registers, registers_used, width), walked, first, out);
+                continue;
+            }
             let (kernel, binding) = bind(tile);
             run_tile(kernel, tile.dst, &binding, (registers, registers_used, width), walked, first, out);
         }
@@ -783,7 +950,8 @@ fn elementwise_loop<R: Arch, const FUSED: bool>(
     let bound_tiles: Vec<(KernelFn, Dst, Binding<'_>)> = tiles
         .iter()
         .map(|tile| {
-            let (kernel, binding) = bind(tile);
+            let (kernel, binding) =
+                if tile.sums_products() { bind_products(tile, sources, select_products) } else { bind(tile) };
             (kernel, tile.dst, binding)
         })
         .collect();
@@ -972,13 +1140,21 @@ pub(crate) fn elementwise(
                 scratch,
                 out,
                 (first, chunk),
-                select_fast::<x86::Fma>,
+                (select_fast::<x86::Fma>, select_products_fused::<x86::Fma>),
             );
         }
         // AArch64's baseline already has the instruction `mul_add` compiles to.
         #[cfg(target_arch = "aarch64")]
         (Isa::Fma, false) => {
-            elementwise_loop::<Base, true>(&stage.fast, r, sources, scratch, out, (first, chunk), select_fast::<Base>);
+            elementwise_loop::<Base, true>(
+                &stage.fast,
+                r,
+                sources,
+                scratch,
+                out,
+                (first, chunk),
+                (select_fast::<Base>, select_products_fused::<Base>),
+            );
         }
         #[cfg(target_arch = "x86_64")]
         (Isa::Avx2 | Isa::Fma, _) => {
@@ -989,7 +1165,7 @@ pub(crate) fn elementwise(
                 scratch,
                 out,
                 (first, chunk),
-                select_strict::<x86::Avx2>,
+                (select_strict::<x86::Avx2>, select_products_plain::<x86::Avx2>),
             );
         }
         _ => elementwise_loop::<Base, false>(
@@ -999,7 +1175,7 @@ pub(crate) fn elementwise(
             scratch,
             out,
             (first, chunk),
-            select_strict::<Base>,
+            (select_strict::<Base>, select_products_plain::<Base>),
         ),
     }
 }
