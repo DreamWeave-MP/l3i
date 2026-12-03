@@ -1061,6 +1061,7 @@ public:
         if (record.end.empty()) error(record.keyword, "expected 'end' to close 'match'");
         bool booleans[2] = {}; // Whether an unguarded arm takes it.
         bool runs = false; // Whether comparing can run code, which could assign the subject.
+        size_t comparisons = 0;
         for (size_t k = 0; k < record.arms.size(); ++k)
         {
             const MatchArm& arm = record.arms[k];
@@ -1069,6 +1070,7 @@ public:
             auto* body = k + 1 < node->body.size ? node->body.data[k + 1]->as<Luau::AstStatBlock>() : nullptr;
             auto* patterns = body && body->body.size ? body->body.data[0]->as<Luau::AstStatAssign>() : nullptr;
             if (!patterns) continue;
+            comparisons += patterns->values.size;
             for (Luau::AstExpr* pattern : patterns->values)
             {
                 const char* what = unsupported(pattern);
@@ -1081,7 +1083,8 @@ public:
         }
         const size_t id = record.keyword.begin;
         const auto* local = condition->as<Luau::AstExprLocal>();
-        const bool direct = local && !(runs && changes(local));
+        // What belongs to another function is read once, not for every pattern.
+        const bool direct = local && !(runs && changes(local)) && !(local->upvalue && comparisons > 1);
         const std::string names = path(condition);
         const std::string named = local ? std::string(local->local->name.value) : std::string();
         // What is stock Luau on one line can be written twice in the text that types read.

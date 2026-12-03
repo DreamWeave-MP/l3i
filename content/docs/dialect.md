@@ -449,8 +449,9 @@ diagnostic names what was tried.
 With a guard an arm covers nothing, and a subject that is any `string` needs an `else`.
 
 It lowers to the `if` chain you would have written. A subject that is a local name is compared
-directly. Any other is held in one local for the match, which takes a register; so is a local that
-another function may assign, when a guard or a pattern could run code. The checker compares a local or a
+directly. Any other is held in one local for the match, which takes a register; so is a local of
+another function, when there are two patterns or more, and a local that another function may assign,
+when a guard or a pattern could run code. The checker compares a local or a
 field path itself, so `shape` narrows with `shape.kind` in each arm.
 
 - `match` and `when` stay ordinary names. A match is a statement that begins with `match`, a value

@@ -86,6 +86,22 @@ fn what_is_around_a_match_does_not_change_it() {
 }
 
 #[test]
+fn a_subject_of_another_function_is_read_once() {
+    let code = |body: &str| {
+        let source = format!("local state = ... local function f() {body} return 0 end state = 1 return f");
+        l3i::source::disassemble(&source, &l3i::source::CompileOptions { optimization_level: 2, ..Default::default() })
+            .unwrap()
+    };
+    let matched = code("match state when 'a', 'b' then return 1 when 'c' then return 2 else end");
+    assert_eq!(matched.matches("GETUPVAL").count(), 1, "{matched}");
+    assert_eq!(
+        matched,
+        code("do local s = state if s == 'a' or s == 'b' then return 1 elseif s == 'c' then return 2 else end end")
+    );
+    assert_eq!(code("match state when 'a' then return 1 else end"), code("if state == 'a' then return 1 else end"));
+}
+
+#[test]
 fn a_subject_may_hold_functions() {
     run(r"
         local function f() match function() end when nil then return 0 else return 1 end end
