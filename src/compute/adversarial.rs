@@ -1297,6 +1297,41 @@ fn softmax_notices_nans_of_either_sign() {
     }
 }
 
+/// A program of one product takes a shorter way when its operands lie in order. Wherever they start,
+/// and however else they lie, the answer is the ordered triple loop's, to the bit.
+#[test]
+fn a_lone_product_reads_its_operands_wherever_they_lie() {
+    let domain = Domain::new(1 << 10, 1 << 10);
+    let budget = Budget::new(1 << 24);
+    let mut rng = Rng(0x10ae_0000_0000_0001);
+    // In order but past other elements, then spread out, then transposed.
+    let layouts = |values: &[f32], rows: usize, cols: usize| {
+        let mut shifted = vec![f32::NAN; 3];
+        shifted.extend_from_slice(values);
+        shifted.push(f32::NAN);
+        let shape = Shape::Matrix(rows, cols);
+        let shifted = Tensor::from_storage(Arc::new(Vector(bytes_of(&shifted))), shape, 12, [cols * 4, 4]).unwrap();
+        [shifted, laid_out(values, rows, cols, 2, false), laid_out(values, rows, cols, 1, true)]
+    };
+    // The last row needs scratch, so it never takes the shorter way.
+    for (m, k, n) in [(2, 2, 2), (3, 5, 9), (8, 8, 8), (13, 16, 33), (9, 64, 129), (7, 300, 97)] {
+        let (a, b) = (rng.row(m * k, 0), rng.row(k * n, 0));
+        let x = Expr::slot(0, Shape::Matrix(m, k), domain.clone()).unwrap();
+        let y = Expr::slot(1, Shape::Matrix(k, n), domain.clone()).unwrap();
+        let program = x.matmul(&y).unwrap().compile().unwrap();
+        let expected: Vec<u32> = ordered_product(&a, &b, m, k, n, false).iter().map(|v| v.to_bits()).collect();
+        for (i, left) in layouts(&a, m, k).iter().enumerate() {
+            for (j, right) in layouts(&b, k, n).iter().enumerate() {
+                let mut out = vec![0x55u8; m * n * 4];
+                program.run_into(&[left.borrow(), right.borrow()], &mut out, &budget).unwrap();
+                let actual: Vec<u32> = floats(&out).iter().map(|v| v.to_bits()).collect();
+                assert_eq!(actual, expected, "{m}x{k}x{n} layouts {i} and {j}");
+            }
+        }
+    }
+    assert_eq!(budget.used(), 0);
+}
+
 /// Weights prepared for one kind of product still answer every other kind, from their elements.
 #[test]
 fn prepared_weights_serve_products_they_were_not_packed_for() {

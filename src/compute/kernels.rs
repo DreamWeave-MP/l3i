@@ -1654,6 +1654,21 @@ fn tiny_product<const FUSED: bool>(a: &[Element], b: &[Element], k: usize, n: us
     }
 }
 
+/// A product of one pass over `b` where it lies. Apart from the general body, which first computes what
+/// every kind of product might need: more work than a small product's arithmetic.
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+fn one_pass<const FUSED: bool>(
+    a: &[Element],
+    b: &[Element],
+    (m, k, n, stride): (usize, usize, usize, usize),
+    out: &mut [Element],
+) {
+    let pass = Pass { a, k, start: 0, rows: k, first: 0, n, vectors: true };
+    let factors = InPlace { b, n: stride, first_column: 0, start: 0, end: k };
+    whole_pass::<FUSED, _>(pass, factors, out, m, n);
+}
+
 /// The row-major `a @ b` kernel. Each pass of `b` covers ascending `k`, so each output element sees
 /// its products in increasing `k` whichever order its neighbours are computed in.
 #[inline(always)]
@@ -1679,6 +1694,10 @@ fn matmul_body<const FUSED: bool>(
     // Prepared weights only reach a single row here as the last piece of work shared out.
     if m == 1 && right.is_none() {
         return stream_row::<FUSED>(a, b, n, out);
+    }
+    #[cfg(target_arch = "x86_64")]
+    if vectors && right.is_none() && k <= K_BLOCK && n <= column_block(k) && reads_in_place(m, k, n, vectors) {
+        return one_pass::<FUSED>(a, b, (m, k, n, stride), out);
     }
     let mut prepared = right;
     for (start, end, first, cols) in passes(k, n) {

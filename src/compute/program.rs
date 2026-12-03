@@ -751,6 +751,38 @@ impl Program {
         self.execute(inputs, out, budget, isa, chunk, None)
     }
 
+    /// Runs a program that is one product needing nothing but its operands, and says whether it was one.
+    /// [`Self::execute`] gives the same result, but its setup for every kind of stage costs a small product
+    /// more than the arithmetic does.
+    #[allow(clippy::many_single_char_names)] // The matmul names are the mathematics'.
+    fn lone_product(&self, inputs: &[View<'_>], out: &mut [u8], isa: Isa) -> bool {
+        let [Stage { work, .. }] = self.stages.as_slice() else { return false };
+        let Work::MatMul { a: Value::Slot(a), b: Value::Slot(b), .. } = work else { return false };
+        let (a, b) = (&inputs[*a as usize], &inputs[*b as usize]);
+        let ((m, k), n) = (a.shape.dims(), b.shape.dims().1);
+        if a.prepared.is_some()
+            || b.prepared.is_some()
+            || a.strides != [k * 4, 4]
+            || b.strides != [n * 4, 4]
+            || !work.reads_inputs()
+            || kernels::matmul_scratch(m, k, n, isa) != 0
+        {
+            return false;
+        }
+        let elements = |view: &View<'_>, count: usize| view.offset..view.offset + count * 4;
+        let operands = kernels::Operands {
+            a: a.bytes[elements(a, m * k)].as_chunks::<4>().0,
+            b: b.bytes[elements(b, k * n)].as_chunks::<4>().0,
+            k,
+            n,
+            stride: n,
+            left: None,
+            right: None,
+        };
+        kernels::matmul(&operands, out, &mut [], isa);
+        true
+    }
+
     #[allow(clippy::many_single_char_names)] // The matmul names are the mathematics'.
     #[allow(clippy::too_many_lines)] // One match, one arm per kind of stage, around their common setup.
     fn execute(
@@ -764,6 +796,9 @@ impl Program {
     ) -> Result<()> {
         // A strict program never fuses, whatever it is asked to run with.
         let isa = if isa == Isa::Fma && self.numeric == Numeric::Strict { Isa::detect() } else { isa };
+        if executor.is_none() && self.lone_product(inputs, out, isa) {
+            return Ok(());
+        }
         // Only a multi-stage program has temporaries; a single stage performs no heap work here.
         let last = self.stages.len() - 1;
         let mut temps: Vec<Option<Tensor>> = Vec::new();
