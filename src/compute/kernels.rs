@@ -1101,9 +1101,11 @@ macro_rules! block_kernel {
 #[inline]
 #[target_feature(enable = "avx2")]
 fn lane_mask(lanes: usize) -> std::arch::x86_64::__m256i {
-    let mask: [i32; 8] = std::array::from_fn(|lane| if lane < lanes { -1 } else { 0 });
+    // Read from a table: every kernel call needs one, and computing it costs a short block's arithmetic.
+    const WINDOW: [i32; 16] = [-1, -1, -1, -1, -1, -1, -1, -1, 0, 0, 0, 0, 0, 0, 0, 0];
+    let window = &WINDOW[8 - lanes..][..8];
     // SAFETY: thirty-two bytes, read without an alignment requirement.
-    unsafe { std::arch::x86_64::_mm256_loadu_si256(mask.as_ptr().cast()) }
+    unsafe { std::arch::x86_64::_mm256_loadu_si256(window.as_ptr().cast()) }
 }
 /// Rows of factors, `step` elements apart: adjacent when packed, a column block of `b` when not.
 #[cfg(target_arch = "x86_64")]

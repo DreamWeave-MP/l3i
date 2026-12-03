@@ -344,6 +344,10 @@ local mutations: { Mutation } = {
 
 	{ label = "parallel: a shared packing isn't charged", file = "program.rs",
 	  old = "charge(budget, if shares { kernels::prepared_right_elements(k, n) * 4 } else { 0 })?;", new = "charge(budget, 0)?;" },
+	{ label = "kernels: a mask keeps one lane too few", file = "kernels.rs",
+	  old = "let window = &WINDOW[8 - lanes..][..8];", new = "let window = &WINDOW[(8 - lanes + 1).min(8)..][..8];" },
+	{ label = "kernels: a mask keeps one lane too many", file = "kernels.rs",
+	  old = "let window = &WINDOW[8 - lanes..][..8];", new = "let window = &WINDOW[(8 - lanes).saturating_sub(1)..][..8];" },
 	{ label = "budget: the peak is never raised", file = "storage.rs",
 	  old = "if now > self.peak.load(Ordering::Relaxed) {", new = "if now > usize::MAX - 1 {" },
 	{ label = "budget: the peak follows the charge that came last", file = "storage.rs",
