@@ -110,10 +110,11 @@ fn a_subject_may_hold_functions() {
         when nil, 3 then error('no')
         when a if true then error('no')
         else log ..= ' nested' end
+        match (function(g) return g end)(@[native] function() return 1 end) when nil then error('no') else log ..= ' argument' end
         match function() if a then return if a then 1 else 2 elseif 1 then for _ = 1, 2 do end end repeat local x = 1 until x end == a
         when true then error('no') when false then log ..= ' blocks' end
         for i = 1, 2 do match not function() end when false then if i == 1 then continue end log ..= ' loop' break end end
-        assert(log == 'or ?? if call when nested blocks loop', log)
+        assert(log == 'or ?? if call when nested argument blocks loop', log)
     ");
     // None of these is one.
     run(r"

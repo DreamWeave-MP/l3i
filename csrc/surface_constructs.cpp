@@ -200,7 +200,7 @@ private:
         for (size_t i = 0; i < tokens.size(); ++i)
         {
             const int t = tokens[i].type;
-            if (t == '(' || t == '[' || t == '{' || t == T::InterpStringBegin) opened.push_back(i);
+            if (t == '(' || t == '[' || t == '{' || t == T::AttributeOpen || t == T::InterpStringBegin) opened.push_back(i);
             else if ((t == ')' || t == ']' || t == '}' || t == T::InterpStringEnd) && !opened.empty())
             {
                 partners[opened.back()] = i;
@@ -223,7 +223,7 @@ private:
         for (size_t i = 0; i < tokens.size(); ++i)
         {
             const int t = tokens[i].type;
-            if (t == '(' || t == '[' || t == '{') bases.push_back(angles.size());
+            if (t == '(' || t == '[' || t == '{' || t == T::AttributeOpen) bases.push_back(angles.size());
             else if (t == ')' || t == ']' || t == '}')
             {
                 angles.resize(bases.back());
