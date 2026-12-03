@@ -771,6 +771,27 @@ fn pinned_pool(threads: usize) -> rayon::ThreadPool {
     rayon::ThreadPoolBuilder::new().num_threads(threads).start_handler(pin_current).build().unwrap()
 }
 
+/// Bytes that start on a cache line.
+struct OnLines {
+    storage: Vec<u8>,
+    start: usize,
+    len: usize,
+}
+impl OnLines {
+    fn new(bytes: &[u8]) -> Self {
+        let mut storage = vec![0u8; bytes.len() + 64];
+        let start = storage.as_ptr().align_offset(64);
+        storage[start..start + bytes.len()].copy_from_slice(bytes);
+        Self { storage, start, len: bytes.len() }
+    }
+    fn bytes(&self) -> &[u8] {
+        &self.storage[self.start..self.start + self.len]
+    }
+    fn bytes_mut(&mut self) -> &mut [u8] {
+        &mut self.storage[self.start..self.start + self.len]
+    }
+}
+
 fn ours_elementwise(
     label: &str,
     graph: Graph,
@@ -781,8 +802,10 @@ fn ours_elementwise(
     let domain = Domain::new(1 << 16, 1 << 12);
     let budget = Budget::new(1 << 30);
     let (a, b) = (hard_fixture(n, 1, false), hard_fixture(n, 2, false));
-    let (ab, bb) = (bytes_of(&a), bytes_of(&b));
-    let mut out = vec![0u8; n * 4];
+    // On cache lines, where the engine's own buffers and CubeCL's start. A plain `Vec` starts 16 bytes past.
+    let (ab, bb) = (OnLines::new(&bytes_of(&a)), OnLines::new(&bytes_of(&b)));
+    let mut out = OnLines::new(&vec![0u8; n * 4]);
+    let (ab, bb, out) = (ab.bytes(), bb.bytes(), out.bytes_mut());
     for threads in THREADS {
         let pool = (threads > 1).then(|| pinned_pool(threads));
         let part = n.div_ceil(threads);
@@ -792,8 +815,8 @@ fn ours_elementwise(
         row(&format!("ours_{label}_threads{threads}"), n, || {
             if threads == 1 {
                 let shape = Shape::Matrix(1, n);
-                let views = [View::contiguous(&ab, shape).unwrap(), View::contiguous(&bb, shape).unwrap()];
-                full.run_into(black_box(&views), black_box(&mut out), &budget).unwrap();
+                let views = [View::contiguous(ab, shape).unwrap(), View::contiguous(bb, shape).unwrap()];
+                full.run_into(black_box(&views), black_box(&mut *out), &budget).unwrap();
             } else {
                 pool.as_ref().expect("threaded rows have a pool").install(|| {
                     out.par_chunks_mut(part * 4).enumerate().for_each(|(index, chunk)| {
@@ -809,12 +832,12 @@ fn ours_elementwise(
                     });
                 });
             }
-            black_box(&out);
+            black_box(&*out);
         });
         if let Some((oracle, step)) = oracle {
             println!(
                 "ours_{label}_check threads={threads} n={n} differences={}",
-                differences(&floats(&out), &apply(oracle, &a, &b, step))
+                differences(&floats(out), &apply(oracle, &a, &b, step))
             );
         }
     }
@@ -830,18 +853,17 @@ fn ours_elementwise(
         let (xb, yb) = (bytes_of(&x), bytes_of(&y));
         let shape = Shape::Matrix(1, n);
         let views = [View::contiguous(&xb, shape).unwrap(), View::contiguous(&yb, shape).unwrap()];
-        graph(shape, &domain).compile().unwrap().run_into(&views, &mut out, &budget).unwrap();
+        graph(shape, &domain).compile().unwrap().run_into(&views, &mut *out, &budget).unwrap();
         if let Some((oracle, step)) = oracle {
             println!(
                 "ours_{label}_edges n={n} differences={}",
-                differences(&floats(&out), &apply(oracle, &x, &y, step))
+                differences(&floats(out), &apply(oracle, &x, &y, step))
             );
         }
     }
 }
 
 fn ours() {
-    pin_current(0);
     println!(
         "# side=ours isa={:?} fast={:?} metric=user_instructions_all_threads samples={SAMPLES}",
         Isa::detect(),

@@ -8,7 +8,7 @@ December 2026, branch `perf/compute-saturation`. The start is `4f50940`: the RFC
 - **8 threads, workers kept awake:** ahead of the best rival on 7 of 9 shapes, level on 1 (200x1000x1000), 6% behind at 1024.
 - **8 threads, workers that sleep between calls:** ahead on 4 of 9 shapes, level on 1 (512). Behind on 4: 49% at 128, 14% at 200x1000x1000, 7% at 256, 6% at 1024.
 - **Other libraries:** ahead of matrixmultiply at all 17 one-thread shapes, and of BLIS at 16. BLIS is 4% ahead at 1024, in a run where the machine was busy.
-- **CubeCL:** we win products by 24 to 28%. A busy second run has it ahead on 5 of 6 elementwise tests, by 9 to 37%.
+- **CubeCL:** we win products by 24 to 28%. It is ahead on 5 of 6 large elementwise tests: 23 to 32% on residual, 3 to 9% on the rest.
 - **Small products:** LIBXSMM beats us by 13% at 32, 6% at 64 and 3 to 4% at 2 and 8. We beat it at 4 by 15%, and are level at 16 and 48. It builds machine code while running, which L3i may not do.
 - **Not saturated:** elementwise work, tiny calls, small products, 1000 square and up.
 - **ARM:** the tests pass under QEMU. Its speed was not measured. AVX-512 was not run at all.
@@ -231,19 +231,18 @@ CubeCL 0.11.3, best of its three widths, each side in its own process. Raw numbe
 | Product 384 square, Fast | 4.06M | 6.57M | -38% |
 | Product 240 square, Strict | 1.85M | 2.83M | -35% |
 
-**A second run, at `002da3d`, is worse for us** (`cubecl-002da3d.txt`, lowest of 2 rounds and of the three widths). The machine was busy during it, which hurts both sides by unknown amounts. Our elementwise code is the same in both runs. Why CubeCL came out 10 to 22% faster than before on most rows is not known. **Treat elementwise against CubeCL as behind until a quiet run settles it.**
+**Later runs at `002da3d` are worse for us.** The first (`cubecl-002da3d.txt`) was disturbed by builds. Then 57 alternating rounds with the old benchmark had CubeCL ahead by 7 to 37% on 5 of 6 tests. That benchmark had two flaws against us: our buffers started 16 bytes past a cache line, and our side moved itself to core 0, busy or not. With both fixed, the lowest of 19 alternating rounds (`cubecl-aligned.txt`), million numbers, one thread, cycles:
 
-| Work, one thread | Ours | CubeCL | Ours against it |
+| Work | Ours | CubeCL | Ours against it |
 |---|---:|---:|---:|
-| Polynomial, Fast, a million numbers | 1.59M | 1.42M | **+12%** |
-| Chain, Fast, a million | 2.31M | 2.11M | **+9%** |
-| Residual, Fast, a million | 1.79M | 1.43M | **+25%** |
-| Polynomial, Strict, a million | 2.63M | 2.23M | **+18%** |
-| Chain, Strict, a million | 2.57M | 2.69M | -4% |
-| Residual, Strict, a million | 2.01M | 1.47M | **+37%** |
-| Product 240 square, Fast | 0.96M | 1.34M | -28% |
-| Product 384 square, Fast | 3.96M | 5.28M | -25% |
-| Product 240 square, Strict | 1.84M | 2.41M | -24% |
+| Polynomial, Fast | 1.39M | 1.31M | **+6%** |
+| Chain, Fast | 2.01M | 1.96M | **+3%** |
+| Residual, Fast | 1.59M | 1.29M | **+23%** |
+| Polynomial, Strict | 2.26M | 2.06M | **+9%** |
+| Chain, Strict | 2.31M | 2.52M | -8% |
+| Residual, Strict | 1.83M | 1.38M | **+32%** |
+
+CubeCL's row is the best of three widths, so it gets three tries a round to our one. Programs sharing the machine moved medians by up to 50%, so only the lowest is compared. Products, in the disturbed run: ours 24 to 28% ahead. The cause is not proven. The likely one is that CubeCL runs a whole formula in one loop, where ours goes through memory between pieces of at most three steps.
 
 At 16 numbers CubeCL takes 210,000 cycles or more per run, against 1,300 to 1,800 for ours with this harness's overhead.
 
@@ -345,7 +344,7 @@ One 16-number polynomial takes about 540 clock ticks with probes, of which the p
 1. **Small products**: 13% behind LIBXSMM at 32 and 6% at 64. About 2 instructions too many in each step, and 67 for each block.
 2. **Tiny elementwise calls**: 490 to 870 cycles, where a handwritten loop takes 25 to 31. Setup, budget charging and choosing the loop take most of it.
 3. **8 threads, sleeping workers**: behind on 4 of 9 shapes, worst at 128 (49%). Most of that gap is waking workers, which the host owns.
-4. **Elementwise against CubeCL**: 9 to 37% behind on 5 of 6 large tests in a busy run. Needs a quiet rerun first. In residual graphs a value read several times still goes through memory.
+4. **Elementwise against CubeCL**: 23 to 32% behind on large residual tests, 3 to 9% on three others. In residual graphs a value read several times still goes through memory.
 5. **1000 square and up**: level with OpenBLAS on one thread, but only 85 to 89% of the limit.
 6. **Code size**: trim the 1,800 three-step loops to the combinations real graphs use.
 7. **1x64x64**: 5% slower since `c927f83`, cause not found.
