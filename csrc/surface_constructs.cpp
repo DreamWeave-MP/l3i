@@ -1659,7 +1659,7 @@ public:
             if (bound == place.indexText) place.indexText.clear();
         }
         // What belongs to another function is read once, not for every field.
-        if (auto* outer = index->expr->as<Luau::AstExprLocal>(); outer && outer->upvalue && local->pattern.fields.size() > 1) place.baseText.clear();
+        if (auto* outer = index->expr->as<Luau::AstExprLocal>(); wanted == Rewrite::Compile && outer && outer->upvalue && local->pattern.fields.size() > 1) place.baseText.clear();
         for (const PatternField& field : local->pattern.fields)
         {
             if (field.key.empty() || field.target.record || field.target.range.empty()) continue;
@@ -1838,7 +1838,7 @@ public:
                 items.push_back({field, map.range(item.value->location), settled(item.value, true)});
             }
         }
-        if (auto* outer = node->expr->as<Luau::AstExprLocal>(); outer && outer->upvalue && items.size() > 1) at.baseText.clear();
+        if (auto* outer = node->expr->as<Luau::AstExprLocal>(); wanted == Rewrite::Compile && outer && outer->upvalue && items.size() > 1) at.baseText.clear();
         // The declarations of what is held, the values in source order, then the writes.
         std::vector<std::pair<Range, std::vector<Part>>> kept; // Copied ranges, and what precedes each.
         std::unordered_map<size_t, size_t> vectors;            // Of those, the vectors, to their items.
@@ -2007,13 +2007,21 @@ public:
             chained.push_back(&whole);
         }
         withholdCaptured(groups, chained);
-        // Native code would give a local its first value's type, which is not the result's.
+        // Native code would give a local the declared type of the one it begins as.
         const auto untyped = [&](const Taker& taken) {
             if (!taken.declares || taken.local->annotation) return;
             const Range name = map.range(taken.local->location);
             document.rewrites.push_back({{name.end, name.end}, Rewrite::Split, name, {literal(": any")}, {}, Rewrite::Compile});
         };
-        for (const Group& group : groups) untyped(group.taken);
+        for (const Group& group : groups)
+        {
+            const Luau::AstExpr* first = group.first;
+            for (;;)
+                if (auto* inner = first->as<Luau::AstExprGroup>()) first = inner->expr;
+                else if (auto* cast = first->as<Luau::AstExprTypeAssertion>()) first = cast->expr;
+                else break;
+            if (first->is<Luau::AstExprLocal>()) untyped(group.taken);
+        }
         for (const Chain* whole : chained) untyped(whole->taken);
         for (auto& entry : chains)
         {

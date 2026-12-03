@@ -950,7 +950,7 @@ private:
     // call. Elements with gaps between them take the call longer.
     static constexpr size_t boundScaleThreshold = 10, boundStridedScaleThreshold = 13;
     // The same for `buffer.copy`.
-    static constexpr size_t copyThreshold = 6;
+    static constexpr size_t copyThreshold = 5;
 
     struct KnownDataOp
     {
