@@ -52,6 +52,7 @@ include = [
     "tests/**",
     "examples/**",
     "benches/**",
+    "!benches/export-inlining.md",
     "scripts/**",
     "/README.md",
     "/LICENSE-MIT",
