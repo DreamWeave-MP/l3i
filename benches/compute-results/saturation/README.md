@@ -1,13 +1,13 @@
 # CPU saturation campaign (RFC, issue 10)
 
-December 2026, branch `perf/compute-saturation`. The start is `4f50940`: the RFC branch at `cd1ba8e` with `main` merged, because a yanked dependency stopped it building. The end is `002da3d`. **The next two sections of results were taken at `002da3d` (one thread) and `1c43665` (8 threads, two changes earlier). Older tables say which commit they came from.** Nothing was pushed, merged or released.
+December 2026, branch `perf/compute-saturation`. The start is `4f50940`: the RFC branch at `cd1ba8e` with `main` merged, because a yanked dependency stopped it building. The end is `002da3d`. **The next two sections of results were taken at `002da3d`. Older tables say which commit they came from.** Nothing was pushed, merged or released.
 
 **The answer in short.**
 
-- **One thread:** ahead of OpenBLAS at 15 of 17 shapes, level at 1000. At 1024 the last run was 7% behind and an earlier quiet one was level (`1c43665`, 75.4M against an earlier 76.1M).
-- **8 threads, workers kept awake:** ahead of the best rival on 7 of 9 shapes, level on 1 (200x1000x1000), 6% behind at 1024.
-- **8 threads, workers that sleep between calls:** ahead on 4 of 9 shapes, level on 1 (512). Behind on 4: 49% at 128, 14% at 200x1000x1000, 7% at 256, 6% at 1024.
-- **Other libraries:** ahead of matrixmultiply at all 17 one-thread shapes, and of BLIS at 16. BLIS is 4% ahead at 1024, in a run where the machine was busy.
+- **One thread:** ahead of OpenBLAS at 15 of 17 shapes, level at 1000 and 1024 (1% behind in a quiet run).
+- **8 threads, workers kept awake:** ahead of the best rival on 8 of 9 shapes, 7% behind at 1024.
+- **8 threads, workers that sleep between calls:** ahead on 5 of 9 shapes. Behind on 4: 51% at 128, 9% at 1024, 6% at 256, 2% at 200x1000x1000.
+- **Other libraries:** ahead of matrixmultiply at all 17 one-thread shapes, and of BLIS at all 17 (by 2% at 1000 and 1024).
 - **CubeCL:** we win products by 24 to 28%. It is ahead on 5 of 6 large elementwise tests: 23 to 32% on residual, 3 to 9% on the rest.
 - **Small products:** LIBXSMM beats us by 13% at 32, 6% at 64 and 3 to 4% at 2 and 8. We beat it at 4 by 15%, and are level at 16 and 48. It builds machine code while running, which L3i may not do.
 - **Not saturated:** elementwise work, tiny calls, small products, 1000 square and up.
@@ -31,7 +31,7 @@ How the threaded tables were taken: first wait until the other programs on the m
 
 ## Final results, one thread, `002da3d`
 
-Fast, cycles, lowest median of 3 rounds (`gemm-one-thread-002da3d.txt`). **Another agent was building during this run.** It slowed 1000 and 1024 for us by 4 to 9% against a quiet run at `1c43665` (1024: 75.4M; 1000: 69.0M at the five-row trial). The other rows match quiet runs.
+Fast, cycles, lowest median of 3 rounds (`gemm-one-thread-002da3d.txt`). **Another agent was building during this run.** It slowed 1000 and 1024, so those two rows come from a quieter run later, 3 rounds. The other rows match quiet runs.
 
 | Shape | Ours | OpenBLAS | BLIS | matrixmultiply |
 |---|---:|---:|---:|---:|
@@ -44,8 +44,8 @@ Fast, cycles, lowest median of 3 rounds (`gemm-one-thread-002da3d.txt`). **Anoth
 | 128x128x128 | 154,978 | 172,440 | 165,394 | 193,357 |
 | 256x256x256 | 1.153M | 1.244M | 1.296M | 1.430M |
 | 512x512x512 | 9.26M | 9.56M | 9.84M | 11.11M |
-| 1000x1000x1000 | 71.8M | 70.8M | 73.7M | 89.3M |
-| 1024x1024x1024 | 82.2M | 76.6M | 79.0M | 94.5M |
+| 1000x1000x1000 | 70.1M | 69.3M | 71.7M | 80.5M |
+| 1024x1024x1024 | 75.8M | 75.4M | 77.5M | 89.6M |
 | 12x128x128 | 14,251 | 23,799 | 20,968 | 33,551 |
 | 31x127x17 | 8,297 | 12,088 | 13,904 | 14,322 |
 | 1000x4x8 | 7,134 | 12,965 | 10,736 | 10,939 |
@@ -53,21 +53,21 @@ Fast, cycles, lowest median of 3 rounds (`gemm-one-thread-002da3d.txt`). **Anoth
 | 100x8x100 | 8,118 | 12,185 | 12,911 | 14,204 |
 | 1000x16x16 | 21,550 | 41,834 | 25,786 | 46,516 |
 
-## 8 threads, `1c43665`
+## 8 threads, `002da3d`
 
-Microseconds, lowest median of 3 rounds, one library per process (`gemm-threads-1c43665.txt`). The two later changes touch small products read in place, single rows and columns, and outputs of at most 16 columns, none of which are in this table. A run at `002da3d` was thrown out: another agent's builds made every library about 1.5 times as slow.
+Microseconds, lowest median of 3 rounds, one library per process (`gemm-threads-002da3d.txt`). Load average 2 at the start. Two earlier runs were thrown out: another agent's builds made every library about 1.5 times as slow.
 
 | Shape | Awake workers | Sleeping workers | Best OpenBLAS | BLIS |
 |---|---:|---:|---:|---:|
-| 128x128x128 | 12.1 | 19.1 | 13.3 | 12.8 |
-| 200x200x200 | 26.7 | 29.7 | 37.4 | 36.0 |
-| 256x256x256 | 53.8 | 60.7 | 56.5 | 67.9 |
-| 512x512x512 | 368.0 | 377.9 | 380.5 | 394.8 |
-| 1024x1024x1024 | 2,987 | 2,984 | 2,828 | 2,850 |
-| 100x1000x400 | 144.3 | 145.0 | 158.6 | 175.1 |
-| 100x1000x1000 | 314.5 | 306.2 | 348.0 | 416.9 |
-| 50x512x512 | 47.5 | 56.3 | 62.1 | 109.6 |
-| 200x1000x1000 | 578.5 | 655.9 | 573.0 | 785.9 |
+| 128x128x128 | 11.9 | 19.6 | 13.7 | 13.0 |
+| 200x200x200 | 26.8 | 29.4 | 38.1 | 34.4 |
+| 256x256x256 | 54.7 | 62.2 | 58.8 | 67.7 |
+| 512x512x512 | 380.4 | 382.6 | 391.7 | 403.9 |
+| 1024x1024x1024 | 2,986 | 3,042 | 2,784 | 2,952 |
+| 100x1000x400 | 140.1 | 155.4 | 164.2 | 181.5 |
+| 100x1000x1000 | 300.5 | 314.4 | 359.0 | 434.2 |
+| 50x512x512 | 51.0 | 57.5 | 64.5 | 108.4 |
+| 200x1000x1000 | 571.4 | 614.0 | 600.7 | 816.6 |
 
 ## Earlier results, `35ccc6b`
 
@@ -338,14 +338,13 @@ One 16-number polynomial takes about 540 clock ticks with probes, of which the p
 - ARM: cross-built with clang, run under `qemu-aarch64-static`. 97 compute tests pass and, at `35ccc6b`, 11 quantized tests (`aarch64-qemu.txt`). Correctness only.
 - Rust 1.95 (the lowest supported): `cargo check --all-features` passes, with `DREAM_NET_NATIVE_LTO=off` because a dependency failed to link otherwise.
 - Packaging: `cargo package` builds the archive (1,159 files, 4 MiB packed), and the packaged copy compiles. It warns that one dependency version is yanked.
-- Planted bugs for the last three changes: 60, 51 and 14 bugs run. Two slipped through: one was a guard that no longer did anything (removed), one a missing test for long single columns (added). All are caught now. **The full set was started again on `002da3d` and stopped when the machine ran out of memory: 76 of 211 bugs ran and all were caught (`mutations-002da3d-partial.txt`). The other 135 have not run on the final code.**
-- Planted bugs, full run: 201 bugs at `af33419`, 197 caught by a failing test, 4 by crashing the test run, none missed. The 4 crashes are out-of-bounds bugs. One control change, which must pass, passed (`mutations.txt`).
+- Planted bugs, full run on the final code (`002da3d`): 211 bugs, 205 caught by a failing test, 6 by crashing the test run, none missed. One control change, which must pass, passed (`mutations.txt`). Earlier partial runs missed two: one was a guard that no longer did anything (removed), one a missing test for long single columns (added).
 
 ## What's left, most promising first
 
 1. **Small products**: 13% behind LIBXSMM at 32 and 6% at 64. About 2 instructions too many in each step, and 67 for each block.
 2. **Tiny elementwise calls**: 490 to 870 cycles, where a handwritten loop takes 25 to 31. Setup, budget charging and choosing the loop take most of it.
-3. **8 threads, sleeping workers**: behind on 4 of 9 shapes, worst at 128 (49%). Most of that gap is waking workers, which the host owns.
+3. **8 threads**: with sleeping workers, behind on 4 of 9 shapes, worst at 128 (51%), mostly the cost of waking workers, which the host owns. Awake, 7% behind at 1024.
 4. **Elementwise against CubeCL**: 23 to 32% behind on large residual tests, 3 to 9% on three others. In residual graphs a value read several times still goes through memory.
 5. **1000 square and up**: level with OpenBLAS on one thread, but only 85 to 89% of the limit.
 6. **Code size**: trim the 1,800 three-step loops to the combinations real graphs use.
