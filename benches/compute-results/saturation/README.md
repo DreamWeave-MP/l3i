@@ -316,6 +316,8 @@ One 16-number polynomial takes about 540 clock ticks with probes, of which the p
 | One call for all row groups, the compiler seeing how the rows of `a` are spaced | 128 to 256: +9 to +12%, as it rebuilt six addresses every step. An empty `asm!` hides the spacing and fixed it (`1c43665`) |
 | Groups of five rows at any width | 16x16x1000 Fast +8%, 22x32x32 +4%, so only single column blocks get them |
 | The in-place check inside the general entry | 2x2x2 +8%, prepared weights +1 to +6%, so it moved to the lone product's path |
+| Elementwise chunks of 512 or 768 numbers instead of 1,024 | Residual at 4,096 numbers: -6 to -11%. Nearly everything else +1 to +8%, 8 rounds |
+| A step that squares its running value, for the residual graph | Not built: it would fit that one benchmark. The general fix is one loop for a whole graph |
 | OpenBLAS's split accumulation | Not tried: it changes the result bits, which Fast promises not to |
 | Vector kernels for every tiny product | 2x2x2: +13%. The textbook loop keeps products of 16 steps or fewer |
 
