@@ -932,8 +932,8 @@ Part stem(size_t offset, std::string text) { return {Part::Stem, std::move(text)
 class Locator final : public Luau::AstVisitor
 {
 public:
-    Locator(const Candidates& candidates, std::string_view source, const Mapping& map, bool clean, Document& document)
-        : candidates(candidates), source(source), map(map), clean(clean), document(document), found(candidates.elses.size()),
+    Locator(const Candidates& candidates, std::string_view source, const Mapping& map, bool clean, Rewrite::Policy wanted, Document& document)
+        : candidates(candidates), source(source), map(map), clean(clean), wanted(wanted), document(document), found(candidates.elses.size()),
           used(candidates.operators.size()), matchFound(candidates.matches.size())
     {
         for (size_t k = 0; k < candidates.layouts.size(); ++k) layoutAt.emplace(candidates.layouts[k].name, k);
@@ -1331,7 +1331,7 @@ public:
         const auto add = [&](Range range, std::vector<Part> parts, Rewrite::Policy policy, Range anchor) {
             document.rewrites.push_back({range, range.empty() ? Rewrite::Open : Rewrite::Replace, anchor, std::move(parts), {}, policy});
         };
-        for (const Rewrite::Policy policy : {Rewrite::Compile, Rewrite::Types})
+        const Rewrite::Policy policy = wanted;
         {
             const bool compiled = policy == Rewrite::Compile;
             const bool held = !compiled || !direct;
@@ -1911,7 +1911,7 @@ public:
                 if (items[k].field->kind == "f32x3") vectors.emplace(kept.size(), k);
                 keep(items[k].value, stem(at.id, "_v" + std::to_string(k) + " = "));
             }
-        for (const Rewrite::Policy policy : {Rewrite::Compile, Rewrite::Types})
+        const Rewrite::Policy policy = wanted;
         {
             size_t cursor = span.begin;
             for (size_t n = 0; n < kept.size(); ++n)
@@ -1946,7 +1946,7 @@ public:
         const Range value = map.range(statement->value->location);
         if (at.field->kind == "f32x3")
         {
-            for (const Rewrite::Policy policy : {Rewrite::Compile, Rewrite::Types})
+            const Rewrite::Policy policy = wanted;
             {
                 std::vector<Part> parts{literal(" local "), stem(at.id, policy == Rewrite::Compile ? "_v: vector = " : "_v = ")};
                 append(parts, reading(at, *at.field));
@@ -2294,6 +2294,7 @@ private:
     std::string_view source;
     const Mapping& map;
     bool clean; // Luau reported no syntax error.
+    Rewrite::Policy wanted; // Who reads the lowering: the other's rewrites need not be made.
     Document& document;
     std::vector<bool> found;
     bool inTypeFunction = false;
@@ -2768,14 +2769,14 @@ Candidates scanConstructs(std::string_view source)
 }
 
 void locateConstructs(const Candidates& candidates, std::string_view source, const std::string& text, const std::vector<Segment>& segments,
-    const std::vector<std::pair<Range, Range>>& calls, Document& document)
+    const std::vector<std::pair<Range, Range>>& calls, Rewrite::Policy policy, Document& document)
 {
     Luau::Allocator allocator;
     Luau::AstNameTable names(allocator);
     const Luau::ParseResult parsed = Luau::Parser::parse(text.data(), text.size(), names, allocator);
     if (!parsed.root) return;
     const Mapping map(text, segments, calls);
-    Locator locator(candidates, source, map, parsed.errors.empty(), document);
+    Locator locator(candidates, source, map, parsed.errors.empty(), policy, document);
     document.nilOperators = candidates.operators;
     document.matches = candidates.matches;
     // Lowered, such a statement could become a call: `g(1) x?.y` would call what `g(1)` returns.
