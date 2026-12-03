@@ -1,6 +1,6 @@
 # CPU saturation campaign (RFC, issue 10)
 
-December 2026, branch `perf/compute-saturation`. The start is `4f50940`: the RFC branch at `cd1ba8e` with `main` merged, because a yanked dependency stopped it building. The end is `128e515`, whose last speedup, `5776a37`, only skips setup for lone formulas. **The next two sections of results were taken at `002da3d`. Older tables say which commit they came from.** Nothing was pushed, merged or released.
+December 2026, branch `perf/compute-saturation`. The start is `4f50940`: the RFC branch at `cd1ba8e` with `main` merged, because a yanked dependency stopped it building. The end is `d18b109`. After `002da3d` come two speedups, both for elementwise work: `5776a37` and `d18b109`. **The next two sections of results were taken at `002da3d`. Older tables say which commit they came from.** Nothing was pushed, merged or released.
 
 **The answer in short.**
 
@@ -8,7 +8,7 @@ December 2026, branch `perf/compute-saturation`. The start is `4f50940`: the RFC
 - **8 threads, workers kept awake:** ahead of the best rival on 8 of 9 shapes, 7% behind at 1024.
 - **8 threads, workers that sleep between calls:** ahead on 5 of 9 shapes. Behind on 4: 51% at 128, 9% at 1024, 6% at 256, 2% at 200x1000x1000.
 - **Other libraries:** ahead of matrixmultiply at all 17 one-thread shapes, and of BLIS at all 17 (by 2% at 1000 and 1024).
-- **CubeCL:** we win products by 24 to 28%. It is ahead on 5 of 6 large elementwise tests: 23 to 32% on residual, 3 to 9% on the rest.
+- **CubeCL:** we win products by 24 to 28%. At `d18b109` it is ahead on 2 of 6 large elementwise tests, both residual: 8 to 19% in Fast mode, 30 to 32% in Strict. We are ahead on both polynomials and the strict chain, and between 9% ahead and 1% behind on the fast chain.
 - **Small products:** LIBXSMM beats us by 13% at 32, 6% at 64 and 3 to 4% at 2 and 8. We beat it at 4 by 15%, and are level at 16 and 48. It builds machine code while running, which L3i may not do.
 - **Not saturated:** elementwise work, tiny calls, small products, 1000 square and up.
 - **ARM:** the tests pass under QEMU. Its speed was not measured. AVX-512 was not run at all.
@@ -380,12 +380,28 @@ So it saves 15 to 17% at a million numbers on both graphs, but costs a chain 10 
 
 The handwritten loop, which is the same in both, moved by -1 to +8%, so differences under about 8% prove little. The prototypes did not carry over: they had larger functions made for the graph, and kept a value in registers rather than in memory. The polynomial's gain probably comes from joining the step before the Horner loop to it, which needs no links.
 
+## After that: `d18b109`, polynomials
+
+A polynomial's loop now begins with the product and sum before it, which was a loop of its own, through memory. Cycles against `f75b2f1`, 6 rounds: 16 numbers -25% Fast and -22% Strict, 256 numbers -23% and -12%, 4,096 numbers -8 to -12% Fast, Strict level. At 65,536 and a million, Fast gained 11 to 16% in four memory layouts forced with `MALLOC_MMAP_THRESHOLD_`, but 0 to 3% in the default one. Results are the same to the bit. The benchmark program grows by 0.36 MB of 129 MB. The residual graph looked 13% slower at first, but it doesn't use the new loop, and its ratio moved between 9% faster and 9% slower with the layout. **So small differences in the earlier large elementwise tables may come from where buffers landed.** Checks: the gate passes (985 tests before the last change to one test), and nine planted bugs are caught, after three got test cases. A tenth targeted a check that could never matter, which was removed.
+
+Against CubeCL, millions of cycles at 1,048,576 numbers, one thread, best of its three widths, lowest of 17 alternating rounds, four memory layouts (`cubecl-d18b109.txt`; run without the container):
+
+| Work | Ours | CubeCL | Ours against it |
+|---|---:|---:|---:|
+| Polynomial, Fast | 1.10 to 1.19 | 1.27 to 1.29 | -7 to -14% |
+| Polynomial, Strict | 1.77 to 2.07 | 2.04 to 2.26 | -1 to -13% |
+| Chain, Fast | 1.84 to 1.91 | 1.86 to 2.10 | +1 to -9% |
+| Chain, Strict | 2.24 to 2.28 | 2.50 to 2.70 | -9 to -16% |
+| Residual, Fast | 1.38 to 1.50 | 1.26 to 1.28 | **+8 to +19%** |
+| Residual, Strict | 1.69 to 1.76 | 1.29 to 1.35 | **+30 to +32%** |
+| Workload | 0.96 to 0.98 | 1.13 to 1.17 | -15 to -17% |
+
 ## What's left, most promising first
 
 1. **Small products**: 13% behind LIBXSMM at 32 and 6% at 64. About 2 instructions too many in each step, and 67 for each block.
 2. **Tiny elementwise calls**: 455 to 810 cycles at 16 numbers, where a handwritten loop takes 23 to 31. Setup, budget charging and choosing the loop take most of it.
 3. **8 threads**: with sleeping workers, behind on 4 of 9 shapes, worst at 128 (51%), mostly the cost of waking workers, which the host owns. Awake, 7% behind at 1024.
-4. **Elementwise against CubeCL**: 23 to 32% behind on large residual tests, 3 to 9% on three others. In residual graphs a value read several times still goes through memory.
+4. **Elementwise against CubeCL**: 8 to 32% behind on large residual tests, level or ahead on the other four. In residual graphs a value read several times still goes through memory.
 5. **1000 square and up**: level with OpenBLAS on one thread, but only 85 to 89% of the limit.
 6. **Code size**: trim the 1,800 three-step loops to the combinations real graphs use.
 7. **1x64x64**: 5% slower since `c927f83`, cause not found.
