@@ -546,3 +546,61 @@ fn the_checker_types_fields_as_numbers_and_vectors() {
         }
     }
 }
+
+#[test]
+fn what_is_around_an_access_does_not_change_it() {
+    run(r"
+        layout B = { p: f32x3, x: u8 }
+        local b = buffer.create(64)
+        buffer.writef32(b, 13, 5) buffer.writeu8(b, 25, 7)
+        local n = 2
+        local ps = [for i in range(0, n - 1) => b[B.p @ i * 13]]
+        assert(#ps == 2 and ps[2].x == 5)
+        assert(first[for i in range(1, 2) => b[B.p @ i * 13]].x == 5)
+        assert(#[for i in range(1, 2) => b[B.p @ i * 13]] == 2)
+        local ks = keyed[for i in range(1, 2) => i, b[B.p @ i * 13]]
+        assert(ks[1].x == 5)
+        local function f() return(b)[B.x @ 13] end
+        assert(f() == 7 and not(b)[B.x @ 13] == false)
+        local function g() return(b)[B.p @ 13] end
+        assert(g().x == 5)
+        if n == 2 then(b)[B.x @ 0] = 3 else(b)[B.x @ 0] = 4 end
+        do(b)[B.x @ 0] += 1 end
+        assert(b[B.x @ 0] == 4)
+        local t: any = {f = function() n += 1 end}
+        if true then(t).y ??= 1 end
+        if true then(t)?.f() end
+        assert(t.y == 1 and n == 3)
+    ");
+}
+
+#[test]
+fn the_buffer_is_read_before_the_offset_runs() {
+    for level in 0..=2 {
+        let runtime = l3i::Runtime::new().unwrap();
+        let stack = runtime.stack();
+        let options = l3i::source::CompileOptions { optimization_level: level, ..Default::default() };
+        let chunk = l3i::source::LoadScope::load_source(
+            &stack,
+            "=order",
+            r"
+            layout A = { x: u8 }
+            local b1, b2 = buffer.create(8), buffer.create(8)
+            buffer.writeu8(b1, 0, 1) buffer.writeu8(b2, 0, 2)
+            local b = b1
+            local function f() b = b2 return 0 end
+            local function read() return b[A.x @ f()] end
+            assert(read() == 1)
+            b = b1
+            b[A.x @ f()] = 7
+            assert(buffer.readu8(b1, 0) == 7 and buffer.readu8(b2, 0) == 2)
+            b = b1
+            b[A.x @ f()] += 1
+            assert(buffer.readu8(b1, 0) == 8)
+        ",
+            &options,
+        )
+        .unwrap();
+        chunk.invoke::<(), _>(&stack, ()).unwrap();
+    }
+}

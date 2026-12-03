@@ -434,9 +434,11 @@ public:
                         (!nested.empty() && inside(span, nested) && span.end - span.begin < nested.end - nested.begin)))
                     continue;
             }
-            out.copy(source, {from, it->begin});
+            // In a source that does not parse, one may begin inside another.
+            if (it->begin < from && it->begin != it->end) continue;
+            if (it->begin > from) out.copy(source, {from, it->begin});
             edit(out, *it);
-            from = it->end;
+            from = std::max(from, it->end);
         }
         out.copy(source, {from, to});
     }

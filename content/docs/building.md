@@ -254,7 +254,8 @@ that run outside Cargo, so they can run under clang's ASan and UBSan and probe a
 failure, which the Rust host must never see. Run them after any change under `csrc/`. They link
 against the archives `build.rs` already built: `LUAU_OUT` is the build script's `OUT_DIR`
 (`target/debug/build/l3i-*/out`, or what `cargo build -vv` prints) and `OUT` any scratch
-directory. clang only; add `-fsanitize=address,undefined` for the sanitized run.
+directory. clang only; add `-fsanitize=address,undefined` for the sanitized run, where
+`compiler_failure_test` also needs `ASAN_OPTIONS=alloc_dealloc_mismatch=0`.
 
 The frontend's own tests, and the lowering and provenance tests, link the frontend, the syntax
 module and the source map with Luau's Ast, Common and VM archives:

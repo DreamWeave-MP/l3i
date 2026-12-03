@@ -909,6 +909,13 @@ public:
         return segment.copied ? segment.originalBegin + (at - segment.begin) : segment.originalEnd;
     }
     Range range(const Luau::Location& location) const { return {begin(location.begin), end(location.end)}; }
+    // Whether the source's own text, or a slice of it, begins there.
+    bool written(Luau::Position position) const
+    {
+        const size_t at = offset(position);
+        auto it = std::upper_bound(segments.begin(), segments.end(), at, [](size_t value, const Segment& s) { return value < s.begin; });
+        return begins.count(at) || (it != segments.begin() && std::prev(it)->copied);
+    }
 
 private:
     size_t offset(Luau::Position p) const { return p.line < starts.size() ? starts[p.line] + p.column : size; }
@@ -1073,7 +1080,9 @@ public:
     {
         statements.insert(node->expr);
         // Not the statement's end: Luau counts a semicolon, which a slice after it may bring.
-        if (!candidates.accesses.empty()) statementEnds.emplace(map.begin(node->location.begin), map.end(node->expr->location.end));
+        // Nor a statement that the lowering made: what it begins with may be in an expression.
+        if (!candidates.accesses.empty() && map.written(node->location.begin))
+            statementEnds.emplace(map.begin(node->location.begin), map.end(node->expr->location.end));
         return true;
     }
 
@@ -1682,6 +1691,28 @@ public:
         return false;
     }
 
+    // Whether the offset can assign the local that the buffer is read from.
+    bool offsetChanges(Luau::AstExprIndexExpr* node) const
+    {
+        const Luau::AstExpr* base = node->expr;
+        for (;;)
+            if (auto* group = base->as<Luau::AstExprGroup>()) base = group->expr;
+            else if (auto* cast = base->as<Luau::AstExprTypeAssertion>()) base = cast->expr;
+            else break;
+        const auto* local = base->as<Luau::AstExprLocal>();
+        if (!local || !changes(local)) return false;
+        struct Runs final : Luau::AstVisitor
+        {
+            bool found = false;
+            bool visit(Luau::AstExprCall*) override { return !(found = true); }
+            bool visit(Luau::AstExprIndexName*) override { return !(found = true); }
+            bool visit(Luau::AstExprIndexExpr*) override { return !(found = true); }
+            bool visit(Luau::AstExprFunction*) override { return false; }
+        } runs;
+        node->index->visit(&runs);
+        return runs.found;
+    }
+
     // `buffer[Name.field @ offset]`, and the safe access or chain it may be part of, around it.
     void layoutField(Luau::AstExprIndexExpr* node)
     {
@@ -1695,9 +1726,9 @@ public:
         if (throughSafe(node) || !place(node, false, at)) return;
         const Range span{at.base.begin, map.end(node->location.end)};
         const bool simple = !at.baseText.empty() && !at.indexText.empty();
-        if (at.field->kind == "f32x3" && !simple)
+        if (!simple && (at.field->kind == "f32x3" || offsetChanges(node)))
         {
-            // Three reads of one buffer and offset: held by a wrapper, which -O2 inlines.
+            // Read in order, or three times: held by a wrapper, which -O2 inlines.
             const Rewrite::Policy policy = heldByStatement(node, span, record.bracket) ? Rewrite::Types : Rewrite::Both;
             const bool variadic = usesVarargs(span, owners[node]);
             // A statement cannot begin with a bracket: it would call what is before it.
@@ -1744,7 +1775,7 @@ public:
                     else if (auto* cast = expression->as<Luau::AstExprTypeAssertion>()) expression = cast->expr;
                     else return text.empty() && expression->is<Luau::AstExprLocal>();
             };
-            if (settled(value, true).empty() && (changes(node->expr, at.baseText) || changes(node->index, at.indexText)))
+            if (offsetChanges(node) || (settled(value, true).empty() && (changes(node->expr, at.baseText) || changes(node->index, at.indexText))))
             {
                 hold(at, at.base.begin, written.begin, "do ",
                     {literal(" "), bufferCall(".write" + at.field->kind + "("), baseOf(at, ", "), indexOf(at, plus(at.field->offset) + ", (")}, bracket,

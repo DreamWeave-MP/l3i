@@ -504,7 +504,8 @@ own bounds checks and conversions apply.
 
 - A value in a whole-layout write that is not a name or a number is held until all are known. That
   can cost a move for each one that a write with the value in place would not.
-- An `f32x3` field is written by [the vector buffer writer](@/docs/direct-access.md). Its three
+- An `f32x3` field is written by [the vector buffer writer](@/docs/direct-access.md): by calling the
+  `writef32x3` of the value, so a value that has its own method is written by that. Its three
   reads need one buffer and one offset. When either is not a name or a number, a `local`, an
   assignment or a `return` of that read alone holds them in locals; anywhere else a wrapper function
   does, which `-O2` inlines.
