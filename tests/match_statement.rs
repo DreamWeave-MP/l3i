@@ -524,3 +524,14 @@ fn the_checker_narrows_and_wants_every_case() {
         }
     }
 }
+
+#[test]
+fn a_function_in_a_comprehension_may_hold_one() {
+    run(r"
+        local xs = {1, 2}
+        local v = [for a in xs if (function() match a when 1 then return true else return false end end)() for b in xs => a * b]
+        assert(#v == 2 and v[2] == 2)
+        local k = keyed[for a in xs => (function() match a when 1 if a < 2 then return 'one' when 2, 3 then return 'two' end end)(), a]
+        assert(k.one == 1 and k.two == 2)
+    ");
+}

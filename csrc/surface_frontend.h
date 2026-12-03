@@ -270,5 +270,6 @@ struct Document
 
 // Tolerant structural parse using stock Luau tokens. Ordinary expression/type checking
 // belongs to Luau; strict consumers reject structural recovery before emitting bytecode.
-Document parseSurface(std::string_view source);
+// `masks` stand for constructs of it where Luau validates a function literal.
+Document parseSurface(std::string_view source, const std::vector<Rewrite>* masks = nullptr);
 }

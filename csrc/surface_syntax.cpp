@@ -1965,7 +1965,7 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
     // The masked source stands for the source until every boundary in it is known.
     const std::string_view given = source;
     const std::string_view structure = constructs ? std::string_view(candidates.masked) : source;
-    Document document = parseSurface(structure);
+    Document document = parseSurface(structure, &candidates.masks);
     const bool patterns = !document.locals.empty() || !document.parameters.empty();
     LoweredSource result;
     result.constructs = constructs;

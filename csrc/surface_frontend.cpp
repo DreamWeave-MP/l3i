@@ -25,8 +25,9 @@ public:
     // source: it stops only nested candidates that parse the same text over and over, never a
     // large module. Every candidate is a distinct bracket or clause, so the call budget the
     // size of the source does not bind on such a module either.
-    explicit Frontend(std::string_view source)
+    Frontend(std::string_view source, const std::vector<Rewrite>* given)
         : source(source)
+        , given(given)
         , names(namesAllocator)
         , maxPrefixBytes(8388608 + 8 * source.size())
         , maxPrefixCalls(4096 + source.size())
@@ -193,6 +194,8 @@ private:
         scanSlices();
     }
     std::string_view source;
+    const std::vector<Rewrite>* given; // The masks, in no order.
+    std::vector<std::pair<Range, std::string>> masks; // In order, with what each stands for. Made when first read.
     // The source lexed once into its code tokens (ending with Eof) and, apart, its comments.
     // The pattern, comprehension and slice scans all read these; none lexes again.
     std::vector<Token> tokens, comments;
@@ -1373,6 +1376,37 @@ private:
             text.replace(begin, 3, "nil");
             covered = it->range.end;
         }
+        // What a construct is masked by holds its place; what that stands for is what Luau reads.
+        if (given)
+        {
+            for (const Rewrite& mask : *given)
+            {
+                std::string stands;
+                for (const Part& part : mask.parts) stands += part.kind == Part::Stem ? "_" + part.text : part.text;
+                masks.emplace_back(mask.range, std::move(stands));
+            }
+            std::sort(masks.begin(), masks.end(), [](const auto& a, const auto& b) { return a.first.begin < b.first.begin; });
+            given = nullptr;
+        }
+        auto found = std::lower_bound(masks.begin(), masks.end(), r.begin, [](const auto& mask, size_t at) { return mask.first.begin < at; });
+        if (found != masks.end() && found->first.begin < r.end)
+        {
+            std::string read;
+            read.reserve(text.size() + text.size() / 4);
+            size_t from = r.begin;
+            for (; found != masks.end() && found->first.begin < r.end; ++found)
+            {
+                const Range range = found->first;
+                if (range.empty() || range.begin < from || range.end > r.end ||
+                    source.compare(range.begin, range.end - range.begin, text, range.begin - r.begin, range.end - range.begin))
+                    continue;
+                read.append(text, from - r.begin, range.begin - from);
+                read += found->second;
+                from = range.end;
+            }
+            read.append(text, from - r.begin, std::string::npos);
+            text = std::move(read);
+        }
         while (!text.empty() && Luau::isSpace(text.back())) text.pop_back();
         Luau::Allocator allocator;
         const auto parsed = Luau::Parser::parseExpr(text.data(), text.size(), names, allocator);
@@ -1829,5 +1863,5 @@ private:
     }
 };
 }
-Document parseSurface(std::string_view source) { return Frontend(source).run(); }
+Document parseSurface(std::string_view source, const std::vector<Rewrite>* masks) { return Frontend(source, masks).run(); }
 }
