@@ -950,7 +950,7 @@ private:
     // call. Elements with gaps between them take the call longer.
     static constexpr size_t boundScaleThreshold = 10, boundStridedScaleThreshold = 13;
     // The same for `buffer.copy`.
-    static constexpr size_t copyThreshold = 5;
+    static constexpr size_t copyThreshold = 4;
 
     struct KnownDataOp
     {
@@ -1255,12 +1255,12 @@ private:
         // field offset is an argument, not part of the receiver.
         std::string receiver() const { return "_data_" + kind + (stride == size ? "" : "_" + std::to_string(stride)); }
         std::string name() const { return stride == size ? kind : kind + "@" + std::to_string(stride); }
-        // How many elements a buffer of `length` bytes holds: the last element's bytes must fit,
-        // so `(length - offset - size) // stride + 1`, or zero when even the first does not.
+        // How many elements a buffer of `length` bytes holds: the last element's bytes must fit.
+        // A field ends inside its stride, so a buffer without room for one divides to -1.
         std::string count(const std::string& length) const
         {
-            const std::string room = length + " - " + std::to_string(offset + size);
-            return "(if " + room + " < 0 then 0 else (" + room + ") // " + std::to_string(stride) + " + 1)";
+            if (stride == 1) return length;
+            return "(" + length + " - " + std::to_string(offset + size) + ") // " + std::to_string(stride) + " + 1";
         }
         // The byte position of element `index` (a generated expression, 1-based).
         std::string at(const std::string& index) const
@@ -1606,9 +1606,11 @@ private:
             const std::string at = e.sink + "_at" + (e.sinkField ? " + " + std::to_string(e.sinkField) : "");
             // A NaN factor takes the loop too: which of two NaNs a multiply keeps is unspecified.
             if (op.identifier) out += " and " + op.threshold + " == " + op.threshold;
+            const bool packed = e.sinkStride == e.sinkSize;
             out += " and " + p + "_n >= " + std::to_string(layout.contiguous() ? boundScaleThreshold : boundStridedScaleThreshold) +
-                " and " + at + " + (" + p + "_n - 1) * " + std::to_string(e.sinkStride) + " + " + std::to_string(e.sinkSize) + " <= " +
-                e.sink + "_len then " + operations + "_data.scale(" + p + "_src, \"" + layout.name() + "\", " + offset + ", " + p + "_n, " + op.threshold + ", " + e.sink +
+                " and " + at + (packed ? " + " + p + "_n * " + std::to_string(e.sinkSize)
+                                       : " + (" + p + "_n - 1) * " + std::to_string(e.sinkStride) + " + " + std::to_string(e.sinkSize)) +
+                " <= " + e.sink + "_len then " + operations + "_data.scale(" + p + "_src, \"" + layout.name() + "\", " + offset + ", " + p + "_n, " + op.threshold + ", " + e.sink +
                 ", " + at + ") " + e.cursor + " = " + p + "_n ";
             return;
         }
