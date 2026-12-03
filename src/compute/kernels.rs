@@ -1394,7 +1394,7 @@ fn row_block<const FUSED: bool, const ROWS: usize, F: Factors>(
 /// Every row group of one pass over `b`, `cols` columns wide.
 #[inline(always)]
 fn whole_pass<const FUSED: bool, F: Factors>(pass: Pass<'_>, factors: F, out: &mut [Element], m: usize, cols: usize) {
-    let [whole, first, second] = if pass.vectors { row_groups(m) } else { [m / MR * MR, m % MR, 0] };
+    let [whole, first, second] = if pass.vectors { row_groups(m, cols) } else { [m / MR * MR, m % MR, 0] };
     // One kernel call for every full row group, where that keeps each group's leftover columns with it.
     // Products read in place are few enough columns to visit the groups twice.
     #[cfg(target_arch = "x86_64")]
@@ -1423,12 +1423,14 @@ fn whole_pass<const FUSED: bool, F: Factors>(pass: Pass<'_>, factors: F, out: &m
 }
 /// How `m` rows divide into groups: rows in full groups, then two more groups. Each sum waits for the
 /// one before it, four cycles for a fused multiply-add, and a group of fewer than four rows hasn't
-/// enough sums in flight to fill them. So what is left over is evened out with the last full group.
-const fn row_groups(m: usize) -> [usize; 3] {
+/// enough sums in flight to fill them. So what is left over is evened out with the last full group. Four rows leave no
+/// sums to spare, so a single column block spreads them too. Across a strip of blocks that cost 3 to 8%.
+const fn row_groups(m: usize, cols: usize) -> [usize; 3] {
     match (m >= MR, m % MR) {
         (true, 1) => [m - 7, 4, 3],
         (true, 2) => [m - 8, 4, 4],
         (true, 3) => [m - 9, 5, 4],
+        (true, 4) if cols <= NR => [m - 10, 5, 5],
         (_, rest) => [m - rest, rest, 0],
     }
 }
@@ -1695,12 +1697,12 @@ pub(crate) const fn has_vectors(isa: Isa) -> bool {
 const TINY_PRODUCT: usize = 512;
 /// The same where the explicit kernels are: they take over almost at once.
 const TINIEST_PRODUCT: usize = 16;
-/// Whether the textbook loop computes this product. The kernel for one column has its own bits for a
-/// long `k` under `Numeric::Fast`, which this loop must not take over.
+/// Whether a product packs nothing for being so small. The textbook loop computes it, unless it is one row
+/// or one column: those have their own kernels, with their own bits for a long `k` under `Numeric::Fast`.
 pub(crate) fn tiny_by_loop(m: usize, k: usize, n: usize, vectors: bool) -> bool {
     let products = m.saturating_mul(k).saturating_mul(n);
     let most = if vectors && m > 1 && n > 1 { TINIEST_PRODUCT } else { TINY_PRODUCT };
-    products <= most && k < RELAXED_FROM
+    products <= most
 }
 /// A small product by the textbook loop, each element adding its products in increasing `k`.
 #[inline(always)]

@@ -1329,6 +1329,21 @@ fn a_lone_product_reads_its_operands_wherever_they_lie() {
             }
         }
     }
+    // A long column's sum has an order of its own under `Fast`, which the shorter way must keep.
+    for (m, k, n) in [(9, 70, 1), (16, 300, 1), (1, 70, 20)] {
+        let (a, b) = (rng.row(m * k, 0), rng.row(k * n, 0));
+        let x = Expr::slot(0, Shape::Matrix(m, k), domain.clone()).unwrap();
+        let y = Expr::slot(1, Shape::Matrix(k, n), domain.clone()).unwrap();
+        let program = x.matmul(&y).unwrap().compile_with(Numeric::Fast).unwrap();
+        let answers = layouts(&a, m, k).map(|left| {
+            let mut out = vec![0x55u8; m * n * 4];
+            let right = Tensor::import(&bytes_of(&b), Shape::Matrix(k, n), &budget).unwrap();
+            program.run_into(&[left.borrow(), right.borrow()], &mut out, &budget).unwrap();
+            out
+        });
+        assert_eq!(answers[0], answers[1], "{m}x{k}x{n}");
+        assert_eq!(answers[0], answers[2], "{m}x{k}x{n}");
+    }
     assert_eq!(budget.used(), 0);
 }
 
