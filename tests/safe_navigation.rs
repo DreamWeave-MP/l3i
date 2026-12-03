@@ -541,6 +541,21 @@ fn a_statement_that_takes_the_value_holds_it() {
     ");
 }
 
+#[test]
+fn holding_a_value_hides_no_syntax_error() {
+    for source in [
+        "local T = {} local function f() return T.q ?? 3 print('dead') end",
+        "local T = {} local function f() return T.a?.b?.c print('dead') end",
+        "local T = {} return T.f ?? 3\nlocal y = 2",
+    ] {
+        assert!(rejected(source).contains("Expected"), "{source}");
+    }
+    for value in ["local x = T.q ?? g", "x = T.q ?? g", "return T.q ?? g", "local x = T.a?.b", "local x = T.a?.b?.c"] {
+        let source = format!("local T, g, x = {{}}\n{value}\n(print)(1)");
+        assert!(rejected(&source).contains("Ambiguous syntax"), "{source}");
+    }
+}
+
 /// No wrapper: Luau still unrolls the loop, and a chain stops at its first nil.
 #[test]
 fn what_a_statement_takes_costs_what_its_test_costs() {
@@ -550,6 +565,8 @@ fn what_a_statement_takes_costs_what_its_test_costs() {
     };
     let listing = code("local t, d = ... for k = 1, 4 do local x = t.q ?? d t.s = x end");
     assert!(!listing.contains("FORNLOOP"), "{listing}");
+    let listing = code("for k = 1, 4 do local x = k ?? 3 t.s = x * 2 end");
+    assert!(!listing.contains("JUMPX") && !listing.contains("FORNLOOP"), "{listing}");
     let listing = code("local t = ... local x = t.a?.b?.c return x");
     assert!(!listing.contains("LOADNIL") && !listing.contains("JUMP "), "{listing}");
     // Captured by the wrapper around it: assigned, it would have to be a closure's own.
