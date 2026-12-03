@@ -384,6 +384,8 @@ The handwritten loop, which is the same in both, moved by -1 to +8%, so differen
 
 A polynomial's loop now begins with the product and sum before it, which was a loop of its own, through memory. Cycles against `f75b2f1`, 6 rounds: 16 numbers -25% Fast and -22% Strict, 256 numbers -23% and -12%, 4,096 numbers -8 to -12% Fast, Strict level. At 65,536 and a million, Fast gained 11 to 16% in four memory layouts forced with `MALLOC_MMAP_THRESHOLD_`, but 0 to 3% in the default one. Results are the same to the bit. The benchmark program grows by 0.36 MB of 129 MB. The residual graph looked 13% slower at first, but it doesn't use the new loop, and its ratio moved between 9% faster and 9% slower with the layout. **So small differences in the earlier large elementwise tables may come from where buffers landed.** Checks: the gate passes (985 tests before the last change to one test), and nine planted bugs are caught, after three got test cases. A tenth targeted a check that could never matter, which was removed.
 
+At `d18b109` all the checks ran again on the final library code. Every planted bug was caught: 223 bugs, 217 by a failing test, 6 by crashing the test run. The control change passed (`mutations.txt`, which replaces the earlier raw runs). Packaging and Rust 1.95 pass. Under QEMU 100 ARM compute tests pass, including the new polynomial test; they show correctness, not speed.
+
 Against CubeCL, millions of cycles at 1,048,576 numbers, one thread, best of its three widths, lowest of 17 alternating rounds, four memory layouts (`cubecl-d18b109.txt`; run without the container):
 
 | Work | Ours | CubeCL | Ours against it |
