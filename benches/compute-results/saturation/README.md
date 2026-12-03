@@ -1,13 +1,14 @@
 # CPU saturation campaign (RFC, issue 10)
 
-December 2026, branch `perf/compute-saturation`. The start is `4f50940`: the RFC branch at `cd1ba8e` with `main` merged, because a yanked dependency stopped it building. The end is `f866b58`. Nothing was pushed, merged or released.
+December 2026, branch `perf/compute-saturation`. The start is `4f50940`: the RFC branch at `cd1ba8e` with `main` merged, because a yanked dependency stopped it building. The end is `664c728`. The long tables were taken at `6272863` (one thread) and `f866b58` (threads). Nothing was pushed, merged or released.
 
 **The answer in short.**
 
 - **One thread:** mostly ahead of OpenBLAS up to 512. At 1000 and 1024, OpenBLAS leads by 3 to 5%.
 - **8 threads, workers kept awake:** ahead of OpenBLAS on 6 of 9 shapes, level on 2 (200x1000x1000 and 512), and 4% behind at 1024.
 - **8 threads, workers that sleep between calls:** ahead on 3 of 9 shapes and within 2% on 2. Behind by 8 to 59% on 4, worst at 128.
-- **Not saturated:** elementwise work, tiny calls, 1000 square and up.
+- **Small products:** LIBXSMM beats us at every size tested, from 2 to 64. It builds machine code while running, which L3i may not do.
+- **Not saturated:** elementwise work, tiny calls, small products, 1000 square and up.
 - **ARM:** the tests pass under QEMU. Its speed was not measured. AVX-512 was not run at all.
 
 ## Machine and method
@@ -114,6 +115,44 @@ Strict is 10 to 48% faster up to 256 numbers, and flat (-1 to +3%) from 65,536 u
 
 One row is unchanged. Results are exact before and after.
 
+## Small products against LIBXSMM, one thread, lowest cycles of 3 runs
+
+LIBXSMM 2.1.0, called through `libxsmm-shim.c`. Raw numbers: `libxsmm.txt`. Its time includes looking up its own code, but making that code happens before timing starts. Only Fast mode was compared.
+
+| Shape | Ours | LIBXSMM | Ours against it | Least possible |
+|---|---:|---:|---:|---:|
+| 2x2x2 | 372 | 199 | +87% | 1 |
+| 4x4x4 | 432 | 219 | +97% | 4 |
+| 8x8x8 | 520 | 248 | +110% | 32 |
+| 16x16x16 | 886 | 527 | +68% | 256 |
+| 32x32x32 | 3,230 | 2,298 | +41% | 2,048 |
+| 48x48x48 | 8,986 | 8,004 | +12% | 6,912 |
+| 64x64x64 | 20,130 | 16,981 | +19% | 16,384 |
+
+The inner loop is as tight as it can be: 20 instructions for each step, with no spills. At 64 we are at 81% of the limit and LIBXSMM at 96%. Part of the rest is the fixed work each kernel call does before its loop. The split was not measured.
+
+## Against CubeCL's CPU backend, one thread, cycles
+
+CubeCL 0.11.3, best of its three widths, each side in its own process. Raw numbers: `cubecl.txt`. **Only cycles are compared. The columns named `median` and `min` count instructions, and no elapsed time was recorded.** The cycles include everything CubeCL does to hand out work, so this isn't a comparison of loops alone. Taken at `2ac3376`, lowest of 2 runs.
+
+| Work | Ours | CubeCL | Ours against it |
+|---|---:|---:|---:|
+| Polynomial, Fast, a million numbers | 1.49M | 1.76M | -16% |
+| Chain, Fast, a million | 2.11M | 2.34M | -10% |
+| Residual, Fast, a million | 1.70M | 1.83M | -7% |
+| Polynomial, Strict, a million | 2.67M | 2.55M | **+5%** |
+| Chain, Strict, a million | 2.54M | 2.97M | -15% |
+| Residual, Strict, a million | 1.99M | 1.78M | **+12%** |
+| Product 240 square, Fast | 0.99M | 1.78M | -44% |
+| Product 384 square, Fast | 4.06M | 6.57M | -38% |
+| Product 240 square, Strict | 1.85M | 2.83M | -35% |
+
+At 16 numbers CubeCL takes 210,000 cycles or more per run, against 1,300 to 1,800 for ours with this harness's overhead.
+
+## Where a tiny call's time goes
+
+One 16-number polynomial takes about 540 clock ticks with probes, of which the probes cost a good part. Setting up inputs took 58, charging the budget 44, choosing the loop and binding its operands 60, the arithmetic 40. So the arithmetic is under a tenth. Two fixes (`ebb2982`, `2ac3376`) took 5 to 13% off.
+
 ## How close to the limit
 
 | Product | Cycles over the least possible | Share of peak |
@@ -144,6 +183,9 @@ One row is unchanged. Results are exact before and after.
 | `30895fb` | Three steps in a Fast loop | -8 to -23%. **2.2 MB of code, 12 s more build** |
 | `6272863` | int8 and int4 rows share a pass | -28% and -62% |
 | `8c973b0` | Workers clear the shared packing themselves, and share it up to 8 MiB | 8 threads: 256 square -20 to -30%, 512 -4 to -12% |
+| `ebb2982` | Raise the recorded peak only when it rises | Runs of 16 to 64 numbers: -3 to -5% |
+| `2ac3376` | Bind a small run's inputs in place | The same runs: another -2 to -9% |
+| `664c728` | Lane mask from a table | Small products: -1 to -5%; 1000x16x16 Fast **+2%**, 100x8x100 Strict **+1%** |
 | `dd27ad0` | Split wide products by columns | 8 threads: 50x512x512 -47%, 100x1000x1000 -30%, 100x1000x400 -20% |
 
 `08cd6f4`, `7f837e0` and `f866b58` change only the benchmarks.
@@ -158,6 +200,8 @@ One row is unchanged. Results are exact before and after.
 | Prefetching the next rows while packing `b`; depth 384 past half a million elements | Up to 3% slower when quiet |
 | Packing by rows of `b` instead of by column block | Level, 4% slower at 100x1000x400 |
 | Depth 320 or 384; width 144, 160 and up | Slower up to 512. Depth 384 gave -3 to -4% at 1000 and 1024 in one run, not repeated when quiet |
+| Pack and multiply in one step, so sleeping workers wake once | A version that waits on other tasks, which the executor contract forbids, gained 6 to 9% at 256 and 0 to 3% elsewhere, none at 128. One that doesn't wait would gain less, so it was not built |
+| Building the mask only for partial blocks | 100x8x100: +2 to +4%. The table was better |
 | Splitting work into 2 or 4 pieces per worker | Mostly slower; only 128 packed ahead improved |
 | Columns on square products (256, 400) | Up to +70%, so only products twice as wide as tall split |
 | Always reading `b` in place | Up to 2 times slower past 256 square |
@@ -168,7 +212,7 @@ One row is unchanged. Results are exact before and after.
 
 ## Not done
 
-- **CubeCL and LIBXSMM were not rerun.** So the RFC's CubeCL gap is judged here against handwritten loops, which is a different test.
+- CubeCL's elapsed times, and any threaded CubeCL comparison. LIBXSMM in Strict mode, with threads, or past 64.
 - Hardware counters beyond cycles, instructions and cache misses: no tool for split loads or page misses was used.
 - AVX-512: no hardware.
 - AArch64 speed: QEMU can't show it. It takes the same new elementwise loops, so it needs a real machine before release.
@@ -179,15 +223,17 @@ One row is unchanged. Results are exact before and after.
 - Every commit: `cargo fmt`, pedantic Clippy, `cargo test --workspace --all-features`.
 - Each change got tests at its edges, and planted bugs that the tests had to catch.
 - A planted bug in stack scratch was dropped: it only changed what the buffer starts as, which nothing can observe.
-- All 97 compute tests and 22 integration tests pass at `dd27ad0`.
+- All 97 compute tests and 22 integration tests pass at `dd27ad0`. The whole test gate passes at `664c728`.
 - ARM: cross-built with clang, run under `qemu-aarch64-static`. 96 compute tests and 11 quantized tests pass (`aarch64-qemu.txt`). Correctness only.
 - Rust 1.95 (the lowest supported): `cargo check --all-features` passes at `f866b58`, with `DREAM_NET_NATIVE_LTO=off` because a dependency failed to link otherwise.
 - Packaging: `cargo package` builds the archive (1,159 files, 4 MiB packed), and the packaged copy compiles. It warns that one dependency version is yanked.
+- After that run, 4 bugs were added for later changes: 3 caught by a test, 1 by a crash. **The full set was not rerun at `664c728`.**
 - Planted bugs, full run at `f866b58`: 183 bugs, 181 caught by a failing test, 2 by a crash, none missed. One control change, which must pass, passed (`mutations.txt`).
 
 ## What's left, most promising first
 
-1. **Tiny elementwise calls**: 560 to 930 cycles, where a handwritten loop takes 30. Three atomic updates of the memory budget are in that path. None of it has been profiled.
+1. **Small products**: up to twice LIBXSMM's cycles. Look at the fixed work around each call and each kernel, and the size 64 kernel's 19%.
+1. **Tiny elementwise calls**: 490 to 870 cycles, where a handwritten loop takes 25 to 31. Setup, budget charging and choosing the loop take most of it.
 2. **8 threads, sleeping workers, 128 to 512**: 8 to 59% behind OpenBLAS. Most of the 128 gap is waking workers, which the host owns. The 256 and 512 gaps close with awake workers.
 3. **Residual graphs**: a value read several times still goes through memory.
 4. **1000 square and up**: 3 to 5% behind OpenBLAS on one thread, 2 to 4% on several. The probe points at packing and output traffic. Prefetching and deeper passes didn't fix it.
