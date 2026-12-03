@@ -1,0 +1,195 @@
+# CPU saturation campaign (RFC, issue 10)
+
+December 2026, branch `perf/compute-saturation`. The start is `4f50940`: the RFC branch at `cd1ba8e` with `main` merged, because a yanked dependency stopped it building. The end is `f866b58`. Nothing was pushed, merged or released.
+
+**The answer in short.**
+
+- **One thread:** mostly ahead of OpenBLAS up to 512. At 1000 and 1024, OpenBLAS leads by 3 to 5%.
+- **8 threads, workers kept awake:** ahead of OpenBLAS on 6 of 9 shapes, level on 2 (200x1000x1000 and 512), and 4% behind at 1024.
+- **8 threads, workers that sleep between calls:** ahead on 3 of 9 shapes and within 2% on 2. Behind by 8 to 59% on 4, worst at 128.
+- **Not saturated:** elementwise work, tiny calls, 1000 square and up.
+- **ARM:** the tests pass under QEMU. Its speed was not measured. AVX-512 was not run at all.
+
+## Machine and method
+
+- i7-10870H: 8 cores, 16 threads, AVX2 and FMA, no AVX-512. Caches: 32 KiB, 256 KiB, 16 MiB. Laptop, shared with a desktop and another agent.
+- A core does two fused multiply-adds of 8 numbers each cycle, 16 in all. So the least a Fast product can take is `m * k * n / 16` cycles. Strict needs twice that, because it multiplies and adds separately.
+- Versions being compared ran alternately, on a core whose two threads were both idle. The lowest median per row is kept. Every one-thread table has rows for libraries whose code didn't change. When those move by more than about 4%, distrust the rows beside them.
+- Competitors: OpenBLAS 0.3.34, BLIS 2.0, matrixmultiply. Same process, same inputs, packing included, results checked against an independent bound.
+- **Cross-session numbers don't compare.** Earlier figures in `compute-results.md` used OpenBLAS 0.3.29.
+
+Reproduce: `scripts/compute_compare.sh compute_matrix` (with `L3I_BENCH_SHAPES`, `L3I_BENCH_ONLY`, `L3I_BENCH_BLAS`, `L3I_BENCH_THREADS`, `L3I_BENCH_EXECUTOR=awake`), `compute_elementwise`, `compute_int8`. Raw numbers: `gemm-one-thread.txt`, `gemm-irregular.txt`, `gemm-threads.txt`, `gemm-prefetch.txt`, `elementwise.txt`, `mutations.txt`, `aarch64-qemu.txt`. **The one-thread files hold two rounds, though their headers say three.** The per-step tables below were read from the terminal while working. Only the final tables were saved.
+
+How the threaded tables were taken: first wait until the other programs on the machine use under 60% of one core, then run one short round. If they used more while it ran, throw it out. Keep up to four clean rounds and report the lowest median. Three faults showed up and were fixed or worked around before the numbers below:
+
+- **Other builds.** An earlier threaded table ran while another project's build was running, and was thrown out.
+- **The bench's own awake workers.** Two could share a core, and one then waited 3 ms for its turn. Fixed in `f866b58`.
+- **The first row and shared processes.** Two spinning libraries in one process fight over cores. So awake rows run one library per process, after a shape that is dropped.
+
+## Start against end, one thread, Fast, thousands of cycles
+
+| Shape | Start | End | Change | OpenBLAS | BLIS | matrixmultiply |
+|---|---:|---:|---:|---:|---:|---:|
+| 2x2x2 | 0.37 | 0.37 | +2% | 0.42 | 3.85 | 0.29 |
+| 8x8x8 | 0.92 | 0.54 | -42% | 0.60 | 3.92 | 0.33 |
+| 16x16x16 | 1.22 | 0.91 | -25% | 1.13 | 4.2 | 1.02 |
+| 32x32x32 | 4.03 | 3.24 | -20% | 5.06 | 6.4 | 4.42 |
+| 64x64x64 | 24.4 | 20.2 | -17% | 26.1 | 23.0 | 27.8 |
+| 128x128x128 | 169 | 158 | -6% | 172 | 159 to 165 | 193 |
+| 256x256x256 | 1,289 | 1,184 | -8% | 1,254 | 1,298 | 1,430 to 1,484 |
+| 512x512x512 | 10,223 | 9,386 | -8% | 9,550 | 9,860 | 11,200 |
+| 1000x1000x1000 | 81,958 | 73,124 | -11% | 69,883 | 72,794 | 81,000 |
+| 1024x1024x1024 | 84,891 | 78,043 | -8% | 75,990 | 78,080 | 91,600 |
+| 12x128x128 | 25.7 | 14.4 | -44% | 23.7 | 18.4 | 32.3 |
+| 31x127x17 | 12.9 | 8.8 | -32% | 12.1 | 13.8 | 14.2 |
+| 1000x4x8 | 25.2 | 12.8 | -49% | 13.7 | 10.8 | 11.0 |
+| 16x16x1000 | 39.0 | 29.4 | -25% | 33.3 | 26.9 | 33.4 |
+| 100x8x100 | 18.1 | 12.6 | -30% | 12.1 | 12.8 | 14.0 |
+| 1000x16x16 | 34.8 | 29.4 | -16% | 41.4 | 25.6 | 45.1 |
+
+Strict improved too: 48% fewer cycles at 1000x4x8, 23% at 31x127x17, 2 to 3% at large sizes. No one-thread row got slower by more than 2%. The 1x64x64 and 64x64x1 rows moved by 1 to 2%, which is noise.
+
+## Start against end, several threads, microseconds, lowest median of the clean rounds
+
+Workers that sleep between calls (rayon), which is how most hosts will run this. 8 threads on 8 cores.
+
+| Shape | Start | End | Change | Best OpenBLAS | BLIS | Against OpenBLAS |
+|---|---:|---:|---:|---:|---:|---|
+| 128x128x128 | 40.4 | 19.4 | -52% | 12.2 | 12.7 | 59% behind |
+| 200x200x200 | 73.2 | 29.1 | -60% | 33.1 | 34.4 | 12% ahead |
+| 256x256x256 | 117.7 | 60.5 | -49% | 52.6 | 63.1 | 15% behind |
+| 512x512x512 | 459.6 | 369.6 | -20% | 340.9 | 368.0 | 8% behind |
+| 1024x1024x1024 | 3,270 | 2,843 | -13% | 2,785 | 2,686 | 2% behind |
+| 100x1000x400 | 249.3 | 148.0 | -41% | 146.4 | 160.2 | level |
+| 100x1000x1000 | 583.5 | 292.3 | -50% | 323.7 | 397.9 | 10% ahead |
+| 50x512x512 | 148.4 | 52.9 | -64% | 56.6 | 104.8 | 7% ahead |
+| 200x1000x1000 | 860.1 | 584.3 | -32% | 506.6 | 759.8 | 15% behind |
+
+Workers that stay awake, 8 threads. OpenBLAS's threads also stay awake between calls. The starting code has no such row, because it lacked this executor.
+
+| Shape | End | Best OpenBLAS | BLIS | Against OpenBLAS |
+|---|---:|---:|---:|---|
+| 128x128x128 | 12.1 | 14.1 | 12.9 | 14% ahead |
+| 200x200x200 | 26.3 | 37.1 | 36.4 | 29% ahead |
+| 256x256x256 | 53.3 | 56.9 | 75.4 | 6% ahead |
+| 512x512x512 | 349.8 | 345.6 | 381.9 | 1% behind |
+| 1024x1024x1024 | 2,707 | 2,600 | 2,755 | 4% behind |
+| 100x1000x400 | 134.3 | 150.9 | 166.5 | 11% ahead |
+| 100x1000x1000 | 291.1 | 326.4 | 394.0 | 11% ahead |
+| 50x512x512 | 47.7 | 59.6 | 107.7 | 20% ahead |
+| 200x1000x1000 | 503.3 | 512.9 | 751.2 | 2% ahead |
+
+With 4 awake threads: ahead of the best OpenBLAS by 2% at 512, 4% at 256, 5 to 12% on the rest, 27% at 128. Level at 200x1000x1000, 2% behind at 1024. **BLIS is ahead of both at 1024 in some rows; its best is 2,663 with sleeping workers.** The 60% limit on other programs still allows some noise, so treat gaps of 2% or less as ties.
+
+Where the threaded time went, found by changing one thing at a time:
+
+- **Waking workers.** At 128 the awake executor alone takes 19 to 12 microseconds, with no library change.
+- **One thread clearing the shared packing.** Every other worker waited for it. Each now clears its own part.
+- **Wide products, few rows.** Each worker packed all of a large `b` and used it few times. Splitting by columns cuts that.
+
+## Elementwise, lowest cycles, against a handwritten loop over the same graph
+
+Start here is `6d89111`, the commit before this part of the work. The ceiling is a plain compiled loop holding the whole graph in registers.
+
+| Program | Numbers | Start | End | Change | Handwritten |
+|---|---:|---:|---:|---:|---:|
+| Polynomial, Fast | 16 | 1,005 | 560 | -44% | 30 |
+| Polynomial, Fast | 4,096 | 7,643 | 4,462 | -42% | 3,600 |
+| Polynomial, Fast | 1,048,576 | 2.06M | 1.34M | -35% | 1.16M to 1.21M |
+| Chain, Fast | 4,096 | 8,144 | 6,709 | -18% | 5,200 |
+| Chain, Fast | 1,048,576 | 2.15M | 1.94M | -10% | 1.44M |
+| Residual, Fast | 4,096 | 6,829 | 5,855 | -14% | 2,600 |
+| Residual, Fast | 1,048,576 | 1.75M | 1.45M | -17% | 1.05M |
+
+Strict is 10 to 48% faster up to 256 numbers, and flat (-1 to +3%) from 65,536 up.
+
+## Quantized, median microseconds, one thread
+
+| Product | Start | End | Change |
+|---|---:|---:|---:|
+| int8, 64 x 1024 | 2.55 | 1.84 | -28% |
+| int8, 1024 x 1024 | 44.4 | 32.2 | -28% |
+| int4, 64 x 1024 | 4.08 | 1.54 | -62% |
+| int4, 1024 x 1024 | 66.3 | 25.8 | -61% |
+
+One row is unchanged. Results are exact before and after.
+
+## How close to the limit
+
+| Product | Cycles over the least possible | Share of peak |
+|---|---:|---:|
+| 64x64x64 | 20,156 / 16,384 | 81% |
+| 256x256x256 | 1,183,515 / 1,048,576 | 89% |
+| 512x512x512 | 9,385,522 / 8,388,608 | 89% |
+| 1000x1000x1000 | 73.1M / 62.5M | 85% |
+| 1024x1024x1024 | 78.0M / 67.1M | 86% |
+
+- Kernels alone, all data in the first-level cache, ran at 103% of the limit in a standalone probe. The inner loop is 20 instructions per step of `k`, no spills.
+- Writing the output costs 14% more when it isn't cached; reading `a` and `b` about 2%. Packing `b` costs about 3%.
+- 1024 is slower than 1000 for every library, as power-of-two sizes fight over the same cache slots.
+- Elementwise: at 4,096 numbers the polynomial takes 1.2 times the handwritten loop, the chain 1.3 and the residual 2.3.
+
+## Experiments kept
+
+| Commit | What it does | Evidence |
+|---|---|---|
+| `05c97b3` | Passes 256 deep, 96 wide | 256 to 1024 square: -4 to -6% |
+| `06e04e8` | Explicit kernels for every block size | 256: 1.287M to 1.177M; 31x127x17: -11%. 13 KB of code |
+| `4faa029` | Read a small `b` in place | 8x8x8: -35%; 12x128x128: -44%. Limits from a 60-shape grid |
+| `052392b` | Even out the last row groups | 8x8x8: -8%; 20x20x20: +2% |
+| `be4a18c` | Share rows evenly among workers | 100x1000x400, packed ahead: -15% |
+| `6d89111` | Pack a small `b` once for all workers | 8 threads, 200 and 256 square: -13% |
+| `f38fd05` | Small scratch on the stack | Runs of 16 to 256 numbers: -8 to -19% |
+| `efc8d5a` | One loop for polynomials | Fast: -34 to -40%. 71 KB of code |
+| `30895fb` | Three steps in a Fast loop | -8 to -23%. **2.2 MB of code, 12 s more build** |
+| `6272863` | int8 and int4 rows share a pass | -28% and -62% |
+| `8c973b0` | Workers clear the shared packing themselves, and share it up to 8 MiB | 8 threads: 256 square -20 to -30%, 512 -4 to -12% |
+| `dd27ad0` | Split wide products by columns | 8 threads: 50x512x512 -47%, 100x1000x1000 -30%, 100x1000x400 -20% |
+
+`08cd6f4`, `7f837e0` and `f866b58` change only the benchmarks.
+
+## Experiments rejected
+
+| Idea | Result |
+|---|---|
+| BLIS loop order with packed `a` (RFC's G1) | 116 to 119% of the limit, against 109 to 115% for the existing order with unpacked `a` |
+| Packing `a` in the existing order | Slower |
+| Prefetching the next output rows, or `a` | Tried three times. An early run gave -2 to -4%, but 12 clean rounds gave +3% to -2% (slower in 8). `gemm-prefetch.txt` |
+| Prefetching the next rows while packing `b`; depth 384 past half a million elements | Up to 3% slower when quiet |
+| Packing by rows of `b` instead of by column block | Level, 4% slower at 100x1000x400 |
+| Depth 320 or 384; width 144, 160 and up | Slower up to 512. Depth 384 gave -3 to -4% at 1000 and 1024 in one run, not repeated when quiet |
+| Splitting work into 2 or 4 pieces per worker | Mostly slower; only 128 packed ahead improved |
+| Columns on square products (256, 400) | Up to +70%, so only products twice as wide as tall split |
+| Always reading `b` in place | Up to 2 times slower past 256 square |
+| Sharing every packing among workers | **Overturned:** 100x1000x400 was +5% because one thread cleared the memory. Kept in `8c973b0` |
+| One pass for a single int4 row | +28%, so leftover rows keep the old kernel |
+| OpenBLAS's split accumulation | Not tried: it changes the result bits, which Fast promises not to |
+| Vector kernels for every tiny product | 2x2x2: +13%. The textbook loop keeps products of 16 steps or fewer |
+
+## Not done
+
+- **CubeCL and LIBXSMM were not rerun.** So the RFC's CubeCL gap is judged here against handwritten loops, which is a different test.
+- Hardware counters beyond cycles, instructions and cache misses: no tool for split loads or page misses was used.
+- AVX-512: no hardware.
+- AArch64 speed: QEMU can't show it. It takes the same new elementwise loops, so it needs a real machine before release.
+- An awake-thread row for the starting code: it lacked that executor, so its gain there can't be stated.
+
+## Validation
+
+- Every commit: `cargo fmt`, pedantic Clippy, `cargo test --workspace --all-features`.
+- Each change got tests at its edges, and planted bugs that the tests had to catch.
+- A planted bug in stack scratch was dropped: it only changed what the buffer starts as, which nothing can observe.
+- All 97 compute tests and 22 integration tests pass at `dd27ad0`.
+- ARM: cross-built with clang, run under `qemu-aarch64-static`. 96 compute tests and 11 quantized tests pass (`aarch64-qemu.txt`). Correctness only.
+- Rust 1.95 (the lowest supported): `cargo check --all-features` passes at `f866b58`, with `DREAM_NET_NATIVE_LTO=off` because a dependency failed to link otherwise.
+- Packaging: `cargo package` builds the archive (1,159 files, 4 MiB packed), and the packaged copy compiles. It warns that one dependency version is yanked.
+- Planted bugs, full run at `f866b58`: 183 bugs, 181 caught by a failing test, 2 by a crash, none missed. One control change, which must pass, passed (`mutations.txt`).
+
+## What's left, most promising first
+
+1. **Tiny elementwise calls**: 560 to 930 cycles, where a handwritten loop takes 30. Three atomic updates of the memory budget are in that path. None of it has been profiled.
+2. **8 threads, sleeping workers, 128 to 512**: 8 to 59% behind OpenBLAS. Most of the 128 gap is waking workers, which the host owns. The 256 and 512 gaps close with awake workers.
+3. **Residual graphs**: a value read several times still goes through memory.
+4. **1000 square and up**: 3 to 5% behind OpenBLAS on one thread, 2 to 4% on several. The probe points at packing and output traffic. Prefetching and deeper passes didn't fix it.
+5. **Code size**: trim the 1,800 three-step loops to the combinations real graphs use.
+6. **1000x4x8 and 1000x16x16**: 18% and 15% behind BLIS.
