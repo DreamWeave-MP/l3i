@@ -727,6 +727,88 @@ fn special_values_mean_the_same_on_every_path_of_a_dot_product() {
     }
 }
 
+/// A polynomial beginning from `s * c + y`, for every mix of elements and single values, against the same
+/// steps done one at a time. When the result also reads that beginning, it must still be right.
+#[test]
+fn polynomials_led_by_a_product_and_a_sum_match_their_steps() {
+    let domain = Domain::new(1 << 12, 1 << 12);
+    let budget = Budget::new(1 << 24);
+    let (rows, cols) = (3, 431);
+    let count = rows * cols;
+    let values = |seed: usize| -> Vec<f32> { (0..count).map(|i| ((i * seed) % 97) as f32 * 0.021 - 1.0).collect() };
+    let data: Vec<Vec<f32>> = [1, 5, 7, 11].map(values).to_vec();
+    let coefficient = |step: usize| (step as f32 * 0.7).sin();
+    // One bit each for `s`, `c`, `y` and `x`: elements, or one value for all of them.
+    for mix in 0..16usize {
+        let single = |which: usize| mix >> which & 1 == 1;
+        let at = |which: usize, i: usize| if single(which) { data[which][3] } else { data[which][i] };
+        let tensors: Vec<Tensor> = (0..4)
+            .map(|which| {
+                if single(which) {
+                    laid_out(&[data[which][3]], 1, 1, 1, false)
+                } else {
+                    laid_out(&data[which], rows, cols, 1, false)
+                }
+            })
+            .collect();
+        let slots: Vec<Expr> = (0..4)
+            .map(|which| {
+                let shape = if single(which) { Shape::Matrix(1, 1) } else { Shape::Matrix(rows, cols) };
+                Expr::slot(which, shape, domain.clone()).unwrap()
+            })
+            .collect();
+        for degree in 3..=8 {
+            for variant in ["plain", "swapped", "shared", "rectified", "later"] {
+                let (swapped, shared) = (variant == "swapped", variant == "shared");
+                let product = if swapped { slots[1].mul(&slots[0]) } else { slots[0].mul(&slots[1]) }.unwrap();
+                let led = if swapped { slots[2].add(&product) } else { product.add(&slots[2]) }.unwrap();
+                // What the polynomial starts from: that, something more done to it, or another value.
+                let mut graph = match variant {
+                    "rectified" => led.relu().unwrap(),
+                    "later" => slots[0].clone(),
+                    _ => led.clone(),
+                };
+                for step in 0..degree {
+                    let c = Expr::constant(coefficient(step), domain.clone()).unwrap();
+                    graph = graph.mul(&slots[3]).unwrap().add(&c).unwrap();
+                }
+                if shared || variant == "later" {
+                    // In this order the beginning is computed first, right before the polynomial.
+                    graph = led.mul(&graph).unwrap();
+                }
+                for numeric in [Numeric::Strict, Numeric::Fast] {
+                    let program = graph.compile_with(numeric).unwrap();
+                    let size = program.output_shape().elements().unwrap();
+                    for isa in [Isa::Baseline, Isa::Avx2, Isa::Fma].into_iter().filter(|isa| isa.available()) {
+                        let fused = numeric == Numeric::Fast && isa == Isa::Fma;
+                        let step = |v: f32, x: f32, c: f32| if fused { v.mul_add(x, c) } else { v * x + c };
+                        let views: Vec<View<'_>> = tensors.iter().map(Tensor::borrow).collect();
+                        let mut out = vec![0x5au8; size * 4];
+                        program.run_with(&views, &mut out, &budget, isa, CHUNK).unwrap();
+                        for (i, got) in floats(&out).iter().enumerate() {
+                            let led = step(at(0, i), at(1, i), at(2, i));
+                            let begin = match variant {
+                                "rectified" if led <= 0.0 => 0.0,
+                                "later" => at(0, i),
+                                _ => led,
+                            };
+                            let mut want = (0..degree).fold(begin, |v, n| step(v, at(3, i), coefficient(n)));
+                            if shared || variant == "later" {
+                                want *= led;
+                            }
+                            assert_eq!(
+                                got.to_bits(),
+                                want.to_bits(),
+                                "mix {mix:04b} degree {degree} {variant} {numeric:?} {isa:?} {i}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Horner's rule at every length, whatever `x` is bound to, against the same steps done one at a time.
 /// A partial sum that something else reads ends the run, and its value must still be right.
 #[test]

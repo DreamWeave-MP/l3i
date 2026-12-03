@@ -65,7 +65,8 @@ pub(crate) enum Op {
     Add,
     Mul,
     Relu,
-    /// `value * x + y`, fused. Only in `Numeric::Fast` tiles.
+    /// `value * x + y`, fused. Only in `Numeric::Fast` tiles, or leading a Horner tile, whose steps it
+    /// rounds like.
     MulAdd,
     /// `value * x + c` for each of the tile's coefficients in turn: Horner's rule. A tile's only step.
     Horner,
@@ -87,6 +88,13 @@ pub(crate) struct Tile {
     /// The first `degree` of these are what [`Op::Horner`] adds. Other tiles have none.
     pub(crate) coefficients: [f32; MOST_DEGREE],
     pub(crate) degree: usize,
+}
+impl Tile {
+    /// Whether this is a Horner tile beginning from `start * x + y`, with the second step's operands, and
+    /// not from `start` itself.
+    pub(crate) fn led(&self) -> bool {
+        self.degree > 0 && self.steps[1].op == Op::MulAdd
+    }
 }
 /// The multiply-adds one Horner loop can hold. Below the least, an ordinary tile does as well.
 pub(crate) const MOST_DEGREE: usize = 8;
@@ -239,6 +247,22 @@ fn horner(code: &[Kernel], uses: &[usize], index: usize) -> Option<(Tile, usize)
     (best.0.degree >= LEAST_DEGREE).then_some(best)
 }
 
+/// The start and leading step with which a Horner tile can take in `before`, if that is one
+/// multiplication and one addition whose result only the Horner tile's start reads.
+fn lead(before: &Tile, horner: &Tile, uses: &[usize]) -> Option<(Operand, TileStep)> {
+    let Dst::Register(r) = before.dst else { return None };
+    if uses[r as usize] != 1 || !reads(horner.start, r) {
+        return None;
+    }
+    let [first, second, third] = before.steps;
+    let lead = match (first.op, second.op, third.op) {
+        (Op::MulAdd, Op::None, _) => first,
+        (Op::Mul, Op::Add, Op::None) => TileStep { op: Op::MulAdd, x: first.x, y: second.x },
+        _ => return None,
+    };
+    Some((before.start, lead))
+}
+
 /// Merges single-operation kernels into tiles wherever one kernel's only reader is the next one.
 /// Add and multiply commute, except for NaN payload bits, which are not promised.
 fn tile(code: &[Kernel], numeric: Numeric) -> Vec<Tile> {
@@ -262,7 +286,12 @@ fn tile(code: &[Kernel], numeric: Numeric) -> Vec<Tile> {
     let mut tiles = Vec::with_capacity(code.len());
     let mut index = 0;
     while index < code.len() {
-        if let Some((tile, covered)) = horner(code, &uses, index) {
+        if let Some((mut tile, covered)) = horner(code, &uses, index) {
+            if let Some((start, lead)) = tiles.last().and_then(|before| lead(before, &tile, &uses)) {
+                tiles.pop();
+                tile.start = start;
+                tile.steps[1] = lead;
+            }
             tiles.push(tile);
             index += covered;
             continue;

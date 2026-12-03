@@ -361,6 +361,29 @@ fn horner<'c, S: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
         *slot = v.to_le_bytes();
     }
 }
+/// [`horner`] beginning from `start * c + y`, rounded as its own steps are.
+#[inline(always)]
+fn led<'c, S: Start, C: Start, Y: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
+    frame: &Frame<'c>,
+    bind: &Binding<'c>,
+    out: &mut [Element],
+) {
+    let n = out.len();
+    let (s, x) = (cut(frame, n, S::SLICE, bind.start), cut(frame, n, X::SLICE, bind.x[0]));
+    let (c, y) = (cut(frame, n, C::SLICE, bind.x[1]), cut(frame, n, Y::SLICE, bind.y[1]));
+    let (start_value, x_value) = (bind.start.value(), bind.x[0].value());
+    let (c_value, y_value) = (bind.x[1].value(), bind.y[1].value());
+    let coefficients: [f32; DEGREE] = *bind.coefficients.first_chunk().expect("at most the most a tile holds");
+    let step = |v: f32, x: f32, c: f32| if FUSED { v.mul_add(x, c) } else { v * x + c };
+    for (i, slot) in out.iter_mut().enumerate() {
+        let x = X::get(x, x_value, i);
+        let mut v = step(S::get(s, start_value, i), C::get(c, c_value, i), Y::get(y, y_value, i));
+        for c in coefficients {
+            v = step(v, x, c);
+        }
+        *slot = v.to_le_bytes();
+    }
+}
 /// A bound operand's slice when a step reads it, asserted to be the output's length so `at`'s
 /// contract holds.
 #[inline(always)]
@@ -381,6 +404,11 @@ trait Arch {
         bind: &Binding<'c>,
         out: &mut [Element],
     );
+    fn led<'c, S: Start, C: Start, Y: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
+        frame: &Frame<'c>,
+        bind: &Binding<'c>,
+        out: &mut [Element],
+    );
 }
 struct Base;
 impl Arch for Base {
@@ -396,10 +424,34 @@ impl Arch for Base {
     ) {
         horner::<S, X, FUSED, DEGREE>(frame, bind, out);
     }
+    #[inline(never)]
+    fn led<'c, S: Start, C: Start, Y: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
+        frame: &Frame<'c>,
+        bind: &Binding<'c>,
+        out: &mut [Element],
+    ) {
+        led::<S, C, Y, X, FUSED, DEGREE>(frame, bind, out);
+    }
 }
 #[cfg(target_arch = "x86_64")]
 mod x86 {
-    use super::{Arch, Binding, Element, Frame, Start, Step, fused, horner};
+    use super::{Arch, Binding, Element, Frame, Start, Step, fused, horner, led};
+    #[target_feature(enable = "avx2")]
+    fn led_avx2<'c, S: Start, C: Start, Y: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
+        frame: &Frame<'c>,
+        bind: &Binding<'c>,
+        out: &mut [Element],
+    ) {
+        led::<S, C, Y, X, FUSED, DEGREE>(frame, bind, out);
+    }
+    #[target_feature(enable = "avx2,fma")]
+    fn led_fma<'c, S: Start, C: Start, Y: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
+        frame: &Frame<'c>,
+        bind: &Binding<'c>,
+        out: &mut [Element],
+    ) {
+        led::<S, C, Y, X, FUSED, DEGREE>(frame, bind, out);
+    }
     #[target_feature(enable = "avx2")]
     fn horner_avx2<'c, S: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
         frame: &Frame<'c>,
@@ -440,6 +492,15 @@ mod x86 {
             // SAFETY: as for `run`.
             unsafe { horner_avx2::<S, X, FUSED, DEGREE>(frame, bind, out) }
         }
+        #[inline]
+        fn led<'c, S: Start, C: Start, Y: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
+            frame: &Frame<'c>,
+            bind: &Binding<'c>,
+            out: &mut [Element],
+        ) {
+            // SAFETY: as for `run`.
+            unsafe { led_avx2::<S, C, Y, X, FUSED, DEGREE>(frame, bind, out) }
+        }
     }
     pub(super) struct Fma;
     impl Arch for Fma {
@@ -456,6 +517,15 @@ mod x86 {
         ) {
             // SAFETY: as for `Avx2`.
             unsafe { horner_fma::<S, X, FUSED, DEGREE>(frame, bind, out) }
+        }
+        #[inline]
+        fn led<'c, S: Start, C: Start, Y: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
+            frame: &Frame<'c>,
+            bind: &Binding<'c>,
+            out: &mut [Element],
+        ) {
+            // SAFETY: as for `run`.
+            unsafe { led_fma::<S, C, Y, X, FUSED, DEGREE>(frame, bind, out) }
         }
     }
 }
@@ -571,6 +641,34 @@ fn select_horner<R: Arch, const FUSED: bool>(start: bool, x: bool, degree: usize
     }
 }
 
+/// Chooses the compiled loop for a Horner tile that begins with a multiplication and an addition. Their
+/// factors commute, so a lone slice among them is always the start.
+fn select_led<R: Arch, const FUSED: bool>((s, c, y): (bool, bool, bool), x: bool, degree: usize) -> KernelFn {
+    fn of<R: Arch, S: Start, C: Start, Y: Start, X: Start, const FUSED: bool>(degree: usize) -> KernelFn {
+        match degree {
+            3 => R::led::<S, C, Y, X, FUSED, 3>,
+            4 => R::led::<S, C, Y, X, FUSED, 4>,
+            5 => R::led::<S, C, Y, X, FUSED, 5>,
+            6 => R::led::<S, C, Y, X, FUSED, 6>,
+            7 => R::led::<S, C, Y, X, FUSED, 7>,
+            8 => R::led::<S, C, Y, X, FUSED, 8>,
+            _ => unreachable!("the planner's least and most degree"),
+        }
+    }
+    fn with_x<R: Arch, S: Start, C: Start, Y: Start, const FUSED: bool>(x: bool, degree: usize) -> KernelFn {
+        if x { of::<R, S, C, Y, FromSlice, FUSED>(degree) } else { of::<R, S, C, Y, FromValue, FUSED>(degree) }
+    }
+    fn with_y<R: Arch, S: Start, C: Start, const FUSED: bool>(y: bool, x: bool, degree: usize) -> KernelFn {
+        if y { with_x::<R, S, C, FromSlice, FUSED>(x, degree) } else { with_x::<R, S, C, FromValue, FUSED>(x, degree) }
+    }
+    match (s, c) {
+        (true, true) => with_y::<R, FromSlice, FromSlice, FUSED>(y, x, degree),
+        (true, false) => with_y::<R, FromSlice, FromValue, FUSED>(y, x, degree),
+        (false, false) => with_y::<R, FromValue, FromValue, FUSED>(y, x, degree),
+        (false, true) => unreachable!("swapped when bound"),
+    }
+}
+
 /// Chooses the compiled loop for a strict tile: up to three steps.
 fn select_strict<R: Arch>(start: bool, f: [Form; TILE_STEPS]) -> KernelFn {
     fn third<R: Arch, S: Start, A: Step, B: Step>(f: [Form; TILE_STEPS]) -> KernelFn {
@@ -649,8 +747,14 @@ fn elementwise_loop<R: Arch, const FUSED: bool>(
     let bind = |tile: &Tile| {
         let (a, b, c) = (step(tile.steps[0]), step(tile.steps[1]), step(tile.steps[2]));
         let start = bound(tile.start);
-        let binding = Binding { start, x: [a.1, b.1, c.1], y: [a.2, b.2, c.2], coefficients: tile.coefficients };
-        let kernel = if tile.degree > 0 {
+        let mut binding = Binding { start, x: [a.1, b.1, c.1], y: [a.2, b.2, c.2], coefficients: tile.coefficients };
+        let kernel = if tile.led() {
+            if !is_slice(binding.start) {
+                std::mem::swap(&mut binding.start, &mut binding.x[1]);
+            }
+            let forms = (is_slice(binding.start), is_slice(binding.x[1]), is_slice(binding.y[1]));
+            select_led::<R, FUSED>(forms, a.0.x, tile.degree)
+        } else if tile.degree > 0 {
             select_horner::<R, FUSED>(is_slice(start), a.0.x, tile.degree)
         } else {
             select(is_slice(start), [a.0, b.0, c.0])
