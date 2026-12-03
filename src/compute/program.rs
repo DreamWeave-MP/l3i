@@ -800,6 +800,11 @@ impl Program {
         if executor.is_none() && self.lone_product(inputs, out, isa) {
             return Ok(());
         }
+        if executor.is_none()
+            && let [Stage { work: Work::Elementwise(e), .. }] = self.stages.as_slice()
+        {
+            return lone_elementwise(e, inputs, out, budget, isa, chunk);
+        }
         // Only a multi-stage program has temporaries; a single stage performs no heap work here.
         let last = self.stages.len() - 1;
         let mut temps: Vec<Option<Tensor>> = Vec::new();
@@ -970,6 +975,27 @@ impl Program {
         }
         Ok(())
     }
+}
+
+/// Runs a program that is one elementwise stage reading only its inputs, on the calling thread.
+/// [`Program::execute`] would do the same, after setting up for every kind of stage.
+#[inline(never)]
+fn lone_elementwise(
+    e: &Elementwise,
+    inputs: &[View<'_>],
+    out: &mut [u8],
+    budget: &Arc<Budget>,
+    isa: Isa,
+    chunk: usize,
+) -> Result<()> {
+    let view_of = |value: &Value| match value {
+        Value::Slot(slot) => inputs[*slot as usize],
+        Value::Temp(_) => unreachable!("no stage ran before this one"),
+    };
+    let sources = kernels::bind_sources(e.sources.iter().map(view_of), e.shape);
+    let needed = kernels::scratch_elements(e, &sources, out.len() / 4, chunk) * 4;
+    let _charge = charge(budget, needed)?;
+    kernels::with_scratch(needed, |scratch| kernels::elementwise(e, &sources, scratch, out, isa, (0, chunk)))
 }
 
 /// Runs `work` on disjoint `pieces` of a stage's output among `executor`'s workers, each piece with

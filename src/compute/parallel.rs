@@ -189,6 +189,20 @@ fn work_too_small_to_share_stays_on_the_calling_thread() {
     assert_eq!(two.0.load(Ordering::Relaxed), 4, "large enough, and it does share: two pack and two multiply");
 }
 
+/// A program that is one formula and nothing else still shares its work, once it is large enough.
+#[test]
+fn a_large_lone_formula_is_shared() {
+    let budget = Budget::with_elements(1 << 28, 1 << 24);
+    let shape = Shape::Matrix(512, 512);
+    let tensor = Tensor::import(&bytes_of(&values(512 * 512, 1.0)), shape, &budget).unwrap();
+    let slot = Expr::slot(0, shape, Domain::with_limits(64, 64, limits())).unwrap();
+    let program = slot.add(&slot).unwrap().compile().unwrap();
+    let mut out = vec![0u8; 512 * 512 * 4];
+    let two = Counting(AtomicUsize::new(0), 2);
+    program.run_into_parallel(&[tensor.borrow()], &mut out, &budget, &two).unwrap();
+    assert_eq!(two.0.load(Ordering::Relaxed), 2);
+}
+
 /// A product two or more workers share, its operands, and the size of its output.
 fn shareable((m, k, n): (usize, usize, usize)) -> (Program, [Tensor; 2], Arc<Budget>, usize) {
     let domain = Domain::with_limits(64, 64, limits());
