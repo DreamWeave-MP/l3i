@@ -319,7 +319,7 @@ One 16-number polynomial takes about 540 clock ticks with probes, of which the p
 | Groups of five rows at any width | 16x16x1000 Fast +8%, 22x32x32 +4%, so only single column blocks get them |
 | The in-place check inside the general entry | 2x2x2 +8%, prepared weights +1 to +6%, so it moved to the lone product's path |
 | Elementwise chunks of 512 or 768 numbers instead of 1,024 | Residual at 4,096 numbers: -6 to -11%. Nearly everything else +1 to +8%, 8 rounds |
-| Chunks of 512 only where a formula holds two or more values in scratch, at `c37f933` | Residual, 4 memory layouts: 1,000 numbers -9 to -12%, 4,096 -1 to -4%. But 16,384 -1 to +5%, 65,536 -7 to +6%, a million -8 to +3%. Not faster in every layout at any size from 16,384 up, and too small to pass CubeCL. 6 rounds, `short-chunks.txt` |
+| Chunks of 512 only where a formula holds two or more values in scratch, at `c37f933` | Residual, 4 memory layouts: 1,000 numbers -9 to -12%, 4,096 -1 to -4%. But 16,384 -1 to +5%, 65,536 -7 to +6%, a million -8 to +3%. From 16,384 up, only Fast at a million was faster in every layout (0 to 7%); Fast at 16,384 was slower in every one (1 to 5%). Too small to pass CubeCL. 6 rounds, `short-chunks.txt` |
 | A step that squares its running value, for the residual graph | Not built: it would fit that one benchmark. The general fix is one loop for a whole graph |
 | One call for two leftover row groups alike | 20x32x32 and 32 square -2 to -4%. 4, 8 and 16 square Fast +2 to +4% (+5% at 16 without the limit to wide outputs), though that code isn't reached there. 64 and up level |
 | The same with groups of five rows at any width | Level with the row above, 16x16x1000 Fast +2% |
