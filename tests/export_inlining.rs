@@ -263,12 +263,14 @@ fn ratios() {
 }
 
 /// What both environments must agree on before the host gives the importer a module's summary: each
-/// library name that is copied is the same, frozen, table in both. `type` and `typeof` are functions.
+/// name that is copied is Luau's own in both, as the host saved it, and frozen if it is a library.
+/// Equal to each other is not enough: the compiler computes `math.abs(-3)` from the name alone.
 const AGREE: &str = r"
-function agree(names, a, b)
+function agree(names, own, a, b)
     for _, name in names do
-        local x, y = a[name], b[name]
-        if not rawequal(x, y) or (type(x) == 'table' and not table.isfrozen(x)) then return false end
+        local x = own[name]
+        if not rawequal(a[name], x) or not rawequal(b[name], x) then return false end
+        if type(x) == 'table' and not table.isfrozen(x) then return false end
     end
     return true
 end";
@@ -279,17 +281,19 @@ fn environments_must_agree() {
     let source = "export function f(x: number): number return math.abs(x) end";
     let inlined = "local R = require('r') local function copy(x) return math.abs(x) end return copy(...)";
     let called = "local R = require('r') return R.f(...)";
+    // The compiler computes this from the name alone, whatever the environment holds.
+    let folded = "local R = require('r') local function copy(x) return math.abs(x) end local y = copy(-3) return y";
     // How the two environments differ, whether they agree, and what each importer returns.
     for (change, agrees, same) in [
         ("", true, true),
         ("module.math = table.freeze({ abs = function(x) return 'other' end })", false, false),
         ("importer.math = table.freeze({ abs = function(x) return 'other' end })", false, false),
-        // The same table in both: no difference today, but either script can make one.
-        ("local m = { abs = function(x) return 'other' end } module.math, importer.math = m, m", false, true),
+        // The same library in both, but not Luau's own: the folded copy does not call it.
+        ("local m = { abs = function(x) return 'other' end } module.math, importer.math = m, m", false, false),
         (
             "local m = table.freeze({ abs = function(x) return 'other' end }) module.math, importer.math = m, m",
-            true,
-            true,
+            false,
+            false,
         ),
         // Other names do not matter.
         ("module.string = nil importer.print = nil module.own = 1", true, true),
@@ -304,19 +308,19 @@ fn environments_must_agree() {
         {
             let put = runtime.eval::<l3i::value::Function>("return put").unwrap();
             let stack = runtime.stack();
-            for (name, text) in [("reader", source), ("inlined", inlined), ("called", called)] {
+            for (name, text) in [("reader", source), ("inlined", inlined), ("folded", folded), ("called", called)] {
                 let chunk = stack.load_source("=chunk", text, &CompileOptions::default()).unwrap();
                 put.invoke::<(), _>(&stack, (name, &chunk)).unwrap();
             }
         }
         let (agreed, matches) = runtime
             .eval::<(bool, bool)>(&format!(
-                "local module, importer = table.clone(getfenv()), table.clone(getfenv()) {change}
+                "local module, importer = table.clone(getfenv()), table.clone(getfenv()) local own = table.clone(getfenv()) {change}
                 setfenv(get('reader'), module)
                 local made = get('reader')()
                 importer.require = function() return made end
                 local function run(name) return setfenv(get(name), importer)(-3) end
-                return agree({{ 'math' }}, module, importer), run('inlined') == run('called')"
+                return agree({{ 'math' }}, own, module, importer), run('inlined') == run('called') and run('folded') == run('called')"
             ))
             .unwrap();
         assert_eq!((agreed, matches), (agrees, same), "{change}");

@@ -51,7 +51,8 @@ Bytecode of one chunk with eight calls of `vertexAt`, all inlined, by how many c
 |---|---:|---:|---:|---:|---:|
 | Bytes | 248 | 1,567 | 1,782 | 2,212 | 3,072 |
 
-Each copy after the first costs 215 bytes and is never run. Luau does not merge equal functions, so
+The body has no type annotations and the calls have constant arguments. Each copy after the first
+costs 215 bytes and is never run; under `--!native` it is compiled as well, which was not measured. Luau does not merge equal functions, so
 stage B should keep one copy per digest of a summary and member, in a file. Two names for one module
 then share it. Between files there is nothing to share: each importer needs its own function for
 Luau to inline. The inlined bodies are 1,075 of the 1,319 bytes that the first copy adds, so
@@ -97,10 +98,12 @@ The `require` stays, so a module still loads once and its load-time effects stil
   assign to its own `_G`. A file that names `setfenv`, `getfenv` or `_G` is therefore not eligible.
 - **The contract for the host.** Reading the files cannot establish the bullet above, as code in a
   third file can change an environment. A host may give an importer a module's summary only when, for
-  every library name that the summary lists as used: the name is the same value in both chunks'
-  environments, a library is a frozen table, and neither environment can later give the name another
-  value (it is frozen itself, or has no writable table in front of the frozen one). Equal names are
-  not enough, nor is agreeing when the importer is loaded: `environments_must_agree` and
+  every library name that the summary lists as used: in both chunks' environments the name is Luau's
+  own library or function, as the host saved it before any script ran, a library is a frozen table,
+  and neither environment can later give the name another value (it is frozen itself, or has no
+  writable table in front of the frozen one). The same custom library in both is not enough: the
+  compiler computes `math.abs(-3)` from the name, whatever the environment holds. Equal names are
+  not enough either, nor is agreeing when the importer is loaded: `environments_must_agree` and
   `agreeing_when_loaded_is_not_enough_for_an_open_environment` show a copy and its module
   returning different results in each case. Each part is checked when the importer is loaded, and
   the summary is dropped when one fails: the importer is then compiled without it. A `Sandbox`
