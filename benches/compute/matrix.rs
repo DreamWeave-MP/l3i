@@ -65,8 +65,11 @@ impl Call {
         let mut spins = 0u32;
         while !done() {
             spins += 1;
-            if spins < 100_000 {
+            if spins < 100_000 && spins % 1024 != 0 {
                 std::hint::spin_loop();
+            } else if spins < 100_000 {
+                // A worker put on the same core would otherwise wait out this one's turn, milliseconds.
+                std::thread::yield_now();
             } else {
                 // Between one library's rows and the next's, so as not to slow the others down.
                 std::thread::sleep(std::time::Duration::from_micros(50));
