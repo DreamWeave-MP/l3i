@@ -367,6 +367,19 @@ Hypothesis: prebuilt functions, each doing one or a few operations on 32 numbers
 
 So it saves 15 to 17% at a million numbers on both graphs, but costs a chain 10 to 25% when the data fits in the caches, where even a single loop loses to tiles. The likely reason is that each number then waits for a long line of operations, with too few numbers in flight to hide it. If built, it should run only on large outputs. Open questions: values read again later than eight registers can hold, the number of functions to compile, and that stable Rust does not promise the jumps (LLVM made them here).
 
+**Built into L3i, then reverted** (`threaded-prototype/links.rs.txt`, called from `kernels::elementwise`). One operation a function, values read again kept in a 32-number block, both modes. With the size limit lowered to 32, all 106 compute tests passed. Against the same code with the new path turned off, lowest of 5 rounds:
+
+| Graph | 4,096 | 16,384 | 65,536 | 1,048,576 |
+|---|---:|---:|---:|---:|
+| Polynomial, Strict | +4% | level | -8% | -8% |
+| Polynomial, Fast | +15% | +7% | -1% | -2% |
+| Chain, Strict | +41% | +32% | +16% | +8% |
+| Chain, Fast | +31% | +22% | +9% | +3% |
+| Residual, Strict | +31% | +44% | +17% | +12% |
+| Residual, Fast | +31% | +36% | +15% | +11% |
+
+The handwritten loop, which is the same in both, moved by -1 to +8%, so differences under about 8% prove little. The prototypes did not carry over: they had larger functions made for the graph, and kept a value in registers rather than in memory. The polynomial's gain probably comes from joining the step before the Horner loop to it, which needs no links.
+
 ## What's left, most promising first
 
 1. **Small products**: 13% behind LIBXSMM at 32 and 6% at 64. About 2 instructions too many in each step, and 67 for each block.

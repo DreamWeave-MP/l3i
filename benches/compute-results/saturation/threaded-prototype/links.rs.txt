@@ -1,0 +1,336 @@
+//! Elementwise graphs over outputs too large for the caches, without a pass over memory for each tile.
+//! Each tile becomes a few *links*: compiled functions that do one operation on 32 elements and hand
+//! them, in registers, to the next link, which the last one stores. A value read again later is kept in
+//! a block of 32 elements instead of a chunk. The bits are the tiles': the operations are the same, in
+//! the same order for every element.
+// Only Rust calls these, all in this file: the ABI is for passing vectors in registers.
+#![allow(improper_ctypes_definitions)]
+use super::kernels::{Element, Source};
+use super::program::{Dst, MOST_DEGREE, Op, Operand, Tile, TileStep};
+use std::arch::x86_64::{
+    __m256, _CMP_NLE_UQ, _mm256_add_ps, _mm256_and_ps, _mm256_cmp_ps, _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_mul_ps,
+    _mm256_set1_ps, _mm256_setzero_ps, _mm256_storeu_ps,
+};
+
+/// Elements a link works on at a time.
+pub(super) const BLOCK: usize = 32;
+/// The fewest elements worth linking. Where data fits in the caches, tiles keep more work in flight.
+pub(super) const LINK_FROM: usize = 1 << 17;
+
+type LinkFn = unsafe extern "sysv64" fn(*const Link, usize, *mut f32, __m256, __m256, __m256, __m256);
+/// One operation: its function and operands. The next link is the one after it in memory.
+struct Link {
+    run: LinkFn,
+    /// Elements for `x` and `y`, read at the block's index and `mask`: every bit for a source or the
+    /// output, none for a kept value, whose one block every block of elements overwrites.
+    at: [*const f32; 2],
+    mask: [usize; 2],
+    /// Constant operands `x` and `y`, or Horner's coefficients.
+    constants: [f32; MOST_DEGREE],
+    /// Horner's constant `x`.
+    x: f32,
+}
+
+/// What a link reads for one operand.
+trait Read {
+    /// # Safety
+    /// `link`'s operand `WHICH` covers the 32 elements at `index`, and AVX2 is available.
+    unsafe fn get<const WHICH: usize>(link: *const Link, index: usize, part: usize) -> __m256;
+}
+struct Slice;
+impl Read for Slice {
+    #[inline(always)]
+    unsafe fn get<const WHICH: usize>(link: *const Link, index: usize, part: usize) -> __m256 {
+        // SAFETY: the caller's promise; `part` is below 4.
+        unsafe { _mm256_loadu_ps((*link).at[WHICH].add((index & (*link).mask[WHICH]) + part * 8)) }
+    }
+}
+struct Constant;
+impl Read for Constant {
+    #[inline(always)]
+    unsafe fn get<const WHICH: usize>(link: *const Link, _: usize, _: usize) -> __m256 {
+        // SAFETY: the caller's promise.
+        unsafe { _mm256_set1_ps((*link).constants[WHICH]) }
+    }
+}
+
+macro_rules! link {
+    ($name:ident $(<$($generic:ident),*>)?, $features:literal, |$link:ident, $i:ident, $k:ident, $v:ident| $body:expr) => {
+        /// # Safety
+        /// The features are available; the links from `link` on end in `store`; every operand covers
+        /// the 32 elements at `index`, and `out` the output's.
+        #[target_feature(enable = $features)]
+        #[allow(clippy::too_many_arguments)]
+        unsafe extern "sysv64" fn $name$(<$($generic: Read),*>)?(
+            $link: *const Link, $i: usize, out: *mut f32, a: __m256, b: __m256, c: __m256, d: __m256,
+        ) {
+            // SAFETY: the caller's promise, which holds for the next link too.
+            unsafe {
+                let part = |$k: usize, $v: __m256| $body;
+                let (a, b, c, d) = (part(0, a), part(1, b), part(2, c), part(3, d));
+                let next = $link.add(1);
+                ((*next).run)(next, $i, out, a, b, c, d);
+            }
+        }
+    };
+}
+link!(load<X>, "avx2", |link, i, k, _v| X::get::<0>(link, i, k));
+link!(add<X>, "avx2", |link, i, k, v| _mm256_add_ps(v, X::get::<0>(link, i, k)));
+link!(mul<X>, "avx2", |link, i, k, v| _mm256_mul_ps(v, X::get::<0>(link, i, k)));
+link!(relu, "avx2", |_link, _i, _k, v| _mm256_and_ps(_mm256_cmp_ps::<_CMP_NLE_UQ>(v, _mm256_setzero_ps()), v));
+link!(mul_add<X, Y>, "avx2,fma", |link, i, k, v| _mm256_fmadd_ps(v, X::get::<0>(link, i, k), Y::get::<1>(link, i, k)));
+// The running value is what is added to, not a factor.
+link!(add_product<X, Y>, "avx2,fma", |link, i, k, v| _mm256_fmadd_ps(X::get::<0>(link, i, k), Y::get::<1>(link, i, k), v));
+
+macro_rules! horner {
+    ($name:ident, $features:literal, |$v:ident, $x:ident, $c:ident| $step:expr) => {
+        /// # Safety
+        /// As for the other links.
+        #[target_feature(enable = $features)]
+        #[allow(clippy::too_many_arguments)]
+        unsafe extern "sysv64" fn $name<const SLICE: bool, const DEGREE: usize>(
+            link: *const Link,
+            i: usize,
+            out: *mut f32,
+            a: __m256,
+            b: __m256,
+            c: __m256,
+            d: __m256,
+        ) {
+            // SAFETY: the caller's promise, which holds for the next link too.
+            unsafe {
+                let mut values = [a, b, c, d];
+                let x = |k: usize| if SLICE { Slice::get::<0>(link, i, k) } else { _mm256_set1_ps((*link).x) };
+                let xs = [x(0), x(1), x(2), x(3)];
+                for degree in 0..DEGREE {
+                    let $c = _mm256_set1_ps((*link).constants[degree]);
+                    for k in 0..4 {
+                        let ($v, $x) = (values[k], xs[k]);
+                        values[k] = $step;
+                    }
+                }
+                let next = link.add(1);
+                ((*next).run)(next, i, out, values[0], values[1], values[2], values[3]);
+            }
+        }
+    };
+}
+horner!(horner_strict, "avx2", |v, x, c| _mm256_add_ps(_mm256_mul_ps(v, x), c));
+horner!(horner_fused, "avx2,fma", |v, x, c| _mm256_fmadd_ps(v, x, c));
+
+/// Keeps the running value in its block and hands it on.
+/// # Safety
+/// As for the other links; `at[0]` covers 32 elements nothing else refers to.
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+unsafe extern "sysv64" fn keep(link: *const Link, i: usize, out: *mut f32, a: __m256, b: __m256, c: __m256, d: __m256) {
+    // SAFETY: the caller's promise.
+    unsafe {
+        let block = (*link).at[0].cast_mut();
+        for (k, value) in [a, b, c, d].into_iter().enumerate() {
+            _mm256_storeu_ps(block.add(k * 8), value);
+        }
+        let next = link.add(1);
+        ((*next).run)(next, i, out, a, b, c, d);
+    }
+}
+/// The last link.
+/// # Safety
+/// `out` covers the output, 32 elements past `i` included.
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+unsafe extern "sysv64" fn store(_: *const Link, i: usize, out: *mut f32, a: __m256, b: __m256, c: __m256, d: __m256) {
+    // SAFETY: the caller's promise.
+    unsafe {
+        for (k, value) in [a, b, c, d].into_iter().enumerate() {
+            _mm256_storeu_ps(out.add(i + k * 8), value);
+        }
+    }
+}
+
+fn horner_link<const SLICE: bool>(fused: bool, degree: usize) -> LinkFn {
+    macro_rules! of {
+        ($($d:literal)*) => {
+            match (fused, degree) {
+                $((false, $d) => horner_strict::<SLICE, $d>, (true, $d) => horner_fused::<SLICE, $d>,)*
+                _ => unreachable!("the planner's least and most degree"),
+            }
+        };
+    }
+    of!(3 4 5 6 7 8)
+}
+
+/// Whether a register's value is read from tile `from` on, before another takes the register.
+fn read_again(tiles: &[Tile], from: usize, register: u16) -> bool {
+    let reads = |operand: Operand| matches!(operand, Operand::Register(r) if r == register);
+    for tile in &tiles[from..] {
+        if reads(tile.start) || tile.steps.iter().any(|step| reads(step.x) || reads(step.y)) {
+            return true;
+        }
+        if matches!(tile.dst, Dst::Register(r) if r == register) {
+            return false;
+        }
+    }
+    false
+}
+
+/// Where tile operands live for one run.
+struct Places<'a, 'b> {
+    sources: &'a [Source<'b>],
+    kept: *mut f32,
+    first: usize,
+}
+enum Place {
+    Elements(*const f32, usize),
+    Value(f32),
+}
+impl Places<'_, '_> {
+    fn of(&self, operand: Operand) -> Place {
+        match operand {
+            Operand::Constant(value) => Place::Value(value),
+            Operand::Register(r) => Place::Elements(self.kept.wrapping_add(r as usize * BLOCK).cast_const(), 0),
+            Operand::Source(s) => match &self.sources[s as usize] {
+                Source::Splat(value) => Place::Value(*value),
+                Source::Direct(elements) => Place::Elements(elements[self.first..].as_ptr().cast(), usize::MAX),
+                Source::Walk(_) => unreachable!("the caller checked"),
+            },
+        }
+    }
+    /// A link with operands `x` and `y`, and which of them are elements.
+    fn link(&self, operands: [Operand; 2]) -> (Link, bool, bool) {
+        let mut link =
+            Link { run: store, at: [std::ptr::null(); 2], mask: [0; 2], constants: [0.0; MOST_DEGREE], x: 0.0 };
+        let mut slices = [false; 2];
+        for (which, operand) in operands.into_iter().enumerate() {
+            match self.of(operand) {
+                Place::Value(value) => link.constants[which] = value,
+                Place::Elements(at, mask) => (link.at[which], link.mask[which], slices[which]) = (at, mask, true),
+            }
+        }
+        (link, slices[0], slices[1])
+    }
+}
+
+/// Runs `tiles` over the leading whole blocks of `out` by links, and says how many elements that was:
+/// none if the output is too small for it or a source isn't in place. `scratch` is what the tiles
+/// themselves would use, so it holds a block for each register.
+pub(super) fn run<const FUSED: bool>(
+    tiles: &[Tile],
+    registers: usize,
+    sources: &[Source<'_>],
+    scratch: &mut [Element],
+    out: &mut [Element],
+    first: usize,
+    least: usize,
+) -> usize {
+    let count = out.len() / BLOCK * BLOCK;
+    let usable = |source: &Source<'_>| match source {
+        Source::Direct(elements) => elements.len() >= first + out.len(),
+        Source::Splat(_) => true,
+        Source::Walk(_) => false,
+    };
+    if out.len() < least.max(BLOCK) || scratch.len() < registers * BLOCK || !sources.iter().all(usable) {
+        return 0;
+    }
+    let places = Places { sources, kept: scratch.as_mut_ptr().cast(), first };
+    let links = link_up::<FUSED>(tiles, &places);
+    // SAFETY: the features are available: callers select this only for an `Isa` that has them. `links`
+    // ends in `store`. Sources were checked to cover `first + out.len()` elements and kept blocks to lie
+    // inside `scratch`, which nothing else borrows, and `count` is whole blocks of `out`. Loads and
+    // stores need no alignment.
+    unsafe { each_block(&links, count, out.as_mut_ptr().cast()) };
+    count
+}
+
+/// # Safety
+/// The links' features are available, they end in `store`, and every operand and `out` cover `count`
+/// elements, whole blocks.
+#[target_feature(enable = "avx2")]
+unsafe fn each_block(links: &[Link], count: usize, out: *mut f32) {
+    let zero = _mm256_setzero_ps();
+    for index in (0..count).step_by(BLOCK) {
+        // SAFETY: the caller's promise.
+        unsafe { (links[0].run)(links.as_ptr(), index, out, zero, zero, zero, zero) };
+    }
+}
+
+#[allow(clippy::similar_names)]
+fn link_up<const FUSED: bool>(tiles: &[Tile], places: &Places<'_, '_>) -> Vec<Link> {
+    let mut links = Vec::new();
+    let mut running = None;
+    for (index, tile) in tiles.iter().enumerate() {
+        let is_running = |operand: Operand| matches!((operand, running), (Operand::Register(a), Some(b)) if a == b);
+        let mut tile = *tile;
+        let step = &mut tile.steps[0];
+        // The running value can be handed to a tile's first step as either factor or term.
+        if is_running(step.x) && !is_running(tile.start) && step.op != Op::Horner {
+            std::mem::swap(&mut step.x, &mut tile.start);
+        }
+        let added = step.op == Op::MulAdd && is_running(step.y) && !is_running(tile.start) && !is_running(step.x);
+        if added {
+            let (mut link, x, y) = places.link([tile.start, step.x]);
+            link.run = match (x, y) {
+                (true, true) => add_product::<Slice, Slice>,
+                (true, false) => add_product::<Slice, Constant>,
+                (false, true) => add_product::<Constant, Slice>,
+                (false, false) => add_product::<Constant, Constant>,
+            };
+            links.push(link);
+            *step = TileStep { op: Op::None, ..*step };
+        } else if !is_running(tile.start) {
+            let (mut link, x, _) = places.link([tile.start, Operand::Constant(0.0)]);
+            link.run = if x { load::<Slice> } else { load::<Constant> };
+            links.push(link);
+        }
+        for step in tile.steps {
+            let (mut link, x, y) = places.link([step.x, step.y]);
+            link.run = match (step.op, x, y) {
+                (Op::None, ..) => continue,
+                (Op::Add, true, _) => add::<Slice>,
+                (Op::Add, false, _) => add::<Constant>,
+                (Op::Mul, true, _) => mul::<Slice>,
+                (Op::Mul, false, _) => mul::<Constant>,
+                (Op::Relu, ..) => relu,
+                (Op::MulAdd, true, true) => mul_add::<Slice, Slice>,
+                (Op::MulAdd, true, false) => mul_add::<Slice, Constant>,
+                (Op::MulAdd, false, true) => mul_add::<Constant, Slice>,
+                (Op::MulAdd, false, false) => mul_add::<Constant, Constant>,
+                (Op::Horner, slice, _) => {
+                    link.x = link.constants[0];
+                    link.constants = tile.coefficients;
+                    if slice {
+                        horner_link::<true>(FUSED, tile.degree)
+                    } else {
+                        horner_link::<false>(FUSED, tile.degree)
+                    }
+                }
+            };
+            links.push(link);
+        }
+        if let Dst::Register(r) = tile.dst {
+            running = Some(r);
+            if kept(tiles, index, r) {
+                let (mut link, ..) = places.link([Operand::Register(r), Operand::Constant(0.0)]);
+                link.run = keep;
+                links.push(link);
+            }
+        }
+    }
+    let (end, ..) = places.link([Operand::Constant(0.0); 2]);
+    links.push(end);
+    links
+}
+
+/// Whether tile `index`'s result, in register `r`, is read anywhere but once, in the next tile, where
+/// the running value serves.
+fn kept(tiles: &[Tile], index: usize, r: u16) -> bool {
+    let Some(next) = tiles.get(index + 1) else { return false };
+    let reads = |operand: Operand| usize::from(matches!(operand, Operand::Register(other) if other == r));
+    let all: usize = reads(next.start) + next.steps.iter().map(|step| reads(step.x) + reads(step.y)).sum::<usize>();
+    let step = &next.steps[0];
+    let served = reads(next.start) == 1
+        || (reads(step.x) == 1 && step.op != Op::Horner)
+        || (reads(step.y) == 1 && step.op == Op::MulAdd);
+    let replaced = matches!(next.dst, Dst::Register(other) if other == r);
+    !(all == 1 && served) || (!replaced && read_again(tiles, index + 2, r))
+}
