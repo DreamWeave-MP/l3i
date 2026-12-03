@@ -421,6 +421,10 @@ Against CubeCL, as above (`cubecl-049457d.txt`):
 
 Checks at `049457d`: the test gate, packaging and Rust 1.95 pass. Under QEMU 101 ARM compute tests pass. Every planted bug was caught: 235 bugs, 229 by a failing test and 6 by crashing the test run (`mutations.txt`). Twelve are new.
 
+## Where buffers land: false address conflicts
+
+Moving only where the output starts in its 4,096-byte page (`page-offsets.txt`): at 16,384 numbers, an output 64 to 192 bytes past the input's place makes the strict polynomial 8 to 11% slower, the fast one 7 to 12% (15% at 256 bytes). False conflicts go from about 10 a run to 1,400 to 6,100. The strict polynomial is back to normal from 256 bytes, and so are its conflicts. Residual graphs lose 4 to 12%. Chains barely move. At a million numbers the strict polynomial loses 8 to 15% in the same places, and conflicts go from about 8,000 to as many as 394,000. The other graphs there move too, also where conflicts don't, so something else matters at that size. Two processes, not four layouts. The real addresses in the CubeCL race were not recorded, and CubeCL was not tried at chosen addresses.
+
 ## What's left, most promising first
 
 1. **Small products**: 13% behind LIBXSMM at 32 and 6% at 64. About 2 instructions too many in each step, and 67 for each block.
