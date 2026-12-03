@@ -76,7 +76,11 @@ impl Budget {
                 self.denials.fetch_add(1, Ordering::Relaxed);
                 error("live storage budget exceeded")
             })?;
-        self.peak.fetch_max(before + len, Ordering::Relaxed);
+        // Most charges set no record, and reading costs far less than an atomic update.
+        let now = before + len;
+        if now > self.peak.load(Ordering::Relaxed) {
+            self.peak.fetch_max(now, Ordering::Relaxed);
+        }
         Ok(())
     }
     /// Charges `len` bytes that live elsewhere (scratch) until the guard drops.
