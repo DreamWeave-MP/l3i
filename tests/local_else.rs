@@ -87,6 +87,7 @@ fn what_is_around_it_does_not_hide_it() {
         l3i::source::compile(&format!("{before}\n{HANDLED}"), &l3i::source::CompileOptions::default())
             .unwrap_or_else(|e| panic!("{before}: {e}"));
     }
+    run("local t = {x = 4} local{x} = t assert(x == 4)");
     run("local v = --[[ c ]] if false then 1 else nil else return end error('fell')");
     run(
         "type function T(x) local v = x else error('a') end return v end\ntype function U(x) local v = x else print(x) end return v end",

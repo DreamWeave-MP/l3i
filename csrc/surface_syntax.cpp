@@ -507,6 +507,13 @@ private:
         }
     }
 
+    // Keeps generated text apart from a word right before it: `local{x}` has no space.
+    static void apart(Text& out, char first)
+    {
+        const auto part = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; };
+        if (!out.text.empty() && part(out.text.back()) && part(first)) out += " ";
+    }
+
     // A pattern edit: the holder in place of the pattern, or the field reads after the value
     // (or before the body). Sites are recorded by index and merged by the final assembly.
     void edit(Text& out, const Edit& e)
@@ -516,8 +523,15 @@ private:
             const Rewrite& rewrite = document.rewrites[e.index];
             const Range saved = out.anchor;
             out.anchor = rewrite.anchor;
+            bool begun = false;
             for (const Part& part : rewrite.parts)
-                out += part.kind == Part::Operation ? operations + part.text : part.text;
+            {
+                const std::string_view lead = part.kind == Part::Operation ? operations : part.text;
+                if (!begun && !lead.empty()) apart(out, lead.front());
+                if (part.kind == Part::Operation) out += operations;
+                out += part.text;
+                begun = begun || !lead.empty();
+            }
             out.anchor = saved;
             return;
         }
@@ -528,9 +542,10 @@ private:
         out.anchor = pattern.range;
         if (!e.extract)
         {
-            const size_t begin = out.size();
-            out += holder(pattern);
-            site.holder = {begin, out.size()};
+            const std::string name = holder(pattern);
+            apart(out, name.front());
+            out += name;
+            site.holder = {out.size() - name.size(), out.size()};
         }
         else
         {
@@ -1970,7 +1985,9 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
     if (constructs)
     {
         // Recovery, so that a hole elsewhere never hides a construct's structure.
-        Lowerer first(structure, document, true, false, {}, false, {});
+        const std::vector<Range> noBuffers; // The lowerer keeps a reference.
+        const std::vector<size_t> noFilters;
+        Lowerer first(structure, document, true, false, noBuffers, false, noFilters);
         const Text text = first.lower();
         locateConstructs(candidates, text.text, text.segments, document);
         if (!recovery && !document.errors.empty())
