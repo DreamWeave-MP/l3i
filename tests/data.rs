@@ -265,13 +265,10 @@ fn agree(source: &str) {
         let function = runtime.load_function(&script)?;
         function.invoke::<String, _>(&runtime.stack(), ())
     };
-    let expected = run(&plain);
-    let actual = run(&with_data);
-    match (expected, actual) {
-        (Ok(expected), Ok(actual)) => assert_eq!(expected, actual, "{source}"),
-        (Err(expected), Err(actual)) => assert_eq!(expected.to_string(), actual.to_string(), "{source}"),
-        (expected, actual) => panic!("{source}: plain {expected:?} vs data {actual:?}"),
-    }
+    // Errors are reported by the script: one that reaches here would hide everything it reports.
+    let expected = run(&plain).unwrap_or_else(|e| panic!("plain: {e}\n{source}"));
+    let actual = run(&with_data).unwrap_or_else(|e| panic!("data: {e}\n{source}"));
+    assert_eq!(expected, actual, "{source}");
 }
 
 #[test]
@@ -404,7 +401,7 @@ fn a_scaled_buffer_sink_agrees_with_the_scalar_loop_and_calls_the_data_plane_onc
         end
         local half, text, nothing = 0.5, 'ten', nil
         local singles, doubles, strided = filled('f32', 300, 4), filled('f64', 300, 8), filled('f32', 300, 16)
-        local function bytes(b) note(buffer.tostring(b)) end
+        local function bytes(b) note((string.gsub(buffer.tostring(b), '.', function(c) return string.format('%02x', string.byte(c)) end))) end
         local function attempt(f) local ok, e = pcall(f) note(`{ok}:{e}`) end
         buffer.writeu32(singles, 40, 0x7fc12345) -- A NaN of its own.
         for _, k in { 2, -1, 0.1, 0, 1e300, math.huge, 0 / 0, -(0 / 0) } do
