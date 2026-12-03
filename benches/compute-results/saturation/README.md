@@ -244,6 +244,8 @@ CubeCL 0.11.3, best of its three widths, each side in its own process. Raw numbe
 
 CubeCL's row is the best of three widths, so it gets three tries a round to our one. Programs sharing the machine moved medians by up to 50%, so only the lowest is compared. Products, in the disturbed run: ours 24 to 28% ahead. The cause is not proven. The likely one is that CubeCL runs a whole formula in one loop, where ours goes through memory between pieces of at most three steps.
 
+**Where the residual's time goes**, counted over 4,096 numbers in Fast mode. We issue 15,135 operations and the handwritten loop 5,444. At 4 a cycle ours need 3,784 of the 5,831 cycles taken. Another 936 issue slots (234 cycles) went unfilled. First-level cache misses are 176 against 96, and false address conflicts 815 against 999. So most of the cost is doing nearly three times the operations, mainly loading and storing values between pieces, and setup. The rest is not explained.
+
 At 16 numbers CubeCL takes 210,000 cycles or more per run, against 1,300 to 1,800 for ours with this harness's overhead.
 
 ## Where a tiny call's time goes
@@ -320,6 +322,7 @@ One 16-number polynomial takes about 540 clock ticks with probes, of which the p
 | A step that squares its running value, for the residual graph | Not built: it would fit that one benchmark. The general fix is one loop for a whole graph |
 | One call for two leftover row groups alike | 20x32x32 and 32 square -2 to -4%. 4, 8 and 16 square Fast +2 to +4% (+5% at 16 without the limit to wide outputs), though that code isn't reached there. 64 and up level |
 | The same with groups of five rows at any width | Level with the row above, 16x16x1000 Fast +2% |
+| Elementwise registers 80 numbers further apart, so they don't start 4,096 bytes from each other | Residual +2 to +6% past 4,096 numbers, chains up to +13%. False conflicts went up: 815 to 1,766 per run of residual Fast |
 | OpenBLAS's split accumulation | Not tried: it changes the result bits, which Fast promises not to |
 | Vector kernels for every tiny product | 2x2x2: +13%. The textbook loop keeps products of 16 steps or fewer |
 
