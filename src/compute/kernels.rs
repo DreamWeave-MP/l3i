@@ -826,18 +826,19 @@ impl<T: Copy, const N: usize> std::ops::Deref for Inline<T, N> {
 }
 
 /// Resolves every view against `shape` and numbers the walked ones.
+#[inline(always)] // A small call pays for returning the list, most of it unused, by copying it.
 pub(crate) fn bind_sources<'a>(views: impl Iterator<Item = View<'a>>, shape: Shape) -> Inline<Source<'a>, 8> {
     let mut walked = 0;
-    views
-        .map(|view| {
-            let mut source = Source::bind(view, shape);
-            if let Source::Walk(walk) = &mut source {
-                walk.register = walked;
-                walked += 1;
-            }
-            source
-        })
-        .collect()
+    let mut list = Inline::new();
+    for view in views {
+        let mut source = Source::bind(view, shape);
+        if let Source::Walk(walk) = &mut source {
+            walk.register = walked;
+            walked += 1;
+        }
+        list.push(source);
+    }
+    list
 }
 
 /// Runs one elementwise stage into row-major `out`, which holds the output from element `first` on,
