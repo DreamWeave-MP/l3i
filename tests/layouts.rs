@@ -604,3 +604,16 @@ fn the_buffer_is_read_before_the_offset_runs() {
         chunk.invoke::<(), _>(&stack, ()).unwrap();
     }
 }
+
+#[test]
+fn a_joined_local_is_read_before_the_offset_runs() {
+    run(r"
+        layout A = { x: u8 }
+        local b = buffer.create(8)
+        buffer.writeu8(b, 0, 7)
+        local s = 'a'
+        local function f() s = 'b' b = b return 0 end
+        s ..= b[A.x @ f()]
+        assert(s == 'a7')
+    ");
+}

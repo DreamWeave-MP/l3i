@@ -1563,6 +1563,8 @@ public:
         for (Luau::AstExpr* base = node->expr; base; base = baseOf(base))
             if (safe.count(base)) return false;
         Luau::AstStat* statement = found->second;
+        // `..=` reads its target first; the offset may assign that.
+        if (auto* compound = statement->as<Luau::AstStatCompoundAssign>(); compound && compound->op == Luau::AstExprBinary::Concat) return false;
         // A pattern rewrites its declaration itself.
         if (auto* local = statement->as<Luau::AstStatLocal>(); local && patternAt.count(map.begin(local->vars.data[0]->location.begin))) return false;
         const size_t begin = map.begin(statement->location.begin);
