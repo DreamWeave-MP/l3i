@@ -1029,6 +1029,12 @@ public:
         return false;
     }
 
+    bool visit(Luau::AstExprLocal* node) override
+    {
+        if (node->upvalue) captured.insert(node->local);
+        return true;
+    }
+
     bool visit(Luau::AstExprVarargs* node) override
     {
         varargs.emplace_back(map.begin(node->location.begin), function);
@@ -1141,6 +1147,7 @@ public:
     void declared(Luau::AstLocal* local)
     {
         const std::string_view name(local->name.value);
+        if (!candidates.operators.empty()) ++declarationsIn[function];
         shadowed.error = shadowed.error || name == "error";
         shadowed.type = shadowed.type || name == "type";
         shadowed.typeof_ = shadowed.typeof_ || name == "typeof";
@@ -2007,15 +2014,55 @@ public:
                 end = map.end(top->location.end);
             }
             Chain& whole = chains[{begin, end}];
+            whole.top = top;
             whole.statement = top && statements.count(top) && top->is<Luau::AstExprCall>();
             whole.links.push_back(&access);
             whole.sliced = whole.sliced || sliced;
         }
+        for (const auto& [node, at] : assigns) coalescing.insert(node);
+        std::unordered_map<const Luau::AstExpr*, size_t> coalescedAt;
+        for (size_t k = 0; k < coalesces.size(); ++k) coalescedAt.emplace(coalesces[k].node, k);
+        const auto operatorOf = [&](size_t k) { return candidates.operators[coalesces[k].at].token; };
+        // `a ?? b ?? c` is lowered together, and reads left to right. A long one is split: a
+        // function has 200 locals at most.
+        std::vector<Group> groups;
+
+        std::vector<bool> lowered(coalesces.size());
+        for (size_t outer = 0; outer < coalesces.size(); ++outer) // A parent comes before its operands.
+        {
+            if (lowered[outer]) continue;
+            Group group{};
+            for (size_t k = outer;;)
+            {
+                lowered[k] = true;
+                group.links.push_back(k);
+                const auto left = coalescedAt.find(coalesces[k].node->left);
+                if (left == coalescedAt.end() || group.links.size() == 100) break;
+                k = left->second;
+            }
+            std::reverse(group.links.begin(), group.links.end());
+            group.first = coalesces[group.links.front()].node->left;
+            group.wrapped = !group.first->is<Luau::AstExprLocal>() || group.links.size() > 1;
+            std::vector<Luau::AstExpr*> rest;
+            for (const size_t k : group.links) rest.push_back(coalesces[k].node->right);
+            group.taken = taker(coalesces[outer].node, operatorOf(group.links.front()).begin, coalesces[outer].function, rest);
+
+            groups.push_back(std::move(group));
+        }
+        std::vector<Chain*> chained;
+        for (auto& [range, whole] : chains)
+        {
+            std::sort(whole.links.begin(), whole.links.end(), [](const Access* a, const Access* b) { return a->at < b->at; });
+            if (whole.statement || whole.sliced || (whole.links.size() == 1 && whole.links[0]->base->is<Luau::AstExprLocal>())) continue;
+            if (whole.top)
+                whole.taken = taker(whole.top, candidates.operators[whole.links[0]->at].token.begin, whole.links[0]->function, {whole.top});
+            chained.push_back(&whole);
+        }
+        withholdCaptured(groups, chained);
         for (auto& entry : chains)
         {
             const std::pair<size_t, size_t> range = entry.first;
             Chain& whole = entry.second;
-            std::sort(whole.links.begin(), whole.links.end(), [](const Access* a, const Access* b) { return a->at < b->at; });
             const size_t count = whole.links.size();
             const auto* local = whole.links[0]->base->as<Luau::AstExprLocal>();
             // A statement of a wrapper cannot begin outside a slice and end inside its source.
@@ -2047,6 +2094,41 @@ public:
                         out.push_back(std::move(part));
             };
             Piece piece{{range.first, range.second}, id(0), {}, {}};
+            const bool bare = local && count == 1;
+            if (!bare && !whole.statement && !whole.sliced)
+            {
+                // What runs holds one local and stops at the first nil: every link is inside the
+                // test of the one before it.
+                piece.policy = Rewrite::Types;
+                const bool variadic = usesVarargs(piece.range, whole.links[0]->function);
+                const Taker& taken = whole.taken;
+                const auto held = [&](std::string after) { return taken ? taken.held(std::move(after)) : stem(id(0), std::move(after)); };
+                Piece runs{piece.range, id(0), {}, {}, Rewrite::Compile};
+                if (taken && !taken.local)
+                    document.rewrites.push_back({taken.keyword, Rewrite::Replace, taken.keyword, {literal("do local "), held(" =")}, {}, Rewrite::Compile});
+                if (!taken)
+                    for (Part part : {literal(variadic ? "(function(...) local " : "(function() local "), held(" = ")}) runs.open.push_back(std::move(part));
+                if (local) runs.open.push_back(literal("if " + std::string(local->local->name.value) + " == nil then nil else "));
+                std::string ends;
+                for (size_t k = 0; k < count; ++k)
+                {
+                    const Range at = candidates.operators[whole.links[k]->at].token;
+                    std::vector<Part> token;
+                    if (k > 0 || !local)
+                    {
+                        token = {literal(" if "), held(" ~= nil then "), held(" = "), held("")};
+                        ends += " end";
+                    }
+                    document.rewrites.push_back({at, Rewrite::Replace, at, std::move(token), {}, Rewrite::Compile});
+                }
+                runs.close = {literal(ends)};
+                if (!taken)
+                    for (Part part : {literal(" return "), stem(id(0), variadic ? " end)(...)" : " end)()")}) runs.close.push_back(std::move(part));
+                else if (!taken.local)
+                    for (Part part : {literal(" return "), held(" end")}) runs.close.push_back(std::move(part));
+                if (taken) runs.close.push_back(literal(apart("", range.second)));
+                pieces.push_back(std::move(runs));
+            }
             if (local && count == 1)
             {
                 if (!whole.statement) piece.open.push_back(literal("("));
@@ -2079,35 +2161,22 @@ public:
                     token.push_back(held(k, ""));
                 }
                 const Range at = candidates.operators[whole.links[k]->at].token;
-                document.rewrites.push_back({at, Rewrite::Replace, at, std::move(token), {}});
+                document.rewrites.push_back({at, Rewrite::Replace, at, std::move(token), {}, piece.policy});
             }
             pieces.push_back(std::move(piece));
         }
-        // `a ?? b ?? c` is one wrapper with a local for each operator but a first local's, and
-        // reads left to right. A long one is split: a function has 200 locals at most.
-        std::unordered_map<const Luau::AstExpr*, size_t> coalescedAt;
-        for (size_t k = 0; k < coalesces.size(); ++k) coalescedAt.emplace(coalesces[k].node, k);
-        std::vector<bool> lowered(coalesces.size());
-        for (size_t outer = 0; outer < coalesces.size(); ++outer) // A parent comes before its operands.
+        for (const Group& group : groups)
         {
-            if (lowered[outer]) continue;
-            std::vector<size_t> links;
-            for (size_t k = outer;;)
-            {
-                lowered[k] = true;
-                links.push_back(k);
-                const auto left = coalescedAt.find(coalesces[k].node->left);
-                if (left == coalescedAt.end() || links.size() == 100) break;
-                k = left->second;
-            }
-            std::reverse(links.begin(), links.end());
-            const Luau::AstExpr* first = coalesces[links.front()].node->left;
+            const std::vector<size_t>& links = group.links;
+            const size_t outer = links.back();
+            const Luau::AstExpr* first = group.first;
             const auto* local = first->as<Luau::AstExprLocal>();
             const Range range{map.begin(first->location.begin), map.end(coalesces[outer].node->right->location.end)};
             const auto id = [&](size_t k) { return candidates.operators[coalesces[links[k]].at].token.begin; };
             Piece piece{range, id(0), {}, {}};
             const size_t count = links.size();
-            const bool wrapped = !local || count > 1;
+            const bool wrapped = group.wrapped;
+            const Taker& taken = group.taken;
             const bool variadic = wrapped && usesVarargs(range, coalesces[outer].function);
             // What link k's test begins: the next link's value, or the result.
             const auto begins = [&](size_t k, std::vector<Part>& out) {
@@ -2133,9 +2202,30 @@ public:
                     for (Part part : {literal("if "), stem(id(k), " ~= nil then "), stem(id(k), " else ")}) token.push_back(std::move(part));
                 }
                 const Range at = candidates.operators[coalesces[links[k]].at].token;
-                document.rewrites.push_back({at, Rewrite::Replace, at, std::move(token), {}, wrapped ? Rewrite::Types : Rewrite::Both});
+                document.rewrites.push_back({at, Rewrite::Replace, at, std::move(token), {}, wrapped || taken ? Rewrite::Types : Rewrite::Both});
             }
-            if (wrapped)
+            if (taken)
+            {
+                // `local x = a if x == nil then x = b end`: no function, so Luau still unrolls the
+                // loop around it and inlines the function it is in.
+                piece.policy = Rewrite::Types;
+                const auto held = [&](std::string after) { return taken.held(std::move(after)); };
+                if (!taken.local)
+                    document.rewrites.push_back({taken.keyword, Rewrite::Replace, taken.keyword, {literal("do local "), stem(id(0), " =")}, {}, Rewrite::Compile});
+                for (size_t k = 0; k < count; ++k)
+                {
+                    const Range at = candidates.operators[coalesces[links[k]].at].token;
+                    document.rewrites.push_back({at, Rewrite::Replace, at,
+                        {literal(k ? " end if " : " if "), held(" == nil then "), held(" = ")}, {}, Rewrite::Compile});
+                }
+                Piece runs{range, id(0), {}, {}, Rewrite::Compile};
+                runs.close = {literal(" end")};
+                if (!taken.local)
+                    for (Part part : {literal(" return "), stem(id(0), " end")}) runs.close.push_back(std::move(part));
+                runs.close.push_back(literal(apart("", range.end)));
+                pieces.push_back(std::move(runs));
+            }
+            else if (wrapped)
             {
                 // What runs tests one local and assigns it: no move or jump when it is not nil.
                 // Types take the if-expression, whose result both solvers know.
@@ -2224,9 +2314,21 @@ private:
         Luau::AstExprFunction* function;
     };
     std::unordered_map<const Luau::AstExpr*, const Access*> safe; // The safe accesses, once all were seen.
+    // The statement that only takes a value, when what it names can hold the value while the rest
+    // of it is computed: nothing else reads that variable, so no wrapper is needed.
+    struct Taker
+    {
+        Luau::AstLocal* local = nullptr; // Null for a `return`, whose value is held in a local of its own.
+        Range keyword{};                 // The `return`.
+        size_t id = 0;                   // Names that local.
+        explicit operator bool() const { return local || !keyword.empty(); }
+        Part held(std::string after) const { return local ? literal(local->name.value + after) : stem(id, std::move(after)); }
+    };
     struct Chain
     {
         std::vector<const Access*> links;
+        Luau::AstExpr* top = nullptr;
+        Taker taken;
         bool statement = false;
         bool sliced = false;
     };
@@ -2240,6 +2342,7 @@ private:
     Shadowed shadowed;
     std::vector<Matched> matched;
 
+    std::unordered_set<Luau::AstLocal*> captured;   // By a function inside the one that declares it.
     std::unordered_set<Luau::AstLocal*> reassigned; // By a function inside the one that declares it.
     std::unordered_set<Luau::AstLocal*> counters;   // Variables of numeric `for` loops.
     std::unordered_set<Luau::AstLocal*> everAssigned;
@@ -2251,6 +2354,119 @@ private:
         return reassigned.count(node->local) || (node->upvalue && everAssigned.count(node->local));
     }
 
+    // Whether an expression reads a variable of this name, at any depth.
+    static bool names(Luau::AstExpr* expression, const Luau::AstName& name)
+    {
+        struct Finder final : Luau::AstVisitor
+        {
+            const Luau::AstName& name;
+            bool found = false;
+            explicit Finder(const Luau::AstName& name) : name(name) {}
+            bool visit(Luau::AstExprLocal* node) override { return !(found = found || node->local->name == name); }
+            bool visit(Luau::AstExprGlobal* node) override { return !(found = found || node->name == name); }
+            bool visit(Luau::AstNode*) override { return !found; }
+        } finder(name);
+        expression->visit(&finder);
+        return finder.found;
+    }
+
+    // `rest` is what is evaluated once the variable is written.
+    Taker taker(Luau::AstExpr* value, size_t id, Luau::AstExprFunction* owner, const std::vector<Luau::AstExpr*>& rest) const
+    {
+        const auto it = alone.find(value);
+        if (it == alone.end()) return {};
+        const Luau::AstStat* statement = it->second;
+        Luau::AstLocal* local = nullptr;
+        if (const auto* declaration = statement->as<Luau::AstStatLocal>())
+        {
+            // A pattern, or a name that is not assigned: what is written is not a plain local.
+            const Range range = map.range(declaration->vars.data[0]->location);
+            local = declaration->vars.data[0];
+            if (declaration->isConst || declaration->isExported || source.substr(range.begin, range.end - range.begin) != local->name.value) return {};
+        }
+        else if (const auto* assignment = statement->as<Luau::AstStatAssign>())
+        {
+            const auto* target = assignment->vars.data[0]->as<Luau::AstExprLocal>();
+            if (!target || target->upvalue || coalescing.count(statement)) return {};
+            local = target->local;
+        }
+        else if (statement->is<Luau::AstStatReturn>())
+        {
+            const size_t at = map.begin(statement->location.begin);
+            // The local is one more of the 200 that a function has.
+            const auto declarations = declarationsIn.find(owner);
+            if (source.substr(at, 6) != "return" || (declarations != declarationsIn.end() && declarations->second > 100)) return {};
+            return {nullptr, {at, at + 6}, id};
+        }
+        if (!local || captured.count(local)) return {};
+        for (Luau::AstExpr* expression : rest)
+            if (names(expression, local->name)) return {};
+        return {local, {}, id};
+    }
+    // Everything but its first operand that a coalescing is taken with.
+    struct Group
+    {
+        std::vector<size_t> links;
+        Luau::AstExpr* first;
+        Taker taken;
+        bool wrapped;
+    };
+    // A wrapper that Luau inlines still captures what it names, and a captured local that is
+    // assigned costs more than the wrapper did. So nothing a wrapper names takes a value.
+    void withholdCaptured(std::vector<Group>& groups, std::vector<Chain*>& chained)
+    {
+        struct Unit
+        {
+            Luau::AstExpr* expression;
+            Taker* taken;
+            bool wrapped;
+        };
+        std::vector<Unit> units;
+        std::unordered_map<const Luau::AstLocal*, std::vector<size_t>> takes;
+        std::vector<size_t> queue;
+        const auto add = [&](Luau::AstExpr* expression, Taker* taken, bool wrapped) {
+            if (*taken && taken->local) takes[taken->local].push_back(units.size());
+            if (!*taken && wrapped) queue.push_back(units.size());
+            units.push_back({expression, taken, wrapped});
+        };
+        for (Group& group : groups) add(coalesces[group.links.back()].node, &group.taken, group.wrapped);
+        for (Chain* whole : chained)
+            if (whole->top) add(whole->top, &whole->taken, true);
+        std::vector<Luau::AstLocal*> named;
+        struct Names final : Luau::AstVisitor
+        {
+            std::vector<Luau::AstLocal*>& named;
+            explicit Names(std::vector<Luau::AstLocal*>& named) : named(named) {}
+            bool visit(Luau::AstExprLocal* node) override
+            {
+                named.push_back(node->local);
+                return true;
+            }
+        } names(named);
+        const auto capture = [&] {
+            for (Luau::AstLocal* local : named)
+                if (captured.insert(local).second)
+                    if (const auto found = takes.find(local); found != takes.end())
+                        for (const size_t unit : found->second)
+                            if (*units[unit].taken)
+                            {
+                                *units[unit].taken = {};
+                                if (units[unit].wrapped) queue.push_back(unit);
+                            }
+            named.clear();
+        };
+        for (Luau::AstExprIndexExpr* node : laidOrder) node->visit(&names);
+        capture();
+        while (!queue.empty())
+        {
+            const size_t unit = queue.back();
+            queue.pop_back();
+            units[unit].expression->visit(&names);
+            capture();
+        }
+    }
+
+    std::unordered_map<Luau::AstExprFunction*, size_t> declarationsIn; // Locals declared in a function's scope.
     size_t depth = 0;
     std::unordered_map<Luau::AstExprIndexExpr*, size_t> laid; // Layout accesses.
     std::vector<Luau::AstExprIndexExpr*> laidOrder;
