@@ -347,10 +347,16 @@ One 16-number polynomial takes about 540 clock ticks with probes, of which the p
 - Packaging: `cargo package` builds the archive (1,159 files, 4 MiB packed), and the packaged copy compiles. It warns that one dependency version is yanked.
 - Planted bugs, full run on the final code (`002da3d`): 211 bugs, 205 caught by a failing test, 6 by crashing the test run, none missed. One control change, which must pass, passed (`mutations.txt`). Earlier partial runs missed two: one was a guard that no longer did anything (removed), one a missing test for long single columns (added).
 
+## After the full planted-bug run: `5776a37`
+
+A program that is one formula, run on one thread, now skips the setup meant for programs with many stages. Programs of 16 and 64 numbers take 6 to 11% fewer cycles, and larger ones are level or slightly faster (`lone-formula.txt`). Small products moved by -5 to +3%, about the spread unrelated builds show, so a small slowdown can't be ruled out. The test gate passes. Its three planted bugs are caught; the first round missed one (helper threads never used), which got a test, and another showed a check that did nothing, which was removed.
+
+**The full planted-bug run and the tables above are from `002da3d`, one speedup earlier.**
+
 ## What's left, most promising first
 
 1. **Small products**: 13% behind LIBXSMM at 32 and 6% at 64. About 2 instructions too many in each step, and 67 for each block.
-2. **Tiny elementwise calls**: 490 to 870 cycles, where a handwritten loop takes 25 to 31. Setup, budget charging and choosing the loop take most of it.
+2. **Tiny elementwise calls**: 455 to 810 cycles at 16 numbers, where a handwritten loop takes 23 to 31. Setup, budget charging and choosing the loop take most of it.
 3. **8 threads**: with sleeping workers, behind on 4 of 9 shapes, worst at 128 (51%), mostly the cost of waking workers, which the host owns. Awake, 7% behind at 1024.
 4. **Elementwise against CubeCL**: 23 to 32% behind on large residual tests, 3 to 9% on three others. In residual graphs a value read several times still goes through memory.
 5. **1000 square and up**: level with OpenBLAS on one thread, but only 85 to 89% of the limit.
