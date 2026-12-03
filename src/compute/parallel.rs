@@ -203,6 +203,25 @@ fn a_large_lone_formula_is_shared() {
     assert_eq!(two.0.load(Ordering::Relaxed), 2);
 }
 
+/// A formula offered workers it doesn't use is charged the scratch it is charged without them.
+#[test]
+fn a_formula_is_charged_the_same_with_or_without_workers() {
+    let shape = Shape::Matrix(64, 64);
+    let setup = Budget::new(1 << 24);
+    let tensor = Tensor::import(&bytes_of(&values(64 * 64, 1.0)), shape, &setup).unwrap();
+    let slot = Expr::slot(0, shape, Domain::new(64, 64)).unwrap();
+    // Read twice, so it has to be kept between loops.
+    let sum = slot.add(&slot).unwrap();
+    let program = sum.mul(&sum).unwrap().compile().unwrap();
+    let mut out = vec![0u8; 64 * 64 * 4];
+    let (alone, offered) = (Budget::new(1 << 24), Budget::new(1 << 24));
+    program.run_into(&[tensor.borrow()], &mut out, &alone).unwrap();
+    let executor = Counting(AtomicUsize::new(0), 1);
+    program.run_into_parallel(&[tensor.borrow()], &mut out, &offered, &executor).unwrap();
+    assert!(alone.peak() > 0);
+    assert_eq!(offered.peak(), alone.peak());
+}
+
 /// A product two or more workers share, its operands, and the size of its output.
 fn shareable((m, k, n): (usize, usize, usize)) -> (Program, [Tensor; 2], Arc<Budget>, usize) {
     let domain = Domain::with_limits(64, 64, limits());
