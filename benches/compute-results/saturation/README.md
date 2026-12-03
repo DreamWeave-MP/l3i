@@ -1,6 +1,6 @@
 # CPU saturation campaign (RFC, issue 10)
 
-December 2026, branch `perf/compute-saturation`. The start is `4f50940`: the RFC branch at `cd1ba8e` with `main` merged, because a yanked dependency stopped it building. The end is `002da3d`. **The next two sections of results were taken at `002da3d`. Older tables say which commit they came from.** Nothing was pushed, merged or released.
+December 2026, branch `perf/compute-saturation`. The start is `4f50940`: the RFC branch at `cd1ba8e` with `main` merged, because a yanked dependency stopped it building. The end is `128e515`, whose last speedup, `5776a37`, only skips setup for lone formulas. **The next two sections of results were taken at `002da3d`. Older tables say which commit they came from.** Nothing was pushed, merged or released.
 
 **The answer in short.**
 
@@ -345,13 +345,13 @@ One 16-number polynomial takes about 540 clock ticks with probes, of which the p
 - ARM: cross-built with clang, run under `qemu-aarch64-static`. 97 compute tests pass and, at `35ccc6b`, 11 quantized tests (`aarch64-qemu.txt`). Correctness only.
 - Rust 1.95 (the lowest supported): `cargo check --all-features` passes, with `DREAM_NET_NATIVE_LTO=off` because a dependency failed to link otherwise.
 - Packaging: `cargo package` builds the archive (1,159 files, 4 MiB packed), and the packaged copy compiles. It warns that one dependency version is yanked.
-- Planted bugs, full run on the final code (`002da3d`): 211 bugs, 205 caught by a failing test, 6 by crashing the test run, none missed. One control change, which must pass, passed (`mutations.txt`). Earlier partial runs missed two: one was a guard that no longer did anything (removed), one a missing test for long single columns (added).
+- Planted bugs, full run at `002da3d` (its raw file was replaced by the later run's): 211 bugs, 205 caught by a failing test, 6 by crashing the test run, none missed. One control change, which must pass, passed (`mutations.txt`). Earlier partial runs missed two: one was a guard that no longer did anything (removed), one a missing test for long single columns (added).
 
 ## After the full planted-bug run: `5776a37`
 
 A program that is one formula, run on one thread, now skips the setup meant for programs with many stages. Programs of 16 and 64 numbers take 6 to 11% fewer cycles, and larger ones are level or slightly faster (`lone-formula.txt`). Small products moved by -5 to +3%, about the spread unrelated builds show, so a small slowdown can't be ruled out. The test gate passes. Its three planted bugs are caught; the first round missed one (helper threads never used), which got a test, and another showed a check that did nothing, which was removed.
 
-**The full planted-bug run and the tables above are from `002da3d`, one speedup earlier.**
+Then every planted bug was run again at `128e515`'s library code: 214 bugs, 208 caught by a failing test, 5 by crashing the test run, 1 missed (a formula's scratch isn't charged; the shortcut had taken the tests that covered it). `128e515` adds a test, and a rerun of that bug is caught. At `5776a37` 98 ARM tests pass under QEMU and Rust 1.95 checks; the gate and packaging pass at `128e515`, which adds only a test. **The comparison tables above are from `002da3d`, one speedup earlier.**
 
 ## What's left, most promising first
 
