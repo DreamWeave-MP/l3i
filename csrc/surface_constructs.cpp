@@ -1658,6 +1658,8 @@ public:
             if (bound == place.baseText) place.baseText.clear();
             if (bound == place.indexText) place.indexText.clear();
         }
+        // What belongs to another function is read once, not for every field.
+        if (auto* outer = index->expr->as<Luau::AstExprLocal>(); outer && outer->upvalue && local->pattern.fields.size() > 1) place.baseText.clear();
         for (const PatternField& field : local->pattern.fields)
         {
             if (field.key.empty() || field.target.record || field.target.range.empty()) continue;
@@ -1892,6 +1894,7 @@ public:
                 items.push_back({field, map.range(item.value->location), settled(item.value, true)});
             }
         }
+        if (auto* outer = node->expr->as<Luau::AstExprLocal>(); outer && outer->upvalue && items.size() > 1) at.baseText.clear();
         // The declarations of what is held, the values in source order, then the writes.
         std::vector<std::pair<Range, std::vector<Part>>> kept; // Copied ranges, and what precedes each.
         std::unordered_map<size_t, size_t> vectors;            // Of those, the vectors, to their items.
