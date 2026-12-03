@@ -265,12 +265,20 @@ fn ratios() {
 /// What both environments must agree on before the host gives the importer a module's summary: each
 /// name that is copied is Luau's own in both, as the host saved it, and frozen if it is a library.
 /// Equal to each other is not enough: the compiler computes `math.abs(-3)` from the name alone.
+/// So is frozen by now: a library that was open when the host saved it may have been changed since.
 const AGREE: &str = r"
+function save(names)
+    local own = {}
+    for _, name in names do
+        local x = getfenv()[name]
+        if type(x) ~= 'table' or table.isfrozen(x) then own[name] = x end
+    end
+    return own
+end
 function agree(names, own, a, b)
     for _, name in names do
         local x = own[name]
-        if not rawequal(a[name], x) or not rawequal(b[name], x) then return false end
-        if type(x) == 'table' and not table.isfrozen(x) then return false end
+        if x == nil or not rawequal(a[name], x) or not rawequal(b[name], x) then return false end
     end
     return true
 end";
@@ -295,16 +303,17 @@ fn environments_must_agree() {
             false,
             false,
         ),
+        // Luau's own table, but changed before it was frozen.
+        ("math.abs = function(x) return 'other' end table.freeze(math)", false, false),
         // Other names do not matter.
         ("module.string = nil importer.print = nil module.own = 1", true, true),
     ] {
         let runtime = Runtime::new().unwrap();
         runtime.exec(AGREE).unwrap();
-        runtime
-            .exec(
-                "local box = {} function put(k, v) box[k] = v end function get(k) return box[k] end table.freeze(math)",
-            )
-            .unwrap();
+        runtime.exec("local box = {} function put(k, v) box[k] = v end function get(k) return box[k] end").unwrap();
+        if !change.starts_with("math.abs") {
+            runtime.exec("table.freeze(math)").unwrap();
+        }
         {
             let put = runtime.eval::<l3i::value::Function>("return put").unwrap();
             let stack = runtime.stack();
@@ -315,7 +324,7 @@ fn environments_must_agree() {
         }
         let (agreed, matches) = runtime
             .eval::<(bool, bool)>(&format!(
-                "local module, importer = table.clone(getfenv()), table.clone(getfenv()) local own = table.clone(getfenv()) {change}
+                "local module, importer = table.clone(getfenv()), table.clone(getfenv()) local own = save({{ 'math' }}) {change}
                 setfenv(get('reader'), module)
                 local made = get('reader')()
                 importer.require = function() return made end
