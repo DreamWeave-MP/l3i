@@ -1,14 +1,14 @@
 # CPU saturation campaign (RFC, issue 10)
 
-December 2026, branch `perf/compute-saturation`. The start is `4f50940`: the RFC branch at `cd1ba8e` with `main` merged, because a yanked dependency stopped it building. The end is `af33419`. **The "Final results" tables below were taken at `35ccc6b`, one change earlier. The small-product table was retaken at `af33419`. Older tables say which commit they came from.** Nothing was pushed, merged or released.
+December 2026, branch `perf/compute-saturation`. The start is `4f50940`: the RFC branch at `cd1ba8e` with `main` merged, because a yanked dependency stopped it building. The end is `002da3d`. **The next two sections of results were taken at `002da3d` (one thread) and `1c43665` (8 threads, two changes earlier). Older tables say which commit they came from.** Nothing was pushed, merged or released.
 
 **The answer in short.**
 
-- **One thread:** ahead of OpenBLAS or level with it at all 17 shapes tested. Level means within 2%: 1000, 1024 and 1000x4x8.
-- **8 threads, workers kept awake:** ahead of OpenBLAS on 6 of 9 shapes, level on 3 (512, 1024 and 200x1000x1000).
-- **8 threads, workers that sleep between calls:** ahead on 3 of 9 shapes, level on 1. Behind by 5 to 32% on 5, worst at 128.
-- **Other libraries:** BLIS and matrixmultiply beat us at 1000x4x8, by 16% and 11%. BLIS is level at 1000x16x16.
-- **Small products:** LIBXSMM beats us by 7 to 26% at 4, 8, 16, 32 and 64. We are level at 2 and 48. It builds machine code while running, which L3i may not do.
+- **One thread:** ahead of OpenBLAS at 15 of 17 shapes, level at 1000. At 1024 the last run was 7% behind and an earlier quiet one was level (`1c43665`, 75.4M against an earlier 76.1M).
+- **8 threads, workers kept awake:** ahead of the best rival on 7 of 9 shapes, level on 1 (200x1000x1000), 6% behind at 1024.
+- **8 threads, workers that sleep between calls:** ahead on 4 of 9 shapes, level on 1 (512). Behind on 4: 49% at 128, 14% at 200x1000x1000, 7% at 256, 6% at 1024.
+- **Other libraries:** ahead of matrixmultiply at all 17 one-thread shapes, and of BLIS at 16. BLIS is 4% ahead at 1024, in a run where the machine was busy.
+- **Small products:** LIBXSMM beats us by 13% at 32, 6% at 64 and 3 to 4% at 2 and 8. We beat it at 4 by 15%, and are level at 16 and 48. It builds machine code while running, which L3i may not do.
 - **Not saturated:** elementwise work, tiny calls, small products, 1000 square and up.
 - **ARM:** the tests pass under QEMU. Its speed was not measured. AVX-512 was not run at all.
 
@@ -28,7 +28,47 @@ How the threaded tables were taken: first wait until the other programs on the m
 - **The bench's own awake workers.** Two could share a core, and one then waited 3 ms for its turn. Fixed in `f866b58`.
 - **The first row and shared processes.** Two spinning libraries in one process fight over cores. So awake rows run one library per process, after a shape that is dropped.
 
-## Final results, `35ccc6b`
+## Final results, one thread, `002da3d`
+
+Fast, cycles, lowest median of 3 rounds (`gemm-one-thread-002da3d.txt`). **Another agent was building during this run.** It slowed 1000 and 1024 for us by 4 to 9% against a quiet run at `1c43665` (1024: 75.4M; 1000: 69.0M at the five-row trial). The other rows match quiet runs.
+
+| Shape | Ours | OpenBLAS | BLIS | matrixmultiply |
+|---|---:|---:|---:|---:|
+| 2x2x2 | 204 | 418 | 3,864 | 287 |
+| 8x8x8 | 254 | 608 | 3,952 | 335 |
+| 16x16x16 | 532 | 1,132 | 4,265 | 1,033 |
+| 32x32x32 | 2,605 | 5,135 | 6,414 | 4,462 |
+| 48x48x48 | 7,929 | 11,249 | 11,984 | 12,952 |
+| 64x64x64 | 18,088 | 26,064 | 23,308 | 28,434 |
+| 128x128x128 | 154,978 | 172,440 | 165,394 | 193,357 |
+| 256x256x256 | 1.153M | 1.244M | 1.296M | 1.430M |
+| 512x512x512 | 9.26M | 9.56M | 9.84M | 11.11M |
+| 1000x1000x1000 | 71.8M | 70.8M | 73.7M | 89.3M |
+| 1024x1024x1024 | 82.2M | 76.6M | 79.0M | 94.5M |
+| 12x128x128 | 14,251 | 23,799 | 20,968 | 33,551 |
+| 31x127x17 | 8,297 | 12,088 | 13,904 | 14,322 |
+| 1000x4x8 | 7,134 | 12,965 | 10,736 | 10,939 |
+| 16x16x1000 | 21,115 | 34,483 | 28,666 | 34,997 |
+| 100x8x100 | 8,118 | 12,185 | 12,911 | 14,204 |
+| 1000x16x16 | 21,550 | 41,834 | 25,786 | 46,516 |
+
+## 8 threads, `1c43665`
+
+Microseconds, lowest median of 3 rounds, one library per process (`gemm-threads-1c43665.txt`). The two later changes touch small products read in place, single rows and columns, and outputs of at most 16 columns, none of which are in this table. A run at `002da3d` was thrown out: another agent's builds made every library about 1.5 times as slow.
+
+| Shape | Awake workers | Sleeping workers | Best OpenBLAS | BLIS |
+|---|---:|---:|---:|---:|
+| 128x128x128 | 12.1 | 19.1 | 13.3 | 12.8 |
+| 200x200x200 | 26.7 | 29.7 | 37.4 | 36.0 |
+| 256x256x256 | 53.8 | 60.7 | 56.5 | 67.9 |
+| 512x512x512 | 368.0 | 377.9 | 380.5 | 394.8 |
+| 1024x1024x1024 | 2,987 | 2,984 | 2,828 | 2,850 |
+| 100x1000x400 | 144.3 | 145.0 | 158.6 | 175.1 |
+| 100x1000x1000 | 314.5 | 306.2 | 348.0 | 416.9 |
+| 50x512x512 | 47.5 | 56.3 | 62.1 | 109.6 |
+| 200x1000x1000 | 578.5 | 655.9 | 573.0 | 785.9 |
+
+## Earlier results, `35ccc6b`
 
 One thread, Fast, cycles, lowest median of 3 rounds (`gemm-one-thread-final.txt`).
 
@@ -162,15 +202,17 @@ LIBXSMM 2.1.0, called through `libxsmm-shim.c`. Raw numbers: `libxsmm.txt`. Its 
 
 | Shape | Ours | LIBXSMM | Ours against it | Least possible |
 |---|---:|---:|---:|---:|
-| 2x2x2 | 199 | 195 | +2% | 1 |
-| 4x4x4 | 236 | 219 | +8% | 4 |
-| 8x8x8 | 304 | 251 | +21% | 32 |
-| 16x16x16 | 661 | 532 | +24% | 256 |
-| 32x32x32 | 2,907 | 2,304 | +26% | 2,048 |
-| 48x48x48 | 8,144 | 8,050 | +1% | 6,912 |
-| 64x64x64 | 18,583 | 17,343 | +7% | 16,384 |
+| 2x2x2 | 204 | 196 | +4% | 1 |
+| 4x4x4 | 186 | 218 | -15% | 4 |
+| 8x8x8 | 255 | 247 | +3% | 32 |
+| 16x16x16 | 520 | 531 | -2% | 256 |
+| 32x32x32 | 2,608 | 2,318 | +13% | 2,048 |
+| 48x48x48 | 7,822 | 8,019 | -2% | 6,912 |
+| 64x64x64 | 18,069 | 17,109 | +6% | 16,384 |
 
-Taken at `af33419`, both in one session. `libxsmm.txt` holds the earlier run at `35ccc6b`; this run was read from the terminal and not saved. No wrong branch guesses and no split reads were counted at 16 and 32. At 32 we run 10,670 instructions and LIBXSMM 8,424. Each 6x16 block costs about 56 cycles beyond its arithmetic, LIBXSMM's about 7 (worked out from 30x32x32).
+Taken at `002da3d`, both in one session.
+
+**What the gap was.** Counters showed the chip limited by how many instructions it can issue. At 32, before `1c43665`, 10,450 operations at 4 per cycle took 2,612 of 2,930 cycles, and another 130 cycles of slots went unfilled. Each call of a 6-row kernel ran about 174 instructions besides its arithmetic, each block in it 67, and each step 22.2 where 20 are needed. Shapes that vary only `m`, `k` or `n` gave those numbers. At 8 square, 610 of 1,039 instructions were setup, counted by tracing one call.
 
 ## Against CubeCL's CPU backend, one thread, cycles
 
@@ -229,6 +271,9 @@ One 16-number polynomial takes about 540 clock ticks with probes, of which the p
 | `35ccc6b` | One kernel call for a strip of column blocks | Fast: 16x16x1000 and 100x8x100 -22 to -24%, 64 -7%, 1024 -4%. Strict 100x1000x400 and 1000x4x8 **+2%**. 21 KB of code |
 | `664c728` | Lane mask from a table | Small products: -1 to -5%; 1000x16x16 Fast **+2%**, 100x8x100 Strict **+1%** |
 | `af33419` | A program that is one product skips the general setup; products of one unpacked pass get their own function | 2, 4 and 8 square: -42 to -48%. 16: -27%, 32: -9%. Prepared weights at 8 and 16 square: **+3 to +4%** |
+| `1c43665` | One kernel call for every full row group | 1000x4x8 -42%, 1000x16x16 -17%, 16 and 32 -6%, 48 -4%, 64 -3%, 64x8x7 and 100x3x3 -22 to -30%. 2x2x2 Fast **+3%**. 6 KB of code |
+| `c927f83` | Products read in place skip the general entry; small rows and columns use their own kernels | 4, 8: -13 to -16%. 16: -9%. 16x16x1 -83%, 1x16x16 -31%, 1x50x10 -33 to -44%. 1x64x64 Fast **+5%**, some prepared weights **+2 to +3%** |
+| `002da3d` | Groups of five rows for one column block | 10x10x10 -10%, 10x4x4 -6%, 16 square -2 to -6%. 8 square Fast +3%, which it does not touch, in one run |
 | `dd27ad0` | Split wide products by columns | 8 threads: 50x512x512 -47%, 100x1000x1000 -30%, 100x1000x400 -20% |
 
 `08cd6f4`, `7f837e0` and `f866b58` change only the benchmarks.
@@ -254,6 +299,9 @@ One 16-number polynomial takes about 540 clock ticks with probes, of which the p
 | One pass for a single int4 row | +28%, so leftover rows keep the old kernel |
 | One function call for each row group of a small product | Up to 32% slower (1000x4x8): each call repeated its setup |
 | Fewer address steps in the block kernels' loops | Within 2% either way; 256 square +1.8% |
+| One call for all row groups, the compiler seeing how the rows of `a` are spaced | 128 to 256: +9 to +12%, as it rebuilt six addresses every step. An empty `asm!` hides the spacing and fixed it (`1c43665`) |
+| Groups of five rows at any width | 16x16x1000 Fast +8%, 22x32x32 +4%, so only single column blocks get them |
+| The in-place check inside the general entry | 2x2x2 +8%, prepared weights +1 to +6%, so it moved to the lone product's path |
 | OpenBLAS's split accumulation | Not tried: it changes the result bits, which Fast promises not to |
 | Vector kernels for every tiny product | 2x2x2: +13%. The textbook loop keeps products of 16 steps or fewer |
 
@@ -270,18 +318,19 @@ One 16-number polynomial takes about 540 clock ticks with probes, of which the p
 - Every commit: `cargo fmt`, pedantic Clippy, `cargo test --workspace --all-features`.
 - Each change got tests at its edges, and planted bugs that the tests had to catch.
 - A planted bug in stack scratch was dropped: it only changed what the buffer starts as, which nothing can observe.
-- The test gate, ARM, Rust 1.95 and packaging checks ran on the final code, `af33419`.
-- ARM: cross-built with clang, run under `qemu-aarch64-static`. 97 compute tests (`af33419`) and, at `35ccc6b`, 11 quantized tests pass (`aarch64-qemu.txt`). Correctness only.
+- The test gate ran on the final code, `002da3d`. ARM, Rust 1.95 and packaging ran on the same library code, one added test earlier.
+- ARM: cross-built with clang, run under `qemu-aarch64-static`. 97 compute tests pass and, at `35ccc6b`, 11 quantized tests (`aarch64-qemu.txt`). Correctness only.
 - Rust 1.95 (the lowest supported): `cargo check --all-features` passes, with `DREAM_NET_NATIVE_LTO=off` because a dependency failed to link otherwise.
 - Packaging: `cargo package` builds the archive (1,159 files, 4 MiB packed), and the packaged copy compiles. It warns that one dependency version is yanked.
+- Planted bugs for the last three changes: 60, 51 and 14 bugs run. Two slipped through: one was a guard that no longer did anything (removed), one a missing test for long single columns (added). All are caught now. **The full set was not run again after them.**
 - Planted bugs, full run: 201 bugs at `af33419`, 197 caught by a failing test, 4 by crashing the test run, none missed. The 4 crashes are out-of-bounds bugs. One control change, which must pass, passed (`mutations.txt`).
 
 ## What's left, most promising first
 
-1. **Small products**: 21 to 26% behind LIBXSMM at 8 to 32. Find the 56 cycles each block costs beyond its arithmetic.
+1. **Small products**: 13% behind LIBXSMM at 32 and 6% at 64. About 2 instructions too many in each step, and 67 for each block.
 2. **Tiny elementwise calls**: 490 to 870 cycles, where a handwritten loop takes 25 to 31. Setup, budget charging and choosing the loop take most of it.
-3. **8 threads, sleeping workers**: 5 to 32% behind OpenBLAS on 5 of 9 shapes. Most of the 128 gap is waking workers, which the host owns. The 256 and 512 gaps close with awake workers.
+3. **8 threads, sleeping workers**: behind on 4 of 9 shapes, worst at 128 (49%). Most of that gap is waking workers, which the host owns.
 4. **Residual graphs**: a value read several times still goes through memory.
 5. **1000 square and up**: level with OpenBLAS on one thread, but only 85 to 89% of the limit.
 6. **Code size**: trim the 1,800 three-step loops to the combinations real graphs use.
-7. **1000x4x8**: 16% behind BLIS and 11% behind matrixmultiply.
+7. **1x64x64**: 5% slower since `c927f83`, cause not found.
