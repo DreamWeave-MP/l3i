@@ -423,7 +423,7 @@ fn a_scaled_buffer_sink_agrees_with_the_scalar_loop_and_calls_the_data_plane_onc
 
         end
         buffer.writeu32(doubles, 40, 0xdeadbeef) buffer.writeu32(doubles, 44, 0x7ff01234)
-        for _, n in { 0, 1, 5, 6, 7, 300 } do
+        for _, n in { 0, 1, 4, 5, 6, 300 } do
             local to = buffer.create(2405)
             into(to, 'f64', 5)[for v in doubles[1:n, 'f64'] => v] bytes(to)
             into(to, 'f64')[for v in doubles[4:n, 'f64'] => v] bytes(to)
