@@ -99,9 +99,10 @@ The `require` stays, so a module still loads once and its load-time effects stil
 - **The contract for the host.** Reading the files cannot establish the bullet above, as code in a
   third file can change an environment. A host may give an importer a module's summary only when, for
   every library name that the summary lists as used: in both chunks' environments the name is Luau's
-  own library or function, as the host saved it before any script ran, a library is a frozen table,
-  and neither environment can later give the name another value (it is frozen itself, or has no
-  writable table in front of the frozen one). The same custom library in both is not enough: the
+  own library or function, as the host saved it before any script ran, a library was already frozen
+  then (frozen by now is not enough: it may have been changed first), and neither environment can
+  later give the name another value (it is frozen itself, or has no writable table in front of the
+  frozen one). The same custom library in both is not enough: the
   compiler computes `math.abs(-3)` from the name, whatever the environment holds. Equal names are
   not enough either, nor is agreeing when the importer is loaded: `environments_must_agree` and
   `agreeing_when_loaded_is_not_enough_for_an_open_environment` show a copy and its module
