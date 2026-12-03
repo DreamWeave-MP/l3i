@@ -263,6 +263,28 @@ fn a_full_size_kernel_refuses_too_few_factors() {
     crate::compute::kernels::short_factors_reach_the_kernel();
 }
 
+/// Two rows of 32 factors and six rows of 32 outputs are what a strip of two blocks needs.
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn a_strip_that_fits_exactly_is_accepted() {
+    assert!(Isa::Fma.available(), "this host can't run the kernel under test");
+    crate::compute::kernels::short_strip_reaches_the_kernel(64, 192);
+}
+#[test]
+#[cfg(target_arch = "x86_64")]
+#[should_panic(expected = "factors.elements.len()")]
+fn a_strip_refuses_too_few_factors_for_its_last_block() {
+    assert!(Isa::Fma.available(), "this host can't run the kernel under test");
+    crate::compute::kernels::short_strip_reaches_the_kernel(63, 192);
+}
+#[test]
+#[cfg(target_arch = "x86_64")]
+#[should_panic(expected = "out.len()")]
+fn a_strip_refuses_too_little_output_for_its_last_block() {
+    assert!(Isa::Fma.available(), "this host can't run the kernel under test");
+    crate::compute::kernels::short_strip_reaches_the_kernel(64, 191);
+}
+
 /// Everything the engine allocates starts on a cache line, at any size and when empty.
 #[test]
 fn engine_buffers_start_on_a_cache_line() {
