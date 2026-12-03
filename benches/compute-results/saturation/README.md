@@ -244,7 +244,7 @@ CubeCL 0.11.3, best of its three widths, each side in its own process. Raw numbe
 
 CubeCL's row is the best of three widths, so it gets three tries a round to our one. Programs sharing the machine moved medians by up to 50%, so only the lowest is compared. Products, in the disturbed run: ours 24 to 28% ahead. The cause is not proven. The likely one is that CubeCL runs a whole formula in one loop, where ours goes through memory between pieces of at most three steps.
 
-**Where the residual's time goes**, counted over 4,096 numbers in Fast mode. We issue 15,135 operations and the handwritten loop 5,444. At 4 a cycle ours need 3,784 of the 5,831 cycles taken. Another 936 issue slots (234 cycles) went unfilled. First-level cache misses are 176 against 96, and false address conflicts 815 against 999. So most of the cost is doing nearly three times the operations, mainly loading and storing values between pieces, and setup. The rest is not explained.
+**Where the residual's time goes**, counted over 4,096 numbers in Fast mode. We issue 15,135 operations and the handwritten loop 5,444. At 4 a cycle ours need 3,784 of the 5,831 cycles taken. Another 936 issue slots (234 cycles) went unfilled. First-level cache misses are 176 against 96, and false address conflicts 815 against 999. Reading the machine code, the three loops need about 20 operations for each 8 numbers (about 10,500 in all), so they are compiled about as tightly as they can be. The other 4,600 or so are probably setup and calls. At a million numbers those loops would take about 0.67M of the 1.39M cycles, so much of the rest is probably waiting for memory. Prefetching did not help.
 
 At 16 numbers CubeCL takes 210,000 cycles or more per run, against 1,300 to 1,800 for ours with this harness's overhead.
 
@@ -323,6 +323,8 @@ One 16-number polynomial takes about 540 clock ticks with probes, of which the p
 | One call for two leftover row groups alike | 20x32x32 and 32 square -2 to -4%. 4, 8 and 16 square Fast +2 to +4% (+5% at 16 without the limit to wide outputs), though that code isn't reached there. 64 and up level |
 | The same with groups of five rows at any width | Level with the row above, 16x16x1000 Fast +2% |
 | Elementwise registers 80 numbers further apart, so they don't start 4,096 bytes from each other | Residual +2 to +6% past 4,096 numbers, chains up to +13%. False conflicts went up: 815 to 1,766 per run of residual Fast |
+| Prefetching the next elementwise chunk while working on this one: inputs only, or inputs and output, into the first or second cache | +12 to +50% from 65,536 numbers up, -4 to +3% at 16,384. 5 rounds |
+| Elementwise chunks of 1,536 or 2,048 numbers | Never clearly faster. Residual +6 to +32% from 4,096 numbers up, chains up to +22%. 6 rounds |
 | OpenBLAS's split accumulation | Not tried: it changes the result bits, which Fast promises not to |
 | Vector kernels for every tiny product | 2x2x2: +13%. The textbook loop keeps products of 16 steps or fewer |
 
