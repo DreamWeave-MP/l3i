@@ -765,20 +765,21 @@ impl Program {
             || a.strides != [k * 4, 4]
             || b.strides != [n * 4, 4]
             || !work.reads_inputs()
-            || kernels::matmul_scratch(m, k, n, isa) != 0
         {
             return false;
         }
         let elements = |view: &View<'_>, count: usize| view.offset..view.offset + count * 4;
-        let operands = kernels::Operands {
-            a: a.bytes[elements(a, m * k)].as_chunks::<4>().0,
-            b: b.bytes[elements(b, k * n)].as_chunks::<4>().0,
-            k,
-            n,
-            stride: n,
-            left: None,
-            right: None,
-        };
+        let a = a.bytes[elements(a, m * k)].as_chunks::<4>().0;
+        let b = b.bytes[elements(b, k * n)].as_chunks::<4>().0;
+        let tiny = kernels::tiny_by_loop(m, k, n, kernels::has_vectors(isa));
+        #[cfg(target_arch = "x86_64")]
+        if !tiny && kernels::matmul_in_place(a, b, (m, k, n), out, isa) {
+            return true;
+        }
+        if !tiny && kernels::matmul_scratch(m, k, n, isa) != 0 {
+            return false;
+        }
+        let operands = kernels::Operands { a, b, k, n, stride: n, left: None, right: None };
         kernels::matmul(&operands, out, &mut [], isa);
         true
     }

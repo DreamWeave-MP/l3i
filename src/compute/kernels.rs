@@ -1328,8 +1328,9 @@ fn group<const FUSED: bool, const ROWS: usize, const WIDTH: usize, F: Factors>(
         let unpadded = F::UNPADDED && cols < WIDTH;
         let factors = factors.rows(column, WIDTH, blocks);
         let scales = ScaleRows { elements: &a[row * k + start..], step: k, rows, groups };
-        // SAFETY: `vectors` is only set by `matmul_avx2` and `matmul_fma`, which `matmul` reaches only
-        // after `Isa::available` confirms their features, and only `matmul_fma` sets `FUSED`.
+        // SAFETY: `vectors` is only set by `one_pass`, `matmul_avx2` and `matmul_fma`, which
+        // `matmul_in_place` and `matmul` reach only after `Isa::available` confirms their features, with
+        // `FUSED` only for `Isa::Fma`.
         unsafe {
             if groups > 1 || blocks > 1 {
                 // Only full groups come in numbers, so the kernels for more of fewer rows need no code.
@@ -1696,7 +1697,7 @@ const TINY_PRODUCT: usize = 512;
 const TINIEST_PRODUCT: usize = 16;
 /// Whether the textbook loop computes this product. The kernel for one column has its own bits for a
 /// long `k` under `Numeric::Fast`, which this loop must not take over.
-fn tiny_by_loop(m: usize, k: usize, n: usize, vectors: bool) -> bool {
+pub(crate) fn tiny_by_loop(m: usize, k: usize, n: usize, vectors: bool) -> bool {
     let products = m.saturating_mul(k).saturating_mul(n);
     let most = if vectors && m > 1 && n > 1 { TINIEST_PRODUCT } else { TINY_PRODUCT };
     products <= most && k < RELAXED_FROM
@@ -1732,6 +1733,20 @@ fn one_pass<const FUSED: bool>(
     whole_pass::<FUSED, _>(pass, factors, out, m, n);
 }
 
+/// One row or one column: [`Operands::is_vector`]. Prepared weights never come with a single row, except
+/// as the last piece of work shared out, which the blocks compute.
+#[inline(always)]
+fn vector_body<const FUSED: bool>(operands: &Operands<'_>, out: &mut [Element]) {
+    let &Operands { a, b, k, n, left, stride, .. } = operands;
+    assert_eq!(stride, n);
+    if n == 1 {
+        if let Some(panels) = left {
+            return panels_times_column::<FUSED>(panels, b, k, out);
+        }
+        return column_rows::<FUSED>(a, b, k, out);
+    }
+    stream_row::<FUSED>(a, b, n, out);
+}
 /// The row-major `a @ b` kernel. Each pass of `b` covers ascending `k`, so each output element sees
 /// its products in increasing `k` whichever order its neighbours are computed in.
 #[inline(always)]
@@ -1744,19 +1759,12 @@ fn matmul_body<const FUSED: bool>(
     let &Operands { a, b, k, n, left, right, stride } = operands;
     let m = out.len() / n;
     // Only the blocks below read `b` by its own stride: some columns of a wider one are never so few.
-    assert!(stride == n || (m > 1 && n > 1 && vectors));
+    assert!(stride == n || vectors);
+    if operands.is_vector(out) {
+        return vector_body::<FUSED>(operands, out);
+    }
     if stride == n && tiny_by_loop(m, k, n, vectors) && left.is_none() && right.is_none() {
         return tiny_product::<FUSED>(a, b, k, n, out);
-    }
-    if n == 1 {
-        if let Some(panels) = left {
-            return panels_times_column::<FUSED>(panels, b, k, out);
-        }
-        return column_rows::<FUSED>(a, b, k, out);
-    }
-    // Prepared weights only reach a single row here as the last piece of work shared out.
-    if m == 1 && right.is_none() {
-        return stream_row::<FUSED>(a, b, n, out);
     }
     #[cfg(target_arch = "x86_64")]
     if vectors && right.is_none() && k <= K_BLOCK && n <= column_block(k) && reads_in_place(m, k, n, vectors) {
@@ -1792,14 +1800,40 @@ pub(crate) struct Operands<'a> {
     pub(crate) left: Option<&'a [Element]>,
     pub(crate) right: Option<&'a [Element]>,
 }
+impl Operands<'_> {
+    /// Whether the product is one row or one column, which no block kernel computes.
+    fn is_vector(&self, out: &[Element]) -> bool {
+        self.n == 1 || (out.len() == self.n && self.right.is_none())
+    }
+}
+/// One row or one column, in a function of its own: its short loops otherwise lose up to a tenth to where
+/// the block kernels' code happens to put them.
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+#[target_feature(enable = "avx2")]
+fn vector_avx2(operands: &Operands<'_>, out: &mut [Element]) {
+    vector_body::<false>(operands, out);
+}
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+#[target_feature(enable = "avx2,fma")]
+fn vector_fma(operands: &Operands<'_>, out: &mut [Element]) {
+    vector_body::<true>(operands, out);
+}
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 fn matmul_avx2(operands: &Operands<'_>, out: &mut [Element], scratch: &mut [Element]) {
+    if operands.is_vector(out) {
+        return vector_avx2(operands, out);
+    }
     matmul_body::<false>(operands, out, scratch, true);
 }
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
 fn matmul_fma(operands: &Operands<'_>, out: &mut [Element], scratch: &mut [Element]) {
+    if operands.is_vector(out) {
+        return vector_fma(operands, out);
+    }
     matmul_body::<true>(operands, out, scratch, true);
 }
 /// `aarch64` always has the fused instruction, so its fused instantiation needs no target feature.
@@ -1811,6 +1845,32 @@ fn matmul_fma(operands: &Operands<'_>, out: &mut [Element], scratch: &mut [Eleme
 #[inline(never)]
 fn matmul_baseline(operands: &Operands<'_>, out: &mut [Element], scratch: &mut [Element]) {
     matmul_body::<false>(operands, out, scratch, false);
+}
+
+/// [`matmul`] of a whole product, if the block kernels compute it in one pass over `b` where it lies, and
+/// whether they do. Asking first keeps its setup for every other kind of product out of a small one.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn matmul_in_place(
+    a: &[Element],
+    b: &[Element],
+    (m, k, n): (usize, usize, usize),
+    out: &mut [u8],
+    isa: Isa,
+) -> bool {
+    let one =
+        has_vectors(isa) && m > 1 && n > 1 && k <= K_BLOCK && n <= column_block(k) && reads_in_place(m, k, n, true);
+    if one {
+        assert!(isa.available(), "{isa:?} is not available on this host");
+        let (out, _) = out.as_chunks_mut::<4>();
+        // Availability was just asserted, which the kernels these reach rely on.
+        if isa == Isa::Fma {
+            one_pass::<true>(a, b, (m, k, n, n), out);
+        } else {
+            one_pass::<false>(a, b, (m, k, n, n), out);
+        }
+    }
+    one
 }
 
 /// `a @ b` into row-major `out`, which holds at least one element and for which `k` is not zero:

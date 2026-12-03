@@ -367,7 +367,11 @@ local mutations: { Mutation } = {
 	{ label = "lone product: a spread right operand read as adjacent", file = "program.rs",
 	  old = "|| b.strides != [n * 4, 4]", new = "" },
 	{ label = "lone product: packs into scratch it wasn't given", file = "program.rs",
-	  old = "|| kernels::matmul_scratch(m, k, n, isa) != 0", new = "" },
+	  old = "if !tiny && kernels::matmul_scratch(m, k, n, isa) != 0 {", new = "if false {" },
+	{ label = "lone product: one row or column runs the blocks in place", file = "kernels.rs",
+	  old = "has_vectors(isa) && m > 1 && n > 1 && k <= K_BLOCK", new = "has_vectors(isa) && k <= K_BLOCK" },
+	{ label = "lone product: in place fuses a strict program", file = "kernels.rs",
+	  old = "if isa == Isa::Fma {\n            one_pass", new = "if isa != Isa::Baseline {\n            one_pass" },
 	{ label = "lone product: an empty product runs the kernel", file = "program.rs",
 	  old = "|| !work.reads_inputs()\n", new = "\n" },
 	{ label = "lone product: operands exchanged", file = "program.rs",
@@ -415,7 +419,7 @@ local mutations: { Mutation } = {
 	{ label = "parallel: small work reaches the host", file = "program.rs",
 	  old = "executor.workers().min(work / PARALLEL_FROM)", new = "executor.workers().min(work)" },
 	{ label = "parallel: one prepared row takes the path that reads b", file = "kernels.rs",
-	  old = "if m == 1 && right.is_none() {", new = "if m == 1 {" },
+	  old = "(out.len() == self.n && self.right.is_none())", new = "out.len() == self.n" },
 
 	-- What a Fast dot product promises.
 	{ label = "relaxed dot: a lane visited twice", file = "kernels.rs",
