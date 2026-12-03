@@ -501,3 +501,57 @@ fn the_checker_sees_the_if() {
         }
     }
 }
+
+#[test]
+fn a_statement_that_takes_the_value_holds_it() {
+    run(r"
+        local function f(...) local x = ... ?? 7 return (...) ?? x end
+        assert(f() == 7 and f(2) == 2)
+        local t: any = {a = {b = {c = 1}}, no = false}
+        local v, n = t.no ?? 1, 0
+        assert(v == false)
+        local u, w = t.a?.b?.c, t.z?.b?.c
+        assert(u == 1 and w == nil)
+        local p = t?.a?.b?.c
+        local q = t?.z?.b?.c
+        assert(p == 1 and q == nil)
+        p = t.z?.b(error('evaluated'))?.c
+        assert(p == nil)
+        local x: any = {1, 2, 3}
+        do local x = (nil :: any) ?? sum[for v in x => v] assert(x == 6) end
+        local none: any = nil
+        x = none ?? sum[for v in x => v]
+        assert(x == 6)
+        x = {f = function(t, n) return {h = n} end, g = 4}
+        x = x?.f(x, sum[for v in {x.g, x.g} => v])?.h
+        assert(x == 8)
+        local seen
+        local s: any = {}
+        local function get() return s end
+        s = get().q ?? (function() seen = s return 5 end)()
+        assert(s == 5 and type(seen) == 'table')
+        local y = t.q ?? 4
+        local read = function() return y end
+        y = t.z ?? (t.a?.x ?? y)
+        assert(read() == 4)
+        local function g(n) if n then return t.x ?? n else return t.y?.z ?? 1; end end
+        assert(g(4) == 4 and g() == 1)
+        assert(n == 0)
+    ");
+}
+
+/// No wrapper: Luau still unrolls the loop, and a chain stops at its first nil.
+#[test]
+fn what_a_statement_takes_costs_what_its_test_costs() {
+    let code = |source: &str| {
+        l3i::source::disassemble(source, &l3i::source::CompileOptions { optimization_level: 2, ..Default::default() })
+            .unwrap()
+    };
+    let listing = code("local t, d = ... for k = 1, 4 do local x = t.q ?? d t.s = x end");
+    assert!(!listing.contains("FORNLOOP"), "{listing}");
+    let listing = code("local t = ... local x = t.a?.b?.c return x");
+    assert!(!listing.contains("LOADNIL") && !listing.contains("JUMP "), "{listing}");
+    // Captured by the wrapper around it: assigned, it would have to be a closure's own.
+    let listing = code("local t, d = ... for k = 1, 4 do local x = t.q ?? d t.s(1 + (t.z ?? x)) end");
+    assert!(!listing.contains("CLOSEUPVALS"), "{listing}");
+}
