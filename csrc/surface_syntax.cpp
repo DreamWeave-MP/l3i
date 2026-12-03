@@ -2028,7 +2028,8 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
         std::vector<std::pair<Range, Range>> calls;
         for (const SliceSite& site : text.sliceSites)
             calls.emplace_back(site.call, document.slices[site.slice].range);
-        locateConstructs(candidates, given, text.text, text.segments, calls, document);
+        locateConstructs(candidates, given, text.text, text.segments, calls, dynamicGenerators ? Rewrite::Compile : Rewrite::Types,
+            document);
 
         if (!fuseLength)
         {
