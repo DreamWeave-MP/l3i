@@ -353,6 +353,20 @@ A program that is one formula, run on one thread, now skips the setup meant for 
 
 Then every planted bug was run again at `128e515`'s library code: 214 bugs, 208 caught by a failing test, 5 by crashing the test run, 1 missed (a formula's scratch isn't charged; the shortcut had taken the tests that covered it). `128e515` adds a test, and a rerun of that bug is caught. At `5776a37` 98 ARM tests pass under QEMU and Rust 1.95 checks; the gate and packaging pass at `128e515`, which adds only a test. **The comparison tables above are from `002da3d`, one speedup earlier.**
 
+## A prototype not yet in L3i: values handed on in registers
+
+Hypothesis: prebuilt functions, each doing one or a few operations on 32 numbers and jumping to the next with the values still in registers, remove the trips through memory without generating code. Standalone prototypes, Fast mode, FMA, one thread, results identical to the bit (`threaded-prototype/`; build with `rustc -O --edition 2024`). Time against the tiles as L3i cuts them, 2 runs of each, where 1.00 is level:
+
+| Numbers | Residual, handed on | Residual, one loop | Chain, one operation a function | Chain, two | Chain, one loop |
+|---|---:|---:|---:|---:|---:|
+| 1,024 | 0.92 to 0.93 | 0.76 to 0.79 | 1.22 to 1.25 | 1.18 to 1.21 | 1.34 to 1.40 |
+| 4,096 | 0.98 to 1.01 | 0.78 to 0.81 | 1.18 to 1.19 | 1.11 | 1.29 to 1.30 |
+| 16,384 | 0.92 to 0.99 | 0.74 to 0.81 | 1.14 to 1.15 | 1.10 to 1.11 | 1.24 |
+| 65,536 | 0.86 | 0.80 to 0.81 | 0.96 to 0.97 | 0.94 to 0.95 | 0.97 |
+| 1,048,576 | 0.83 to 0.84 | 0.78 to 0.79 | 0.85 | 0.83 to 0.85 | 0.83 to 0.84 |
+
+So it saves 15 to 17% at a million numbers on both graphs, but costs a chain 10 to 25% when the data fits in the caches, where even a single loop loses to tiles. The likely reason is that each number then waits for a long line of operations, with too few numbers in flight to hide it. If built, it should run only on large outputs. Open questions: values read again later than eight registers can hold, the number of functions to compile, and that stable Rust does not promise the jumps (LLVM made them here).
+
 ## What's left, most promising first
 
 1. **Small products**: 13% behind LIBXSMM at 32 and 6% at 64. About 2 instructions too many in each step, and 67 for each block.
