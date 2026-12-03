@@ -1,0 +1,164 @@
+diff --git a/benches/compute/elementwise.rs b/benches/compute/elementwise.rs
+index d277150..aaa280c 100644
+--- a/benches/compute/elementwise.rs
++++ b/benches/compute/elementwise.rs
+@@ -31,6 +31,9 @@ fn report(label: &str, elements: usize, mut body: impl FnMut()) {
+ }
+ 
+ pub fn main() {
++    if std::env::var("L3I_PROBE").is_ok() {
++        return probe();
++    }
+     let domain = Domain::with_limits(256, 256, Limits { elements: 1 << 24, work: 1 << 34 });
+     let budget = Budget::new(1 << 28);
+     for elements in [16usize, 64, 256, 1000, 4096, 16_384, 65_536, 1 << 20] {
+@@ -119,3 +122,83 @@ mod ceiling {
+         }
+     }
+ }
++
++/// PROTOTYPE: where in its page each buffer starts, against cycles and false address conflicts.
++fn probe() {
++    use l3i::compute::View;
++    let n: usize = std::env::var("L3I_PROBE").unwrap().parse().unwrap();
++    let domain = Domain::with_limits(256, 256, Limits { elements: 1 << 24, work: 1 << 34 });
++    let budget = Budget::new(1 << 28);
++    let shape = Shape::Matrix(1, n);
++    let (ex, ey) = (Expr::slot(0, shape, domain.clone()).unwrap(), Expr::slot(1, shape, domain.clone()).unwrap());
++    let constant = |value: f32| Expr::constant(value, domain.clone()).unwrap();
++    let mut horner = ex.mul(&constant(0.37)).unwrap().add(&ey).unwrap();
++    for coefficient in COEFFICIENTS {
++        horner = horner.mul(&ex).unwrap().add(&constant(coefficient)).unwrap();
++    }
++    let shared = ex.mul(&constant(0.3)).unwrap().add(&ey).unwrap().relu().unwrap();
++    let residual =
++        shared.mul(&shared).unwrap().add(&shared.mul(&ey).unwrap()).unwrap().add(&ex).unwrap().relu().unwrap();
++    let mut chain = ex.add(&ey).unwrap();
++    for step in 0..5 {
++        let other = if step % 2 == 0 { &ex } else { &ey };
++        chain = chain.mul(&constant(0.3)).unwrap().add(other).unwrap().relu().unwrap();
++    }
++    let room = (n * 4).next_multiple_of(4096) + 8192;
++    let mut arena = vec![0u8; room * 3 + 4096];
++    let start = arena.as_ptr().align_offset(4096);
++    let (xs, rest) = arena[start..].split_at_mut(room);
++    let (ys, outs) = rest.split_at_mut(room);
++    let values =
++        |seed: f32| -> Vec<u8> { (0..n).flat_map(|i| ((i % 251) as f32 * 0.008 * seed - 1.0).to_le_bytes()).collect() };
++    xs[..n * 4].copy_from_slice(&values(1.0));
++    let open = |kind, config| Counter::open(kind, config).unwrap();
++    let repetitions = ((1 << 22) / n).max(1);
++    for (name, graph) in [("horner", &horner), ("chain", &chain), ("residual", &residual)] {
++        for numeric in [Numeric::Strict, Numeric::Fast] {
++            let program = graph.compile_with(numeric).unwrap();
++            for (y_at, out_at) in [
++                (0usize, 0usize),
++                (64, 128),
++                (2048, 0),
++                (2048, 64),
++                (0, 64),
++                (0, 128),
++                (0, 192),
++                (0, 256),
++                (0, 320),
++                (0, 512),
++                (0, 1024),
++                (0, 2048),
++                (0, 3072),
++                (0, 3584),
++                (0, 3840),
++                (0, 3968),
++                (0, 4032),
++            ] {
++                ys[y_at..y_at + n * 4].copy_from_slice(&values(0.7));
++                let mut least = [f64::MAX; 2];
++                for (slot, (kind, config)) in [(0u32, 0u64), (4, 0x0107)].into_iter().enumerate() {
++                    let counter = open(kind, config);
++                    for _ in 0..9 {
++                        let views = [
++                            View::contiguous(&xs[..n * 4], shape).unwrap(),
++                            View::contiguous(&ys[y_at..y_at + n * 4], shape).unwrap(),
++                        ];
++                        let out = &mut outs[out_at..out_at + n * 4];
++                        let count = counter.measure(&mut || {
++                            for _ in 0..repetitions {
++                                program.run_into(black_box(&views), black_box(&mut *out), &budget).unwrap();
++                            }
++                        });
++                        least[slot] = least[slot].min(count as f64 / repetitions as f64);
++                    }
++                }
++                println!(
++                    "probe {name}_{numeric:?} y={y_at} out={out_at} cycles={:.0} conflicts={:.0}",
++                    least[0], least[1]
++                );
++            }
++        }
++    }
++}
+diff --git a/src/compute/kernels.rs b/src/compute/kernels.rs
+index 5dc0c1b..48d74ed 100644
+--- a/src/compute/kernels.rs
++++ b/src/compute/kernels.rs
+@@ -352,13 +352,40 @@ fn horner<'c, S: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
+     let constant = |wanted: bool, bound: Bound<'_>| if wanted { bound.value() } else { 0.0 };
+     let (start_value, x_value) = (constant(!S::SLICE, bind.start), constant(!X::SLICE, bind.x[0]));
+     let coefficients: [f32; DEGREE] = *bind.coefficients.first_chunk().expect("at most the most a tile holds");
+-    for (i, slot) in out.iter_mut().enumerate() {
++    let backward = behind(out, s) || behind(out, x);
++    in_order(out, backward, |i| {
+         let x = X::get(x, x_value, i);
+         let mut v = S::get(s, start_value, i);
+         for c in coefficients {
+             v = if FUSED { v.mul_add(x, c) } else { v * x + c };
+         }
+-        *slot = v.to_le_bytes();
++        v
++    });
++}
++/// Whether storing `out` in ascending order falls, in the low 12 bits of its addresses, just ahead of loads
++/// of `input` still to come, which the CPU then makes wait.
++#[inline(always)]
++fn behind(out: &[Element], input: &[Element]) -> bool {
++    !input.is_empty() && (out.as_ptr().addr().wrapping_sub(input.as_ptr().addr()) & 4095).wrapping_sub(1) < 383
++}
++const BLOCK: usize = 32;
++#[inline(always)]
++fn in_order(out: &mut [Element], backward: bool, value: impl Fn(usize) -> f32) {
++    if backward {
++        let n = out.len();
++        let whole = n - n % BLOCK;
++        for (i, slot) in out[whole..].iter_mut().enumerate() {
++            *slot = value(whole + i).to_le_bytes();
++        }
++        for (block, slots) in out.as_chunks_mut::<BLOCK>().0.iter_mut().enumerate().rev() {
++            for (i, slot) in slots.iter_mut().enumerate() {
++                *slot = value(block * BLOCK + i).to_le_bytes();
++            }
++        }
++    } else {
++        for (i, slot) in out.iter_mut().enumerate() {
++            *slot = value(i).to_le_bytes();
++        }
+     }
+ }
+ /// [`horner`] beginning from `start * c + y`, rounded as its own steps are.
+@@ -375,14 +402,15 @@ fn led<'c, S: Start, C: Start, Y: Start, X: Start, const FUSED: bool, const DEGR
+     let (c_value, y_value) = (bind.x[1].value(), bind.y[1].value());
+     let coefficients: [f32; DEGREE] = *bind.coefficients.first_chunk().expect("at most the most a tile holds");
+     let step = |v: f32, x: f32, c: f32| if FUSED { v.mul_add(x, c) } else { v * x + c };
+-    for (i, slot) in out.iter_mut().enumerate() {
++    let backward = behind(out, s) || behind(out, x) || behind(out, c) || behind(out, y);
++    in_order(out, backward, |i| {
+         let x = X::get(x, x_value, i);
+         let mut v = step(S::get(s, start_value, i), C::get(c, c_value, i), Y::get(y, y_value, i));
+         for c in coefficients {
+             v = step(v, x, c);
+         }
+-        *slot = v.to_le_bytes();
+-    }
++        v
++    });
+ }
+ /// `start * x + c * d`, then one more step, then a rectifier if `RECTIFIED`.
+ #[inline(always)]
