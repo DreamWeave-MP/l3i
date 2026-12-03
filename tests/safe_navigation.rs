@@ -573,3 +573,100 @@ fn what_a_statement_takes_costs_what_its_test_costs() {
     let listing = code("local t, d = ... for k = 1, 4 do local x = t.q ?? d t.s(1 + (t.z ?? x)) end");
     assert!(!listing.contains("CLOSEUPVALS"), "{listing}");
 }
+
+#[test]
+fn what_is_held_before_a_statement_is_evaluated_as_written() {
+    run(r"
+        local log = {}
+        local function say(v, r) table.insert(log, v) return r end
+        local t: any = {q = nil, z = {w = false}}
+        local a = 1
+        a += (say('A', nil) ?? say('B', 4)) * say('C', 2)
+        assert(a == 9 and table.concat(log) == 'ABC')
+        if t.z?.w then assert(false) elseif t.y?.w then assert(false) else a = 0 end
+        if t.z?.w == false then a = 5 end assert(a == 5)
+        local f = function(x) return x end
+        local function swap() f = function(x) return 'new' end return nil end
+        assert(f((swap() ?? 1) + 1) == 2)
+        assert(f(1) == 'new')
+        local u: any = {} local v: any = {}
+        local w = u
+        local function change() w = v return nil end
+        w.x = (change() ?? 3) + 1
+        assert((u.x or v.x) == 4)
+        for i = (t.q ?? 1) + 1, 3 do a += i end assert(a == 10)
+        for k, n in pairs({(t.q ?? 7)}) do a = n end assert(a == 7)
+        local b, c = (t.q ?? 2) + 1, say('D', 3) assert(b == 3 and c == 3)
+        local function g(...) return (... ?? 5) + 1, 2 end
+        local x, y = g() assert(x == 6 and y == 2)
+        x, y = g(1) assert(x == 2 and y == 2)
+        local fs = {}
+        for i = 1, 3 do local q = (t.q ?? i) * 2 fs[i] = function() return q end end
+        assert(fs[1]() == 2 and fs[3]() == 6)
+        local h = -(t.q ?? 4) assert(h == -4)
+        local s = `{t.q ?? 'str'}!` assert(s == 'str!')
+        local idx = ({10, 20})[t.q ?? 2] assert(idx == 20)
+        math.abs((t.q ?? -3) + 0)
+        while (t.q ?? 0) > 0 do end
+        repeat local done = (t.q ?? true) == true until done
+        local function inner() if (t.q ?? 1) == 1 then return (t.z?.w ?? 8) end return 0 end
+        assert(inner() == false)
+        local r = (t.z?.q?.r ?? t.z?.v ?? 3) + 1 assert(r == 4)
+        local n: any = nil
+        local m = (n?.a?.b ?? (n?.c ?? 6)) + 1 assert(m == 7)
+        t.q = (t.q ?? 0) + 1 t.q = (t.q ?? 0) + 1 assert(t.q == 2)
+        if (t.none ?? false) then assert(false) end
+        do local x = 1 local x = (t.none ?? x) + 1 assert(x == 2) end
+        if t.none?.x then elseif (t.none ?? 2) == 2 then a = 99 end assert(a == 99)
+        local function early() for i = 1, 3 do if (t.none ?? i) == 2 then return i end end end
+        assert(early() == 2)
+        for i = 1, 3 do if (t.none ?? i) == 2 then continue end a += 1 end assert(a == 101)
+    ");
+}
+
+#[test]
+fn holding_takes_no_local_or_register_that_is_not_there() {
+    let tests = "if t.q?.on then ".repeat(199);
+    let ends = " end".repeat(199);
+    run(&format!("local t, g = {{}}, print {tests} g() {ends}"));
+    let fields = ", t.v".repeat(250);
+    run(&format!("local t, id, x = {{}}, select, nil x = id((t.q ?? 1) * 2{fields}) assert(x == nil)"));
+}
+
+#[test]
+fn a_library_member_is_read_before_the_operator() {
+    run(r"
+        local t: any = {}
+        local lib: any = math
+        local ok = pcall(function() lib.mark = 1 end)
+        if not ok then return end
+        local function set() lib.mark = 100 return 0 end
+        assert(math.mark + (t.q ?? set()) == 1)
+        lib.mark = 1
+        local x = math.mark + (t.q ?? set()) * 1
+        assert(x == 1)
+        lib.mark = function() return 'first' end
+        local function swap() lib.mark = function() return 'second' end return 1 end
+        x = math.mark((t.q ?? swap()) + 1)
+        assert(x == 'first')
+        lib.mark = nil
+    ");
+}
+
+#[test]
+fn a_statement_holds_what_it_evaluates_first() {
+    let setup = "t = { q = nil, z = { w = 1 } }";
+    for (new, old) in [
+        (
+            "local a = 1 for i = 1, 4 do a += (t.q ?? i) * 2 end",
+            "local a = 1 for i = 1, 4 do local q = t.q if q == nil then q = i end a += q * 2 end",
+        ),
+        (
+            "local a = 0 for i = 1, 4 do if t.z?.w then a += 1 end end",
+            "local a = 0 for i = 1, 4 do local z = t.z if z ~= nil and z.w then a += 1 end end",
+        ),
+    ] {
+        let (a, b) = (instructions(setup, new), instructions(setup, old));
+        assert!(a <= b + 8, "{new}: {a} against {b}");
+    }
+}

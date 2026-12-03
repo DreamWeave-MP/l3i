@@ -946,10 +946,10 @@ private:
     // Below this many elements the receiver's unrolled native sum beats the bound call under
     // jit; above it the bound call's vectorized loop wins (dream.data, "What it costs").
     static constexpr size_t boundSumThreshold = 4096;
-    // Below this many elements the native loop, at 7 ns an element, beats the bound `data.scale`
-    // call. Elements with gaps between them take the call longer.
+    // From here the bound `data.scale` call takes about what the native loop takes, and a fraction
+    // of what the interpreted one does. Elements with gaps between them take the call longer.
     static constexpr size_t boundScaleThreshold = 10, boundStridedScaleThreshold = 13;
-    // The same for `buffer.copy`.
+    // From here `buffer.copy` beats the loop.
     static constexpr size_t copyThreshold = 4;
 
     struct KnownDataOp
