@@ -946,9 +946,9 @@ private:
     // Below this many elements the receiver's unrolled native sum beats the bound call under
     // jit; above it the bound call's vectorized loop wins (dream.data, "What it costs").
     static constexpr size_t boundSumThreshold = 4096;
-    // Below this many elements the native loop beats the bound `data.scale` call (it costs about
-    // 120 ns; the loop 6 ns an element).
-    static constexpr size_t boundScaleThreshold = 16;
+    // Below this many elements the native loop, at 7 ns an element, beats the bound `data.scale`
+    // call. Elements with gaps between them take the call longer.
+    static constexpr size_t boundScaleThreshold = 10, boundStridedScaleThreshold = 13;
 
     struct KnownDataOp
     {
@@ -1095,11 +1095,13 @@ private:
             break;
         case Consumer::Sink:
         {
-            // A buffer scaled into another of the same float layout. Integer kinds keep the loop.
+            // A buffer scaled into another of the same float layout. Integer kinds keep the loop, and
+            // so does a copy of f64, which changes no bit of a NaN; one of f32 is scaled by one.
             const auto from = sliceLayout(generator.sliceKind), to = sliceLayout(node.sinkKind);
             if (node.clauses.size() != 1 || !from || !to || (from->kind != "f32" && from->kind != "f64") || from->name() != to->name() ||
-                !scaling(text(node.projection), name, op.threshold))
+                !(scaling(text(node.projection), name, op.threshold) || (from->kind == "f32" && trim(text(node.projection)) == name)))
                 return std::nullopt;
+            if (op.threshold.empty()) op.threshold = "1";
             break;
         }
         case Consumer::Materialize:
@@ -1591,8 +1593,8 @@ private:
             const std::string at = e.sink + "_at" + (e.sinkField ? " + " + std::to_string(e.sinkField) : "");
             // A NaN factor takes the loop too: which of two NaNs a multiply keeps is unspecified.
             if (op.identifier) out += " and " + op.threshold + " == " + op.threshold;
-            out += " and " + p + "_n >= " + std::to_string(boundScaleThreshold) + " and " + at + " + (" + p + "_n - 1) * " +
-                std::to_string(e.sinkStride) + " + " + std::to_string(e.sinkSize) + " <= " + e.sink + "_len then " + operations +
+            out += " and " + p + "_n >= " + std::to_string(layout.contiguous() ? boundScaleThreshold : boundStridedScaleThreshold) +
+                " and " + at + " + (" + p + "_n - 1) * " + std::to_string(e.sinkStride) + " + " + std::to_string(e.sinkSize) + " <= " + e.sink + "_len then " + operations +
                 "_data.scale(" + p + "_src, \"" + layout.name() + "\", " + offset + ", " + p + "_n, " + op.threshold + ", " + e.sink +
                 ", " + at + ") " + e.cursor + " = " + p + "_n ";
             return;

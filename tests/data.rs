@@ -411,6 +411,15 @@ fn a_scaled_buffer_sink_agrees_with_the_scalar_loop_and_calls_the_data_plane_onc
             into(s, 'f32@16', 4)[for v in strided[2:299, 'f32@16'] => v * k] bytes(s)
         end
         local out = buffer.create(1200)
+        buffer.writeu32(singles, 44, 0xffa12345) -- Signalling ones.
+        buffer.writeu32(singles, 48, 0x7f812345)
+        buffer.writeu32(strided, 48, 0x7f812345)
+        do
+            local f, s = buffer.create(1300), buffer.create(5000)
+            into(f, 'f32')[for v in singles[1:300, 'f32'] => v] bytes(f)
+            into(s, 'f32@16', 4)[for v in strided[2:299, 'f32@16'] => v] bytes(s)
+
+        end
         local _, n = into(out, 'f32')[for v in singles[1:300, 'f32'] => v * -0x2] note(n) bytes(out)
         _, n = into(out, 'f32')[for v in singles[10:5, 'f32'] => v * 2] note(n)
         _, n = into(out, 'f32')[for v in singles[900:999, 'f32'] => v * 2] note(n)
@@ -450,6 +459,12 @@ fn a_scaled_buffer_sink_agrees_with_the_scalar_loop_and_calls_the_data_plane_onc
         ("local k = 3 into(to, 'f32')[for v in from[1:1000, 'f32'] => k * v]", 1),
         ("local k = 0 / 0 into(to, 'f32')[for v in from[1:1000, 'f32'] => v * k]", 0),
         ("local k = 3 into(to, 'f32')[for k in from[1:1000, 'f32'] => k * k]", 0),
+        ("into(to, 'f32')[for v in from[1:1000, 'f32'] => v]", 1),
+        ("into(to, 'f32')[for v in from[1:10, 'f32'] => v * 2]", 1),
+        ("into(to, 'f32')[for v in from[1:9, 'f32'] => v * 2]", 0),
+        ("into(to, 'f32@16')[for v in from[1:12, 'f32@16'] => v * 2]", 0),
+        ("into(to, 'f64')[for v in from[1:500, 'f64'] => v]", 0),
+        ("into(to, 'f32')[for v in from[1:500, 'f64'] => v]", 0),
         ("into(to, 'f32')[for v in from[1:1000, 'f32'] => global * v] local global = 1", 0),
         ("do local global = 1 end into(to, 'f32')[for v in from[1:1000, 'f32'] => v * global]", 0),
         ("into(to, 'f32')[for v in from[1:1000, 'f32'] => v * 2 + 1]", 0),
