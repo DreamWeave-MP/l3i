@@ -322,7 +322,7 @@ One 16-number polynomial takes about 540 clock ticks with probes, of which the p
 - ARM: cross-built with clang, run under `qemu-aarch64-static`. 97 compute tests pass and, at `35ccc6b`, 11 quantized tests (`aarch64-qemu.txt`). Correctness only.
 - Rust 1.95 (the lowest supported): `cargo check --all-features` passes, with `DREAM_NET_NATIVE_LTO=off` because a dependency failed to link otherwise.
 - Packaging: `cargo package` builds the archive (1,159 files, 4 MiB packed), and the packaged copy compiles. It warns that one dependency version is yanked.
-- Planted bugs for the last three changes: 60, 51 and 14 bugs run. Two slipped through: one was a guard that no longer did anything (removed), one a missing test for long single columns (added). All are caught now. **The full set was not run again after them.**
+- Planted bugs for the last three changes: 60, 51 and 14 bugs run. Two slipped through: one was a guard that no longer did anything (removed), one a missing test for long single columns (added). All are caught now. **The full set was started again on `002da3d` and stopped when the machine ran out of memory: 76 of 211 bugs ran and all were caught (`mutations-002da3d-partial.txt`). The other 135 have not run on the final code.**
 - Planted bugs, full run: 201 bugs at `af33419`, 197 caught by a failing test, 4 by crashing the test run, none missed. The 4 crashes are out-of-bounds bugs. One control change, which must pass, passed (`mutations.txt`).
 
 ## What's left, most promising first
