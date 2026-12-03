@@ -182,7 +182,7 @@ return (function(...) local __l3i_comp_13 = f(...) return if __l3i_comp_13 == ni
 ==== safe_slice
 local a = f() return a?.xs[1:2].n, f()?.xs[1:2]
 ----
-local __l3i_comp_47_error = error local __l3i_comp_47_typeof = typeof local __l3i_comp_47_buffer = buffer local __l3i_comp_47_table_create = table.create local __l3i_comp_47_table_move = table.move local a = f() return (if a == nil then nil else (function() local __l3i_comp_21_slice_src = (a.xs) local __l3i_comp_21_slice_first = (1) local __l3i_comp_21_slice_last = (2) local __l3i_comp_21_slice_kind = __l3i_comp_47_typeof(__l3i_comp_21_slice_src) if __l3i_comp_21_slice_kind ~= "table" and __l3i_comp_21_slice_kind ~= "buffer" then __l3i_comp_47_error("JSL slice source must be a table or buffer") end local __l3i_comp_21_slice_len = 0 if __l3i_comp_21_slice_kind == "buffer" then __l3i_comp_21_slice_len = __l3i_comp_47_buffer.len(__l3i_comp_21_slice_src :: any) else __l3i_comp_21_slice_len = #(__l3i_comp_21_slice_src :: any) end if __l3i_comp_21_slice_first < 1 then __l3i_comp_21_slice_first = 1 end if __l3i_comp_21_slice_last > __l3i_comp_21_slice_len then __l3i_comp_21_slice_last = __l3i_comp_21_slice_len end local __l3i_comp_21_slice_n = 0 if __l3i_comp_21_slice_last >= __l3i_comp_21_slice_first then __l3i_comp_21_slice_n = __l3i_comp_21_slice_last - __l3i_comp_21_slice_first + 1 end if __l3i_comp_21_slice_kind == "buffer" then local __l3i_comp_21_slice_out = (__l3i_comp_47_buffer.create(__l3i_comp_21_slice_n) :: any) :: typeof(__l3i_comp_21_slice_src) if __l3i_comp_21_slice_n > 0 then __l3i_comp_47_buffer.copy(__l3i_comp_21_slice_out :: any, 0, __l3i_comp_21_slice_src :: any, __l3i_comp_21_slice_first - 1, __l3i_comp_21_slice_n) end return __l3i_comp_21_slice_out else local __l3i_comp_21_slice_out = (__l3i_comp_47_table_create(__l3i_comp_21_slice_n) :: any) :: typeof(__l3i_comp_21_slice_src) if __l3i_comp_21_slice_n > 0 then __l3i_comp_47_table_move(__l3i_comp_21_slice_src :: any, __l3i_comp_21_slice_first, __l3i_comp_21_slice_last, 1, __l3i_comp_21_slice_out :: any) end return __l3i_comp_21_slice_out end end)().n), (function() local __l3i_comp_38 = (function() local __l3i_comp_35_slice_src = (f() return if __l3i_comp_38 == nil then nil else __l3i_comp_38.xs) local __l3i_comp_35_slice_first = (1) local __l3i_comp_35_slice_last = (2) local __l3i_comp_35_slice_kind = __l3i_comp_47_typeof(__l3i_comp_35_slice_src) if __l3i_comp_35_slice_kind ~= "table" and __l3i_comp_35_slice_kind ~= "buffer" then __l3i_comp_47_error("JSL slice source must be a table or buffer") end local __l3i_comp_35_slice_len = 0 if __l3i_comp_35_slice_kind == "buffer" then __l3i_comp_35_slice_len = __l3i_comp_47_buffer.len(__l3i_comp_35_slice_src :: any) else __l3i_comp_35_slice_len = #(__l3i_comp_35_slice_src :: any) end if __l3i_comp_35_slice_first < 1 then __l3i_comp_35_slice_first = 1 end if __l3i_comp_35_slice_last > __l3i_comp_35_slice_len then __l3i_comp_35_slice_last = __l3i_comp_35_slice_len end local __l3i_comp_35_slice_n = 0 if __l3i_comp_35_slice_last >= __l3i_comp_35_slice_first then __l3i_comp_35_slice_n = __l3i_comp_35_slice_last - __l3i_comp_35_slice_first + 1 end if __l3i_comp_35_slice_kind == "buffer" then local __l3i_comp_35_slice_out = (__l3i_comp_47_buffer.create(__l3i_comp_35_slice_n) :: any) :: typeof(__l3i_comp_35_slice_src) if __l3i_comp_35_slice_n > 0 then __l3i_comp_47_buffer.copy(__l3i_comp_35_slice_out :: any, 0, __l3i_comp_35_slice_src :: any, __l3i_comp_35_slice_first - 1, __l3i_comp_35_slice_n) end return __l3i_comp_35_slice_out else local __l3i_comp_35_slice_out = (__l3i_comp_47_table_create(__l3i_comp_35_slice_n) :: any) :: typeof(__l3i_comp_35_slice_src) if __l3i_comp_35_slice_n > 0 then __l3i_comp_47_table_move(__l3i_comp_35_slice_src :: any, __l3i_comp_35_slice_first, __l3i_comp_35_slice_last, 1, __l3i_comp_35_slice_out :: any) end return __l3i_comp_35_slice_out end end)() end)()
+local __l3i_comp_47_error = error local __l3i_comp_47_typeof = typeof local __l3i_comp_47_buffer = buffer local __l3i_comp_47_table_create = table.create local __l3i_comp_47_table_move = table.move local a = f() return (if a == nil then nil else (function() local __l3i_comp_21_slice_src = (a.xs) local __l3i_comp_21_slice_first = (1) local __l3i_comp_21_slice_last = (2) local __l3i_comp_21_slice_kind = __l3i_comp_47_typeof(__l3i_comp_21_slice_src) if __l3i_comp_21_slice_kind ~= "table" and __l3i_comp_21_slice_kind ~= "buffer" then __l3i_comp_47_error("JSL slice source must be a table or buffer") end local __l3i_comp_21_slice_len = 0 if __l3i_comp_21_slice_kind == "buffer" then __l3i_comp_21_slice_len = __l3i_comp_47_buffer.len(__l3i_comp_21_slice_src :: any) else __l3i_comp_21_slice_len = #(__l3i_comp_21_slice_src :: any) end if __l3i_comp_21_slice_first < 1 then __l3i_comp_21_slice_first = 1 end if __l3i_comp_21_slice_last > __l3i_comp_21_slice_len then __l3i_comp_21_slice_last = __l3i_comp_21_slice_len end local __l3i_comp_21_slice_n = 0 if __l3i_comp_21_slice_last >= __l3i_comp_21_slice_first then __l3i_comp_21_slice_n = __l3i_comp_21_slice_last - __l3i_comp_21_slice_first + 1 end if __l3i_comp_21_slice_kind == "buffer" then local __l3i_comp_21_slice_out = (__l3i_comp_47_buffer.create(__l3i_comp_21_slice_n) :: any) :: typeof(__l3i_comp_21_slice_src) if __l3i_comp_21_slice_n > 0 then __l3i_comp_47_buffer.copy(__l3i_comp_21_slice_out :: any, 0, __l3i_comp_21_slice_src :: any, __l3i_comp_21_slice_first - 1, __l3i_comp_21_slice_n) end return __l3i_comp_21_slice_out else local __l3i_comp_21_slice_out = (__l3i_comp_47_table_create(__l3i_comp_21_slice_n) :: any) :: typeof(__l3i_comp_21_slice_src) if __l3i_comp_21_slice_n > 0 then __l3i_comp_47_table_move(__l3i_comp_21_slice_src :: any, __l3i_comp_21_slice_first, __l3i_comp_21_slice_last, 1, __l3i_comp_21_slice_out :: any) end return __l3i_comp_21_slice_out end end)().n), (function() local __l3i_comp_35_slice_src = (f().xs) local __l3i_comp_35_slice_first = (1) local __l3i_comp_35_slice_last = (2) local __l3i_comp_35_slice_kind = __l3i_comp_47_typeof(__l3i_comp_35_slice_src) if __l3i_comp_35_slice_kind ~= "table" and __l3i_comp_35_slice_kind ~= "buffer" then __l3i_comp_47_error("JSL slice source must be a table or buffer") end local __l3i_comp_35_slice_len = 0 if __l3i_comp_35_slice_kind == "buffer" then __l3i_comp_35_slice_len = __l3i_comp_47_buffer.len(__l3i_comp_35_slice_src :: any) else __l3i_comp_35_slice_len = #(__l3i_comp_35_slice_src :: any) end if __l3i_comp_35_slice_first < 1 then __l3i_comp_35_slice_first = 1 end if __l3i_comp_35_slice_last > __l3i_comp_35_slice_len then __l3i_comp_35_slice_last = __l3i_comp_35_slice_len end local __l3i_comp_35_slice_n = 0 if __l3i_comp_35_slice_last >= __l3i_comp_35_slice_first then __l3i_comp_35_slice_n = __l3i_comp_35_slice_last - __l3i_comp_35_slice_first + 1 end if __l3i_comp_35_slice_kind == "buffer" then local __l3i_comp_35_slice_out = (__l3i_comp_47_buffer.create(__l3i_comp_35_slice_n) :: any) :: typeof(__l3i_comp_35_slice_src) if __l3i_comp_35_slice_n > 0 then __l3i_comp_47_buffer.copy(__l3i_comp_35_slice_out :: any, 0, __l3i_comp_35_slice_src :: any, __l3i_comp_35_slice_first - 1, __l3i_comp_35_slice_n) end return __l3i_comp_35_slice_out else local __l3i_comp_35_slice_out = (__l3i_comp_47_table_create(__l3i_comp_35_slice_n) :: any) :: typeof(__l3i_comp_35_slice_src) if __l3i_comp_35_slice_n > 0 then __l3i_comp_47_table_move(__l3i_comp_35_slice_src :: any, __l3i_comp_35_slice_first, __l3i_comp_35_slice_last, 1, __l3i_comp_35_slice_out :: any) end return __l3i_comp_35_slice_out end end)()
 --prelude 5
 --segment 0 198 21 31 synthetic
 --segment 198 219 0 21 copied
@@ -205,26 +205,23 @@ local __l3i_comp_47_error = error local __l3i_comp_47_typeof = typeof local __l3
 --segment 1945 1947 31 33 copied
 --segment 1947 1948 22 23 synthetic
 --segment 1948 1950 33 35 copied
---segment 1950 1984 38 39 synthetic
---segment 1984 2028 35 47 synthetic
---segment 2028 2029 35 35 synthetic
---segment 2029 2032 35 38 copied
---segment 2032 2091 38 39 synthetic
---segment 2091 2094 39 42 copied
---segment 2094 2095 42 42 synthetic
---segment 2095 2130 35 42 synthetic
---segment 2130 2131 43 43 synthetic
---segment 2131 2132 43 44 copied
---segment 2132 2133 44 44 synthetic
---segment 2133 2167 43 44 synthetic
---segment 2167 2168 45 45 synthetic
---segment 2168 2169 45 46 copied
---segment 2169 2170 46 46 synthetic
---segment 2170 2171 45 46 synthetic
---segment 2171 3744 35 42 synthetic
---segment 3744 3751 38 39 synthetic
+--segment 1950 1994 35 47 synthetic
+--segment 1994 1995 35 35 synthetic
+--segment 1995 1998 35 38 copied
+--segment 1998 2001 39 42 copied
+--segment 2001 2002 42 42 synthetic
+--segment 2002 2037 35 42 synthetic
+--segment 2037 2038 43 43 synthetic
+--segment 2038 2039 43 44 copied
+--segment 2039 2040 44 44 synthetic
+--segment 2040 2074 43 44 synthetic
+--segment 2074 2075 45 45 synthetic
+--segment 2075 2076 45 46 copied
+--segment 2076 2077 46 46 synthetic
+--segment 2077 2078 45 46 synthetic
+--segment 2078 3651 35 42 synthetic
 --slice 0 call=246,1945 source=291,295 first=332,333 last=369,370
---slice 1 call=1984,3744 source=2029,2094 first=2131,2132 last=2168,2169
+--slice 1 call=1950,3651 source=1995,2001 first=2038,2039 last=2075,2076
 --error 38 39 a safe access that goes on through a slice takes one operator, after a local: put what comes before it in one
 ==== safe_in_comprehension
 return [for x in xs?.y if x?.z => x?.w ?? 1]

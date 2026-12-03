@@ -405,8 +405,11 @@ if t.x == nil then t.x = v end    -- t.x ??= v
 Anything else is held in a local first, and so is the table of `t.x ??= v` when another function
 may assign `t` meanwhile. `??=` holds it in a `do` block, and so does a call that is
 a statement. An expression holds it in a wrapper function that `-O2` inlines: no closure, no call.
-Five things to know:
+Seven things to know:
 
+- Luau does not inline a wrapper with a very large operand, a sum of 60 terms for example: it is
+  then a closure and a call. Put the operand in a local.
+- The chunk keeps the wrapper it inlined, about 280 bytes each.
 - `-O1` inlines nothing, so a wrapper there is a closure and a call.
 - Luau does not unroll a loop around a wrapper. In a short hot loop put the value in a local:
   `local s = t.q`, then `s ??= j`.

@@ -666,8 +666,17 @@ public:
             const auto* local = whole.links[0]->base->as<Luau::AstExprLocal>();
             // A statement of a wrapper cannot begin outside a slice and end inside its source.
             if (whole.sliced && (!local || count > 1))
+            {
                 error(candidates.operators[whole.links[0]->at].token,
                     "a safe access that goes on through a slice takes one operator, after a local: put what comes before it in one");
+                // Read as plain accesses, so that nothing else is reported.
+                for (const Access* link : whole.links)
+                {
+                    const Range at = candidates.operators[link->at].token;
+                    document.rewrites.push_back({at, Rewrite::Replace, at, {}, {}});
+                }
+                continue;
+            }
             const auto id = [&](size_t k) { return candidates.operators[whole.links[k]->at].token.begin; };
             // The value link k tests.
             const auto held = [&](size_t k, std::string text) {
