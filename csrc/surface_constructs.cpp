@@ -2020,7 +2020,8 @@ public:
                 if (auto* inner = first->as<Luau::AstExprGroup>()) first = inner->expr;
                 else if (auto* cast = first->as<Luau::AstExprTypeAssertion>()) first = cast->expr;
                 else break;
-            if (first->is<Luau::AstExprLocal>()) untyped(group.taken);
+            // An if-expression has its branches' type.
+            if (first->is<Luau::AstExprLocal>() || first->is<Luau::AstExprIfElse>()) untyped(group.taken);
         }
         for (const Chain* whole : chained) untyped(whole->taken);
         for (auto& entry : chains)
