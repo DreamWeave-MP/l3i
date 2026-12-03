@@ -406,7 +406,7 @@ Anything else is held in a local first, and so is the table of `t.x ??= v` when 
 may assign `t` meanwhile. `??=` holds it in a `do` block, and so does a call that is
 a statement, or one that evaluates the operator first: `a += (t.q ?? 1) * 2`, `if t.q?.on then`.
 Any other expression holds it in a wrapper function that `-O2` inlines: no closure, no call.
-Seven things to know:
+Eight things to know:
 
 - Luau does not inline a wrapper with a very large operand, a sum of 60 terms for example: it is
   then a closure and a call. Put the operand in a local.
@@ -418,6 +418,7 @@ Seven things to know:
   varargs. Put the value in a local to avoid the call.
 - The new solver forgets what it knew about outer locals inside a wrapper.
 - A chain that goes on through a slice, `a?.xs[1:2]`, takes one operator, on a local name.
+- `x?:m(v)` reads a local `x` again after `v`, as `x:m(v)` does. Keep `v` from assigning it.
 
 `?` in a type annotation is still a type's.
 

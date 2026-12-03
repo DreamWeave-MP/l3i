@@ -669,3 +669,38 @@ fn a_statement_holds_what_it_evaluates_first() {
         assert!(a <= b + 8, "{new}: {a} against {b}");
     }
 }
+
+#[test]
+fn a_joined_local_is_read_before_the_operator() {
+    run(r"
+        local x = 'a'
+        local function f() x = 'b' return nil end
+        x ..= (f() ?? 1) + 1
+        assert(x == 'a2')
+        x = 'a'
+        x ..= if (f() ?? 1) == 1 then 't' else 'f'
+        assert(x == 'at')
+        x = 'a'
+        x ..= tostring((f()?.n ?? 2) + 0)
+        assert(x == 'a2')
+        for i = 1, 2 do x = 'a' x ..= (f() ?? i) + 1 end
+        assert(x == 'a3')
+    ");
+}
+
+#[test]
+fn a_held_argument_is_evaluated_in_order() {
+    run(r"
+        local t: any, seen = {}, {}
+        local function say(v, r) table.insert(seen, v) return r end
+        local acc: any = 0
+        for i = 1, 3 do
+            acc = math.max(say(i, nil) ?? i, acc)
+            local v, w = say('v', nil) ?? i, say('w', 2)
+            acc += (say('p', nil) ?? i) :: number
+            local held = (t.q ?? i) :: number
+            acc += held + v + w
+        end
+        assert(acc == 25 and table.concat(seen) == '1vwp2vwp3vwp', acc)
+    ");
+}
