@@ -322,6 +322,7 @@ One 16-number polynomial takes about 540 clock ticks with probes, of which the p
 | Chunks of 512 only where a formula holds two or more values in scratch, at `c37f933` | Residual, 4 memory layouts: 1,000 numbers -9 to -12%, 4,096 -1 to -4%. But 16,384 -1 to +5%, 65,536 -7 to +6%, a million -8 to +3%. From 16,384 up, only Fast at a million was faster in every layout (0 to 7%); Fast at 16,384 was slower in every one (1 to 5%). Too small to pass CubeCL. 6 rounds, `short-chunks.txt` |
 | Starting buffers of 16 KiB and up on a page, so the engine's own inputs and outputs share a place, at `9512e35` | Where the engine makes the output, polynomials at 16,384 -8 to -10% in three of four layouts, but +44 to +97% from 65,536 up in the default one (likely the allocator, not checked). Where the caller gives a plain `Vec`, 16 bytes into a page, polynomials at 16,384 +11 to +16%: it makes that output a bad place. 4 rounds, `page-aligned.txt` |
 | Polynomial loops that go backward, 32 numbers at a time, when the output is in a bad place, at `64d2c78` | False conflicts mostly fell by more than half, though less at 64 bytes. At a million, strict bad places -2 to -6% but one +4%; fast ones +1 to +15%. Places that keep the old loop got slower too: 0 to 8%. The binary grew 0.4 MB. 3 processes, `backward.txt` |
+| Groups of five rows in one call for every leftover, at `d9c2ba1` | 32 and 64 square -1% or less, so this isn't LIBXSMM's lead. 20 and 25 rows -4 to -5%, but 26 and 256 Fast +2 to +3%. Kept only for leftovers of 1 and 3 rows |
 | A step that squares its running value, for the residual graph | Not built: it would fit that one benchmark. The general fix is one loop for a whole graph |
 | One call for two leftover row groups alike | 20x32x32 and 32 square -2 to -4%. 4, 8 and 16 square Fast +2 to +4% (+5% at 16 without the limit to wide outputs), though that code isn't reached there. 64 and up level |
 | The same with groups of five rows at any width | Level with the row above, 16x16x1000 Fast +2% |
@@ -426,6 +427,10 @@ Checks at `049457d`: the test gate, packaging and Rust 1.95 pass. Under QEMU 101
 ## Where buffers land: false address conflicts
 
 Moving only where the output starts in its 4,096-byte page (`page-offsets.txt`): at 16,384 numbers, an output 64 to 192 bytes past the input's place makes the strict polynomial 8 to 11% slower, the fast one 7 to 12% (15% at 256 bytes). False conflicts go from about 10 a run to 1,400 to 6,100. The strict polynomial is back to normal from 256 bytes, and so are its conflicts. Residual graphs lose 4 to 12%. Chains barely move. At a million numbers the strict polynomial loses 8 to 15% in the same places, and conflicts go from about 8,000 to as many as 394,000. The other graphs there move too, also where conflicts don't, so something else matters at that size. Two processes, not four layouts. In our half of the CubeCL race the output starts 128 and 192 bytes past the first input's place in the two layouts where the strict polynomial is slow, and level with it in the two fast ones (`page-aligned.txt`). CubeCL was not tried at chosen addresses.
+
+## Odd leftover rows: groups of five
+
+When 1 or 3 rows are left over, whole groups of five now replace the last full groups, in one call. It needs at least two whole column blocks of 16. Against `d9c2ba1`, 4 rounds (`fives.txt`): 25x8x32 -17 to -21%, 15x32x32 -7 to -11%, 21 and 27 rows by 32 -2 to -4%, 31 and 49 -1 to -2%. From 64 square up, within 1%, except 99x100x96 Fast +2%. Shapes that don't use it moved by 1% or less.
 
 ## What's left, most promising first
 

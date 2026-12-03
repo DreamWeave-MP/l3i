@@ -1674,6 +1674,17 @@ fn row_block<const FUSED: bool, const ROWS: usize, F: Factors>(
 /// Every row group of one pass over `b`, `cols` columns wide.
 #[inline(always)]
 fn whole_pass<const FUSED: bool, F: Factors>(pass: Pass<'_>, factors: F, out: &mut [Element], m: usize, cols: usize) {
+    // One or three rows left over: fives in place of the last full groups, in one call. `row_groups` would
+    // make two calls for groups of three to five, and three have too few sums to fill the CPU.
+    let fives = MR - m % MR;
+    if pass.vectors && cols >= 2 * NR && cols.is_multiple_of(NR) && matches!(m % MR, 1 | 3) && m >= 5 * fives {
+        let whole = m - 5 * fives;
+        if whole > 0 {
+            row_block::<FUSED, MR, F>(pass, factors, out, 0, cols, whole / MR);
+        }
+        row_block::<FUSED, 5, F>(pass, factors, out, whole, cols, fives);
+        return;
+    }
     let [whole, first, second] = if pass.vectors { row_groups(m, cols) } else { [m / MR * MR, m % MR, 0] };
     // One kernel call for every full row group, where that keeps each group's leftover columns with it.
     // Products read in place are few enough columns to visit the groups twice.
