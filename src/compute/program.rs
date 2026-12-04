@@ -882,6 +882,9 @@ impl Program {
         let elements = |view: &View<'_>, count: usize| view.offset..view.offset + count * 4;
         let a = a.bytes[elements(a, m * k)].as_chunks::<4>().0;
         let b = b.bytes[elements(b, k * n)].as_chunks::<4>().0;
+        if kernels::matmul_fixed(a, b, (m, k, n), out, isa) {
+            return true;
+        }
         let tiny = kernels::tiny_by_loop(m, k, n, kernels::has_vectors(isa));
         #[cfg(target_arch = "x86_64")]
         if !tiny && kernels::matmul_in_place(a, b, (m, k, n), out, isa) {

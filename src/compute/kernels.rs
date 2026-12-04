@@ -2035,6 +2035,116 @@ fn tiny_product<const FUSED: bool>(a: &[Element], b: &[Element], k: usize, n: us
         }
     }
 }
+/// [`tiny_product`] for sizes known while compiling, each sum built in the same order from the same
+/// zero: so the same bits, with no loops left to count.
+#[inline(always)]
+fn fixed_product<const FUSED: bool, const M: usize, const K: usize, const N: usize>(
+    a: &[Element],
+    b: &[Element],
+    out: &mut [Element],
+) {
+    let (a, b, out) = (&a[..M * K], &b[..K * N], &mut out[..M * N]);
+    for i in 0..M {
+        for j in 0..N {
+            let mut sum = 0.0f32;
+            for p in 0..K {
+                let (scale, factor) = (read(a[i * K + p]), read(b[p * N + j]));
+                sum = if FUSED { scale.mul_add(factor, sum) } else { sum + scale * factor };
+            }
+            out[i * N + j] = sum.to_le_bytes();
+        }
+    }
+}
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+#[target_feature(enable = "fma")]
+fn fixed_fma<const M: usize, const K: usize, const N: usize>(a: &[Element], b: &[Element], out: &mut [Element]) {
+    fixed_product::<true, M, K, N>(a, b, out);
+}
+#[inline(never)]
+fn fixed_strict<const M: usize, const K: usize, const N: usize>(a: &[Element], b: &[Element], out: &mut [Element]) {
+    fixed_product::<false, M, K, N>(a, b, out);
+}
+/// A product of the few smallest sizes, by a loop compiled for that size, and whether it was one. It
+/// gives the bits [`matmul`] gives, but skips its dispatch and the textbook loop's counting. One row or
+/// one column has kernels of its own.
+#[inline(always)]
+pub(crate) fn matmul_fixed(
+    a: &[Element],
+    b: &[Element],
+    (m, k, n): (usize, usize, usize),
+    out: &mut [u8],
+    isa: Isa,
+) -> bool {
+    // A range first: every other product pays only for these comparisons, and keeps its code where it was.
+    let small = (2..=4).contains(&m) && (1..=4).contains(&k) && (2..=4).contains(&n);
+    (small || ((m, k, n) == (8, 8, 8) && isa == Isa::Fma)) && fixed_sizes(a, b, (m, k, n), out, isa)
+}
+#[inline(always)]
+fn fixed_sizes(a: &[Element], b: &[Element], (m, k, n): (usize, usize, usize), out: &mut [u8], isa: Isa) -> bool {
+    match (m, k, n) {
+        (2, 1, 2) => fixed::<2, 1, 2>(a, b, out, isa),
+        (2, 1, 3) => fixed::<2, 1, 3>(a, b, out, isa),
+        (2, 1, 4) => fixed::<2, 1, 4>(a, b, out, isa),
+        (2, 2, 2) => fixed::<2, 2, 2>(a, b, out, isa),
+        (2, 2, 3) => fixed::<2, 2, 3>(a, b, out, isa),
+        (2, 2, 4) => fixed::<2, 2, 4>(a, b, out, isa),
+        (2, 3, 2) => fixed::<2, 3, 2>(a, b, out, isa),
+        (2, 3, 3) => fixed::<2, 3, 3>(a, b, out, isa),
+        (2, 3, 4) => fixed::<2, 3, 4>(a, b, out, isa),
+        (2, 4, 2) => fixed::<2, 4, 2>(a, b, out, isa),
+        (2, 4, 3) => fixed::<2, 4, 3>(a, b, out, isa),
+        (2, 4, 4) => fixed::<2, 4, 4>(a, b, out, isa),
+        (3, 1, 2) => fixed::<3, 1, 2>(a, b, out, isa),
+        (3, 1, 3) => fixed::<3, 1, 3>(a, b, out, isa),
+        (3, 1, 4) => fixed::<3, 1, 4>(a, b, out, isa),
+        (3, 2, 2) => fixed::<3, 2, 2>(a, b, out, isa),
+        (3, 2, 3) => fixed::<3, 2, 3>(a, b, out, isa),
+        (3, 2, 4) => fixed::<3, 2, 4>(a, b, out, isa),
+        (3, 3, 2) => fixed::<3, 3, 2>(a, b, out, isa),
+        (3, 3, 3) => fixed::<3, 3, 3>(a, b, out, isa),
+        (3, 3, 4) => fixed::<3, 3, 4>(a, b, out, isa),
+        (3, 4, 2) => fixed::<3, 4, 2>(a, b, out, isa),
+        (3, 4, 3) => fixed::<3, 4, 3>(a, b, out, isa),
+        (3, 4, 4) => fixed::<3, 4, 4>(a, b, out, isa),
+        (4, 1, 2) => fixed::<4, 1, 2>(a, b, out, isa),
+        (4, 1, 3) => fixed::<4, 1, 3>(a, b, out, isa),
+        (4, 1, 4) => fixed::<4, 1, 4>(a, b, out, isa),
+        (4, 2, 2) => fixed::<4, 2, 2>(a, b, out, isa),
+        (4, 2, 3) => fixed::<4, 2, 3>(a, b, out, isa),
+        (4, 2, 4) => fixed::<4, 2, 4>(a, b, out, isa),
+        (4, 3, 2) => fixed::<4, 3, 2>(a, b, out, isa),
+        (4, 3, 3) => fixed::<4, 3, 3>(a, b, out, isa),
+        (4, 3, 4) => fixed::<4, 3, 4>(a, b, out, isa),
+        (4, 4, 2) => fixed::<4, 4, 2>(a, b, out, isa),
+        (4, 4, 3) => fixed::<4, 4, 3>(a, b, out, isa),
+        (4, 4, 4) => fixed::<4, 4, 4>(a, b, out, isa),
+        // Fused only: unrolled, the strict loop's separate products and sums cost 8 square 22%.
+        (8, 8, 8) if isa == Isa::Fma => fixed::<8, 8, 8>(a, b, out, isa),
+        _ => false,
+    }
+}
+#[inline(always)]
+fn fixed<const M: usize, const K: usize, const N: usize>(
+    a: &[Element],
+    b: &[Element],
+    out: &mut [u8],
+    isa: Isa,
+) -> bool {
+    let (out, _) = out.as_chunks_mut::<4>();
+    match isa {
+        #[cfg(target_arch = "x86_64")]
+        Isa::Fma => {
+            assert!(isa.available(), "{isa:?} is not available on this host");
+            // SAFETY: availability was just asserted.
+            unsafe { fixed_fma::<M, K, N>(a, b, out) }
+        }
+        Isa::Avx2 | Isa::Baseline => fixed_strict::<M, K, N>(a, b, out),
+        #[allow(unreachable_patterns)]
+        _ => return false,
+    }
+    true
+}
 
 /// A product of one pass over `b` where it lies. Apart from the general body, which first computes what
 /// every kind of product might need: more work than a small product's arithmetic.

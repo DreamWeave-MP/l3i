@@ -661,8 +661,13 @@ fn matmul_every_kernel_boundary_matches_the_ordered_triple_loop() {
     let shapes = [1usize, 2, 3, 4, 5, 6, 7, 11, 12, 13]
         .into_iter()
         .flat_map(|m| [1usize, 2, 3, 4, 5, 127, 128, 129].map(|k| (m, k)))
-        .flat_map(|(m, k)| [2usize, 3, 7, 8, 9, 15, 16, 17, 24, 25, 31, 32, 33].map(|n| (m, k, n)))
+        .flat_map(|(m, k)| [2usize, 3, 4, 7, 8, 9, 15, 16, 17, 24, 25, 31, 32, 33].map(|n| (m, k, n)))
         .chain([
+            // Sizes with loops compiled for them, and their neighbours.
+            (8, 8, 8),
+            (8, 8, 7),
+            (8, 7, 8),
+            (7, 8, 8),
             (7, 3, 255),
             (7, 3, 256),
             (7, 3, 257),
