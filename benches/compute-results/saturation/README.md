@@ -502,7 +502,7 @@ Checks at this commit: the test gate passes; 2 new planted bugs are caught (245 
 
 ## What's left, most promising first
 
-1. **Small products**: 9% behind LIBXSMM at 32 and 2% at 64, after the depth copies. About 2 instructions too many in each step, and 67 for each block.
+1. **Small products**: 10% behind LIBXSMM at 32 (9.7%, from 12.8% before the depth copies) and 2% at 64. About 2 instructions too many in each step, and 67 for each block.
 2. **Tiny elementwise calls**: 455 to 810 cycles at 16 numbers, where a handwritten loop takes 23 to 31. Setup, budget charging and choosing the loop take most of it.
 3. **8 threads**: with sleeping workers, behind on 4 of 9 shapes by 3 to 11%, the large ones. Awake, 3% behind at 1024. There one thread is 2% ahead of OpenBLAS (18,448 against 18,765 microseconds, `c2e3d85`, lowest of 3), but 8 threads run 6.8 times as fast for us and 7.2 for OpenBLAS: the loss is in sharing, not in the kernel. Sharing by columns instead, so each worker's slice of `b` stays in its own cache, was 2% slower at 1024. With every core busy the kernel itself falls behind a little: eight one-thread 128x1024x1024 products at once averaged 3,221 and 3,377 microseconds in two quiet runs, OpenBLAS 3,168 (`all-cores.txt`); alone the two were 2,668 and 2,572. So part of the gap is the kernel under shared-cache load, part the separate packing call. Not tried: workers sharing one packed pass of `b` at a time, as BLIS does, instead of all of it.
 4. **Elementwise against CubeCL**: about level on residual tests. Our strict polynomial takes 17% longer in two of four memory layouts, cause not found.
