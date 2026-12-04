@@ -705,3 +705,197 @@ fn a_held_argument_is_evaluated_in_order() {
         assert(acc == 25 and table.concat(seen) == '1vwp2vwp3vwp', acc)
     ");
 }
+
+#[test]
+fn a_name_that_only_looks_like_a_builtin_is_read_before_its_arguments() {
+    // `buffer.readCustom` is no builtin of Luau's, so its callee is read first even here, where
+    // the environment's `buffer` is one the program made.
+    run(r"
+        local env = getfenv()
+        env.buffer = { readCustom = function(x) return 10 + x end }
+        local t = setmetatable({}, { __index = function()
+            env.buffer.readCustom = function(x) return 20 + x end
+            return nil
+        end })
+        local total = 0
+        for i = 1, 2 do
+            local n = buffer.readCustom(t.x ?? 0)
+            total += n
+        end
+        assert(total == 30, total)
+    ");
+}
+
+/// What a held argument's call does, under the compile options `options`: the total of a
+/// program whose metamethod replaces the callee while the argument is evaluated, interpreted and,
+/// with `jit`, natively. Every run has a runtime of its own, as the program changes its globals.
+fn totals(program: &str, options: &l3i::source::CompileOptions) -> Vec<String> {
+    use l3i::Runtime;
+    use l3i::source::LoadScope;
+    let total = |runtime: &Runtime| {
+        let stack = runtime.stack();
+        let chunk = stack.load_source("=order", program, options).map_err(|error| error.to_string())?;
+        chunk.invoke::<f64, _>(&stack, ()).map(|total| total.to_string()).map_err(|error| error.to_string())
+    };
+    let mut seen = vec![total(&Runtime::new().unwrap()).unwrap_or_else(|error| error)];
+    #[cfg(feature = "jit")]
+    {
+        use l3i::extension::{NativeCodePolicy, RuntimePlan, RuntimePolicy};
+        use l3i::native_code::NativeCodeMode;
+        let policy = RuntimePolicy::new()
+            .native_code(NativeCodePolicy { mode: NativeCodeMode::Eager, ..NativeCodePolicy::default() });
+        let runtime = Runtime::from_plan(&RuntimePlan::builder().policy(policy).finalize().unwrap()).unwrap();
+        seen.push(total(&runtime).unwrap_or_else(|error| error));
+    }
+    seen
+}
+
+/// The calls an argument may be held before, and whose callee the argument replaces: a name Luau
+/// has a builtin for, through `getfenv` or a field, one that only looks like one, a local and a
+/// table's field. The global each reads, its setup, the replacement, and the call around `{V}`.
+const CALLEES: [(&str, &str, &str, &str); 9] = [
+    (
+        "buffer",
+        "env.buffer = setmetatable({ readCustom = old }, { __index = libs.buffer })",
+        "env.buffer.readCustom = new",
+        "buffer.readCustom({V})",
+    ),
+    (
+        "math",
+        "env.math = setmetatable({ max = old }, { __index = libs.math })",
+        "env.math = setmetatable({ max = new }, { __index = libs.math })",
+        "math.max({V}, 0)",
+    ),
+    ("math", "env.math = setmetatable({ abs = old }, { __index = libs.math })", "math.abs = new", "math.abs({V})"),
+    (
+        "bit32",
+        "env.bit32 = setmetatable({ band = old }, { __index = libs.bit32 })",
+        "env.bit32.band = new",
+        "bit32.band({V}, 255)",
+    ),
+    (
+        "math",
+        "env.math = setmetatable({ clamp = old }, { __index = libs.math })",
+        "env.math.clamp = new",
+        "math.clamp({V}, 0, 9)",
+    ),
+    ("tonumber", "env.tonumber = old", "env.tonumber = new", "tonumber({V})"),
+    (
+        "math",
+        "env.math = setmetatable({ max = old }, { __index = libs.math })",
+        "env.math.max = new",
+        "math.max({V}, two())",
+    ),
+    ("", "local f = old", "f = new", "f({V})"),
+    ("", "local lib = { f = old }", "lib.f = new", "lib.f({V})"),
+];
+/// Statements that may hold what they evaluate first, around the call `{C}`.
+const STATEMENTS: [&str; 8] = [
+    "local n = {C} total += n",
+    "total += {C}",
+    "total += ({C}) * 2",
+    "box.n += {C}",
+    "acc[1] = {C} total += acc[1]",
+    "if {C} > 0 then total += 1 end",
+    "total += id({C})",
+    "total += math.abs({C})",
+];
+/// Each operator as stock Luau writes it: where the left side is nil, the same value, the same
+/// reads in the same order.
+const VALUES: [(&str, &str); 2] = [("t.x ?? 0", "t.x or 0"), ("t.x?.y ?? 0", "(t.x and t.x.y) or 0")];
+
+fn order_program(callee: usize, statement: &str, looped: bool, value: &str) -> String {
+    let (_, setup, replace, call) = CALLEES[callee];
+    let body = statement.replace("{C}", call).replace("{V}", value);
+    let body = if looped { format!("for i = 1, 2 do {body} end") } else { format!("{body}\n{body}") };
+    format!(
+        "local env = getfenv()
+local old, new = function(a) return 10 + a end, function(a) return 20 + a end
+local libs = {{ math = math, bit32 = bit32, buffer = buffer }}
+local box, acc = {{ n = 0 }}, {{}}
+local function id(x) return x end
+local function two() return 0 end
+{setup}
+local t = setmetatable({{}}, {{ __index = function() {replace} return nil end }})
+local total = 0
+{body}
+return total + box.n"
+    )
+}
+
+fn compile_options(callee: usize) -> Vec<(String, l3i::source::CompileOptions)> {
+    use l3i::source::CompileOptions;
+    let mut all: Vec<_> = (0..=2u8)
+        .map(|level| (format!("O{level}"), CompileOptions { optimization_level: level, ..CompileOptions::default() }))
+        .collect();
+    let global = CALLEES[callee].0;
+    if !global.is_empty() {
+        let mutable_globals = vec![std::ffi::CString::new(global).unwrap()];
+        all.push((format!("O2, {global} mutable"), CompileOptions { mutable_globals, ..CompileOptions::default() }));
+    }
+    all
+}
+
+#[test]
+fn a_held_argument_reads_its_callee_when_luau_would() {
+    let mut wrong = Vec::new();
+    for callee in 0..CALLEES.len() {
+        for (name, options) in compile_options(callee) {
+            for statement in STATEMENTS {
+                for looped in [false, true] {
+                    for (value, plain) in VALUES {
+                        let program = order_program(callee, statement, looped, value);
+                        let (lowered, luau) = (
+                            totals(&program, &options),
+                            totals(&order_program(callee, statement, looped, plain), &options),
+                        );
+                        if lowered != luau || lowered.iter().any(|total| total.parse::<f64>().is_err()) {
+                            wrong.push(format!("{name}: {lowered:?}, Luau {luau:?}\n{program}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of them:\n{}", wrong.len(), wrong.join("\n\n"));
+}
+
+#[test]
+fn a_held_argument_nested_anywhere_reads_its_callee_when_luau_would() {
+    const AROUND: [&str; 7] = [
+        "math.abs({X})",
+        "id({X})",
+        "({X}) + 1",
+        "math.max({X}, 1)",
+        "math.min(9, {X})",
+        "-({X})",
+        "bit32.bor({X}, 0)",
+    ];
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        usize::try_from(seed % below as u64).unwrap()
+    };
+    let mut wrong = Vec::new();
+    for _ in 0..200 {
+        let callee = next(CALLEES.len());
+        let (value, plain) = VALUES[next(VALUES.len())];
+        let mut call = CALLEES[callee].3.to_owned();
+        for _ in 0..next(4) {
+            call = AROUND[next(AROUND.len())].replace("{X}", &call);
+        }
+        let statement = STATEMENTS[next(STATEMENTS.len())].replace("{C}", &call);
+        let looped = next(2) == 1;
+        let options = compile_options(callee);
+        let (name, options) = &options[next(options.len())];
+        let program = order_program(callee, &statement, looped, value);
+        let (lowered, luau) =
+            (totals(&program, options), totals(&order_program(callee, &statement, looped, plain), options));
+        if lowered != luau || lowered.iter().any(|total| total.parse::<f64>().is_err()) {
+            wrong.push(format!("{name}: {lowered:?}, Luau {luau:?}\n{program}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} of them:\n{}", wrong.len(), wrong.join("\n\n"));
+}

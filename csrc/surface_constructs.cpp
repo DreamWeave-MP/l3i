@@ -943,8 +943,10 @@ Part stem(size_t offset, std::string text) { return {Part::Stem, std::move(text)
 class Locator final : public Luau::AstVisitor
 {
 public:
-    Locator(const Candidates& candidates, std::string_view source, const Mapping& map, bool clean, Rewrite::Policy wanted, Document& document)
-        : candidates(candidates), source(source), map(map), clean(clean), wanted(wanted), document(document), found(candidates.elses.size()),
+    Locator(const Candidates& candidates, std::string_view source, const Mapping& map, bool clean, Rewrite::Policy wanted, Document& document,
+        const Fastcalls& fastcalls)
+        : candidates(candidates), source(source), map(map), clean(clean), wanted(wanted), document(document), fastcalls(fastcalls),
+          found(candidates.elses.size()),
           used(candidates.operators.size()), matchFound(candidates.matches.size())
     {
         for (size_t k = 0; k < candidates.layouts.size(); ++k) layoutAt.emplace(candidates.layouts[k].name, k);
@@ -1002,9 +1004,15 @@ public:
         auto* global = node->as<Luau::AstExprGlobal>();
         return global && global->name == "select";
     }
-    // Whether calling it first or after its arguments ran makes no difference: where Luau calls its
-    // own function without reading the name, unless the source assigns that.
-    bool builtin(const Luau::AstExpr* node) const
+    // Whether Luau evaluates this call's arguments before it reads the callee, so that an argument
+    // may be evaluated before the statement. A name proves nothing about what it holds: `getfenv`, a
+    // metamethod or a field write may replace it. But Luau compiles a call to a name it has a
+    // builtin for as a fastcall, whose arguments are evaluated first, and whose fallback reads the
+    // callee only then, whatever it holds (Compiler.cpp, compileExprFastcallN). This mirrors when
+    // it does, or less often: optimization on, the name neither assigned nor mutable, one or two
+    // arguments (a third makes it a fastcall only beside a local in a register), the last not of
+    // many values, so not `select` over `...` either. Every other call reads its callee first.
+    bool builtin(const Luau::AstExprCall* call) const
     {
         static const std::unordered_set<std::string_view> functions{"assert", "type", "typeof", "tostring", "tonumber", "select", "rawget",
             "rawequal", "rawlen"};
@@ -1015,14 +1023,22 @@ public:
             "countrz", "extract", "lrotate", "lshift", "replace", "rrotate", "rshift"};
         static const std::unordered_set<std::string_view> vectors{"create", "magnitude", "normalize", "cross", "dot", "floor", "ceil", "abs",
             "sign", "clamp", "min", "max"};
-        auto* index = node->as<Luau::AstExprIndexName>();
-        auto* global = (index ? index->expr : node)->as<Luau::AstExprGlobal>();
+        // Not the vector ones: Luau has them as builtins only under a debug flag.
+        static const std::unordered_set<std::string_view> buffers{"readi8", "readu8", "readi16", "readu16", "readi32", "readu32", "readf32",
+            "readf64", "writei8", "writeu8", "writei16", "writeu16", "writei32", "writeu32", "writef32", "writef64"};
+        if (!fastcalls.enabled || call->self || call->args.size < 1 || call->args.size > 2) return false;
+        const Luau::AstExpr* last = call->args.data[call->args.size - 1];
+        if (last->is<Luau::AstExprCall>() || last->is<Luau::AstExprVarargs>()) return false;
+        auto* index = call->func->as<Luau::AstExprIndexName>();
+        auto* global = (index ? index->expr : call->func)->as<Luau::AstExprGlobal>();
         if (!global || (index && index->op != '.') || assignedGlobals.count(global->name.value)) return false;
         const std::string_view name = global->name.value;
+        for (const std::string& mutableGlobal : fastcalls.mutableGlobals)
+            if (mutableGlobal == name) return false;
         if (!index) return functions.count(name);
         const std::string_view member = index->index.value;
         return (name == "math" && maths.count(member)) || (name == "bit32" && bits.count(member)) || (name == "vector" && vectors.count(member)) ||
-            (name == "buffer" && (member.substr(0, 4) == "read" || member.substr(0, 5) == "write"));
+            (name == "buffer" && buffers.count(member));
     }
 
     void evaluatesFirst(Luau::AstStat* statement, Luau::AstExpr* expression)
@@ -1105,7 +1121,7 @@ public:
                 else if (auto* call = node->as<Luau::AstExprCall>())
                 {
                     next = call->func;
-                    if (!call->self && (inert(call->func) || builtin(call->func)))
+                    if (!call->self && (inert(call->func) || builtin(call)))
                         for (Luau::AstExpr* argument : call->args)
                         {
                             next = argument;
@@ -2589,6 +2605,7 @@ private:
     bool clean; // Luau reported no syntax error.
     Rewrite::Policy wanted; // Who reads the lowering: the other's rewrites need not be made.
     Document& document;
+    const Fastcalls& fastcalls; // Which calls read their arguments first.
     std::vector<bool> found;
     bool inTypeFunction = false;
 
@@ -2844,7 +2861,7 @@ private:
         const bool unrolled = first.unrolled && field && plain && (inert(coalesced->right) || coalesced->right->is<Luau::AstExprLocal>());
         const bool tight = first.tight && field;
         const bool inlines = base && base->upvalue && !everAssigned.count(base->local) && inlined(first);
-        if (auto* call = outer ? outer->as<Luau::AstExprCall>() : nullptr; call && !(unrolled && builtin(call->func) && !isSelect(call->func)))
+        if (auto* call = outer ? outer->as<Luau::AstExprCall>() : nullptr; call && !(unrolled && builtin(call) && !isSelect(call->func)))
         {
             const auto is = [&](const Luau::AstExpr* node) {
                 for (;;)
@@ -3298,14 +3315,14 @@ Candidates scanConstructs(std::string_view source)
 }
 
 void locateConstructs(const Candidates& candidates, std::string_view source, const std::string& text, const std::vector<Segment>& segments,
-    const std::vector<std::pair<Range, Range>>& calls, Rewrite::Policy policy, Document& document)
+    const std::vector<std::pair<Range, Range>>& calls, Rewrite::Policy policy, Document& document, const Fastcalls& fastcalls)
 {
     Luau::Allocator allocator;
     Luau::AstNameTable names(allocator);
     const Luau::ParseResult parsed = Luau::Parser::parse(text.data(), text.size(), names, allocator);
     if (!parsed.root) return;
     const Mapping map(text, segments, calls);
-    Locator locator(candidates, source, map, parsed.errors.empty(), policy, document);
+    Locator locator(candidates, source, map, parsed.errors.empty(), policy, document, fastcalls);
     document.nilOperators = candidates.operators;
     document.matches = candidates.matches;
     // Lowered, such a statement could become a call: `g(1) x?.y` would call what `g(1)` returns.
