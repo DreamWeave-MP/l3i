@@ -541,9 +541,47 @@ The losses left are LIBXSMM's own kernels for each shape: its registers are chos
 
 Checks: the test gate passes at every commit; packaging and the 1.95 toolchain at `5b47a5c`, the latter with `DREAM_NET_NATIVE_LTO=off`, because Rust 1.95's LLVM 22 can't link this machine's Clang 23 bitcode. Under QEMU 102 ARM compute tests pass (`aarch64-qemu.txt`): the fixed sizes and one-row panels run there, the x86 kernels don't. The last full planted-bug run is at `6381463`: 246 bugs, 240 caught by a failing test and 5 by crashing the test run (`mutations.txt`). All 23 new planted bugs are caught by their own runs (269 in the list). One full test run reported 983 passing and one failing, which three more runs did not repeat; the failing test's output wasn't kept.
 
+## Hand-written kernels against LIBXSMM: `79e6897` to `03d7521`
+
+Three more commits, from the same race (one thread, Fast, cycles, lowest of 3 to 5 runs, binaries built from the commit each time). The raw rows of these runs were in the scratch directory, which a reboot wiped before they were saved, so the figures below are the lowest values as recorded in the session; the earlier `small-products.txt` holds the raw rows up to `5b47a5c`.
+
+- **Four rows across 24 columns, in `asm!`** (`79e6897`). Twelve sums, three vectors of factors and one broadcast fill all sixteen registers; the compiler spilled a sum, as in the earlier Rust attempt. 24x24x24 1,201 to 1,068 (LIBXSMM 1,120), 16x16x24 752 to 560 (647), 8x64x24 1,382 to 947 (1,041), 64x64x24 7,497 to 6,642 (6,735), 1000x4x24 11,554 to 9,423 (8,800). Nine rows, which keep the threes, were 11% slower with the four-row kernel and stay on the threes.
+- **Hold every factor in registers, for narrow shallow products** (`44bde42`). Up to three vectors wide and up to 12 rows of `b` deep, the factors live in registers for all of `a`; each output row is its broadcasts, multiply-adds and stores. Compiled with the depth and width known, from Rust intrinsics, not asm. 1000x4x8 6,776 to 3,629 (LIBXSMM 4,683), 1000x8x8 10,049 to 6,378 (7,936), 1000x6x16 10,792 to 7,322 (9,162), 200x3x16 1,915 to 978 (1,228), 64x4x16 673 to 449 (618), 16x4x8 316 to 189 (259). Strict gains 20 to 45% on most of the same shapes; 1000x8x24 was level and 1000x12x8 3%. In Fast, 1000x8x24 was level and 1000x12x8 12% faster (11,043 cycles against 12,487; LIBXSMM 11,313).
+- **Four-row groups across every whole block of a wide product** (`03d7521`). The `79e6897` kernel ran one block of 24 columns; this runs the groups across all of them, from 8 to 48 rows, one block at a time so its factors stay near. 8x4x200 977 to 895 (LIBXSMM 692), 16x4x96 960 to 716 (667), 32x8x96 2,168 to 1,966 (1,936), 44x16x48 2,806 to 2,555 (2,702), 48x48x48 7,787 to 7,271 (8,072), 12x12x48 786 to 676 (717), 16x16x1000 21,109 to 19,510 (23,270 in the same run), 8x16x2000 22,704 to 20,110 (22,944). 40x8x64 went from 1,903 to 1,954 (+2.7%, within noise, LIBXSMM 1,588); 64x4x64 was level.
+
+Rejected, with their raw rows kept:
+- **One block of 24 columns instead of two** for the four-row path: 200x8x32, 100x16x32 and 200x8x40 level, but 32x32x32 +7.5%, 40x8x32 +14%, 48x4x32 +21%, 24x8x32 +16%.
+- **A scalar tail for one-row panels whose width isn't a multiple of 8**: 1x64x100 1,579 to 2,039 cycles (LIBXSMM 1,174), +29%. Streaming that column stays faster. The other one-row shapes weren't measured: LIBXSMM aborts when several one-row shapes run in one process, so each runs alone.
+- **Hand-written assembly for six rows by 16 columns** (not committed): the compiler's kernel with its registers and loop counts chosen by hand, lowest of 4 runs against the same commit. Level or worse: 200x8x32 -0.3%, 100x16x32 -2.4%, 16x16x1000 -3.1%, 32³ -0.6%, 64³ -0.2%, 64x4x64 +5.4%, 1000x4x16 +4.1%, 128³ +3.2%, 256³ +3.9%. The spills the compiler makes in that kernel weren't what held these shapes back.
+
+Where the race stands at `03d7521` (one thread, Fast, cycles, lowest of 3 to 5 runs; the last column is L3i against LIBXSMM, minus is ahead):
+
+| Shape | L3i | LIBXSMM | |
+|---|---:|---:|---:|
+| 16x16x16 | 571 | 530 | +7.7% |
+| 32x32x32 | 2,506 | 2,353 | +6.5% |
+| 64x64x64 | 17,683 | 17,313 | +2.1% |
+| 16x16x1000 | 19,539 | 19,572 | -0.2% |
+| 8x16x2000 | 22,052 | 19,376 | +13.8% |
+| 1000x4x8 | 3,630 | 4,716 | -23.0% |
+| 1000x4x16 | 5,903 | 6,590 | -10.4% |
+| 1000x4x24 | 8,696 | 8,747 | -0.6% |
+| 200x8x32 | 4,416 | 3,847 | +14.8% |
+| 200x8x40 | 5,703 | 5,378 | +6.0% |
+| 64x4x64 | 1,709 | 1,562 | +9.4% |
+| 100x16x32 | 4,073 | 3,624 | +12.4% |
+| 40x40x40 | 4,688 | 5,555 | -15.6% |
+| 1x64x100 | 1,579 | 1,162 | +35.9% |
+
+Losses are now: 8 to 15% at 200x8x32, 100x16x32 and 8x16x2000; 6 to 9% at 16³, 32³, 64x4x64 and 200x8x40; 36% at one row of 100. The wins are everything else in this table, and the earlier ones (2x2x2 at half LIBXSMM's time, 12³, 48³, 128³, and the one-row products up to 16,384 elements of `b`).
+
+Checks: the test gate passes at `79e6897`, `44bde42` and `03d7521` (987 tests each, clippy pedantic all-targets, fmt), and each commit's new planted bugs are caught by their own runs. ARM under QEMU passes 102 at `03d7521`. Packaging and the 1.95 toolchain (with `DREAM_NET_NATIVE_LTO=off`) pass at `03d7521`. The full planted-bug run on `03d7521` is in `mutations.txt`: 286 bugs, 278 caught by a failing assertion, 6 by crashing the test binary, 1 control, and 1 survivor. The survivor, a three-row copy at depth 8, wasn't reachable from the tests once the four-row path was added; three shapes for a second pass of eight rows (`ccff7f4`) catch it, as the rerun in `mutations.txt` shows. One full test run during the machine's load failed `process::the_execution_time_limit_reaches_what_an_unbounded_run_started` (`tests/process.rs`, a pid file read before the child wrote it); it passed on rerun and is outside the compute code.
+
+A process note: an earlier planted-bug run was killed by a reboot after it had written a mutation into `src/compute/program.rs` in the branch worktree (removing Strict's `Numeric::Fast` guard). The ARM run then failed on that edit and looked like a regression. It was restored from git, and the ARM pass above is on the clean tree. `arm.sh` runs in the branch worktree, not the one it's started from, so a bisect needs that in mind.
+
 ## What's left, most promising first
 
-1. **Small products**: see the table above. Short depths and tall shapes are 7 to 51% behind LIBXSMM, 24 and 32 square 10%, 64 square 4%. A kernel with chosen registers (`asm!`) is the likely next step: four rows by three vectors needs all 16 registers, which the compiler won't give it.
+1. **Small products**: see the table above. The remaining losses are 6 to 15% at 16³, 32³, 64x4x64, 200x8x32, 100x16x32 and 8x16x2000, and 36% at 1x64x100. Next candidates: a hand-written kernel for 200x8x32's depth-8 strips, and a one-row kernel that handles a width which isn't a multiple of 8 without a scalar tail. Short depths and tall shapes are 7 to 51% behind LIBXSMM, 24 and 32 square 10%, 64 square 4%. A kernel with chosen registers (`asm!`) is the likely next step: four rows by three vectors needs all 16 registers, which the compiler won't give it.
 2. **Tiny elementwise calls**: 455 to 810 cycles at 16 numbers, where a handwritten loop takes 23 to 31. Setup, budget charging and choosing the loop take most of it.
 3. **8 threads**: with sleeping workers, behind on 4 of 9 shapes by 3 to 11%, the large ones. Awake, 3% behind at 1024. There one thread is 2% ahead of OpenBLAS (18,448 against 18,765 microseconds, `c2e3d85`, lowest of 3), but 8 threads run 6.8 times as fast for us and 7.2 for OpenBLAS: the loss is in sharing, not in the kernel. Sharing by columns instead, so each worker's slice of `b` stays in its own cache, was 2% slower at 1024. With every core busy the kernel itself falls behind a little: eight one-thread 128x1024x1024 products at once averaged 3,221 and 3,377 microseconds in two quiet runs, OpenBLAS 3,168 (`all-cores.txt`); alone the two were 2,668 and 2,572. So part of the gap is the kernel under shared-cache load, part the separate packing call. Not tried: workers sharing one packed pass of `b` at a time, as BLIS does, instead of all of it.
 4. **Elementwise against CubeCL**: about level on residual tests. Our strict polynomial takes 17% longer in two of four memory layouts, cause not found.

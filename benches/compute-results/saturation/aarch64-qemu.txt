@@ -7,3 +7,4 @@ c2e3d85: test result: FAILED. 101 passed; 1 failed (a_shared_product_gives_every
 4a08904: test result: ok. 102 passed; 0 failed; 0 ignored; 0 measured; 93 filtered out; finished in 423.36s (unoptimized build)
 6381463: test result: ok. 102 passed; 0 failed; 0 ignored; 0 measured; 93 filtered out; finished in 437.53s (unoptimized build)
 5b47a5c: test result: ok. 102 passed; 0 failed; 0 ignored; 0 measured; 93 filtered out; finished in 520.71s (unoptimized build)
+03d7521: test result: ok. 102 passed; 0 failed; 0 ignored; 0 measured; 93 filtered out; finished in 415.00s (unoptimized build)
