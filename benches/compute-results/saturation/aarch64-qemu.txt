@@ -3,3 +3,5 @@ test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 178 filtered out; f
 d18b109: test result: ok. 100 passed; 0 failed; 0 ignored; 0 measured; 93 filtered out; finished in 407.63s (unoptimized build)
 049457d: test result: ok. 101 passed; 0 failed; 0 ignored; 0 measured; 93 filtered out; finished in 430.10s (unoptimized build)
 4c66858: test result: ok. 101 passed; 0 failed; 0 ignored; 0 measured; 93 filtered out; finished in 449.93s (unoptimized build)
+c2e3d85: test result: FAILED. 101 passed; 1 failed (a_shared_product_gives_every_worker_a_quarter_million_multiply_adds counted packing tasks)
+4a08904: test result: ok. 102 passed; 0 failed; 0 ignored; 0 measured; 93 filtered out; finished in 423.36s (unoptimized build)

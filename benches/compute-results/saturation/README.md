@@ -477,7 +477,7 @@ A product was shared only from half a million multiply-adds, with one worker for
 | 50x512x512 | 51.8 | 51.8 | 47.1 | 58.7 | 106.9 |
 | 200x1000x1000 | 571.4 | 513.8 | 491.6 | 513.8 | 747.5 |
 
-Checks at `c2e3d85`: the test gate passes, and the 14 planted bugs for sharing work are caught, 2 of them new. The full planted-bug run and ARM were not run again for this commit.
+Checks at `c2e3d85`: the test gate passes. Every planted bug was caught: 243 bugs, 236 by a failing test and 6 by crashing the test run (`mutations.txt`). Two are new. Under QEMU the new test failed: without the explicit kernels `b` is packed first, in a call of its own, so it counted twice the tasks. `4a08904` counts the widest call instead, and then 102 ARM compute tests pass; both new planted bugs are still caught.
 
 ## What's left, most promising first
 
