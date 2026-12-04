@@ -648,6 +648,20 @@ fn ordered_product(a: &[f32], b: &[f32], m: usize, k: usize, n: usize, fused: bo
     out
 }
 
+/// Groups of four rows across 24 columns about each of their bounds: 8 rows, other multiples of four,
+/// 9 to 15 rows that keep groups of three, one to three rows left over from 16 up, and later passes.
+const FOURS_WIDE: [(usize, usize, usize); 9] = [
+    (8, 1, 24),
+    (12, 3, 40),
+    (16, 7, 24),
+    (17, 5, 24),
+    (18, 9, 24),
+    (19, 2, 56),
+    (20, 300, 24),
+    (13, 4, 24),
+    (32, 256, 24),
+];
+
 /// Every boundary the kernels branch on, in each dimension: row groups, narrow and wide column
 /// blocks, packing passes and column passes. Results must be the ordered triple loop's, to the bit.
 #[test]
@@ -723,7 +737,8 @@ fn matmul_every_kernel_boundary_matches_the_ordered_triple_loop() {
             (9, 200, 129),
             (1, 4097, 3),
             (1, 5, 257),
-        ]);
+        ])
+        .chain(FOURS_WIDE);
     let budget = Budget::new(1 << 24);
     for (m, k, n) in shapes {
         let a: Vec<f32> = (0..m * k).map(|_| sign(&mut rng)).collect();

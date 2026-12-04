@@ -1536,6 +1536,108 @@ block_kernel!(fused_block256, "avx2,fma", fused_step, 256);
 #[cfg(target_arch = "x86_64")]
 block_kernel!(strict_block, "avx2", strict_step, 0);
 
+/// Groups of four rows across one whole block of 24 columns, fused, their sums starting at +0, with the
+/// registers chosen by hand: twelve sums, three vectors of factors and one broadcast fill all sixteen,
+/// where the compiler spills a sum. The same multiply-adds in the same order: the same bits.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn fused_fours_wide(scales: ScaleRows<'_>, factors: FactorRows<'_>, out: &mut [Element], at: Block) {
+    const ROWS: usize = 4;
+    let ScaleRows { rows, groups, step, .. } = scales;
+    assert!(rows > 0 && groups > 0 && factors.blocks == 1 && at.fresh && at.cols == WIDE);
+    let lines = groups * ROWS - 1;
+    assert!(lines.saturating_mul(step).saturating_add(rows) <= scales.elements.len());
+    assert!(((rows - 1) * factors.step).saturating_add(WIDE) <= factors.elements.len());
+    assert!(lines.saturating_mul(at.stride).saturating_add(at.base + WIDE) <= out.len());
+    let first = out[at.base..].as_mut_ptr();
+    // SAFETY: the assertions put every row of scales, `rows` long and `step` apart, inside `elements`;
+    // `rows` rows of 24 factors, `step` apart, inside theirs; and each group's four rows of 24 sums,
+    // `stride` apart, inside `out`. Steps are in elements, made bytes here. The features were confirmed
+    // by whoever set `vectors`, as for every kernel here.
+    unsafe {
+        std::arch::asm!(
+            "2:",
+            "vxorps ymm0, ymm0, ymm0",
+            "vxorps ymm1, ymm1, ymm1",
+            "vxorps ymm2, ymm2, ymm2",
+            "vxorps ymm3, ymm3, ymm3",
+            "vxorps ymm4, ymm4, ymm4",
+            "vxorps ymm5, ymm5, ymm5",
+            "vxorps ymm6, ymm6, ymm6",
+            "vxorps ymm7, ymm7, ymm7",
+            "vxorps ymm8, ymm8, ymm8",
+            "vxorps ymm9, ymm9, ymm9",
+            "vxorps ymm10, ymm10, ymm10",
+            "vxorps ymm11, ymm11, ymm11",
+            "mov {pa}, {ag}",
+            "lea {pa3}, [{ag} + {s} * 2]",
+            "add {pa3}, {s}",
+            "mov {pb}, {b}",
+            "mov {cnt}, {rows}",
+            "3:",
+            "vmovups ymm12, [{pb}]",
+            "vmovups ymm13, [{pb} + 32]",
+            "vmovups ymm14, [{pb} + 64]",
+            "vbroadcastss ymm15, [{pa}]",
+            "vfmadd231ps ymm0, ymm15, ymm12",
+            "vfmadd231ps ymm1, ymm15, ymm13",
+            "vfmadd231ps ymm2, ymm15, ymm14",
+            "vbroadcastss ymm15, [{pa} + {s}]",
+            "vfmadd231ps ymm3, ymm15, ymm12",
+            "vfmadd231ps ymm4, ymm15, ymm13",
+            "vfmadd231ps ymm5, ymm15, ymm14",
+            "vbroadcastss ymm15, [{pa} + {s} * 2]",
+            "vfmadd231ps ymm6, ymm15, ymm12",
+            "vfmadd231ps ymm7, ymm15, ymm13",
+            "vfmadd231ps ymm8, ymm15, ymm14",
+            "vbroadcastss ymm15, [{pa3}]",
+            "vfmadd231ps ymm9, ymm15, ymm12",
+            "vfmadd231ps ymm10, ymm15, ymm13",
+            "vfmadd231ps ymm11, ymm15, ymm14",
+            "add {pa}, 4",
+            "add {pa3}, 4",
+            "add {pb}, {bs}",
+            "dec {cnt}",
+            "jnz 3b",
+            "vmovups [{o}], ymm0",
+            "vmovups [{o} + 32], ymm1",
+            "vmovups [{o} + 64], ymm2",
+            "vmovups [{o} + {os}], ymm3",
+            "vmovups [{o} + {os} + 32], ymm4",
+            "vmovups [{o} + {os} + 64], ymm5",
+            "vmovups [{o} + {os} * 2], ymm6",
+            "vmovups [{o} + {os} * 2 + 32], ymm7",
+            "vmovups [{o} + {os} * 2 + 64], ymm8",
+            "lea {pa3}, [{o} + {os} * 2]",
+            "add {pa3}, {os}",
+            "vmovups [{pa3}], ymm9",
+            "vmovups [{pa3} + 32], ymm10",
+            "vmovups [{pa3} + 64], ymm11",
+            "lea {ag}, [{ag} + {s} * 4]",
+            "lea {o}, [{o} + {os} * 4]",
+            "dec {groups}",
+            "jnz 2b",
+            ag = inout(reg) scales.elements.as_ptr() => _,
+            o = inout(reg) first => _,
+            groups = inout(reg) groups => _,
+            b = in(reg) factors.elements.as_ptr(),
+            rows = in(reg) rows,
+            s = in(reg) step * 4,
+            bs = in(reg) factors.step * 4,
+            os = in(reg) at.stride * 4,
+            pa = out(reg) _,
+            pa3 = out(reg) _,
+            pb = out(reg) _,
+            cnt = out(reg) _,
+            out("ymm0") _, out("ymm1") _, out("ymm2") _, out("ymm3") _,
+            out("ymm4") _, out("ymm5") _, out("ymm6") _, out("ymm7") _,
+            out("ymm8") _, out("ymm9") _, out("ymm10") _, out("ymm11") _,
+            out("ymm12") _, out("ymm13") _, out("ymm14") _, out("ymm15") _,
+            options(nostack),
+        );
+    }
+}
+
 /// One pass's view of `b`: `WIDTH` elements per row of `b`, from column `column` of the pass, padded
 /// with zeros past `cols`.
 trait Factors: Copy {
@@ -1730,8 +1832,10 @@ const WIDE: usize = 24;
 /// The last `width` columns of a pass read in place, 17 to [`WIDE`] from column `column`, in groups of
 /// three rows, and the one or two rows left over as a block and a narrow block. A whole block and a narrow one beside it
 /// leave the narrow one six sums, too few to keep fused multiply-adds coming, where three rows across
-/// three vectors keep nine. Four rows across three would need every register and more: one spills. Four
-/// or five rows keep the blocks: a group of three and one or two rows cost them 11 to 19%.
+/// three vectors keep nine. Four or five rows keep the blocks: a group of three and one or two rows cost
+/// them 11 to 19%. A fresh fused pass of 8 rows or more, a whole block wide, runs four rows at a time
+/// instead, in [`fused_fours_wide`], with the leftover rows as blocks: 10 to 31% fewer cycles from 12 to
+/// 1000 rows. Nine to 15 rows not a multiple of four keep the threes, which fit them better.
 #[cfg(target_arch = "x86_64")]
 #[inline(always)] // Called, it gives back most of what it gains at six rows.
 fn threes_by_wide<const FUSED: bool, F: Factors>(
@@ -1743,6 +1847,29 @@ fn threes_by_wide<const FUSED: bool, F: Factors>(
 ) {
     let Pass { a, k, start, rows, first, n, .. } = pass;
     let at = Block { base: first + column, stride: n, cols: width, fresh: start == 0 };
+    if FUSED && width == WIDE && start == 0 && rows > 0 && m >= 8 && (m.is_multiple_of(4) || m >= 16) {
+        let scales = ScaleRows { elements: &a[start..], step: k, rows, groups: m / 4 };
+        // SAFETY: as below.
+        unsafe { fused_fours_wide(scales, factors.rows(column, WIDE, 1), out, at) };
+        let row = m / 4 * 4;
+        let (whole, narrow) = ((column, NR), (column + NR, NR_NARROW));
+        match m - row {
+            1 => {
+                group::<FUSED, 1, NR, F>(pass, factors, out, row, whole, (1, 1));
+                group::<FUSED, 1, NR_NARROW, F>(pass, factors, out, row, narrow, (1, 1));
+            }
+            2 => {
+                group::<FUSED, 2, NR, F>(pass, factors, out, row, whole, (1, 1));
+                group::<FUSED, 2, NR_NARROW, F>(pass, factors, out, row, narrow, (1, 1));
+            }
+            3 => {
+                group::<FUSED, 3, NR, F>(pass, factors, out, row, whole, (1, 1));
+                group::<FUSED, 3, NR_NARROW, F>(pass, factors, out, row, narrow, (1, 1));
+            }
+            _ => {}
+        }
+        return;
+    }
     let scales = ScaleRows { elements: &a[start..], step: k, rows, groups: m / 3 };
     let wide = factors.rows(column, WIDE, 1);
     // SAFETY: `vectors` is only set where `Isa::available` confirmed the kernels' features, with `FUSED`
