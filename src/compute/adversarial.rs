@@ -663,6 +663,15 @@ fn matmul_every_kernel_boundary_matches_the_ordered_triple_loop() {
         .flat_map(|m| [1usize, 2, 3, 4, 5, 127, 128, 129].map(|k| (m, k)))
         .flat_map(|(m, k)| [2usize, 3, 4, 7, 8, 9, 15, 16, 17, 24, 25, 31, 32, 33].map(|n| (m, k, n)))
         .chain([
+            // Strips of four groups or more, a few products deep.
+            (24, 4, 32),
+            (25, 8, 33),
+            (31, 16, 17),
+            (37, 8, 48),
+            // and with a partial strip of more than eight columns, whose last row ends `b`.
+            (37, 8, 29),
+            (49, 4, 13),
+            (43, 16, 45),
             // Eight columns past a strip: the last 24 in groups of three rows, after whole strips, and
             // a whole pass deep.
             (7, 5, 40),

@@ -1501,7 +1501,15 @@ fn strict_step(
 #[cfg(target_arch = "x86_64")]
 block_kernel!(fused_block, "avx2,fma", fused_step, 0);
 // Fused strips of whole blocks for passes 32, 64, 128 and 256 deep, the last a whole `K_BLOCK`: 1 to 4%
-// fewer cycles there, 32 square and 1024 square included. A copy for 16 cost 16 square 14%.
+// fewer cycles there, 32 square and 1024 square included. A copy for 16 cost 16 square 14%. Copies for
+// 4, 8 and 16 deep serve only strips of four groups or more, where a block's setup costs about as much as
+// its products: 5 to 20% fewer cycles, 200x8x32, 64x4x64 and 1000x4x16 among them.
+#[cfg(target_arch = "x86_64")]
+block_kernel!(fused_block4, "avx2,fma", fused_step, 4);
+#[cfg(target_arch = "x86_64")]
+block_kernel!(fused_block8, "avx2,fma", fused_step, 8);
+#[cfg(target_arch = "x86_64")]
+block_kernel!(fused_block16, "avx2,fma", fused_step, 16);
 #[cfg(target_arch = "x86_64")]
 block_kernel!(fused_block32, "avx2,fma", fused_step, 32);
 #[cfg(target_arch = "x86_64")]
@@ -1625,6 +1633,14 @@ fn group<const FUSED: bool, const ROWS: usize, const WIDTH: usize, F: Factors>(
         // `matmul_in_place` and `matmul` reach only after `Isa::available` confirms their features, with
         // `FUSED` only for `Isa::Fma`.
         unsafe {
+            if FUSED && WIDTH == NR && !unpadded && matches!(rows, 4 | 8 | 16) && groups >= 4 {
+                match rows {
+                    4 => fused_block4::<ROWS, 2, false, true>(scales, factors, out, at),
+                    8 => fused_block8::<ROWS, 2, false, true>(scales, factors, out, at),
+                    _ => fused_block16::<ROWS, 2, false, true>(scales, factors, out, at),
+                }
+                return;
+            }
             if FUSED && WIDTH == NR && !unpadded && matches!(rows, 32 | 64 | 128 | 256) {
                 match rows {
                     32 => fused_block32::<ROWS, 2, false, true>(scales, factors, out, at),
