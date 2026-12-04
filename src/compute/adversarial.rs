@@ -688,6 +688,11 @@ const HELD: [(usize, usize, usize); 10] = [
     (12, 3, 20),
 ];
 
+/// One row whose width isn't whole vectors: one panel of up to nine vectors with a ragged last one, and
+/// wider than that, two panels.
+const RAGGED_ROW: [(usize, usize, usize); 8] =
+    [(1, 64, 100), (1, 64, 73), (1, 64, 72), (1, 40, 9), (1, 3, 15), (1, 64, 150), (1, 300, 50), (1, 200, 81)];
+
 /// Every boundary the kernels branch on, in each dimension: row groups, narrow and wide column
 /// blocks, packing passes and column passes. Results must be the ordered triple loop's, to the bit.
 #[test]
@@ -765,7 +770,8 @@ fn matmul_every_kernel_boundary_matches_the_ordered_triple_loop() {
             (1, 5, 257),
         ])
         .chain(FOURS_WIDE)
-        .chain(HELD);
+        .chain(HELD)
+        .chain(RAGGED_ROW);
     let budget = Budget::new(1 << 24);
     for (m, k, n) in shapes {
         let a: Vec<f32> = (0..m * k).map(|_| sign(&mut rng)).collect();

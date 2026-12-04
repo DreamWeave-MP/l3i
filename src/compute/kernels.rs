@@ -2160,6 +2160,129 @@ fn panel<const FUSED: bool, const PANEL: usize>(
         *slot = sum.to_le_bytes();
     }
 }
+/// [`ragged`] in AVX2, with its sums in registers: `V` vectors of eight, the last one ragged when `width`
+/// isn't whole vectors. Loads and stores past `width` are masked, so nothing outside the row is read or
+/// written, and each lane adds the same products in the same order as the generic version.
+///
+/// # Safety
+/// `avx2` and, with `FUSED`, `fma` must be available. `width` is at most `8 * V`, and `column + width`
+/// is inside every row of `b` and inside `out`.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+#[allow(clippy::cast_ptr_alignment)] // Every access below tolerates any alignment.
+unsafe fn ragged_avx<const FUSED: bool, const V: usize>(
+    a: &[Element],
+    b: &[Element],
+    n: usize,
+    column: usize,
+    width: usize,
+    out: &mut [Element],
+) {
+    use std::arch::x86_64::{
+        __m256, _mm256_add_ps, _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_maskload_ps, _mm256_maskstore_ps,
+        _mm256_mul_ps, _mm256_set1_ps, _mm256_setzero_ps, _mm256_storeu_ps,
+    };
+    let (full, rest) = (width / 8, width % 8);
+    let mask = lane_mask(if rest == 0 { 8 } else { rest });
+    let mut sums: [__m256; V] = [_mm256_setzero_ps(); V];
+    for (row, scale) in b.chunks_exact(n).zip(a) {
+        let x = _mm256_set1_ps(read(*scale));
+        let base = row[column..].as_ptr().cast::<f32>();
+        for (v, sum) in sums.iter_mut().enumerate() {
+            // SAFETY: the caller's bounds put `full` whole vectors, and `rest` masked lanes, inside `row`.
+            let factor: __m256 = if v < full {
+                unsafe { _mm256_loadu_ps(base.add(v * 8)) }
+            } else {
+                unsafe { _mm256_maskload_ps(base.add(v * 8), mask) }
+            };
+            *sum = if FUSED { _mm256_fmadd_ps(x, factor, *sum) } else { _mm256_add_ps(*sum, _mm256_mul_ps(x, factor)) };
+        }
+    }
+    let target = out[column..].as_mut_ptr().cast::<f32>();
+    for (v, sum) in sums.into_iter().enumerate() {
+        if v < full {
+            // SAFETY: as above, for the stores.
+            unsafe { _mm256_storeu_ps(target.add(v * 8), sum) };
+        } else if v == full && rest > 0 {
+            // SAFETY: as above, for the masked store.
+            unsafe { _mm256_maskstore_ps(target.add(v * 8), mask, sum) };
+        }
+    }
+    let _ = rest;
+}
+/// Runs a product's ragged panels in [`ragged_avx`] when the CPU has the features; answers whether it did.
+#[cfg(target_arch = "x86_64")]
+fn ragged_vectors<const FUSED: bool>(a: &[Element], b: &[Element], n: usize, out: &mut [Element]) -> bool {
+    if !(is_x86_feature_detected!("avx2") && (!FUSED || is_x86_feature_detected!("fma"))) {
+        return false;
+    }
+    let mut column = 0;
+    while column < n {
+        let width = (n - column).min(RAGGED_MAX);
+        // SAFETY: the features were checked above; `width` fits its vectors, and `column + width <= n`
+        // keeps every access inside `b`'s rows, `a` and `out`.
+        unsafe {
+            match width.div_ceil(8) {
+                1 => ragged_avx::<FUSED, 1>(a, b, n, column, width, out),
+                2 => ragged_avx::<FUSED, 2>(a, b, n, column, width, out),
+                3 => ragged_avx::<FUSED, 3>(a, b, n, column, width, out),
+                4 => ragged_avx::<FUSED, 4>(a, b, n, column, width, out),
+                5 => ragged_avx::<FUSED, 5>(a, b, n, column, width, out),
+                6 => ragged_avx::<FUSED, 6>(a, b, n, column, width, out),
+                7 => ragged_avx::<FUSED, 7>(a, b, n, column, width, out),
+                8 => ragged_avx::<FUSED, 8>(a, b, n, column, width, out),
+                _ => ragged_avx::<FUSED, 9>(a, b, n, column, width, out),
+            }
+        }
+        column += width;
+    }
+    true
+}
+#[cfg(not(target_arch = "x86_64"))]
+fn ragged_vectors<const FUSED: bool>(_: &[Element], _: &[Element], _: usize, _: &mut [Element]) -> bool {
+    false
+}
+/// The most columns [`ragged`] takes in one panel: nine vectors of sums.
+const RAGGED_MAX: usize = 72;
+/// `width` columns from `column` (at most `SIZE`, a whole number of vectors), as one panel of `SIZE`
+/// sums: lanes past `width` read no factor and their sums are never stored.
+#[inline(always)]
+fn ragged<const FUSED: bool, const SIZE: usize>(
+    a: &[Element],
+    b: &[Element],
+    n: usize,
+    column: usize,
+    width: usize,
+    out: &mut [Element],
+) {
+    let mut sums = [0.0f32; SIZE];
+    let (vectors, _) = sums.as_chunks_mut::<8>();
+    for (row, scale) in b.chunks_exact(n).zip(a) {
+        let scale = read(*scale);
+        // Whole vectors of the row's factors, then its ragged vector zero-padded: a fixed-size loop over
+        // each, which the compiler can keep in registers. Lanes past `width` get zero factors and are
+        // never stored.
+        let (whole, rest) = row[column..column + width].as_chunks::<8>();
+        for (sums, factors) in vectors.iter_mut().zip(whole) {
+            for (sum, factor) in sums.iter_mut().zip(factors) {
+                let factor = read(*factor);
+                *sum = if FUSED { scale.mul_add(factor, *sum) } else { *sum + scale * factor };
+            }
+        }
+        if !rest.is_empty() {
+            let mut padded: [Element; 8] = [[0; 4]; 8];
+            padded[..rest.len()].copy_from_slice(rest);
+            let sums = &mut vectors[whole.len()];
+            for (sum, factor) in sums.iter_mut().zip(padded) {
+                let factor = read(factor);
+                *sum = if FUSED { scale.mul_add(factor, *sum) } else { *sum + scale * factor };
+            }
+        }
+    }
+    for (slot, sum) in out[column..column + width].iter_mut().zip(sums) {
+        *slot = sum.to_le_bytes();
+    }
+}
 /// One output row, streaming `b` by rows. Four rows at a time hold each output in a register across
 /// four products, instead of loading and storing it for each one.
 #[inline(always)]
@@ -2184,6 +2307,33 @@ fn stream_row<const FUSED: bool>(a: &[Element], b: &[Element], n: usize, out: &m
             column += width;
         }
         return;
+    }
+    // Widths that aren't whole vectors: up to nine vectors of sums in one panel, the last one ragged. A
+    // short tail of its own is a single chain of dependent sums; nine chains keep the units busy. Each
+    // valid lane still adds its products in increasing `k`, from +0, as in every panel.
+    if a.len() * n <= PANELS_UP_TO && !n.is_multiple_of(8) && n >= 8 {
+        if ragged_vectors::<FUSED>(a, b, n, out) {
+            return;
+        }
+        {
+            let mut column = 0;
+            while column < n {
+                let width = (n - column).min(RAGGED_MAX);
+                match width.next_multiple_of(8) {
+                    8 => ragged::<FUSED, 8>(a, b, n, column, width, out),
+                    16 => ragged::<FUSED, 16>(a, b, n, column, width, out),
+                    24 => ragged::<FUSED, 24>(a, b, n, column, width, out),
+                    32 => ragged::<FUSED, 32>(a, b, n, column, width, out),
+                    40 => ragged::<FUSED, 40>(a, b, n, column, width, out),
+                    48 => ragged::<FUSED, 48>(a, b, n, column, width, out),
+                    56 => ragged::<FUSED, 56>(a, b, n, column, width, out),
+                    64 => ragged::<FUSED, 64>(a, b, n, column, width, out),
+                    _ => ragged::<FUSED, 72>(a, b, n, column, width, out),
+                }
+                column += width;
+            }
+            return;
+        }
     }
     out.fill([0; 4]);
     let (scales, rest) = a.as_chunks::<STREAM_ROWS>();
