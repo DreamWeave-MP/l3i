@@ -481,9 +481,28 @@ A product was shared only from half a million multiply-adds, with one worker for
 
 Checks at `c2e3d85`: the test gate passes. Every planted bug was caught: 243 bugs, 236 by a failing test and 6 by crashing the test run (`mutations.txt`). Two are new. Under QEMU the new test failed: without the explicit kernels `b` is packed first, in a call of its own, so it counted twice the tasks. `4a08904` counts the widest call instead, and then 102 ARM compute tests pass; both new planted bugs are still caught.
 
+## Kernels compiled for one depth
+
+LIBXSMM compiles each product for its exact depth. L3i compiles ahead of time, so it can only keep copies for chosen depths. The fused strip of whole blocks now has copies for passes exactly 32 and 64 deep, where the count of products is known while compiling. Against `c2e3d85`, one thread, Fast, lowest of 5 (`depth-copies.txt`):
+
+| Shape | Before | After | Change | LIBXSMM |
+|---|---:|---:|---:|---:|
+| 32x32x32 | 2,616 | 2,543 | -2.8% | 2,319 |
+| 16x32x32 | 1,400 | 1,359 | -2.9% | 1,284 |
+| 20x32x32 | 1,707 | 1,653 | -3.2% | 1,540 |
+| 64x32x64 | 9,492 | 9,191 | -3.2% | 8,705 |
+| 64x64x64 | 17,897 | 17,654 | -1.4% | 17,234 |
+| 128x64x128 | 73,908 | 71,755 | -2.9% | 72,859 |
+| 100x64x100 | 47,968 | 46,875 | -2.3% | 48,411 |
+| 1000x32x32 | 74,446 | 72,996 | -1.9% | 68,194 |
+
+Shapes that don't reach the copies moved by 1.5% or less, except 16 square Fast at -5.7%, which is where the code landed. Strict is unchanged: it has no copies. A copy for 16 deep cost 16 square 14% and 32x16x32 4%, so there is none. The two copies are 12 functions, 22.6 KB of code.
+
+Checks at this commit: the test gate passes; 2 new planted bugs are caught (245 in the list).
+
 ## What's left, most promising first
 
-1. **Small products**: 10% behind LIBXSMM at 32 and 5% at 64. About 2 instructions too many in each step, and 67 for each block.
+1. **Small products**: 9% behind LIBXSMM at 32 and 2% at 64, after the depth copies. About 2 instructions too many in each step, and 67 for each block.
 2. **Tiny elementwise calls**: 455 to 810 cycles at 16 numbers, where a handwritten loop takes 23 to 31. Setup, budget charging and choosing the loop take most of it.
 3. **8 threads**: with sleeping workers, behind on 4 of 9 shapes by 3 to 11%, the large ones. Awake, 3% behind at 1024. There one thread is 2% ahead of OpenBLAS (18,448 against 18,765 microseconds, `c2e3d85`, lowest of 3), but 8 threads run 6.8 times as fast for us and 7.2 for OpenBLAS: the loss is in sharing, not in the kernel. Sharing by columns instead, so each worker's slice of `b` stays in its own cache, was 2% slower at 1024. With every core busy the kernel itself falls behind a little: eight one-thread 128x1024x1024 products at once averaged 3,221 and 3,377 microseconds in two quiet runs, OpenBLAS 3,168 (`all-cores.txt`); alone the two were 2,668 and 2,572. So part of the gap is the kernel under shared-cache load, part the separate packing call. Not tried: workers sharing one packed pass of `b` at a time, as BLIS does, instead of all of it.
 4. **Elementwise against CubeCL**: about level on residual tests. Our strict polynomial takes 17% longer in two of four memory layouts, cause not found.
