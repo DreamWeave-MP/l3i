@@ -1693,9 +1693,63 @@ fn row_block<const FUSED: bool, const ROWS: usize, F: Factors>(
         _ => group::<FUSED, ROWS, NR, F>(pass, factors, out, row, (whole, tail), (1, groups)),
     }
 }
+/// Columns of a strip three vectors wide.
+#[cfg(target_arch = "x86_64")]
+const WIDE: usize = 24;
+/// The last [`WIDE`] columns of a pass read in place, from column `column`, in groups of three rows, and
+/// the one or two rows left over as a block and a narrow block. A whole block and a narrow one beside it
+/// leave the narrow one six sums, too few to keep fused multiply-adds coming, where three rows across
+/// three vectors keep nine. Four rows across three would need every register and more: one spills. Four
+/// or five rows keep the blocks: a group of three and one or two rows cost them 11 to 19%.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)] // Called, it gives back most of what it gains at six rows.
+fn threes_by_wide<const FUSED: bool, F: Factors>(
+    pass: Pass<'_>,
+    factors: F,
+    out: &mut [Element],
+    m: usize,
+    column: usize,
+) {
+    let Pass { a, k, start, rows, first, n, .. } = pass;
+    let at = Block { base: first + column, stride: n, cols: WIDE, fresh: start == 0 };
+    let scales = ScaleRows { elements: &a[start..], step: k, rows, groups: m / 3 };
+    let wide = factors.rows(column, WIDE, 1);
+    // SAFETY: `vectors` is only set where `Isa::available` confirmed the kernels' features, with `FUSED`
+    // only for `Isa::Fma`, as in `group`.
+    unsafe {
+        if FUSED {
+            fused_block::<3, 3, false, true>(scales, wide, out, at);
+        } else {
+            strict_block::<3, 3, false, true>(scales, wide, out, at);
+        }
+    }
+    let row = m / 3 * 3;
+    let (whole, narrow) = ((column, NR), (column + NR, NR_NARROW));
+    match m - row {
+        1 => {
+            group::<FUSED, 1, NR, F>(pass, factors, out, row, whole, (1, 1));
+            group::<FUSED, 1, NR_NARROW, F>(pass, factors, out, row, narrow, (1, 1));
+        }
+        2 => {
+            group::<FUSED, 2, NR, F>(pass, factors, out, row, whole, (1, 1));
+            group::<FUSED, 2, NR_NARROW, F>(pass, factors, out, row, narrow, (1, 1));
+        }
+        _ => {}
+    }
+}
 /// Every row group of one pass over `b`, `cols` columns wide.
 #[inline(always)]
 fn whole_pass<const FUSED: bool, F: Factors>(pass: Pass<'_>, factors: F, out: &mut [Element], m: usize, cols: usize) {
+    #[cfg(target_arch = "x86_64")]
+    let cols = if pass.vectors && F::UNPADDED && cols % NR == NR_NARROW && cols >= WIDE && (m == 3 || m >= 6) {
+        threes_by_wide::<FUSED, F>(pass, factors, out, m, cols - WIDE);
+        cols - WIDE
+    } else {
+        cols
+    };
+    if cols == 0 {
+        return;
+    }
     // One or three rows left over: fives in place of the last full groups, in one call. `row_groups` would
     // make two calls for groups of three to five, and three have too few sums to fill the CPU.
     let fives = MR - m % MR;
