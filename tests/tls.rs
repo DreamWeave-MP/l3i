@@ -2,7 +2,8 @@
 //! 1.2 handshakes in both directions, ALPN and SNI, identity independent of the endpoint, every
 //! way verification must fail closed, configuration errors, the TCP stream handed over whole,
 //! clean close against truncation, buffered plaintext and backpressure under the poller,
-//! handshake deadlines and broken peers, the platform store, and an independent rustls peer.
+//! handshake deadlines and broken peers, the platform store, an independent rustls peer, and
+//! P-384 as the only key exchange.
 
 use std::io::{Read, Write};
 use std::sync::{Arc, OnceLock};
@@ -64,11 +65,17 @@ fn leaf(issuer: &Issuer<'_, KeyPair>, valid: Option<(i32, i32)>) -> Leaf {
     Leaf { chain: params.signed_by(&key, issuer).unwrap().pem(), key: key.serialize_pem() }
 }
 
-/// The ring provider `@dream/tls` uses, for the plain rustls peers. rustls 0.23.48 deprecates it
+/// rustls's ring provider as it comes, for the plain rustls peers. rustls 0.23.48 deprecates it
 /// for having no post-quantum key exchange.
 #[allow(deprecated)]
 pub fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
+}
+
+/// rustls's ring provider offering only `groups`, in that order.
+#[allow(deprecated)]
+fn ring_provider_with(groups: &[&'static dyn rustls::crypto::SupportedKxGroup]) -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::CryptoProvider { kx_groups: groups.to_vec(), ..rustls::crypto::ring::default_provider() })
 }
 
 pub fn pki() -> &'static Pki {
@@ -702,29 +709,67 @@ fn the_platform_store_is_used_by_default_and_fails_closed() {
         .unwrap();
 }
 
-/// An independent peer: rustls's own blocking stream on a host thread serves the Luau client.
-#[test]
-fn a_plain_rustls_server_and_the_luau_client_agree() {
+/// A plain rustls server config for the test leaf whose provider offers only `groups`.
+fn plain_server_config(groups: &[&'static dyn rustls::crypto::SupportedKxGroup]) -> Arc<rustls::ServerConfig> {
     let pki = pki();
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
     let chain: Vec<_> =
         rustls::pki_types::CertificateDer::pem_slice_iter(pki.leaf.chain.as_bytes()).map(Result::unwrap).collect();
     let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(pki.leaf.key.as_bytes()).unwrap();
-    let config = Arc::new(
-        rustls::ServerConfig::builder_with_provider(ring_provider())
+    Arc::new(
+        rustls::ServerConfig::builder_with_provider(ring_provider_with(groups))
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()
             .with_single_cert(chain, key)
             .unwrap(),
-    );
+    )
+}
+
+/// A plain rustls client offering only `groups`, in that order: the key exchange the handshake
+/// agreed, or why it failed. It then waits for the server to close, so its Finished is read.
+fn plain_client_handshake(
+    address: &str,
+    groups: &[&'static dyn rustls::crypto::SupportedKxGroup],
+) -> Result<rustls::NamedGroup, String> {
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(rustls::pki_types::CertificateDer::from_pem_slice(pki().ca.as_bytes()).unwrap()).unwrap();
+    let config = rustls::ClientConfig::builder_with_provider(ring_provider_with(groups))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let name = rustls::pki_types::ServerName::try_from("test.local").unwrap();
+    let mut connection = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
+    let mut socket = std::net::TcpStream::connect(address).unwrap();
+    socket.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+    let result = loop {
+        if !connection.is_handshaking() {
+            break Ok(connection.negotiated_key_exchange_group().unwrap().name());
+        }
+        if let Err(error) = connection.complete_io(&mut socket) {
+            break Err(format!("{error:?}"));
+        }
+    };
+    let mut rest = [0u8; 4096];
+    while matches!(socket.read(&mut rest), Ok(read) if read > 0) {}
+    result
+}
+
+/// An independent peer: rustls's own blocking stream on a host thread serves the Luau client.
+/// The server prefers X25519, as most do; the Luau client offers only P-384, so that is agreed.
+#[test]
+fn a_plain_rustls_server_and_the_luau_client_agree() {
+    use rustls::crypto::ring::kx_group::{SECP256R1, SECP384R1, X25519};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let config = plain_server_config(&[X25519, SECP256R1, SECP384R1]);
     let peer = std::thread::spawn(move || {
         let (socket, _) = listener.accept().unwrap();
         let connection = rustls::ServerConnection::new(config).unwrap();
         let mut stream = rustls::StreamOwned::new(connection, socket);
         let mut request = [0u8; 5];
         stream.read_exact(&mut request).unwrap();
+        assert_eq!(stream.conn.negotiated_key_exchange_group().unwrap().name(), rustls::NamedGroup::secp384r1);
         stream.write_all(b"pong:").unwrap();
         stream.write_all(&request).unwrap();
         stream.conn.send_close_notify();
@@ -753,6 +798,64 @@ fn a_plain_rustls_server_and_the_luau_client_agree() {
         ))
         .unwrap();
     peer.join().unwrap();
+}
+
+/// P-384 is the only key exchange, both ways: a Luau client refuses a server without it, and a
+/// Luau server moves a client that prefers X25519 to P-384, or refuses one without P-384.
+#[test]
+fn key_exchange_is_p384_only() {
+    use rustls::crypto::ring::kx_group::{SECP256R1, SECP384R1, X25519};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let config = plain_server_config(&[X25519, SECP256R1]);
+    let peer = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut connection = rustls::ServerConnection::new(config).unwrap();
+        loop {
+            if let Err(error) = connection.complete_io(&mut socket) {
+                break format!("{error:?}");
+            }
+        }
+    });
+    let runtime = runtime();
+    runtime
+        .exec(&format!(
+            r"
+            function finish(stream)
+                local done, why, what
+                for _ = 1, 400 do
+                    done, why, what = stream:handshake()
+                    if done ~= false then break end
+                    local p = tcp.poller() p:watch(stream, 1, 'read') p:wait(25) p:close()
+                end
+                stream:close()
+                return done, why, what
+            end
+            local raw = assert(tcp.connect('{address}'))
+            assert(settle(raw) == true)
+            local done, why, what = finish(assert(tls.client(raw, {{ serverName = 'localhost', config = trusting() }})))
+            assert(done == nil and what == 'tlsAlert', tostring(what) .. ' ' .. tostring(why))
+            LISTENER = assert(tcp.listen('127.0.0.1:0'))
+            "
+        ))
+        .unwrap();
+    let refused = peer.join().unwrap();
+    assert!(refused.contains("NoKxGroupsInCommon"), "{refused}");
+    let address: String = runtime.eval("return LISTENER.localAddress").unwrap();
+    let serve = "local done, why, what = finish(assert(tls.server(acceptOne(LISTENER), serverConfig(PKI.leaf)))) \
+                 return tostring(done) .. ' ' .. tostring(what) .. ' ' .. tostring(why)";
+    let client = {
+        let address = address.clone();
+        std::thread::spawn(move || plain_client_handshake(&address, &[X25519, SECP256R1, SECP384R1]))
+    };
+    let served: String = runtime.eval(serve).unwrap();
+    assert!(served.starts_with("true "), "{served}");
+    assert_eq!(client.join().unwrap(), Ok(rustls::NamedGroup::secp384r1));
+    let client = std::thread::spawn(move || plain_client_handshake(&address, &[X25519, SECP256R1]));
+    let served: String = runtime.eval(serve).unwrap();
+    assert!(served.starts_with("nil tlsIncompatible "), "{served}");
+    let refused = client.join().unwrap().unwrap_err();
+    assert!(refused.contains("AlertReceived(HandshakeFailure)"), "{refused}");
 }
 
 /// A write to a peer that has gone fails as an outcome and raises no SIGPIPE, which would
