@@ -1536,26 +1536,38 @@ block_kernel!(fused_block256, "avx2,fma", fused_step, 256);
 #[cfg(target_arch = "x86_64")]
 block_kernel!(strict_block, "avx2", strict_step, 0);
 
-/// Groups of four rows across one whole block of 24 columns, fused, their sums starting at +0, with the
+/// Groups of four rows across whole blocks of 24 columns, fused, their sums starting at +0, with the
 /// registers chosen by hand: twelve sums, three vectors of factors and one broadcast fill all sixteen,
-/// where the compiler spills a sum. The same multiply-adds in the same order: the same bits.
+/// where the compiler spills a sum. Every group runs one block before the next block starts, so the
+/// block's factors stay near. The same multiply-adds in the same order: the same bits.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
+#[allow(clippy::too_many_lines)] // The asm is the kernel: one line per instruction, as with `fused_held`.
 fn fused_fours_wide(scales: ScaleRows<'_>, factors: FactorRows<'_>, out: &mut [Element], at: Block) {
     const ROWS: usize = 4;
     let ScaleRows { rows, groups, step, .. } = scales;
-    assert!(rows > 0 && groups > 0 && factors.blocks == 1 && at.fresh && at.cols == WIDE);
+    let FactorRows { blocks, advance, .. } = factors;
+    assert!(rows > 0 && groups > 0 && blocks > 0 && at.fresh && at.cols == WIDE);
     let lines = groups * ROWS - 1;
     assert!(lines.saturating_mul(step).saturating_add(rows) <= scales.elements.len());
-    assert!(((rows - 1) * factors.step).saturating_add(WIDE) <= factors.elements.len());
-    assert!(lines.saturating_mul(at.stride).saturating_add(at.base + WIDE) <= out.len());
+    let past = (blocks - 1).saturating_mul(advance);
+    assert!(past.saturating_add((rows - 1) * factors.step + WIDE) <= factors.elements.len());
+    let last = (blocks - 1).saturating_mul(WIDE).saturating_add(lines.saturating_mul(at.stride));
+    assert!(last.saturating_add(at.base + WIDE) <= out.len());
     let first = out[at.base..].as_mut_ptr();
+    // The asm's own: blocks left, groups, rows, the first scale and the advance in bytes.
+    let mut state = [blocks, groups, rows, scales.elements.as_ptr() as usize, advance * 4];
     // SAFETY: the assertions put every row of scales, `rows` long and `step` apart, inside `elements`;
-    // `rows` rows of 24 factors, `step` apart, inside theirs; and each group's four rows of 24 sums,
-    // `stride` apart, inside `out`. Steps are in elements, made bytes here. The features were confirmed
+    // each block's `rows` rows of 24 factors, `step` apart and `advance` after the block before, inside
+    // theirs; and each block's groups of four rows of 24 sums, `stride` apart and 24 after the block
+    // before, inside `out`. Steps are in elements, made bytes here. The features were confirmed
     // by whoever set `vectors`, as for every kernel here.
     unsafe {
         std::arch::asm!(
+            "5:",
+            "mov {ag}, [{st} + 24]",
+            "mov {o}, {ob}",
+            "mov {gi}, [{st} + 8]",
             "2:",
             "vxorps ymm0, ymm0, ymm0",
             "vxorps ymm1, ymm1, ymm1",
@@ -1573,7 +1585,7 @@ fn fused_fours_wide(scales: ScaleRows<'_>, factors: FactorRows<'_>, out: &mut [E
             "lea {pa3}, [{ag} + {s} * 2]",
             "add {pa3}, {s}",
             "mov {pb}, {b}",
-            "mov {cnt}, {rows}",
+            "mov {cnt}, [{st} + 16]",
             "3:",
             "vmovups ymm12, [{pb}]",
             "vmovups ymm13, [{pb} + 32]",
@@ -1615,13 +1627,18 @@ fn fused_fours_wide(scales: ScaleRows<'_>, factors: FactorRows<'_>, out: &mut [E
             "vmovups [{pa3} + 64], ymm11",
             "lea {ag}, [{ag} + {s} * 4]",
             "lea {o}, [{o} + {os} * 4]",
-            "dec {groups}",
+            "dec {gi}",
             "jnz 2b",
-            ag = inout(reg) scales.elements.as_ptr() => _,
-            o = inout(reg) first => _,
-            groups = inout(reg) groups => _,
-            b = in(reg) factors.elements.as_ptr(),
-            rows = in(reg) rows,
+            "add {ob}, 96",
+            "add {b}, [{st} + 32]",
+            "dec qword ptr [{st}]",
+            "jnz 5b",
+            ob = inout(reg) first => _,
+            b = inout(reg) factors.elements.as_ptr() => _,
+            st = in(reg) state.as_mut_ptr(),
+            ag = out(reg) _,
+            o = out(reg) _,
+            gi = out(reg) _,
             s = in(reg) step * 4,
             bs = in(reg) factors.step * 4,
             os = in(reg) at.stride * 4,
@@ -2017,6 +2034,9 @@ fn threes_by_wide<const FUSED: bool, F: Factors>(
         _ => {}
     }
 }
+/// The most rows a pass runs through [`fused_fours_wide`] across all its columns.
+#[cfg(target_arch = "x86_64")]
+const FOURS_UP_TO: usize = 48;
 /// Every row group of one pass over `b`, `cols` columns wide.
 #[inline(always)]
 fn whole_pass<const FUSED: bool, F: Factors>(pass: Pass<'_>, factors: F, out: &mut [Element], m: usize, cols: usize) {
@@ -2024,6 +2044,29 @@ fn whole_pass<const FUSED: bool, F: Factors>(pass: Pass<'_>, factors: F, out: &m
     if pass.vectors && F::UNPADDED && m >= HELD_FROM && held::<FUSED, F>(pass, factors, out, m, cols) {
         return;
     }
+    #[cfg(target_arch = "x86_64")]
+    // Groups of four across every whole block of 24 columns, the columns before them as below: 5 to 25%
+    // fewer cycles from 8 to 48 rows, 64x4x64 9% more.
+    let cols = if FUSED
+        && pass.vectors
+        && F::UNPADDED
+        && pass.start == 0
+        && (8..=FOURS_UP_TO).contains(&m)
+        && m.is_multiple_of(4)
+        && cols >= 2 * WIDE
+    {
+        let blocks = cols / WIDE;
+        let column = cols - blocks * WIDE;
+        let Pass { a, k, rows, first, n, .. } = pass;
+        let at = Block { base: first + column, stride: n, cols: WIDE, fresh: true };
+        let scales = ScaleRows { elements: a, step: k, rows, groups: m / 4 };
+        // SAFETY: `vectors` is only set where `Isa::available` confirmed the kernels' features, with `FUSED`
+        // only for `Isa::Fma`, as in `group`.
+        unsafe { fused_fours_wide(scales, factors.rows(column, WIDE, blocks), out, at) };
+        column
+    } else {
+        cols
+    };
     #[cfg(target_arch = "x86_64")]
     let cols =
         if pass.vectors && F::UNPADDED && (1..=NR_NARROW).contains(&(cols % NR)) && cols > NR && (m == 3 || m >= 6) {
