@@ -499,6 +499,7 @@ LIBXSMM compiles each product for its exact depth. L3i compiles ahead of time, s
 Shapes that don't reach the copies moved by 1.5% or less, except 16 square Fast at -5.7%, which is where the code landed. Strict is unchanged: it has no copies. A copy for 16 deep cost 16 square 14% and 32x16x32 4%, so there is none. The two copies are 12 functions, 22.6 KB of code.
 
 Checks at this commit: the test gate passes; 2 new planted bugs are caught (245 in the list).
+`763383d` adds copies for 128 and 256 deep. Every pass of a large product is 256 deep, so they reach large shapes too. Two runs of 4 rounds against `a220760` (`depth-copies.txt`), Fast: 64x128x128 -4%, 128 square -3%, 512 -1.5%, 1000 -0.8 to -1.3%, 1024 -1%. On one thread that puts 1024 1% ahead of OpenBLAS (74.6M cycles against 75.4M) and 1000 level with it (69.7M against 69.3M in the second run, 69.0M against 69.2M in the first). Strict is unchanged. **8 square Fast +3 to +4%**, which reaches none of the copies: where the code landed. Everything else within 1.4%. All four copies are 24 functions, 42.4 KB of code. One full test run had one failure and 3 tests fewer than the others, not seen again in two more runs; which test it was is not known.
 
 ## What's left, most promising first
 
