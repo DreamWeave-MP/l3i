@@ -112,7 +112,8 @@ The `require` stays, so a module still loads once and its load-time effects stil
   Where an environment differs, a copy's bytecode must not be shared either: what the environments
   agree on is part of the cache key (section 4).
 - Only `M.f(...)` and reads of `M.CONST` are rewritten. A function used as a value is the module's.
-- `M` may be passed anywhere: the table is frozen.
+- `M` may be passed anywhere: the table is frozen, so no code changes it once the importer has it.
+  That it is the summarized module's table at all is section 3a's question, not this one.
 
 **Found by the spike:** copying must work on names the parser resolved, not on text. The spike
 replaces names in a copy's text, which is wrong when a string or comment holds that name. It also
@@ -132,15 +133,56 @@ importer, so types in copies are inlined: native code uses the types of locals.
 | 200 locals | A copy is one local. Stop adding copies at a budget, and leave the rest as calls. |
 | Recursion | A function that reaches itself is not eligible. Copies go one way, from required to requirer, so modules that require each other copy nothing. |
 | Two names for one module | A summary belongs to a digest, not to a name. They share one copy. |
-| A host that replaces a module | The copy would be stale. Summaries may be given only for modules the host promises are the source it summarized. |
+| A host that replaces a module | The copy would be stale. Section 3a says when a summary may be given, and what replacing a module must do. |
+
+## 3a. Provenance
+
+A copy is correct only if the table that `require` hands the importer at run time is the table that
+the summarized source makes. A frozen table does not prove that. Freezing says the table does not
+change after it was frozen. It does not say which source made it, which loader returned it, whether
+it was replaced or reloaded since, or whether someone changed it before it was frozen. Stage B gives
+an importer a summary only when the host can show all four of these:
+
+1. **Loader identity.** The `require` the importer calls is the host's loader, the same function
+   that resolved the module when the summary was made. The importer never assigns or shadows
+   `require` at any depth (an eligibility rule, beside not assigning `M`). Its environment cannot
+   give `require` another value later: the name is the host's function, compared by identity when
+   the importer is loaded, in an environment that is frozen or has no writable table in front of
+   it. Any other `require` can return any table.
+2. **Resolved revision.** The host resolves the path as that loader would from the importer
+   (relative paths, aliases, search order) to a module identity, and the module's **revision**: a
+   digest of the exact source bytes it compiles. The summary carries that identity and digest, and
+   is built from those bytes and nothing else. It is used only where resolving again, when the
+   importer is loaded, gives the same identity and digest. Equal names, equal paths or equal
+   modification times are not enough.
+3. **Export table and summary correspond.** The loader records, when it loads a module, the digest
+   of the source it compiled. When the importer is loaded, the module is either already loaded with
+   a recorded digest equal to the summary's, or the loader is pinned to that revision for as long
+   as the importer's bytecode lives, and loading anything else fails the importer's `require`
+   rather than returning it. The module's table is its export table, frozen by the module's own
+   compiled code before the chunk returns, so no other code sees it unfrozen. Each copied constant
+   is a literal and each copied function is the summarized source, so the frozen table holds
+   exactly what the summary says.
+4. **Cache validity.** Bytecode compiled with a summary is valid only while 1 to 3 hold. A host
+   that reloads or replaces a module, as hot reload does, gives it a new revision. It must then
+   reload every importer compiled against the old revision, or keep the old module instance for
+   them. An importer running with copies of the old revision while `require` returns the new one is
+   the stale case above.
+
+Where any of these fails or cannot be checked, the summary is dropped and the importer is compiled
+without it. That is always correct, only slower. The spike assumes all four and checks none.
 
 ## 4. Invalidation
 
 An importer's bytecode depends on its own source, the compile options, and the summaries it was
 given, in the order it requires them: which of them it used is known only afterwards. Its cache key
-is a hash of all three, with each summary's hash, not its module's. Editing a private
-function then recompiles nothing else. A change in one module reaches another only through a changed
-summary.
+is a hash of: its source; the compile options; the Luau and L3i versions and the flag policy; the
+summary format's version; what the environments agree on (section 2); and, for each summary, the
+module identity and revision digest from section 3a along with the summary's own hash. Editing a
+private function then recompiles nothing else. A change in one module reaches another only through
+a changed summary. A cache hit does not prove the module is still the one summarized. Before cached
+bytecode is used, each module is resolved again and its revision compared, as when compiling. A
+mismatch is a miss.
 
 ## 5. The corpus
 
@@ -152,6 +194,8 @@ It changes meaning where a module returns anything but that table, or changes it
 ## What stage B would need
 
 The summary type and how a host produces it from source, the rewriting in the frontend with a source
-map, the option (off by default), and tests for every row above.
+map, the option (off by default), the four provenance checks of section 3a in the host's loader, and
+tests for every row above, including a replaced `require`, a module reloaded at another revision,
+and a stale cache entry.
 A buffer layout could travel in the same summary: a name, a size, and each field's kind and offset.
 What it would take is an `export layout` form and a namespace for `M.Layout`.
