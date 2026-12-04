@@ -1,6 +1,7 @@
 //! The matrix tournament: one thread by default, packing included, every side validated against an
 //! independent f64 bound. `L3I_BENCH_SHAPES=256x256x256,6x128x16` chooses shapes, `L3I_BENCH_ONLY`
-//! keeps rows whose label holds one of its comma-separated pieces, and `L3I_BENCH_BLAS` loads CBLAS
+//! keeps rows whose label holds one of its comma-separated pieces (or is one, for a piece starting
+//! with `=`, so `=graph_Fast` leaves out `graph_Fast_prepared`), and `L3I_BENCH_BLAS` loads CBLAS
 //! libraries by name, for example `openblas=/usr/lib64/libopenblaso.so.0,blis=/path/libblis.so.4`.
 //! They load in the same process with their symbols kept apart, so every side runs under the same
 //! conditions. Libraries differ in what they promise: the labels say which rows are which contract.
@@ -143,7 +144,10 @@ impl Executor for Awake {
 }
 
 fn wanted(label: &str) -> bool {
-    std::env::var("L3I_BENCH_ONLY").map_or(true, |only| only.split(',').any(|piece| label.contains(piece)))
+    std::env::var("L3I_BENCH_ONLY").map_or(true, |only| {
+        only.split(',')
+            .any(|piece| piece.strip_prefix('=').map_or_else(|| label.contains(piece), |exact| label == exact))
+    })
 }
 
 /// Reports `run` under `label`, unless `L3I_BENCH_ONLY` leaves it out: then it says it didn't run.
