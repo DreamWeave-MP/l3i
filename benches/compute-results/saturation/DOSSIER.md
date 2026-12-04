@@ -166,6 +166,22 @@ Recorded with measurements in `README.md` and `small-products.txt`.
 
 ## 7. Remaining bottlenecks and next targets
 
+Per-call counters (bench rows, one thread, `w0`; `cycles`, `instructions`):
+
+| Shape | ours cycles | ours instr | ours IPC | LIBXSMM cycles | LIBXSMM instr | LIBXSMM IPC |
+|---|---:|---:|---:|---:|---:|---:|
+| 200×8×32 | 4,455 | 15,594 | 3.50 | 3,703 | 14,205 | 3.84 |
+| 8×16×2000 | 21,878 | 76,566 | 3.50 | 19,067 | 63,788 | 3.35 |
+| 100×16×32 | 4,250 | 14,822 | 3.49 | 3,600 | 13,024 | 3.62 |
+| 64×4×64 | 1,694 | 6,392 | 3.77 | 1,571 | 5,576 | 3.55 |
+
+The gap is instruction count (10 to 20% more), not IPC. Profile of 200×8×32
+(`profile-200x8x32-annotated.txt`): `fused_block8::<6, 2, false, true>` takes 88% of the samples. Its
+vector work (about 11,000 of 15,600 instructions) is the same as LIBXSMM's. The extra is per-group
+scalar code: five loop-invariant store offsets are reloaded from the stack for every group of six rows,
+and the group loop recomputes its pointers. Reducing that overhead to LIBXSMM's level is the next
+concrete experiment; estimated gain 5 to 10% on these shapes. Not yet tried.
+
 1. **Single-thread small and tall shapes** (§2): 8×16×2000 (-14%), 200×8×32 (-15%), 100×16×32 (-12%),
    64×4×64 (-9%), 16³ (-8%), 32³ (-6%), 1×64×100 (-36%). LIBXSMM generates code for each exact shape.
    Next: hand-written kernels for depth-8 strips, a one-row kernel for widths that are not a multiple
