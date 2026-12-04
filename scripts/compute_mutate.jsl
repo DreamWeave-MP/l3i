@@ -477,7 +477,9 @@ local mutations: { Mutation } = {
 	{ label = "parallel: a skipped task goes unnoticed", file = "program.rs",
 	  old = "if finished { Ok(()) } else { Err(error(\"the host's executor skipped a task\")) }", new = "{ let _ = finished; Ok(()) }" },
 	{ label = "parallel: small work reaches the host", file = "program.rs",
-	  old = "executor.workers().min(work / PARALLEL_FROM)", new = "executor.workers().min(work)" },
+	  old = "Some(executor) if work >= PARALLEL_FROM =>", new = "Some(executor) =>" },
+	{ label = "parallel: each worker takes half a million multiply-adds", file = "program.rs",
+	  old = "min(work / PER_WORKER)", new = "min(work / (PER_WORKER * 2))" },
 	{ label = "parallel: one prepared row takes the path that reads b", file = "kernels.rs",
 	  old = "(out.len() == self.n && self.right.is_none())", new = "out.len() == self.n" },
 

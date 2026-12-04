@@ -13,9 +13,13 @@ use crate::compute::{Budget, Executor, Shape, Tensor, View, error, reduction};
 use std::fmt::Write;
 use std::sync::{Arc, Mutex};
 
-/// Fewest multiply-adds worth sharing with another worker: below it, handing work over costs more than
+/// Fewest multiply-adds worth sharing among workers: below it, waking workers that sleep costs more than
 /// the work. Benches `compute_matrix` with `L3I_BENCH_THREADS` hold the measurements.
-const PARALLEL_FROM: usize = 1 << 19;
+const PARALLEL_FROM: usize = 1 << 20;
+/// Fewest multiply-adds for each worker, once a product is shared. Past [`PARALLEL_FROM`] the workers are
+/// woken anyway, so each more costs little: at 128 square eight shares took 24 to 40% less time than
+/// four did, with workers that sleep and with workers that don't.
+const PER_WORKER: usize = 1 << 18;
 /// Most bytes of `b` packed once for every worker of a product to read, which bounds the memory it takes,
 /// and the most rows a worker may have for that to pay.
 const SHARED_PACKING: usize = 1 << 23;
@@ -1012,9 +1016,12 @@ impl Program {
                     let b_elements = if right.is_some() { Packed::Borrowed(&[]) } else { contiguous(b, budget)? };
                     let work = m.saturating_mul(k).saturating_mul(n);
                     let group = if left.is_some() { kernels::PANEL } else { kernels::ROW_GROUP };
-                    let workers = executor.map_or(1, |executor| {
-                        executor.workers().min(work / PARALLEL_FROM).min(m.div_ceil(group)).max(1)
-                    });
+                    let workers = match executor {
+                        Some(executor) if work >= PARALLEL_FROM => {
+                            executor.workers().min(work / PER_WORKER).min(m.div_ceil(group)).max(1)
+                        }
+                        _ => 1,
+                    };
                     if let (true, Some(executor)) = (workers > 1, executor)
                         && right.is_none()
                         && kernels::has_vectors(isa)
