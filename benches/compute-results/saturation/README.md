@@ -483,7 +483,7 @@ Checks at `c2e3d85`: the test gate passes. Every planted bug was caught: 243 bug
 
 1. **Small products**: 10% behind LIBXSMM at 32 and 5% at 64. About 2 instructions too many in each step, and 67 for each block.
 2. **Tiny elementwise calls**: 455 to 810 cycles at 16 numbers, where a handwritten loop takes 23 to 31. Setup, budget charging and choosing the loop take most of it.
-3. **8 threads**: with sleeping workers, behind on 4 of 9 shapes by 3 to 11%, the large ones. Awake, 3% behind at 1024.
+3. **8 threads**: with sleeping workers, behind on 4 of 9 shapes by 3 to 11%, the large ones. Awake, 3% behind at 1024. There one thread is 2% ahead of OpenBLAS (18,448 against 18,765 microseconds, `c2e3d85`, lowest of 3), but 8 threads run 6.8 times as fast for us and 7.2 for OpenBLAS: the loss is in sharing, not in the kernel. Each worker streams all of a packed `b` pass from the shared cache; splitting by rows and columns so each worker's slice stays in its own second-level cache is the next thing to try.
 4. **Elementwise against CubeCL**: about level on residual tests. Our strict polynomial takes 17% longer in two of four memory layouts, cause not found.
 5. **1000 square and up**: level with OpenBLAS on one thread, but only 85 to 89% of the limit.
 6. **Code size**: trim the 1,800 three-step loops to the combinations real graphs use.
