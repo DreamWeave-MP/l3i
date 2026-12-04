@@ -1,6 +1,6 @@
 # CPU saturation campaign (RFC, issue 10)
 
-December 2026, branch `perf/compute-saturation`. The start is `4f50940`: the RFC branch at `cd1ba8e` with `main` merged, because a yanked dependency stopped it building. The end is `049457d`. After `002da3d` come three speedups, all for elementwise work: `5776a37`, `d18b109` and `049457d`. **The next two sections of results were taken at `002da3d`. Older tables say which commit they came from.** Nothing was pushed, merged or released.
+December 2026, branch `perf/compute-saturation`. The start is `4f50940`: the RFC branch at `cd1ba8e` with `main` merged, because a yanked dependency stopped it building. The end is `4c66858`. After `002da3d` come three speedups for elementwise work, `5776a37`, `d18b109` and `049457d`, and two for small products, `340a7ff` and `980fa8e` (which `4c66858` simplified). **The next two sections of results were taken at `002da3d`. Older tables say which commit they came from.** Nothing was pushed, merged or released.
 
 **The answer in short.**
 
@@ -9,7 +9,7 @@ December 2026, branch `perf/compute-saturation`. The start is `4f50940`: the RFC
 - **8 threads, workers that sleep between calls:** ahead on 5 of 9 shapes. Behind on 4: 51% at 128, 9% at 1024, 6% at 256, 2% at 200x1000x1000.
 - **Other libraries:** ahead of matrixmultiply at all 17 one-thread shapes, and of BLIS at all 17 (by 2% at 1000 and 1024).
 - **CubeCL:** we win products by 24 to 28%. At `049457d`, across four memory layouts, we are ahead on the fast polynomial, the strict chain and the workload. The other four depend on the layout: residual Fast is from 5% ahead to 3% behind, residual Strict from 1% ahead to 3% behind, the fast chain from 11% ahead to 1% behind, and the strict polynomial from 14% ahead to 2% behind.
-- **Small products:** LIBXSMM beats us by 13% at 32, 6% at 64 and 3 to 4% at 2 and 8. We beat it at 4 by 15%, and are level at 16 and 48. It builds machine code while running, which L3i may not do.
+- **Small products:** at `4c66858`, LIBXSMM beats us by 10% at 32, 5% at 64, 4% at 2, 3% at 8 and 2% at 16. We beat it by 14% at 4 and 3% at 48. It builds machine code while running, which L3i may not do.
 - **Not saturated:** elementwise work, tiny calls, small products, 1000 square and up.
 - **ARM:** the tests pass under QEMU. Its speed was not measured. AVX-512 was not run at all.
 
@@ -211,7 +211,17 @@ LIBXSMM 2.1.0, called through `libxsmm-shim.c`. Raw numbers: `libxsmm.txt`. Its 
 | 48x48x48 | 7,822 | 8,019 | -2% | 6,912 |
 | 64x64x64 | 18,069 | 17,109 | +6% | 16,384 |
 
-Taken at `002da3d`, both in one session.
+Taken at `002da3d`, both in one session. Again at `4c66858`, lowest of 5 runs each, alternating (`libxsmm-4c66858.txt`):
+
+| Shape | Ours | LIBXSMM | Ours against it |
+|---|---:|---:|---:|
+| 2x2x2 | 203 | 195 | +4% |
+| 4x4x4 | 188 | 219 | -14% |
+| 8x8x8 | 257 | 249 | +3% |
+| 16x16x16 | 543 | 533 | +2% |
+| 32x32x32 | 2,554 | 2,317 | +10% |
+| 48x48x48 | 7,811 | 8,019 | -3% |
+| 64x64x64 | 17,980 | 17,067 | +5% |
 
 **What the gap was.** Counters showed the chip limited by how many instructions it can issue. At 32, before `1c43665`, 10,450 operations at 4 per cycle took 2,612 of 2,930 cycles, and another 130 cycles of slots went unfilled. Each call of a 6-row kernel ran about 174 instructions besides its arithmetic, each block in it 67, and each step 22.2 where 20 are needed. Shapes that vary only `m`, `k` or `n` gave those numbers. At 8 square, 610 of 1,039 instructions were setup, counted by tracing one call.
 
@@ -436,13 +446,15 @@ When 1 or 3 rows are left over, whole groups of five now replace the last full g
 
 ## Two leftover groups of four: one call
 
-Where the last eight rows are two groups of four, they now take one call, given at least two whole column blocks of 16. Against `340a7ff`, 4 rounds (`twin-fours.txt`): 8x8x32 -8 to -11%, 20x8x32 -5 to -7%, 8x32x32 -3 to -5%, 32 square -1%. 64 square level. The cost: 2 square Fast +6%, 4 and 8 square up to +3%. Those never reach the new call, and at 2 square none of the changed code runs, so the likely cause is where the compiler put things.
+Where the last eight rows are two groups of four, they now take one call, given at least two whole column blocks of 16. Against `340a7ff`, 4 rounds (`twin-fours.txt`): 8x8x32 -8 to -11%, 20x8x32 -5 to -7%, 8x32x32 -3 to -5%, 32 square -1%. 64 square level. `4c66858` chooses that call where the rows are split, to keep it out of the way of tiny products; these are its numbers. The cost: 2 square Fast +3 to +6%, 4 and 8 square up to +4%. Those never reach the new call, and at 2 square none of the changed code runs, so the likely cause is where the compiler put things.
+
+Checks at `4c66858`: the test gate, packaging and Rust 1.95 pass. Under QEMU 101 ARM compute tests pass. Every planted bug was caught: 241 bugs, 235 by a failing test and 6 by crashing the test run (`mutations.txt`). Six are new.
 
 **Where 32 square's time goes.** Going from 24 rows to 32 costs us 777 cycles and LIBXSMM 530. The least possible is 512. The processor guesses branches wrong less than once a call on either side.
 
 ## What's left, most promising first
 
-1. **Small products**: 13% behind LIBXSMM at 32 and 6% at 64. About 2 instructions too many in each step, and 67 for each block.
+1. **Small products**: 10% behind LIBXSMM at 32 and 5% at 64. About 2 instructions too many in each step, and 67 for each block.
 2. **Tiny elementwise calls**: 455 to 810 cycles at 16 numbers, where a handwritten loop takes 23 to 31. Setup, budget charging and choosing the loop take most of it.
 3. **8 threads**: with sleeping workers, behind on 4 of 9 shapes, worst at 128 (51%), mostly the cost of waking workers, which the host owns. Awake, 7% behind at 1024.
 4. **Elementwise against CubeCL**: about level on residual tests. Our strict polynomial takes 17% longer in two of four memory layouts, cause not found.
