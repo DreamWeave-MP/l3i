@@ -184,7 +184,14 @@ The gap is instruction count (10 to 20% more), not IPC. Profile of 200×8×32
 vector work (about 11,000 of 15,600 instructions) is the same as LIBXSMM's. The extra is per-group
 scalar code: five loop-invariant store offsets are reloaded from the stack for every group of six rows,
 and the group loop recomputes its pointers. Reducing that overhead to LIBXSMM's level is the next
-concrete experiment; estimated gain 5 to 10% on these shapes. Not yet tried.
+concrete experiment; estimated gain 5 to 10% on these shapes. The row-pointer variant was tried and
+rejected (§5). A hand-written depth-8 kernel with unrolled depth was analysed and not built: it needs
+about fourteen general-purpose registers (six scale-row pointers, the factor pointer and its walking
+copy, output pointer, row and factor strides, the advance, the group-stride pair, and the counters),
+against the fifteen the target has. Whatever spills is what the compiler already spills. The fix that
+fits is to pack each group's six rows of scales into one contiguous 6×8 block, so every scale is an
+immediate offset from one pointer. That copies `a`, which conflicts with the zero-copy contract, so it
+needs a decision before anyone builds it.
 
 1. **Single-thread small and tall shapes** (§2): 8×16×2000 (-14%), 200×8×32 (-15%), 100×16×32 (-12%),
    64×4×64 (-9%), 16³ (-8%), 32³ (-6%), 1×64×100 (-36%). LIBXSMM generates code for each exact shape.
