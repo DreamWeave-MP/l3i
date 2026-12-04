@@ -199,8 +199,28 @@ about fourteen general-purpose registers (six scale-row pointers, the factor poi
 copy, output pointer, row and factor strides, the advance, the group-stride pair, and the counters),
 against the fifteen the target has. Whatever spills is what the compiler already spills. The fix that
 fits is to pack each group's six rows of scales into one contiguous 6×8 block, so every scale is an
-immediate offset from one pointer. That copies `a`, which conflicts with the zero-copy contract, so it
-needs a decision before anyone builds it.
+immediate offset from one pointer. That copies `a`, which the constraints forbid (zero-copy contracts),
+so this route is closed and not built.
+
+## 7a. Status of the goal
+
+Not met. Saturation is not declared.
+
+Open against the stated bar (beat LIBXSMM on every shape, beat OpenBLAS and BLIS on eight threads):
+- Single-thread, LIBXSMM ahead: 1×64×100 (36%), 8×16×2000 (14%), 200×8×32 (15%), 100×16×32 (12%),
+  64×4×64 (9%), 16³ (8%, including the unisolated regression in §1), 200×8×40 (6%), 32³ (6%).
+- Eight threads, rayon: behind OpenBLAS at 256³ (7%), 512³ (4%), 1024³ (3%), 200×1000×1000 (9%).
+  Awake workers close most of that, but they are a host decision.
+
+Closed routes (with evidence): a hand-written six-row kernel, the row-pointer store walk, one block
+instead of two for the four-row path, the scalar one-row tail, inlining the three-row kernel, and
+sharing packed `b` up to 8 MB. Closed by constraint: packing `a` for the depth-8 kernel.
+
+What the evidence says about the remaining single-thread gap: it is instruction count (10 to 20% more
+than LIBXSMM at similar IPC), concentrated in per-group scalar code of the depth-8 block kernel. The
+only fix found that removes that code needs packed `a`, which is forbidden, so the remaining gap may be
+a limit of ahead-of-time code with these register counts on this CPU. That is a hypothesis, not a
+measured ceiling: no code path has been shown to be unable to reach LIBXSMM's count.
 
 1. **Single-thread small and tall shapes** (§2): 8×16×2000 (-14%), 200×8×32 (-15%), 100×16×32 (-12%),
    64×4×64 (-9%), 16³ (-8%), 32³ (-6%), 1×64×100 (-36%). LIBXSMM generates code for each exact shape.
