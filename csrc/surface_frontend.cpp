@@ -40,6 +40,7 @@ public:
         if (mayHavePatterns(source))
             scanPatterns();
         scan();
+        limitNesting();
         // A `for {` that no comprehension claimed as a clause is a statement loop.
         for (const Range loop : loopPatterns)
         {
@@ -65,6 +66,58 @@ public:
         return std::move(document);
     }
 private:
+    // The lowering lowers each comprehension or slice inside another inside its own, so it goes
+    // as deep as they nest by range. Brackets limit how deeply they nest inside one another's
+    // brackets, but not a chain: in `t[1:2][3:4]` the second slice's source holds the first,
+    // and a chain is as deep as it is long. What is nested deeper than the limit is reported
+    // once and taken out, so that a recovering lowering does not go that deep either.
+    void limitNesting()
+    {
+        struct Span
+        {
+            Range range;
+            bool slice;
+            size_t index;
+        };
+        std::vector<Span> spans;
+        spans.reserve(document.comprehensions.size() + document.slices.size());
+        for (size_t k = 0; k < document.comprehensions.size(); ++k)
+        {
+            const Comprehension& c = document.comprehensions[k];
+            size_t begin = c.range.begin;
+            for (const Range prefix : {c.lengthPrefix, c.reducerPrefix, c.sinkPrefix})
+                if (!prefix.empty()) begin = std::min(begin, prefix.begin);
+            spans.push_back({{begin, c.range.end}, false, k});
+        }
+        for (size_t k = 0; k < document.slices.size(); ++k) spans.push_back({document.slices[k].range, true, k});
+        std::sort(spans.begin(), spans.end(), [](const Span& a, const Span& b) {
+            return a.range.begin != b.range.begin ? a.range.begin < b.range.begin : a.range.end > b.range.end;
+        });
+        std::vector<size_t> open; // Ends of the spans around the current one.
+        std::vector<bool> deepComprehensions(document.comprehensions.size()), deepSlices(document.slices.size());
+        bool deep = false;
+        for (const Span& span : spans)
+        {
+            while (!open.empty() && open.back() <= span.range.begin) open.pop_back();
+            if (open.size() >= maxDepth)
+            {
+                if (!deep) error({span.range.begin, span.range.begin}, "surface nesting limit exceeded (128)");
+                deep = stopped = true;
+                (span.slice ? deepSlices : deepComprehensions)[span.index] = true;
+            }
+            open.push_back(span.range.end);
+        }
+        if (!deep) return;
+        const auto keep = [](auto& items, const std::vector<bool>& drop) {
+            size_t kept = 0;
+            for (size_t k = 0; k < items.size(); ++k)
+                if (!drop[k]) items[kept++] = std::move(items[k]);
+            items.erase(items.begin() + kept, items.end());
+        };
+        keep(document.comprehensions, deepComprehensions);
+        keep(document.slices, deepSlices);
+    }
+
     // Negative-only shortcut, like the substring checks before lexing: false only when no
     // record pattern can begin anywhere in the text, read conservatively as plain characters.
     // A pattern needs `local {`, `for {`, or a function parameter list holding a '{' that
