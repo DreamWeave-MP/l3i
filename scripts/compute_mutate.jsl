@@ -193,7 +193,7 @@ local mutations: { Mutation } = {
 	{ label = "panels: no pass starts at zero", file = "kernels.rs",
 	  old = "let fresh = start == 0;", new = "let fresh = false;" },
 	{ label = "stream: starts from the stale output", file = "kernels.rs",
-	  old = "        return;\n    }\n    out.fill([0; 4]);\n    let (scales, rest) = a.as_chunks::<STREAM_ROWS>();", new = "        return;\n    }\n    let (scales, rest) = a.as_chunks::<STREAM_ROWS>();" },
+	  old = "    out.fill([0; 4]);\n    let (scales, rest) = a.as_chunks::<STREAM_ROWS>();", new = "    let (scales, rest) = a.as_chunks::<STREAM_ROWS>();" },
 	{ label = "tiny: starts from the stale output", file = "kernels.rs",
 	  old = "out: &mut [Element]) {\n    out.fill([0; 4]);\n    for (row, sums)", new = "out: &mut [Element]) {\n    for (row, sums)" },
 	{ label = "block: a partial block loads no partial vector", file = "kernels.rs",
