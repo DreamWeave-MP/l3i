@@ -1,12 +1,12 @@
 # CPU saturation campaign (RFC, issue 10)
 
-December 2026, branch `perf/compute-saturation`. The start is `4f50940`: the RFC branch at `cd1ba8e` with `main` merged, because a yanked dependency stopped it building. The end is `4c66858`. After `002da3d` come three speedups for elementwise work, `5776a37`, `d18b109` and `049457d`, and two for small products, `340a7ff` and `980fa8e` (which `4c66858` simplified). **The next two sections of results were taken at `002da3d`. Older tables say which commit they came from.** Nothing was pushed, merged or released.
+December 2026, branch `perf/compute-saturation`. The start is `4f50940`: the RFC branch at `cd1ba8e` with `main` merged, because a yanked dependency stopped it building. The end is `c2e3d85`. After `002da3d` come three speedups for elementwise work, `5776a37`, `d18b109` and `049457d`, two for small products, `340a7ff` and `980fa8e` (which `4c66858` simplified), and one for products shared among workers, `c2e3d85`. **The next two sections of results were taken at `002da3d`. Older tables say which commit they came from.** Nothing was pushed, merged or released.
 
 **The answer in short.**
 
 - **One thread:** ahead of OpenBLAS at 15 of 17 shapes, level at 1000 and 1024 (1% behind in a quiet run).
-- **8 threads, workers kept awake:** ahead of the best rival on 8 of 9 shapes, 7% behind at 1024.
-- **8 threads, workers that sleep between calls:** ahead on 5 of 9 shapes. Behind on 4: 51% at 128, 9% at 1024, 6% at 256, 2% at 200x1000x1000.
+- **8 threads, at `c2e3d85`, workers kept awake:** ahead of the best rival on 7 of 9 shapes, level at 512, 3% behind at 1024.
+- **8 threads, at `c2e3d85`, workers that sleep between calls:** ahead on 4 of 9 shapes (20% at 128), level at 100x1000x400. Behind on 4: 11% at 200x1000x1000, 7% at 256, 4% at 1024, 3% at 512. If the calling thread is one of the workers, 256 and 200x1000x1000 are level too.
 - **Other libraries:** ahead of matrixmultiply at all 17 one-thread shapes, and of BLIS at all 17 (by 2% at 1000 and 1024).
 - **CubeCL:** we win products by 24 to 28%. At `049457d`, across four memory layouts, we are ahead on the fast polynomial, the strict chain and the workload. The other four depend on the layout: residual Fast is from 5% ahead to 3% behind, residual Strict from 1% ahead to 3% behind, the fast chain from 11% ahead to 1% behind, and the strict polynomial from 14% ahead to 2% behind.
 - **Small products:** at `4c66858`, LIBXSMM beats us by 10% at 32, 5% at 64, 4% at 2, 3% at 8 and 2% at 16. We beat it by 14% at 4 and 3% at 48. It builds machine code while running, which L3i may not do.
@@ -452,11 +452,36 @@ Checks at `4c66858`: the test gate, packaging and Rust 1.95 pass. Under QEMU 101
 
 **Where 32 square's time goes.** Going from 24 rows to 32 costs us 777 cycles and LIBXSMM 530. The least possible is 512. The processor guesses branches wrong less than once a call on either side.
 
+## Sharing products among more workers: `c2e3d85`
+
+A product was shared only from half a million multiply-adds, with one worker for each half million. So 128 square, 2 million, had 4 workers even when 8 were offered. Now a product is shared from a million, with one worker for each quarter million (`sharing.txt`, quiet machine):
+
+- Fewer workers did not help. With rayon's pool shrunk to 4, 128 square went from 19.4 to 15 microseconds, but L3i already gave it only 4 tasks. The pool's 4 idle threads cost the time.
+- Sharing from a quarter million (`pf18`): 128 square went from 19.6 to 11.6 with sleeping workers, from 12.3 to 9.2 with awake ones. But with 8 sleeping workers, shapes newly split in two or three, 82 to 90 cubed, were 36 to 59% slower. Waking a sleeping worker costs about 5 microseconds.
+- So sharing still starts at a million, and only the share per worker shrank. Below a million nothing changed: in 6 rounds those shapes moved by 3% or less. Above it, every host got faster: 102 to 144 cubed -16 to -49%, 1100x32x32 -29 to -44%, 256x256x16 -28 to -45%, 1024x1024x1 -22 to -47%, 64x128x128 -23 to -46%. Shapes that get the same number of workers as before moved by up to 12% either way, which is noise.
+- The bench gained a third executor, `L3I_BENCH_EXECUTOR=joins` (`5b92680`): rayon's sleeping workers with the calling thread as one of them. The executor contract allows it. The old one is unchanged, so older rows still compare.
+
+8 threads against OpenBLAS and BLIS, microseconds, lowest median of 4 clean rounds (`gemm-threads-c2e3d85.txt`):
+
+| Shape | Sleeping | Caller joins | Awake | OpenBLAS (best) | BLIS |
+|---|---:|---:|---:|---:|---:|
+| 128x128x128 | 11.1 | 9.3 | 8.9 | 15.1 | 13.9 |
+| 200x200x200 | 28.9 | 27.0 | 25.9 | 37.4 | 29.3 |
+| 256x256x256 | 61.0 | 57.0 | 52.8 | 57.0 | 65.4 |
+| 512x512x512 | 355.9 | 355.6 | 343.5 | 345.1 | 373.8 |
+| 1024x1024x1024 | 2,715 | 2,782 | 2,681 | 2,603 | 2,651 |
+| 100x1000x400 | 147.2 | 147.8 | 133.4 | 146.6 | 162.9 |
+| 100x1000x1000 | 283.3 | 273.6 | 263.6 | 322.4 | 395.0 |
+| 50x512x512 | 51.8 | 51.8 | 47.1 | 58.7 | 106.9 |
+| 200x1000x1000 | 571.4 | 513.8 | 491.6 | 513.8 | 747.5 |
+
+Checks at `c2e3d85`: the test gate passes, and the 14 planted bugs for sharing work are caught, 2 of them new. The full planted-bug run and ARM were not run again for this commit.
+
 ## What's left, most promising first
 
 1. **Small products**: 10% behind LIBXSMM at 32 and 5% at 64. About 2 instructions too many in each step, and 67 for each block.
 2. **Tiny elementwise calls**: 455 to 810 cycles at 16 numbers, where a handwritten loop takes 23 to 31. Setup, budget charging and choosing the loop take most of it.
-3. **8 threads**: with sleeping workers, behind on 4 of 9 shapes, worst at 128 (51%), mostly the cost of waking workers, which the host owns. Awake, 7% behind at 1024.
+3. **8 threads**: with sleeping workers, behind on 4 of 9 shapes by 3 to 11%, the large ones. Awake, 3% behind at 1024.
 4. **Elementwise against CubeCL**: about level on residual tests. Our strict polynomial takes 17% longer in two of four memory layouts, cause not found.
 5. **1000 square and up**: level with OpenBLAS on one thread, but only 85 to 89% of the limit.
 6. **Code size**: trim the 1,800 three-step loops to the combinations real graphs use.
