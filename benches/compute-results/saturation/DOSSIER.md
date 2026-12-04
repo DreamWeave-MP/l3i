@@ -39,7 +39,13 @@ Baseline is `763383d`, the commit before this campaign's kernel work. Final is `
 | 1×64×100 | 1,556 | 1,588 | +2% (no gain) |
 | 40×40×40 | 5,306 | 4,781 | -10% |
 
-Two open regressions: 16³ (+8%), not yet attributed; 1×64×100 gained nothing.
+Two open regressions. 16³ (+8%): bisected with the saved binaries (`regression-16cube-bisect.txt`,
+lowest of five): `f305992` 535, `53bc069` 565, `62ddc46` 564, `707941d` 568, `5b47a5c` 565,
+`e5e9261` 571. The step is between `f305992` and `53bc069`, i.e. `8ba84d2` (three rows by 24) or
+`75de13b` (depth copies). Marking `threes_by_wide` `#[inline(never)]` did not recover it (569 against
+572, `regression-16cube-inline-never.txt`), and it cost 24³ 3% and 8×64×24 5%, so it was reverted. The
+16³ cost is probably code placement or the dispatch in `whole_pass`; not yet isolated. 1×64×100 gained
+nothing.
 
 ## 2. Against LIBXSMM, one thread, Fast (final code)
 
@@ -135,6 +141,7 @@ Recorded with measurements in `README.md` and `small-products.txt`.
 - One 24-column block instead of two for the four-row path: 200×8×32 level, 32³ +8%, 40×8×32 +14%,
   48×4×32 +21%.
 - A scalar tail for one-row panels when the width is not a multiple of 8: 1×64×100 +29%.
+- `threes_by_wide` not inlined (to recover 16³): 16³ -0.5%, 24³ +3%, 8×64×24 +5%.
 - Hand-written six-row by 16 kernel (not committed): 200×8×32 -0.3%, 1000×4×16 +4%, 64×4×64 +5%.
 - Eight-thread: column shares for large squares, each worker packing its own `b`, sharing from a
   quarter million multiply-adds, sleeping workers at 2-3 way splits.
