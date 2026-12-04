@@ -1727,8 +1727,8 @@ fn row_block<const FUSED: bool, const ROWS: usize, F: Factors>(
 /// Columns of a strip three vectors wide.
 #[cfg(target_arch = "x86_64")]
 const WIDE: usize = 24;
-/// The last [`WIDE`] columns of a pass read in place, from column `column`, in groups of three rows, and
-/// the one or two rows left over as a block and a narrow block. A whole block and a narrow one beside it
+/// The last `width` columns of a pass read in place, 17 to [`WIDE`] from column `column`, in groups of
+/// three rows, and the one or two rows left over as a block and a narrow block. A whole block and a narrow one beside it
 /// leave the narrow one six sums, too few to keep fused multiply-adds coming, where three rows across
 /// three vectors keep nine. Four rows across three would need every register and more: one spills. Four
 /// or five rows keep the blocks: a group of three and one or two rows cost them 11 to 19%.
@@ -1739,10 +1739,10 @@ fn threes_by_wide<const FUSED: bool, F: Factors>(
     factors: F,
     out: &mut [Element],
     m: usize,
-    column: usize,
+    (column, width): (usize, usize),
 ) {
     let Pass { a, k, start, rows, first, n, .. } = pass;
-    let at = Block { base: first + column, stride: n, cols: WIDE, fresh: start == 0 };
+    let at = Block { base: first + column, stride: n, cols: width, fresh: start == 0 };
     let scales = ScaleRows { elements: &a[start..], step: k, rows, groups: m / 3 };
     let wide = factors.rows(column, WIDE, 1);
     // SAFETY: `vectors` is only set where `Isa::available` confirmed the kernels' features, with `FUSED`
@@ -1750,20 +1750,20 @@ fn threes_by_wide<const FUSED: bool, F: Factors>(
     unsafe {
         // The copies for short passes, for as many rows as `group` gives them: 5 to 15% at 1000x4x24,
         // 1000x8x24 and 200x8x40. The one for 16 cost 100x16x24 3.5%.
-        if FUSED && m >= 24 && matches!(rows, 4 | 8) {
-            if rows == 4 {
-                fused_block4::<3, 3, false, true>(scales, wide, out, at);
-            } else {
-                fused_block8::<3, 3, false, true>(scales, wide, out, at);
-            }
-        } else if FUSED {
-            fused_block::<3, 3, false, true>(scales, wide, out, at);
-        } else {
-            strict_block::<3, 3, false, true>(scales, wide, out, at);
+        // A narrower block masks the last vector's reads.
+        match (FUSED && m >= 24 && matches!(rows, 4 | 8), width == WIDE) {
+            (true, true) if rows == 4 => fused_block4::<3, 3, false, true>(scales, wide, out, at),
+            (true, true) => fused_block8::<3, 3, false, true>(scales, wide, out, at),
+            (true, false) if rows == 4 => fused_block4::<3, 3, true, true>(scales, wide, out, at),
+            (true, false) => fused_block8::<3, 3, true, true>(scales, wide, out, at),
+            (false, true) if FUSED => fused_block::<3, 3, false, true>(scales, wide, out, at),
+            (false, false) if FUSED => fused_block::<3, 3, true, true>(scales, wide, out, at),
+            (false, true) => strict_block::<3, 3, false, true>(scales, wide, out, at),
+            (false, false) => strict_block::<3, 3, true, true>(scales, wide, out, at),
         }
     }
     let row = m / 3 * 3;
-    let (whole, narrow) = ((column, NR), (column + NR, NR_NARROW));
+    let (whole, narrow) = ((column, NR), (column + NR, width - NR));
     match m - row {
         1 => {
             group::<FUSED, 1, NR, F>(pass, factors, out, row, whole, (1, 1));
@@ -1780,12 +1780,14 @@ fn threes_by_wide<const FUSED: bool, F: Factors>(
 #[inline(always)]
 fn whole_pass<const FUSED: bool, F: Factors>(pass: Pass<'_>, factors: F, out: &mut [Element], m: usize, cols: usize) {
     #[cfg(target_arch = "x86_64")]
-    let cols = if pass.vectors && F::UNPADDED && cols % NR == NR_NARROW && cols >= WIDE && (m == 3 || m >= 6) {
-        threes_by_wide::<FUSED, F>(pass, factors, out, m, cols - WIDE);
-        cols - WIDE
-    } else {
-        cols
-    };
+    let cols =
+        if pass.vectors && F::UNPADDED && (1..=NR_NARROW).contains(&(cols % NR)) && cols > NR && (m == 3 || m >= 6) {
+            let width = NR + cols % NR;
+            threes_by_wide::<FUSED, F>(pass, factors, out, m, (cols - width, width));
+            cols - width
+        } else {
+            cols
+        };
     if cols == 0 {
         return;
     }
