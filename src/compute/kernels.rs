@@ -1707,11 +1707,9 @@ fn whole_pass<const FUSED: bool, F: Factors>(pass: Pass<'_>, factors: F, out: &m
             1 => row_block::<FUSED, 1, F>(pass, factors, out, row, cols, 1),
             2 => row_block::<FUSED, 2, F>(pass, factors, out, row, cols, 1),
             3 => row_block::<FUSED, 3, F>(pass, factors, out, row, cols, 1),
-            4 if first == 4 && second == 4 && cols >= 2 * NR && cols.is_multiple_of(NR) => {
-                // Two groups alike take one call.
-                return row_block::<FUSED, 4, F>(pass, factors, out, row, cols, 2);
-            }
             4 => row_block::<FUSED, 4, F>(pass, factors, out, row, cols, 1),
+            // Two groups of four alike take one call.
+            8 => row_block::<FUSED, 4, F>(pass, factors, out, row, cols, 2),
             _ => row_block::<FUSED, 5, F>(pass, factors, out, row, cols, 1),
         }
     }
@@ -1723,6 +1721,7 @@ fn whole_pass<const FUSED: bool, F: Factors>(pass: Pass<'_>, factors: F, out: &m
 const fn row_groups(m: usize, cols: usize) -> [usize; 3] {
     match (m >= MR, m % MR) {
         (true, 1) => [m - 7, 4, 3],
+        (true, 2) if cols >= 2 * NR && cols.is_multiple_of(NR) => [m - 8, 8, 0],
         (true, 2) => [m - 8, 4, 4],
         (true, 3) => [m - 9, 5, 4],
         (true, 4) if cols <= NR => [m - 10, 5, 5],
