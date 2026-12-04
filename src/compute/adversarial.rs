@@ -663,6 +663,12 @@ fn matmul_every_kernel_boundary_matches_the_ordered_triple_loop() {
         .flat_map(|m| [1usize, 2, 3, 4, 5, 127, 128, 129].map(|k| (m, k)))
         .flat_map(|(m, k)| [2usize, 3, 4, 7, 8, 9, 15, 16, 17, 24, 25, 31, 32, 33].map(|n| (m, k, n)))
         .chain([
+            // One row in panels of every width, up to the most elements of `b` they read, and past it.
+            (1, 70, 64),
+            (1, 3, 200),
+            (1, 40, 96),
+            (1, 128, 128),
+            (1, 129, 128),
             // Strips of four groups or more, a few products deep.
             (24, 4, 32),
             (25, 8, 33),

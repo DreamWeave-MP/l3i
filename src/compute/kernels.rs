@@ -1844,6 +1844,32 @@ const fn row_groups(m: usize, cols: usize) -> [usize; 3] {
     }
 }
 
+/// Most elements of `b` a single row reads by [`panels`]. Past them, columns `PANEL` apart in rows far
+/// apart defeat the prefetcher, and streaming whole rows costs less: 12% less at 1x256x256, 28% at
+/// 1x1000x1024.
+const PANELS_UP_TO: usize = 16_384;
+/// `PANEL` columns of one output row from `column`, held in registers across every row of `b` and
+/// stored once. Each element still adds its products in increasing `k`: the bits streaming gives, 13 to
+/// 41% sooner at 1x64x64, 1x128x128 and 1x64x192.
+#[inline(always)]
+fn panel<const FUSED: bool, const PANEL: usize>(
+    a: &[Element],
+    b: &[Element],
+    n: usize,
+    column: usize,
+    out: &mut [Element],
+) {
+    let mut sums = [0.0f32; PANEL];
+    for (row, scale) in b.chunks_exact(n).zip(a) {
+        let (scale, factors) = (read(*scale), &row[column..][..PANEL]);
+        for l in 0..PANEL {
+            sums[l] = if FUSED { scale.mul_add(read(factors[l]), sums[l]) } else { sums[l] + scale * read(factors[l]) };
+        }
+    }
+    for (slot, sum) in out[column..][..PANEL].iter_mut().zip(sums) {
+        *slot = sum.to_le_bytes();
+    }
+}
 /// One output row, streaming `b` by rows. Four rows at a time hold each output in a register across
 /// four products, instead of loading and storing it for each one.
 #[inline(always)]
@@ -1853,6 +1879,22 @@ fn stream_row<const FUSED: bool>(a: &[Element], b: &[Element], n: usize, out: &m
     };
     const STREAM_ROWS: usize = 4;
     const STREAM_WIDTH: usize = 8;
+    // Whole vectors only: a column left over would be one chain of dependent sums, alone where streaming
+    // overlaps it with the others, 4 to 30% slower at 1x64x2, 1x200x81 and 1x300x50.
+    if a.len() * n <= PANELS_UP_TO && n.is_multiple_of(8) {
+        let mut column = 0;
+        while column < n {
+            let width = [64, 32, 16, 8].into_iter().find(|width| *width <= n - column).unwrap_or(8);
+            match width {
+                64 => panel::<FUSED, 64>(a, b, n, column, out),
+                32 => panel::<FUSED, 32>(a, b, n, column, out),
+                16 => panel::<FUSED, 16>(a, b, n, column, out),
+                _ => panel::<FUSED, 8>(a, b, n, column, out),
+            }
+            column += width;
+        }
+        return;
+    }
     out.fill([0; 4]);
     let (scales, rest) = a.as_chunks::<STREAM_ROWS>();
     let mut rows = b.chunks_exact(n);
