@@ -1278,7 +1278,7 @@ fn micro<const FUSED: bool, const ROWS: usize, const WIDTH: usize>(
 /// row of [`micro`]'s largest block on the stack, reading it back through failed store-forwards.
 #[cfg(target_arch = "x86_64")]
 macro_rules! block_kernel {
-    ($name:ident, $features:literal, $step:path) => {
+    ($name:ident, $features:literal, $step:path, $depth:expr) => {
         // Never inlined, as every copy of a kernel is large.
         #[inline(never)]
         #[target_feature(enable = $features)]
@@ -1294,7 +1294,10 @@ macro_rules! block_kernel {
                 _mm256_storeu_ps,
             };
             const UNROLL: usize = 4;
-            let rows = scales.rows;
+            // A `depth` other than zero is the only one this copy computes: known while compiling, its
+            // products need no count.
+            let rows = if $depth > 0 { $depth } else { scales.rows };
+            assert!(rows == scales.rows);
             let width = VECTORS * 8;
             let read = if MASKED { at.cols } else { width };
             assert!(at.cols + 8 > width && at.cols <= width);
@@ -1496,9 +1499,15 @@ fn strict_step(
     _mm256_add_ps(sum, _mm256_mul_ps(scale, factor))
 }
 #[cfg(target_arch = "x86_64")]
-block_kernel!(fused_block, "avx2,fma", fused_step);
+block_kernel!(fused_block, "avx2,fma", fused_step, 0);
+// Fused strips of whole blocks for passes 32 and 64 deep: 2 to 3% fewer cycles there, 32 square
+// included. A copy for 16 cost 16 square 14%.
 #[cfg(target_arch = "x86_64")]
-block_kernel!(strict_block, "avx2", strict_step);
+block_kernel!(fused_block32, "avx2,fma", fused_step, 32);
+#[cfg(target_arch = "x86_64")]
+block_kernel!(fused_block64, "avx2,fma", fused_step, 64);
+#[cfg(target_arch = "x86_64")]
+block_kernel!(strict_block, "avx2", strict_step, 0);
 
 /// One pass's view of `b`: `WIDTH` elements per row of `b`, from column `column` of the pass, padded
 /// with zeros past `cols`.
@@ -1612,6 +1621,14 @@ fn group<const FUSED: bool, const ROWS: usize, const WIDTH: usize, F: Factors>(
         // `matmul_in_place` and `matmul` reach only after `Isa::available` confirms their features, with
         // `FUSED` only for `Isa::Fma`.
         unsafe {
+            if FUSED && WIDTH == NR && !unpadded && matches!(rows, 32 | 64) {
+                if rows == 32 {
+                    fused_block32::<ROWS, 2, false, true>(scales, factors, out, at);
+                } else {
+                    fused_block64::<ROWS, 2, false, true>(scales, factors, out, at);
+                }
+                return;
+            }
             if groups > 1 || blocks > 1 {
                 // Only full groups come in numbers, so the kernels for more of fewer rows need no code.
                 match (FUSED, WIDTH == NR, unpadded) {
