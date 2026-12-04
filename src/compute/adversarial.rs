@@ -662,6 +662,21 @@ const FOURS_WIDE: [(usize, usize, usize); 9] = [
     (32, 256, 24),
 ];
 
+/// Factors held in registers, about each bound: the most deep for one, two and three vectors and one
+/// deeper, the fewest rows and one fewer, a second pass a few deep, and a width not whole vectors.
+const HELD: [(usize, usize, usize); 10] = [
+    (8, 12, 8),
+    (8, 13, 8),
+    (9, 6, 16),
+    (9, 7, 16),
+    (10, 4, 24),
+    (10, 5, 24),
+    (7, 4, 8),
+    (8, 260, 8),
+    (40, 9, 8),
+    (12, 3, 20),
+];
+
 /// Every boundary the kernels branch on, in each dimension: row groups, narrow and wide column
 /// blocks, packing passes and column passes. Results must be the ordered triple loop's, to the bit.
 #[test]
@@ -738,7 +753,8 @@ fn matmul_every_kernel_boundary_matches_the_ordered_triple_loop() {
             (1, 4097, 3),
             (1, 5, 257),
         ])
-        .chain(FOURS_WIDE);
+        .chain(FOURS_WIDE)
+        .chain(HELD);
     let budget = Budget::new(1 << 24);
     for (m, k, n) in shapes {
         let a: Vec<f32> = (0..m * k).map(|_| sign(&mut rng)).collect();

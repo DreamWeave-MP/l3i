@@ -1638,6 +1638,120 @@ fn fused_fours_wide(scales: ScaleRows<'_>, factors: FactorRows<'_>, out: &mut [E
     }
 }
 
+/// Products at most three vectors wide and a few deep, with every factor held in a register for all of
+/// `a`: each output row is then its scales' broadcasts, the multiply-adds and its stores, with no block to
+/// set up. Each sum starts at +0 and adds its products in order, as in the block kernels.
+#[cfg(target_arch = "x86_64")]
+macro_rules! held_kernel {
+    ($name:ident, $features:literal, $step:path) => {
+        #[inline(never)]
+        #[target_feature(enable = $features)]
+        #[allow(clippy::cast_ptr_alignment)] // Every access below tolerates any alignment.
+        fn $name<const DEPTH: usize, const VECTORS: usize>(
+            scales: ScaleRows<'_>,
+            factors: FactorRows<'_>,
+            out: &mut [Element],
+            at: Block,
+        ) {
+            use std::arch::x86_64::{_mm256_loadu_ps, _mm256_set1_ps, _mm256_setzero_ps, _mm256_storeu_ps};
+            let m = scales.groups;
+            assert!(m > 0 && DEPTH > 0 && scales.rows == DEPTH && at.fresh && at.cols == VECTORS * 8);
+            assert!((m - 1).saturating_mul(scales.step).saturating_add(DEPTH) <= scales.elements.len());
+            assert!((DEPTH - 1) * factors.step + VECTORS * 8 <= factors.elements.len());
+            assert!((m - 1).saturating_mul(at.stride).saturating_add(at.base + at.cols) <= out.len());
+            let b = factors.elements.as_ptr().cast::<f32>();
+            let a = scales.elements.as_ptr().cast::<f32>();
+            let first = out[at.base..].as_mut_ptr().cast::<f32>();
+            let mut held = [[_mm256_setzero_ps(); VECTORS]; DEPTH];
+            for (p, row) in held.iter_mut().enumerate() {
+                for (v, factor) in row.iter_mut().enumerate() {
+                    // SAFETY: the second assertion puts `DEPTH` rows of `VECTORS` vectors, `step` apart,
+                    // inside `elements`.
+                    *factor = unsafe { _mm256_loadu_ps(b.add(p * factors.step + v * 8)) };
+                }
+            }
+            for row in 0..m {
+                // SAFETY: the assertions put each of the `m` rows of `DEPTH` scales, `step` apart, inside
+                // `elements`, and each of the `m` rows of sums, `stride` apart, inside `out`.
+                unsafe {
+                    let s = a.add(row * scales.step);
+                    let mut sums = [_mm256_setzero_ps(); VECTORS];
+                    for (p, factors) in held.iter().enumerate() {
+                        let scale = _mm256_set1_ps(s.add(p).read_unaligned());
+                        for (sum, factor) in sums.iter_mut().zip(factors) {
+                            *sum = $step(scale, *factor, *sum);
+                        }
+                    }
+                    let o = first.add(row * at.stride);
+                    for (v, sum) in sums.into_iter().enumerate() {
+                        _mm256_storeu_ps(o.add(v * 8), sum);
+                    }
+                }
+            }
+        }
+    };
+}
+#[cfg(target_arch = "x86_64")]
+held_kernel!(fused_held, "avx2,fma", fused_step);
+#[cfg(target_arch = "x86_64")]
+held_kernel!(strict_held, "avx2", strict_step);
+
+/// The fewest rows [`held`] takes.
+#[cfg(target_arch = "x86_64")]
+const HELD_FROM: usize = 8;
+/// Runs a fresh pass of `m` rows by `cols`, a whole number of vectors, through [`fused_held`] or
+/// [`strict_held`] where its factors fit in registers beside the sums and a broadcast; answers whether it
+/// did.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn held<const FUSED: bool, F: Factors>(pass: Pass<'_>, factors: F, out: &mut [Element], m: usize, cols: usize) -> bool {
+    let Pass { a, k, start, rows, first, n, .. } = pass;
+    if start != 0 || !cols.is_multiple_of(8) {
+        return false;
+    }
+    let at = Block { base: first, stride: n, cols, fresh: true };
+    let scales = ScaleRows { elements: a, step: k, rows, groups: m };
+    let factors = factors.rows(0, cols, 1);
+    macro_rules! pick {
+        ($(($v:literal, $d:literal)),* $(,)?) => {
+            match (cols / 8, rows) {
+                $(($v, $d) if FUSED => fused_held::<$d, $v>(scales, factors, out, at),)*
+                $(($v, $d) => strict_held::<$d, $v>(scales, factors, out, at),)*
+                _ => return false,
+            }
+        };
+    }
+    // SAFETY: `vectors` is only set where `Isa::available` confirmed the kernels' features, with `FUSED`
+    // only for `Isa::Fma`, as in `group`.
+    unsafe {
+        pick!(
+            (1, 1),
+            (1, 2),
+            (1, 3),
+            (1, 4),
+            (1, 5),
+            (1, 6),
+            (1, 7),
+            (1, 8),
+            (1, 9),
+            (1, 10),
+            (1, 11),
+            (1, 12),
+            (2, 1),
+            (2, 2),
+            (2, 3),
+            (2, 4),
+            (2, 5),
+            (2, 6),
+            (3, 1),
+            (3, 2),
+            (3, 3),
+            (3, 4),
+        );
+    }
+    true
+}
+
 /// One pass's view of `b`: `WIDTH` elements per row of `b`, from column `column` of the pass, padded
 /// with zeros past `cols`.
 trait Factors: Copy {
@@ -1906,6 +2020,10 @@ fn threes_by_wide<const FUSED: bool, F: Factors>(
 /// Every row group of one pass over `b`, `cols` columns wide.
 #[inline(always)]
 fn whole_pass<const FUSED: bool, F: Factors>(pass: Pass<'_>, factors: F, out: &mut [Element], m: usize, cols: usize) {
+    #[cfg(target_arch = "x86_64")]
+    if pass.vectors && F::UNPADDED && m >= HELD_FROM && held::<FUSED, F>(pass, factors, out, m, cols) {
+        return;
+    }
     #[cfg(target_arch = "x86_64")]
     let cols =
         if pass.vectors && F::UNPADDED && (1..=NR_NARROW).contains(&(cols % NR)) && cols > NR && (m == 3 || m >= 6) {
