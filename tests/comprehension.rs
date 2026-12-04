@@ -1299,3 +1299,17 @@ fn integer_literal_bounds_need_no_run_time_check() {
     assert!(error.contains("slice first bound must be a finite integer"), "{error}");
     runtime.exec("local t = {1, 2, 3} local s = t[0x1:0b10] assert(#s == 2 and s[2] == 2)").unwrap();
 }
+
+#[test]
+fn nesting_deeper_than_luau_takes_is_refused_without_taking_the_stack() {
+    use l3i::source::{CompileOptions, LoweringMode, compile, lowering_snapshot};
+    // Ten thousand clauses nest ten thousand loops, which Luau refuses as too deep; lowering
+    // them used to take a frame each and overflow a test thread's stack first.
+    let clauses = (0..10_000).map(|k| format!(" for a{k} in range(1, 2)")).collect::<Vec<_>>().concat();
+    let deep = format!("local xs = [{clauses} => a0]");
+    let error = compile(&deep, &CompileOptions::default()).unwrap_err().to_string();
+    assert!(error.contains("Exceeded allowed recursion depth"), "{error}");
+    for mode in [LoweringMode::Analysis, LoweringMode::AnalysisBuffers, LoweringMode::Tooling] {
+        let _ = lowering_snapshot(&deep, mode);
+    }
+}
