@@ -136,6 +136,12 @@ as part of the cycle counts above.
 
 Recorded with measurements in `README.md` and `small-products.txt`.
 
+- Three-row by four-vector tile at depth 8 and 32 columns, constant `b` displacements, rows of `a` read
+  in place, Fast only, intrinsics (scratch, on 6858492, proposed by a delegated design review): 200x8x32
+  +3.6%, 198x8x32 -0.7%, against HEAD; 200x8x40 control +3.5%; against LIBXSMM in the same session
+  200x8x32 is 21.5% behind. The review's falsifying threshold was a drop of at least 9%, so this is
+  rejected. Its own harness measured an in-place variant at 0.501 cycles per FMA, which this build does
+  not reproduce. The hand-written asm version the review described was not tested here.
 - Strips of one vector, each a one-vector held kernel, for widths of 16 to 48 with at most 12 depth
   (scratch, on 6858492): 200x8x32 +22%, 200x8x40 +22%, 200x8x24 +32%, 200x8x16 +9%, against HEAD
   (lowest of five quiet rounds, Fast, cycles). One broadcast per FMA and one dependent chain per row cost
