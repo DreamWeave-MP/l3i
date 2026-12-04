@@ -202,6 +202,30 @@ fits is to pack each group's six rows of scales into one contiguous 6×8 block, 
 immediate offset from one pointer. That copies `a`, which the constraints forbid (zero-copy contracts),
 so this route is closed and not built.
 
+## 6a. Ragged widths of one-row products (commit 5cffefa)
+
+A one-row product whose width isn't a whole number of vectors used to end in a short tail of one
+dependent chain. Now up to nine vectors of sums run in one AVX2 panel, the last one masked
+(`ragged_avx`), with a plain-Rust fallback off x86-64 or without the features. Each lane still adds
+its products in increasing `k`, from +0. Lowest of five quiet rounds, Fast, cycles, one thread:
+
+| shape | before (`w0`) | after (`r3`) | change | LIBXSMM (same session, one process per shape) |
+|---|---|---|---|---|
+| 1x64x100 | 1578 | 983 | -38% | 1169 (Strict run) |
+| 1x64x73 | 1186 | 1011 | -15% | |
+| 1x300x50 | 4716 | 3535 | -25% | 4149 (Strict run) |
+| 1x200x81 | 4335 | 4002 | -8% | |
+| 1x64x150 | 2742 | 1927 | -30% | 1887 (Strict run) |
+| 1x40x9 | 387 | 295 | -24% | |
+| 1x64x64, 1x128x128, 1x100x8 | | | within ±2% | |
+
+Strict: 1x64x100 1724 to 1289, 1x300x50 5024 to 3349, 1x64x150 2810 to 2118.
+
+Closed on the way: a plain-Rust ragged panel was 3 to 7 times slower (sums spilled from registers in
+a loop over a runtime vector count), so the explicit AVX2 form is what works. Checked by the boundary
+test (`RAGGED_ROW` in `adversarial.rs`). Not measured under QEMU: the AVX2 path is x86-64 only, and
+the generic fallback has no ARM run here.
+
 ## 7a. Status of the goal
 
 Not met. Saturation is not declared.
