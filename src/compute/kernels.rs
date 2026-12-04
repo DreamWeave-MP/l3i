@@ -1707,6 +1707,10 @@ fn whole_pass<const FUSED: bool, F: Factors>(pass: Pass<'_>, factors: F, out: &m
             1 => row_block::<FUSED, 1, F>(pass, factors, out, row, cols, 1),
             2 => row_block::<FUSED, 2, F>(pass, factors, out, row, cols, 1),
             3 => row_block::<FUSED, 3, F>(pass, factors, out, row, cols, 1),
+            4 if first == 4 && second == 4 && cols >= 2 * NR && cols.is_multiple_of(NR) => {
+                // Two groups alike take one call.
+                return row_block::<FUSED, 4, F>(pass, factors, out, row, cols, 2);
+            }
             4 => row_block::<FUSED, 4, F>(pass, factors, out, row, cols, 1),
             _ => row_block::<FUSED, 5, F>(pass, factors, out, row, cols, 1),
         }
