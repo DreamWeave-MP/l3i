@@ -501,12 +501,52 @@ Shapes that don't reach the copies moved by 1.5% or less, except 16 square Fast 
 Checks at this commit: the test gate passes; 2 new planted bugs are caught (245 in the list).
 `763383d` adds copies for 128 and 256 deep. Every pass of a large product is 256 deep, so they reach large shapes too. Two runs of 4 rounds against `a220760` (`depth-copies.txt`), Fast: 64x128x128 -4%, 128 square -3%, 512 -1.5%, 1000 -0.8 to -1.3%, 1024 -1%. On one thread that puts 1024 1% ahead of OpenBLAS (74.6M cycles against 75.4M) and 1000 level with it (69.7M against 69.3M in the second run, 69.0M against 69.2M in the first). Strict is unchanged. **8 square Fast +3 to +4%**, which reaches none of the copies: where the code landed. Everything else within 1.4%. All four copies are 24 functions, 42.4 KB of code. One full test run had one failure and 3 tests fewer than the others, not seen again in two more runs; which test it was is not known.
 
+## Small products against LIBXSMM: `1e11cb1` to `5b47a5c`
+
+The goal was 2x2x2 and LIBXSMM. One thread, cycles, lowest of 5 or 6 runs unless said, raw rows in `small-products.txt`. Every change keeps each element's sum starting at +0 and adding its products in increasing `k`, so the bits don't move; the tests compare them bit for bit against the textbook loop in both modes.
+
+- **Loops compiled for the smallest sizes** (`1e11cb1`). Every size of 2 to 4 rows, 1 to 4 deep and 2 to 4 columns, both modes, and 8 square Fast, gets a loop compiled for it. The rest pay a range check. 2x2x2 went from 197 to 100 cycles (LIBXSMM 196), 4x4x4 from 192 to 106 (LIBXSMM 218), 8 square Fast from 266 to 215 (LIBXSMM 252). 8 square Strict keeps the old code: unrolled, it was 22% slower. A copy for 16 square wasn't unrolled by the compiler and was 65% slower. Shapes outside the sizes moved 4% or less. 73 functions, 19.5 KB.
+- **Three rows across 24 columns** (`8ba84d2`, `5b47a5c`). Where a product read in place ends 1 to 8 columns past a strip of 16, the last 17 to 24 columns are now one block of three rows by three vectors, masked where narrower. Before, those columns were a block of 16 and a block of 8, and the block of 8 had six sums, too few to keep the multiply-adds coming. Four rows by three vectors would be better, but the compiler spills one of its sums. Fast: 24 square -16%, 96x96x24 -11%, 25x24x24 -21%, 31x127x17 -10% (now level with LIBXSMM), 6x6x20 -18%. Four and five rows keep the old blocks, which were 11 to 19% faster there.
+- **Kernels compiled for short depths** (`75de13b`, `53bc069`). Strips of four groups or more, 4, 8 or 16 deep, and three-vector blocks of 24 rows or more, 4 or 8 deep, get copies with the depth known. Fast: 64x4x64 -20%, 1000x4x16 -17%, 200x8x32 -15%, 1000x4x24 -15%, 1000x8x24 -10%. The copies of the three-vector kernel first lost 11 to 13%: their broadcasts are the same for every block of a strip, so the compiler made them all before the first and kept them on the stack. A pointer the compiler can't move (`pinned`) keeps them inside the block. It costs the two-vector strips 4 to 6%, which do reuse them, so only the three-vector kernel uses it. Narrow copies (one vector) were 14 to 28% slower at 4 and 8 deep and aren't kept.
+- **A group's rows of `a` from offsets counted once** (`62ddc46`). 1 to 5% fewer cycles at short depths, fewer instructions everywhere.
+- **One row in registers** (`707941d`). A one-row product up to 16,384 elements of `b`, a whole number of vectors wide, keeps 64, 32, 16 or 8 sums in registers across all of `b` and stores them once. Fast: 1x64x64 -41%, 1x32x32 -33%, 1x500x32 -32%, 1x100x8 -25%, 1x128x128 -18%. A single column left over would be one chain of dependent sums, and was 4 to 30% slower, so other widths still stream. Past 16,384 elements the panels lost to streaming: 12% at 1x256x256, 39% at 1x1000x1024.
+
+Rejected, with their rows in `small-products.txt`: twelve-row groups for 8 columns (up to 18% slower: every multiply-add then needs its own broadcast); unmasked reads of `b` where a whole vector still fits (level); visiting the row groups inside each column block (10 to 21% slower everywhere, the kernel loses its per-group setup); columns in chunks that fit the first-level cache when `a` is small (level at 16x16x1000). Code for the compute engine grew 69.6 KB, from 4.50 MB to 4.57 MB.
+
+Where it stands at `53bc069`, Fast against LIBXSMM, lowest of 3 or 4 (`st2`, `st3`):
+
+| Shape | L3i | LIBXSMM | |
+|---|---:|---:|---:|
+| 2x2x2 | 101 | 197 | -49% |
+| 4x4x4 | 107 | 221 | -52% |
+| 8x8x8 | 216 | 253 | -15% |
+| 12x12x12 | 413 | 417 | -1% |
+| 16x16x16 | 537 to 585 | 534 to 548 | +1 to +7% |
+| 24x24x24 | 1,211 | 1,098 | +10% |
+| 32x32x32 | 2,574 | 2,323 | +11% |
+| 48x48x48 | 7,863 | 8,051 | -2% |
+| 64x64x64 | 17,895 | 17,146 | +4% |
+| 128x128x128 | 153,050 | 155,390 | -2% |
+| 64x64x1 | 1,311 | 5,764 | -77% |
+| 1x64x64 (`707941d`) | 471 | 669 | -30% |
+| 1x1000x1000 | 251,329 | 427,394 | -41% |
+| 64x4x64 | 1,680 | 1,567 | +7% |
+| 100x16x32 | 4,113 | 3,525 | +17% |
+| 16x16x1000 | 22,743 | 19,733 | +15% |
+| 200x8x40 | 6,430 | 5,200 | +24% |
+| 1000x4x24 | 11,687 | 8,425 | +39% |
+| 1000x4x8 | 7,111 | 4,701 | +51% |
+
+The losses left are LIBXSMM's own kernels for each shape: its registers are chosen by hand, and it never pays for a strip's setup. At depth 4 to 16 our blocks spend about as many instructions finding addresses and keeping counts on the stack as multiplying.
+
+Checks: the test gate passes at every commit; packaging and the 1.95 toolchain at `5b47a5c`, the latter with `DREAM_NET_NATIVE_LTO=off`, because Rust 1.95's LLVM 22 can't link this machine's Clang 23 bitcode. Under QEMU 102 ARM compute tests pass (`aarch64-qemu.txt`): the fixed sizes and one-row panels run there, the x86 kernels don't. The last full planted-bug run is at `6381463`: 246 bugs, 240 caught by a failing test and 5 by crashing the test run (`mutations.txt`). All 23 new planted bugs are caught by their own runs (269 in the list). One full test run reported 983 passing and one failing, which three more runs did not repeat; the failing test's output wasn't kept.
+
 ## What's left, most promising first
 
-1. **Small products**: 10% behind LIBXSMM at 32 (9.7%, from 12.8% before the depth copies) and 2% at 64. About 2 instructions too many in each step, and 67 for each block.
+1. **Small products**: see the table above. Short depths and tall shapes are 7 to 51% behind LIBXSMM, 24 and 32 square 10%, 64 square 4%. A kernel with chosen registers (`asm!`) is the likely next step: four rows by three vectors needs all 16 registers, which the compiler won't give it.
 2. **Tiny elementwise calls**: 455 to 810 cycles at 16 numbers, where a handwritten loop takes 23 to 31. Setup, budget charging and choosing the loop take most of it.
 3. **8 threads**: with sleeping workers, behind on 4 of 9 shapes by 3 to 11%, the large ones. Awake, 3% behind at 1024. There one thread is 2% ahead of OpenBLAS (18,448 against 18,765 microseconds, `c2e3d85`, lowest of 3), but 8 threads run 6.8 times as fast for us and 7.2 for OpenBLAS: the loss is in sharing, not in the kernel. Sharing by columns instead, so each worker's slice of `b` stays in its own cache, was 2% slower at 1024. With every core busy the kernel itself falls behind a little: eight one-thread 128x1024x1024 products at once averaged 3,221 and 3,377 microseconds in two quiet runs, OpenBLAS 3,168 (`all-cores.txt`); alone the two were 2,668 and 2,572. So part of the gap is the kernel under shared-cache load, part the separate packing call. Not tried: workers sharing one packed pass of `b` at a time, as BLIS does, instead of all of it.
 4. **Elementwise against CubeCL**: about level on residual tests. Our strict polynomial takes 17% longer in two of four memory layouts, cause not found.
 5. **1000 square and up**: level with OpenBLAS on one thread, but only 85 to 89% of the limit.
 6. **Code size**: trim the 1,800 three-step loops to the combinations real graphs use.
-7. **1x64x64**: 5% slower since `c927f83`, cause not found.
+7. **1x64x64**: was 5% slower since `c927f83`; one-row panels made it 41% faster (`707941d`).
