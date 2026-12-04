@@ -68,6 +68,11 @@ pub trait Executor: Send + Sync + std::fmt::Debug {
     /// the tasks that did run have written their shares by then, so that error is the one a run can
     /// give with its output partly written. Copying every output to guard against it would cost every
     /// host that keeps this contract.
+    ///
+    /// The calling thread may run tasks itself, and where workers sleep between calls that is faster:
+    /// the call then waits for one sleeping worker fewer. With rayon, `ThreadPool::in_place_scope` and
+    /// the first task on the caller took 6 to 10% less time than `ThreadPool::scope` and every task in
+    /// the pool, on 8 threads at 256 square and 200x1000x1000.
     fn run(&self, tasks: usize, task: &(dyn Fn(usize) + Sync));
 }
 
