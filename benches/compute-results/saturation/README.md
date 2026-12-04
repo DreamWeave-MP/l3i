@@ -343,6 +343,8 @@ One 16-number polynomial takes about 540 clock ticks with probes, of which the p
 | Elementwise chunks of 1,536 or 2,048 numbers | Never clearly faster. Residual +6 to +32% from 4,096 numbers up, chains up to +22%. 6 rounds |
 | OpenBLAS's split accumulation | Not tried: it changes the result bits, which Fast promises not to |
 | Vector kernels for every tiny product | 2x2x2: +13%. The textbook loop keeps products of 16 steps or fewer |
+| Sharing products from a quarter million multiply-adds, or from 128 thousand, at `3aacd36` | Awake workers gain up to 69%, but 8 sleeping workers lose 36 to 59% on shapes newly split in two or three, and up to 115% at 64 cubed from 128 thousand. `c2e3d85` keeps the start at a million (`sharing.txt`) |
+| Each worker packs its own `b`, so sleeping workers wake once a call, at `c2e3d85` | 8 threads: 256 square +4 to +11%, 512 +3 to +4%, 200x1000x1000 0 to +3%. Packing once is worth more than the second wake (`own-packing.txt`) |
 
 ## Not done
 
