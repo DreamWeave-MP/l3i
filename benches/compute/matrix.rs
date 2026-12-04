@@ -15,18 +15,31 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::{hint::black_box, time::Instant};
 
 /// A host's persistent workers, the same on every side's terms: threads stay alive between calls.
+/// With `joins`, the calling thread is one of the workers and runs the first task itself, so a call
+/// waits for one worker fewer to wake; the pool then holds one thread fewer.
 #[derive(Debug)]
-struct Pool(rayon::ThreadPool);
+struct Pool(rayon::ThreadPool, bool);
 impl Executor for Pool {
     fn workers(&self) -> usize {
-        self.0.current_num_threads()
+        self.0.current_num_threads() + usize::from(self.1)
     }
     fn run(&self, tasks: usize, task: &(dyn Fn(usize) + Sync)) {
-        self.0.scope(|scope| {
-            for index in 0..tasks {
-                scope.spawn(move |_| task(index));
-            }
-        });
+        if self.1 {
+            self.0.in_place_scope(|scope| {
+                for index in 1..tasks {
+                    scope.spawn(move |_| task(index));
+                }
+                if tasks > 0 {
+                    task(0);
+                }
+            });
+        } else {
+            self.0.scope(|scope| {
+                for index in 0..tasks {
+                    scope.spawn(move |_| task(index));
+                }
+            });
+        }
     }
 }
 
@@ -231,12 +244,16 @@ pub fn main() {
     // With `L3I_BENCH_THREADS`, cycles only count the calling thread: read these rows' elapsed times.
     let threads: usize = std::env::var("L3I_BENCH_THREADS").map_or(1, |n| n.parse().expect("a thread count"));
     // `L3I_BENCH_EXECUTOR=awake` lends workers that spin between calls in place of rayon's, which sleep.
-    let awake = std::env::var("L3I_BENCH_EXECUTOR").is_ok_and(|name| name == "awake");
+    // `joins` lends rayon's with the calling thread as one of them.
+    let executor = std::env::var("L3I_BENCH_EXECUTOR").unwrap_or_default();
     let pool: Option<Box<dyn Executor>> = (threads > 1).then(|| -> Box<dyn Executor> {
-        if awake {
-            Box::new(Awake::new(threads))
-        } else {
-            Box::new(Pool(rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap()))
+        let joins = executor == "joins";
+        match executor.as_str() {
+            "awake" => Box::new(Awake::new(threads)),
+            _ => Box::new(Pool(
+                rayon::ThreadPoolBuilder::new().num_threads(threads - usize::from(joins)).build().unwrap(),
+                joins,
+            )),
         }
     });
     println!(
