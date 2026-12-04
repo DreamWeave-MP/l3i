@@ -1,0 +1,8 @@
+160x160x160 openblas_sgemm               w0=36.7 (min 17.0)
+100x1000x400 openblas_sgemm              w0=155.9 (min 146.1)
+160x160x160 openblas_sgemm               w0=17.9 (min 17.2)
+100x1000x400 openblas_sgemm              w0=149.2 (min 144.5)
+160x160x160 openblas_sgemm               w0=17.7 (min 16.9)
+100x1000x400 openblas_sgemm              w0=151.9 (min 145.1)
+160x160x160 openblas_sgemm               w0=17.7 (min 17.1)
+100x1000x400 openblas_sgemm              w0=153.6 (min 144.9)

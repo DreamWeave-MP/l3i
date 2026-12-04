@@ -1,0 +1,8 @@
+160x160x160 graph_Fast_threads8          w0=101.6 (min 95.1)
+100x1000x400 graph_Fast_threads8         w0=136.2 (min 131.7)
+160x160x160 graph_Fast_threads8          w0=101.7 (min 93.0)
+100x1000x400 graph_Fast_threads8         w0=137.2 (min 134.9)
+160x160x160 graph_Fast_threads8          w0=101.0 (min 94.8)
+100x1000x400 graph_Fast_threads8         w0=158.0 (min 152.1)
+160x160x160 graph_Fast_threads8          w0=1555.6 (min 86.2)
+100x1000x400 graph_Fast_threads8         w0=133.3 (min 130.7)

@@ -579,6 +579,32 @@ Checks: the test gate passes at `79e6897`, `44bde42` and `03d7521` (987 tests ea
 
 A process note: an earlier planted-bug run was killed by a reboot after it had written a mutation into `src/compute/program.rs` in the branch worktree (removing Strict's `Numeric::Fast` guard). The ARM run then failed on that edit and looked like a regression. It was restored from git, and the ARM pass above is on the clean tree. `arm.sh` runs in the branch worktree, not the one it's started from, so a bisect needs that in mind.
 
+## Eight threads against OpenBLAS and BLIS: `d7c7628`
+
+Eight physical cores (`taskset -c 0-7`; the machine has 8 cores with two threads each, and CPUs 0 to 7 are one per core). Quiet rounds only (`collect4.sh`: a round counts when other programs used under 60% of a core while it ran), 4 rounds per row, the lowest median of them. Microseconds, lower is better. Raw rounds: `eight-threads/` (`best-medians.txt` has every row).
+
+| Shape | ours, rayon | ours, awake | OpenBLAS | OpenBLAS (pthreads) | BLIS |
+|---|---:|---:|---:|---:|---:|
+| 128³ | 11.4 | 9.3 | 14.9 | 14.1 | 13.9 |
+| 200³ | 30.4 | 24.9 | 37.4 | 38.6 | 30.3 |
+| 256³ | 62.8 | 53.9 | 58.8 | 60.4 | 67.5 |
+| 512³ | 383.8 | 361.3 | 375.7 | 370.0 | 384.6 |
+| 1024³ | 2,924.9 | 2,938.7 | 2,842.5 | 2,838.1 | 2,894.0 |
+| 50×512×512 | 53.6 | 47.1 | 61.2 | 62.4 | 110.6 |
+| 100×1000×400 | 143.9 | 133.3 | 149.2 | 158.0 | 171.5 |
+| 100×1000×1000 | 279.0 | 270.6 | 343.2 | 364.0 | 395.3 |
+| 200×1000×1000 | 608.5 | 531.9 | 559.8 | 551.3 | 772.7 |
+
+"awake" lends spinning workers in place of rayon's sleeping ones (`L3I_BENCH_EXECUTOR=awake`); it's a harness setting and spins between calls, so it's reported apart from the default. With rayon, eight workers lose 7% at 256³, 4% at 512³, 3% at 1024³ and 9% at 200×1000×1000. With awake workers, we lead at every size except 1024³, where we're 3% behind.
+
+Four workers, rayon, same method (`eight-threads/four/`, 16 rows, four rounds each, `collect-t4.sh`): 256³ 92.8 against OpenBLAS 91.6 and OpenBLAS (pthreads) 92.2; 512³ 654.1 against 667.1 and 682.3; 1024³ 5,110.9 against 5,128.4 and 5,055.1; 200×1000×1000 986.7 against 978.9 and 1,002.5. So at four workers we are level with OpenBLAS, and the losses appear at eight.
+
+**Utilization at 1024³, eight threads.** `perf stat` (cycles and task-clock, over the whole bench run, including warm-up): ours 24.8 G cycles in 6.63 s of task time, OpenBLAS 29.2 G cycles in 7.68 s. Both average 3.7 to 3.8 GHz over the busy cores. Using the lowest per-call medians, one product is 2.147 GFLOP: ours 734 GFLOP/s, OpenBLAS 755 GFLOP/s. AVX2 FMA peak at 3.8 GHz over eight cores is 8 × 3.8 × 32 = 973 GFLOP/s, so we run at 75% and OpenBLAS at 78%. The eight-thread gap is 3% of the time and both libraries leave about a fifth of the peak unused, so the 1024 case isn't saturated, and that gap isn't a kernel problem alone.
+
+Rayon's sleeping workers cost a wake-up per call: at 256³ that's about 9 µs of a 63 µs call, which is the gap the awake rows close. Awake workers spin between calls, using cores the host may have given to something else, so choosing them is the host's decision and not something the library should do by default.
+
+Not tried this round: workers sharing one packed pass of `b` at a time (BLIS style), the one sharing scheme left untested. Tried earlier and rejected, see the sections above: column shares for large squares, each worker packing its own `b`, sharing from a quarter million multiply-adds.
+
 ## What's left, most promising first
 
 1. **Small products**: see the table above. The remaining losses are 6 to 15% at 16³, 32³, 64x4x64, 200x8x32, 100x16x32 and 8x16x2000, and 36% at 1x64x100. Next candidates: a hand-written kernel for 200x8x32's depth-8 strips, and a one-row kernel that handles a width which isn't a multiple of 8 without a scalar tail. Short depths and tall shapes are 7 to 51% behind LIBXSMM, 24 and 32 square 10%, 64 square 4%. A kernel with chosen registers (`asm!`) is the likely next step: four rows by three vectors needs all 16 registers, which the compiler won't give it.

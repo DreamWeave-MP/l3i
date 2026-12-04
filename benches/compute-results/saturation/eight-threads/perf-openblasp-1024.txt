@@ -1,0 +1,14 @@
+# started on Fri Dec  4 12:52:19 2026
+
+
+ Performance counter stats for 'taskset -c 0-7 /home/s3kshun8/.cache/l3i-bench-libs/bin/w0 compute_matrix --bench':
+
+    29,211,069,980      cycles:u                                                              
+          7,681.18 msec task-clock:u                                                          
+
+       1.293599691 seconds time elapsed
+
+       7.609746000 seconds user
+       0.037630000 seconds sys
+
+
