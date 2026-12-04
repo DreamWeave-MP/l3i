@@ -679,6 +679,10 @@ fn matmul_every_kernel_boundary_matches_the_ordered_triple_loop() {
             (11, 200, 40),
             (12, 256, 24),
             (6, 64, 24),
+            (27, 4, 24),
+            (25, 5, 24),
+            (26, 8, 40),
+            (31, 8, 56),
             // Sizes with loops compiled for them, and their neighbours.
             (8, 8, 8),
             (8, 8, 7),

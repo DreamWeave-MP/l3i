@@ -1337,6 +1337,7 @@ macro_rules! block_kernel {
                     let s: [*const f32; ROWS] =
                         std::array::from_fn(|r| opaque(a.add((group * ROWS + r) * scales.step)));
                     for index in 0..blocks {
+                        let s = if $depth > 0 && VECTORS == 3 { s.map(pinned) } else { s };
                         let base = first.add(group * ROWS * at.stride + index * width);
                         let target = |r: usize, v: usize| base.add(r * at.stride + v * 8);
                         let mut block = [[_mm256_setzero_ps(); VECTORS]; ROWS];
@@ -1408,6 +1409,19 @@ fn opaque(pointer: *const f32) -> *const f32 {
     let mut same = pointer;
     // SAFETY: there are no instructions, so nothing changes.
     unsafe { std::arch::asm!("/* {} */", inlateout(reg) same, options(pure, readonly, nostack, preserves_flags)) };
+    same
+}
+/// [`opaque`] where the compiler can't move it either: once per block, it keeps the broadcasts of a
+/// kernel compiled for its depth inside the block. Otherwise they're the same for every block of a strip,
+/// and the compiler makes them all before the first and keeps them on the stack. That repays a strip of
+/// blocks two vectors wide, 4 to 6% at 200x8x32 and 64x4x64, but a kernel three vectors wide computes a
+/// single block, and pays 9 to 15% at 1000x8x24 and 1000x4x24.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn pinned(pointer: *const f32) -> *const f32 {
+    let mut same = pointer;
+    // SAFETY: there are no instructions, so nothing changes.
+    unsafe { std::arch::asm!("/* {} */", inlateout(reg) same, options(readonly, nostack, preserves_flags)) };
     same
 }
 /// The first `lanes` of eight.
@@ -1733,7 +1747,15 @@ fn threes_by_wide<const FUSED: bool, F: Factors>(
     // SAFETY: `vectors` is only set where `Isa::available` confirmed the kernels' features, with `FUSED`
     // only for `Isa::Fma`, as in `group`.
     unsafe {
-        if FUSED {
+        // The copies for short passes, for as many rows as `group` gives them: 5 to 15% at 1000x4x24,
+        // 1000x8x24 and 200x8x40. The one for 16 cost 100x16x24 3.5%.
+        if FUSED && m >= 24 && matches!(rows, 4 | 8) {
+            if rows == 4 {
+                fused_block4::<3, 3, false, true>(scales, wide, out, at);
+            } else {
+                fused_block8::<3, 3, false, true>(scales, wide, out, at);
+            }
+        } else if FUSED {
             fused_block::<3, 3, false, true>(scales, wide, out, at);
         } else {
             strict_block::<3, 3, false, true>(scales, wide, out, at);
