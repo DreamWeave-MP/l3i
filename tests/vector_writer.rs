@@ -121,3 +121,20 @@ fn a_sandboxed_runtime_has_it_too() {
         .exec("local b = buffer.create(12) vector.create(1, 2, 3):writef32x3(b, 0) assert(buffer.readf32(b, 4) == 2)")
         .unwrap();
 }
+
+#[test]
+fn a_write_that_does_not_fit_writes_nothing_where_three_calls_write_part() {
+    Runtime::new()
+        .unwrap()
+        .exec(
+            "local a, b = buffer.create(16), buffer.create(16)\n\
+             local v = vector.create(1, 2, 3)\n\
+             assert(not pcall(function() v:writef32x3(a, 8) end))\n\
+             assert(buffer.tostring(a) == string.rep('\\0', 16), 'nothing written')\n\
+             assert(not pcall(function()\n\
+                 buffer.writef32(b, 8, 1) buffer.writef32(b, 12, 2) buffer.writef32(b, 16, 3)\n\
+             end))\n\
+             assert(buffer.readf32(b, 8) == 1 and buffer.readf32(b, 12) == 2, 'three calls write two')",
+        )
+        .unwrap();
+}

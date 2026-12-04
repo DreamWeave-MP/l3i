@@ -2,9 +2,13 @@
 //! writer (`components/lua/nativevectorbuffer.cpp`).
 //!
 //! When a runtime opens the `vector` library it puts the writer behind the vector metatable's
-//! `__index`, so a script can write a vector into a buffer in a single call with exactly the
-//! semantics of three `buffer.writef32` calls: same offset conversion, same bounds check, same
-//! message, host byte order. Every other name goes to Luau's own `__index`. There is no
+//! `__index`, so a script can write a vector into a buffer in a single call, as three
+//! `buffer.writef32` calls would: same offset conversion, same message, host byte order. One
+//! difference: it checks all twelve bytes before it writes any. Where the first one or two of
+//! three calls would fit and write their components before the next raised, it raises having
+//! written nothing. OpenMW's writer does the same, and native code checks the twelve bytes
+//! together too, so a lowering must not trade one form for the other where a write may fail.
+//! Every other name goes to Luau's own `__index`. There is no
 //! `__namecall`: a host that replaces `__index` has its methods called as Luau calls them, and
 //! passes `writef32x3` on to the `__index` it replaced. The code generation half, lowering the call
 //! to three native f32 stores, is [`crate::native_code::vector_buffer::VectorBufferWriter`] (`jit`

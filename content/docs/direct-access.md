@@ -234,10 +234,12 @@ error. A planned direct field costs 69 instructions per read against 330 for a p
 ## The vector buffer writer
 
 A runtime that opens the `vector` library adds
-`vector:writef32x3(buffer, offset)`: one call with exactly the semantics of three
-`buffer.writef32` calls, the same offset conversion, bounds check, message (`buffer access out
-of bounds`) and host byte order. The writer is behind the vector metatable's `__index`, which
-hands every other name to Luau's own.
+`vector:writef32x3(buffer, offset)`: one call that writes what three `buffer.writef32` calls
+would, with the same offset conversion, message (`buffer access out of bounds`) and host byte
+order. Unlike three calls, it checks all twelve bytes before writing any: where only the first
+one or two components fit, three calls write those and then raise, and `writef32x3` raises
+having written nothing. That is OpenMW's behaviour too, natively as well. The writer is behind
+the vector metatable's `__index`, which hands every other name to Luau's own.
 
 A host with vector methods of its own replaces `__index` after the library is open, and keeps the
 writer by passing `writef32x3` on to the `__index` it replaced. Its methods are called as Luau calls
