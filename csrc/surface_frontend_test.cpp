@@ -570,6 +570,28 @@ int main()
         assert(found);
     }
     {
+        // A chain of slices nests each in the next one's source: as deep as it is long, though
+        // no bracket holds another. Past 128 it is reported once, and what is deeper is not lowered.
+        const auto chain = [](size_t links) {
+            std::string s = "local x = t";
+            for (size_t i = 0; i < links; ++i) s += "[1:2]";
+            return parseSurface(s);
+        };
+        const auto fits = chain(128);
+        assert(fits.errors.empty() && fits.slices.size() == 128);
+        const auto deep = chain(1000);
+        assert(deep.errors.size() == 1 && deep.errors[0].message == "surface nesting limit exceeded (128)");
+        assert(deep.slices.size() == 128);
+        // Comprehensions and slices count together: each level is a slice of a comprehension
+        // whose projection is the level before, 200 deep in all, each kind only 100.
+        std::string s = "t";
+        for (size_t i = 0; i < 100; ++i) s = "[for x in t => " + s + "][1:2]";
+        const auto mixed = parseSurface("local y = " + s);
+        bool limited = false;
+        for (const auto& e : mixed.errors) limited |= e.message.find("nesting limit") != std::string::npos;
+        assert(limited);
+    }
+    {
         // Parentheses in a clause are not comprehension nesting: stock Luau allows far more
         // than 128, and so does the frontend.
         std::string s = "[for x in " + std::string(140, '(') + "xs" + std::string(140, ')') + " => x]";

@@ -1308,9 +1308,16 @@ fn nesting_deeper_than_luau_takes_is_refused_without_taking_the_stack() {
     // them used to take a frame each and overflow a test thread's stack first.
     let clauses = (0..10_000).map(|k| format!(" for a{k} in range(1, 2)")).collect::<Vec<_>>().concat();
     let deep = format!("local xs = [{clauses} => a0]");
-    let error = compile(&deep, &CompileOptions::default()).unwrap_err().to_string();
-    assert!(error.contains("Exceeded allowed recursion depth"), "{error}");
-    for mode in [LoweringMode::Analysis, LoweringMode::AnalysisBuffers, LoweringMode::Tooling] {
-        let _ = lowering_snapshot(&deep, mode);
+    // A chain of slices nests each in the next one's source, so it is as deep as it is long.
+    let chain = |links: usize| format!("local t = {{1, 2}} local x = t{}", "[1:2]".repeat(links));
+    for (source, message) in
+        [(deep, "Exceeded allowed recursion depth"), (chain(1_000), "surface nesting limit exceeded (128)")]
+    {
+        let error = compile(&source, &CompileOptions::default()).unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
+        for mode in [LoweringMode::Analysis, LoweringMode::AnalysisBuffers, LoweringMode::Tooling] {
+            let _ = lowering_snapshot(&source, mode);
+        }
     }
+    Runtime::new().unwrap().exec(&(chain(128) + " assert(#x == 2)")).unwrap();
 }
