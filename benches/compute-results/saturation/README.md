@@ -323,6 +323,8 @@ One 16-number polynomial takes about 540 clock ticks with probes, of which the p
 | Starting buffers of 16 KiB and up on a page, so the engine's own inputs and outputs share a place, at `9512e35` | Where the engine makes the output, polynomials at 16,384 -8 to -10% in three of four layouts, but +44 to +97% from 65,536 up in the default one (likely the allocator, not checked). Where the caller gives a plain `Vec`, 16 bytes into a page, polynomials at 16,384 +11 to +16%: it makes that output a bad place. 4 rounds, `page-aligned.txt` |
 | Polynomial loops that go backward, 32 numbers at a time, when the output is in a bad place, at `64d2c78` | False conflicts mostly fell by more than half, though less at 64 bytes. At a million, strict bad places -2 to -6% but one +4%; fast ones +1 to +15%. Places that keep the old loop got slower too: 0 to 8%. The binary grew 0.4 MB. 3 processes, `backward.txt` |
 | Groups of five rows in one call for every leftover, at `d9c2ba1` | 32 and 64 square -1% or less, so this isn't LIBXSMM's lead. 20 and 25 rows -4 to -5%, but 26 and 256 Fast +2 to +3%. Kept only for leftovers of 1 and 3 rows |
+| The fused loop for 4, 5 and 6 rows written by hand, to save the compiler's address steps (82 operations for four products, not 89), at `340a7ff` | Level or slower: 32 square +1.5%, 16 square +6%, 64 level. Six rows are limited by multiply-adds, not by operations. `fused-fours.patch.txt` |
+| The last eight rows' single call in a function of its own, or behind a check every size makes | Own function: 8x8x32 +4 to +5% instead of -10 to -15%. Checked by every size: 4 square Strict +9%. 4 rounds |
 | A step that squares its running value, for the residual graph | Not built: it would fit that one benchmark. The general fix is one loop for a whole graph |
 | One call for two leftover row groups alike | 20x32x32 and 32 square -2 to -4%. 4, 8 and 16 square Fast +2 to +4% (+5% at 16 without the limit to wide outputs), though that code isn't reached there. 64 and up level |
 | The same with groups of five rows at any width | Level with the row above, 16x16x1000 Fast +2% |
@@ -431,6 +433,12 @@ Moving only where the output starts in its 4,096-byte page (`page-offsets.txt`):
 ## Odd leftover rows: groups of five
 
 When 1 or 3 rows are left over, whole groups of five now replace the last full groups, in one call. It needs at least two whole column blocks of 16. Against `d9c2ba1`, 4 rounds (`fives.txt`): 25x8x32 -17 to -21%, 15x32x32 -7 to -11%, 21 and 27 rows by 32 -2 to -4%, 31 and 49 -1 to -2%. From 64 square up, within 1%, except 99x100x96 Fast +2%. Shapes that don't use it moved by 1% or less.
+
+## Two leftover groups of four: one call
+
+Where the last eight rows are two groups of four, they now take one call, given at least two whole column blocks of 16. Against `340a7ff`, 4 rounds (`twin-fours.txt`): 8x8x32 -8 to -11%, 20x8x32 -5 to -7%, 8x32x32 -3 to -5%, 32 square -1%. 64 square level. The cost: 2 square Fast +6%, 4 and 8 square up to +3%. Those never reach the new call, and at 2 square none of the changed code runs, so the likely cause is where the compiler put things.
+
+**Where 32 square's time goes.** Going from 24 rows to 32 costs us 777 cycles and LIBXSMM 530. The least possible is 512. The processor guesses branches wrong less than once a call on either side.
 
 ## What's left, most promising first
 

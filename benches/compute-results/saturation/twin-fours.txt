@@ -1,0 +1,46 @@
+# 340a7ff (g0) against the one call for two groups of four (g7). Cycles, lowest of 4 alternating rounds.
+2x2x2 graph_Strict                   g0=190 g7=196(1.032)
+2x2x2 graph_Fast                     g0=192 g7=203(1.057)
+4x4x4 graph_Strict                   g0=186 g7=193(1.038)
+4x4x4 graph_Fast                     g0=187 g7=188(1.005)
+8x8x8 graph_Strict                   g0=266 g7=275(1.034)
+8x8x8 graph_Fast                     g0=254 g7=257(1.012)
+8x8x32 graph_Strict                  g0=510 g7=465(0.912)
+8x8x32 graph_Fast                    g0=423 g7=375(0.887)
+8x32x32 graph_Strict                 g0=1284 g7=1242(0.967)
+8x32x32 graph_Fast                   g0=835 g7=795(0.952)
+9x32x32 graph_Strict                 g0=1454 g7=1450(0.997)
+9x32x32 graph_Fast                   g0=929 g7=917(0.987)
+14x32x32 graph_Strict                g0=2174 g7=2120(0.975)
+14x32x32 graph_Fast                  g0=1331 g7=1280(0.962)
+20x8x32 graph_Strict                 g0=1103 g7=1043(0.946)
+20x8x32 graph_Fast                   g0=817 g7=757(0.927)
+20x32x32 graph_Strict                g0=2998 g7=2936(0.979)
+20x32x32 graph_Fast                  g0=1761 g7=1710(0.971)
+32x32x32 graph_Strict                g0=4663 g7=4616(0.990)
+32x32x32 graph_Fast                  g0=2656 g7=2616(0.985)
+32x8x32 graph_Strict                 g0=1534 g7=1481(0.965)
+32x8x32 graph_Fast                   g0=1076 g7=1025(0.953)
+64x64x64 graph_Strict                g0=34674 g7=34513(0.995)
+64x64x64 graph_Fast                  g0=18052 g7=18084(1.002)
+128x128x128 graph_Strict             g0=285988 g7=284623(0.995)
+128x128x128 graph_Fast               g0=155005 g7=154403(0.996)
+256x256x256 graph_Strict             g0=2210041 g7=2197269(0.994)
+256x256x256 graph_Fast               g0=1153512 g7=1154840(1.001)
+# LIBXSMM against 980fa8e, whose check every size made. Fast, lowest of 4.
+m=16 k=16 n=16 graph_Fast 538
+m=16 k=16 n=16 libxsmm_sgemm 532
+m=2 k=2 n=2 graph_Fast 201
+m=2 k=2 n=2 libxsmm_sgemm 195
+m=32 k=32 n=32 graph_Fast 2552
+m=32 k=32 n=32 libxsmm_sgemm 2312
+m=48 k=48 n=48 graph_Fast 7821
+m=48 k=48 n=48 libxsmm_sgemm 8015
+m=4 k=4 n=4 graph_Fast 192
+m=4 k=4 n=4 libxsmm_sgemm 218
+m=64 k=64 n=64 graph_Fast 17943
+m=64 k=64 n=64 libxsmm_sgemm 17043
+m=8 k=32 n=32 graph_Fast 778
+m=8 k=32 n=32 libxsmm_sgemm 739
+m=8 k=8 n=8 graph_Fast 260
+m=8 k=8 n=8 libxsmm_sgemm 250
