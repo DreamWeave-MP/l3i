@@ -141,6 +141,10 @@ Recorded with measurements in `README.md` and `small-products.txt`.
 - One 24-column block instead of two for the four-row path: 200×8×32 level, 32³ +8%, 40×8×32 +14%,
   48×4×32 +21%.
 - A scalar tail for one-row panels when the width is not a multiple of 8: 1×64×100 +29%.
+- Row-pointer store walk in the block kernel (one pointer, one add per row, instead of a stride
+  multiple per row), aimed at the per-group overhead of §7: instructions went up, not down.
+  200×8×32 +58%, 200×8×40 +36%, 64×4×64 +23%, 8×16×2000 -6%, 100×16×32 and the 16³, 24³, 32³ and
+  1000-row shapes level (`rejected-row-pointer-stores.txt`). Reverted.
 - `threes_by_wide` not inlined (to recover 16³): 16³ -0.5%, 24³ +3%, 8×64×24 +5%.
 - Hand-written six-row by 16 kernel (not committed): 200×8×32 -0.3%, 1000×4×16 +4%, 64×4×64 +5%.
 - Eight-thread: column shares for large squares, each worker packing its own `b`, sharing from a
