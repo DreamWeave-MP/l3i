@@ -103,7 +103,7 @@ struct LoweredSource
 // Syntax tooling then gets the masked source's lowering, whose tree has the source's structure.
 LoweredSource lower(std::string_view source, bool recovery = false, bool fuseLength = true,
     const std::vector<Range>& bufferGenerators = {}, bool dynamicGenerators = false,
-    const std::vector<size_t>& localFilters = {}, bool estimated = false, bool constructs = false);
+    const std::vector<size_t>& localFilters = {}, bool estimated = false, bool constructs = false, const Fastcalls& fastcalls = {});
 
 // Whether the source may hold constructs a lowering without them could not parse: that lowering
 // does not parse, and looking is worth it.

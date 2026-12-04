@@ -62,11 +62,12 @@ struct Parsed
 // comprehension, in which case reading it once is indistinguishable from reading it per element.
 // Where the guess was wrong the source is lowered and parsed again with what the parse said:
 // globals, and anything it cannot resolve, keep the scalar loop. Not parsed with structural errors.
-Parsed lowerForCompile(std::string_view source, bool estimated, Luau::AstNameTable& names, Luau::Allocator& allocator, bool constructs = false)
+Parsed lowerForCompile(std::string_view source, bool estimated, Luau::AstNameTable& names, Luau::Allocator& allocator, const L3i::Surface::Fastcalls& fastcalls,
+    bool constructs = false)
 {
     Parsed parsed;
     const auto lower = [&](const std::vector<size_t>& locals) {
-        parsed.lowered = L3i::Surface::lower(source, false, true, {}, true, locals, estimated, constructs);
+        parsed.lowered = L3i::Surface::lower(source, false, true, {}, true, locals, estimated, constructs, fastcalls);
         if (constructs && !parsed.lowered.constructs) return; // There are none: nothing was lowered.
         if (parsed.lowered.document.errors.empty())
             parsed.result = Luau::Parser::parse(parsed.lowered.source.data(), parsed.lowered.source.size(), names, allocator);
@@ -133,21 +134,21 @@ void throwStructural(const L3i::Surface::LoweredSource& lowered, std::string_vie
     throw Luau::ParseError(Luau::Location(begin, end), error.message);
 }
 
-Parsed parseForCompile(std::string_view source, Luau::AstNameTable& names, Luau::Allocator& allocator)
+Parsed parseForCompile(std::string_view source, Luau::AstNameTable& names, Luau::Allocator& allocator, const L3i::Surface::Fastcalls& fastcalls = {})
 {
     if (L3i::Surface::surelyConstructs(source))
     {
-        Parsed sure = lowerForCompile(source, false, names, allocator, true);
+        Parsed sure = lowerForCompile(source, false, names, allocator, fastcalls, true);
         throwStructural(sure.lowered, source);
         return sure;
     }
     // One parse when it confirms the frontend's record pattern boundaries; otherwise the boundaries
     // are located and it is parsed again.
-    Parsed parsed = lowerForCompile(source, true, names, allocator);
+    Parsed parsed = lowerForCompile(source, true, names, allocator, fastcalls);
 
     // Not stock Luau with the older constructs: perhaps with the ones that only then exist.
     if ((!parsed.lowered.document.errors.empty() || !parsed.result.errors.empty()) && L3i::Surface::mayHaveConstructs(source))
-        if (Parsed other = lowerForCompile(source, false, names, allocator, true); other.lowered.constructs)
+        if (Parsed other = lowerForCompile(source, false, names, allocator, fastcalls, true); other.lowered.constructs)
         {
             throwStructural(other.lowered, source);
             return other;
@@ -155,7 +156,7 @@ Parsed parseForCompile(std::string_view source, Luau::AstNameTable& names, Luau:
     throwStructural(parsed.lowered, source);
     if (L3i::Surface::boundariesHold(parsed.lowered, parsed.result))
         return parsed;
-    parsed = lowerForCompile(source, false, names, allocator);
+    parsed = lowerForCompile(source, false, names, allocator, fastcalls);
     throwStructural(parsed.lowered, source);
     return parsed;
 }
@@ -521,7 +522,13 @@ char* compileImpl(const char* source, size_t size, lua_CompileOptions* options, 
         }
         Luau::Allocator allocator;
         Luau::AstNameTable names(allocator);
-        Parsed parsed = parseForCompile(std::string_view(source, size), names, allocator);
+        // The lowering moves an argument before its call only where Luau would evaluate it first.
+        L3i::Surface::Fastcalls fastcalls;
+        fastcalls.enabled = compileOptions.optimizationLevel >= 1;
+        if (compileOptions.mutableGlobals)
+            for (const char* const* name = compileOptions.mutableGlobals; *name; ++name)
+                fastcalls.mutableGlobals.emplace_back(*name);
+        Parsed parsed = parseForCompile(std::string_view(source, size), names, allocator, fastcalls);
         L3i::Surface::remapLocations(parsed.result, parsed.lowered.map);
         if (!parsed.result.errors.empty())
             throw parsed.result.errors.front();

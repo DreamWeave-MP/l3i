@@ -263,6 +263,14 @@ struct Part
 
 // Generated text in place of `range` (an insertion when it is empty), attributed to `anchor`.
 // Insertions at one offset keep the order of their kinds.
+// What Luau's compiler is told that decides which calls it compiles as fastcalls, whose
+// arguments it evaluates before it reads the callee. The defaults are L3i's compile defaults.
+struct Fastcalls
+{
+    bool enabled = true; // Optimization level 1 or more.
+    std::vector<std::string> mutableGlobals;
+};
+
 struct Rewrite
 {
     Range range;
