@@ -1650,93 +1650,102 @@ private:
         }
     }
 
-    // Stages `from` onward, then the step, then the closers: a recursive walk so that one
-
-    // stage may emit the rest of the pipeline under more than one representation.
-    void stages(Text& out, Emission& e, size_t from)
+    // The pipeline's loops and tests, nested, then the step inside them. Each stage writes its
+    // opener and leaves its closer, and what is inside, to a stack of work: a comprehension of many
+    // clauses nests as deep as it likes without taking the thread's stack, and Luau's parser then
+    // rejects one nested too deep. An untyped slice when compiling has a loop per representation,
+    // and what is inside is written in each.
+    void stages(Text& out, Emission& e, size_t first)
     {
-        if (from == e.pipeline.stages.size())
+        struct Work
         {
-            step(out, e);
-            return;
-        }
-        const Stage& stage = e.pipeline.stages[from];
-        const Clause& clause = e.node.clauses[stage.clause];
-        ClauseSite& site = e.site.clauses[stage.clause];
-        // Synthetic scaffolding of a clause is attributed to that clause; the loop closers to
-        // the closing bracket. Copied user expressions keep their own provenance.
-        out.anchor = clause.range;
-        if (!stage.generator)
+            enum Kind { Stage, Close, SecondLoop } kind;
+            size_t from = 0;
+            const char* text = nullptr; // A Close's.
+        };
+        std::vector<Work> work{{Work::Stage, first}};
+        const auto close = [&](const char* text) { work.push_back({Work::Close, 0, text}); };
+        const auto inner = [&](size_t from) { work.push_back({Work::Stage, from + 1}); };
+        while (!work.empty())
         {
-            out += "if ";
-            site.expression = expression(out, clause.expression, "true", clause.expressionSuffix);
-            out += " then ";
-            stages(out, e, from + 1);
-            out.anchor = e.node.close;
-            out += "end ";
-            return;
-        }
-        const auto typed = stage.kind == SourceKind::Slice ? sliceLayout(clause.sliceKind) : std::nullopt;
-        if (typed && e.sized)
-        {
-            // A typed slice reads a buffer as its layout: one loop, no representation dispatch,
-            // and the data plane when the pipeline is a known operation.
-            sliceSetup(out, stage, clause, site, e, false, false, &*typed);
-            const auto op = dynamicGenerators ? knownDataOp(e.node, e.pipeline, e.index) : std::nullopt;
-            if (op)
+            const Work next = work.back();
+            work.pop_back();
+            if (next.kind == Work::Close)
             {
-                dataOp(out, e, stage, *op, *typed);
-                out += "else ";
-                sliceLoop(out, stage, clause, site, false, &*typed);
-                stages(out, e, from + 1);
                 out.anchor = e.node.close;
-                out += "end end ";
+                out += next.text;
+                continue;
             }
-            else
+            const size_t from = next.from;
+            if (from == e.pipeline.stages.size())
             {
-                sliceLoop(out, stage, clause, site, false, &*typed);
-                stages(out, e, from + 1);
-                out.anchor = e.node.close;
-                out += "end ";
+                step(out, e);
+                continue;
             }
-            return;
-        }
-        if (stage.kind == SourceKind::Slice && e.sized && dynamicGenerators && !bufferGenerator(clause.sliceSource))
-        {
-            // Compilation has no types: dispatch on the runtime representation once, outside
-            // the loop, and traverse each representation with its own specialized loop.
-            sliceSetup(out, stage, clause, site, e, false, true);
-            out += "if " + stage.prefix + "_kind == \"buffer\" then ";
-            if (const auto op = knownDataOp(e.node, e.pipeline, e.index))
-            {
-                // JSL byte slices are u8 spans; the data plane computes this consumer over the
-                // normalized span exactly as the scalar loop would.
-                dataOp(out, e, stage, *op, SliceLayout{"u8", 1, 1});
-                out += "else ";
-                sliceLoop(out, stage, clause, site, true);
-                stages(out, e, from + 1);
-                out.anchor = e.node.close;
-                out += "end end else ";
-            }
-            else
-            {
-                sliceLoop(out, stage, clause, site, true);
-                stages(out, e, from + 1);
-                out.anchor = e.node.close;
-                out += "end else ";
-            }
-
+            const Stage& stage = e.pipeline.stages[from];
+            const Clause& clause = e.node.clauses[stage.clause];
+            ClauseSite& site = e.site.clauses[stage.clause];
+            // Synthetic scaffolding of a clause is attributed to that clause; the loop closers to
+            // the closing bracket. Copied user expressions keep their own provenance.
             out.anchor = clause.range;
-            sliceLoop(out, stage, clause, site, false);
-            stages(out, e, from + 1);
-            out.anchor = e.node.close;
-            out += "end end ";
-            return;
+            if (next.kind == Work::SecondLoop)
+            {
+                sliceLoop(out, stage, clause, site, false);
+                continue;
+            }
+            // Pushed in reverse: the last to run first.
+            if (!stage.generator)
+            {
+                out += "if ";
+                site.expression = expression(out, clause.expression, "true", clause.expressionSuffix);
+                out += " then ";
+                close("end ");
+                inner(from);
+                continue;
+            }
+            const auto typed = stage.kind == SourceKind::Slice ? sliceLayout(clause.sliceKind) : std::nullopt;
+            if (typed && e.sized)
+            {
+                // A typed slice reads a buffer as its layout: one loop, no representation dispatch,
+                // and the data plane when the pipeline is a known operation.
+                sliceSetup(out, stage, clause, site, e, false, false, &*typed);
+                const auto op = dynamicGenerators ? knownDataOp(e.node, e.pipeline, e.index) : std::nullopt;
+                if (op)
+                {
+                    dataOp(out, e, stage, *op, *typed);
+                    out += "else ";
+                }
+                sliceLoop(out, stage, clause, site, false, &*typed);
+                close(op ? "end end " : "end ");
+                inner(from);
+                continue;
+            }
+            if (stage.kind == SourceKind::Slice && e.sized && dynamicGenerators && !bufferGenerator(clause.sliceSource))
+            {
+                // Compilation has no types: dispatch on the runtime representation once, outside
+                // the loop, and traverse each representation with its own specialized loop.
+                sliceSetup(out, stage, clause, site, e, false, true);
+                out += "if " + stage.prefix + "_kind == \"buffer\" then ";
+                const auto op = knownDataOp(e.node, e.pipeline, e.index);
+                if (op)
+                {
+                    // JSL byte slices are u8 spans; the data plane computes this consumer over the
+                    // normalized span exactly as the scalar loop would.
+                    dataOp(out, e, stage, *op, SliceLayout{"u8", 1, 1});
+                    out += "else ";
+                }
+                sliceLoop(out, stage, clause, site, true);
+                close("end end ");
+                inner(from);
+                work.push_back({Work::SecondLoop, from});
+                close(op ? "end end else " : "end else ");
+                inner(from);
+                continue;
+            }
+            generator(out, stage, clause, site, e);
+            close("end ");
+            inner(from);
         }
-        generator(out, stage, clause, site, e);
-        stages(out, e, from + 1);
-        out.anchor = e.node.close;
-        out += "end ";
     }
 
     Text comprehension(size_t index, bool count, Reducer reducer)
