@@ -1655,6 +1655,490 @@ fn fused_fours_wide(scales: ScaleRows<'_>, factors: FactorRows<'_>, out: &mut [E
     }
 }
 
+/// Columns of a block four vectors wide.
+#[cfg(target_arch = "x86_64")]
+const BROAD: usize = 32;
+/// One product of a broad kernel for three rows: their broadcasts, and each of four vectors of factors
+/// into three sums. `$at` is the product's place among the scales and `$b` the address of its factors.
+#[cfg(target_arch = "x86_64")]
+macro_rules! broad_three {
+    ($at:literal, $b:literal) => {
+        concat!(
+            "vbroadcastss ymm12, [{ag} + ",
+            $at,
+            "]\n",
+            "vbroadcastss ymm13, [{ag} + {s} + ",
+            $at,
+            "]\n",
+            "vbroadcastss ymm14, [{ag} + {s}*2 + ",
+            $at,
+            "]\n",
+            "vmovups ymm15, [",
+            $b,
+            "]\n",
+            "vfmadd231ps ymm0, ymm12, ymm15\n",
+            "vfmadd231ps ymm4, ymm13, ymm15\n",
+            "vfmadd231ps ymm8, ymm14, ymm15\n",
+            "vmovups ymm15, [",
+            $b,
+            " + 32]\n",
+            "vfmadd231ps ymm1, ymm12, ymm15\n",
+            "vfmadd231ps ymm5, ymm13, ymm15\n",
+            "vfmadd231ps ymm9, ymm14, ymm15\n",
+            "vmovups ymm15, [",
+            $b,
+            " + 64]\n",
+            "vfmadd231ps ymm2, ymm12, ymm15\n",
+            "vfmadd231ps ymm6, ymm13, ymm15\n",
+            "vfmadd231ps ymm10, ymm14, ymm15\n",
+            "vmovups ymm15, [",
+            $b,
+            " + 96]\n",
+            "vfmadd231ps ymm3, ymm12, ymm15\n",
+            "vfmadd231ps ymm7, ymm13, ymm15\n",
+            "vfmadd231ps ymm11, ymm14, ymm15",
+        )
+    };
+}
+/// [`broad_three`] for two rows.
+#[cfg(target_arch = "x86_64")]
+macro_rules! broad_two {
+    ($at:literal, $b:literal) => {
+        concat!(
+            "vbroadcastss ymm12, [{ag} + ",
+            $at,
+            "]\n",
+            "vbroadcastss ymm13, [{ag} + {s} + ",
+            $at,
+            "]\n",
+            "vmovups ymm15, [",
+            $b,
+            "]\n",
+            "vfmadd231ps ymm0, ymm12, ymm15\n",
+            "vfmadd231ps ymm4, ymm13, ymm15\n",
+            "vmovups ymm15, [",
+            $b,
+            " + 32]\n",
+            "vfmadd231ps ymm1, ymm12, ymm15\n",
+            "vfmadd231ps ymm5, ymm13, ymm15\n",
+            "vmovups ymm15, [",
+            $b,
+            " + 64]\n",
+            "vfmadd231ps ymm2, ymm12, ymm15\n",
+            "vfmadd231ps ymm6, ymm13, ymm15\n",
+            "vmovups ymm15, [",
+            $b,
+            " + 96]\n",
+            "vfmadd231ps ymm3, ymm12, ymm15\n",
+            "vfmadd231ps ymm7, ymm13, ymm15",
+        )
+    };
+}
+/// The asm of a broad kernel around the products of one block of three rows and of one of two: `steps[8]`
+/// blocks of three rows and then `steps[9]` of two, each `da`, `db` and `do` bytes after the one before in
+/// the scales, the factors and the sums. Those steps are the caller's, so one kernel walks down a
+/// block's groups or across a group's blocks, and they sit in registers: added from memory they cost each
+/// block three cycles. The groups of two take `steps[10]` and `steps[11]` off `da` and `do` first.
+#[cfg(target_arch = "x86_64")]
+macro_rules! broad_asm {
+    ($name:ident, $steps:ident, [$($three:expr),+ $(,)?], [$($two:expr),+ $(,)?], [$($operands:tt)*]) => {
+        /// # Safety
+        /// `avx2` and `fma` are available. `steps` is the bytes from one row to the next of scales, of
+        /// factors and of sums, then `da`, `db` and `do`, then how many times eight products a block has
+        /// and how many more, then what [`broad_asm`] says. Every block they lead to has its scales and
+        /// factors readable and its sums writable, as [`fused_broad`] lays them out.
+        #[inline(never)]
+        #[target_feature(enable = "avx2,fma")]
+        unsafe fn $name(a: *const Element, b: *const Element, o: *mut Element, $steps: &[usize; 12]) {
+            let &[s, bs, os, da, db, d, ..] = $steps;
+            // SAFETY: the caller's.
+            unsafe {
+                std::arch::asm!(
+                    "lea {bs3}, [{bs} + {bs}*2]",
+                    "mov {cnt}, [{st} + 64]",
+                    "test {cnt}, {cnt}",
+                    "jz 20f",
+                    ".p2align 5",
+                    "2:",
+                    "vxorps ymm0, ymm0, ymm0",
+                    "vxorps ymm1, ymm1, ymm1",
+                    "vxorps ymm2, ymm2, ymm2",
+                    "vxorps ymm3, ymm3, ymm3",
+                    "vxorps ymm4, ymm4, ymm4",
+                    "vxorps ymm5, ymm5, ymm5",
+                    "vxorps ymm6, ymm6, ymm6",
+                    "vxorps ymm7, ymm7, ymm7",
+                    "vxorps ymm8, ymm8, ymm8",
+                    "vxorps ymm9, ymm9, ymm9",
+                    "vxorps ymm10, ymm10, ymm10",
+                    "vxorps ymm11, ymm11, ymm11",
+                    $($three,)+
+                    "vmovups [{o}], ymm0",
+                    "vmovups [{o} + 32], ymm1",
+                    "vmovups [{o} + 64], ymm2",
+                    "vmovups [{o} + 96], ymm3",
+                    "vmovups [{o} + {os}], ymm4",
+                    "vmovups [{o} + {os} + 32], ymm5",
+                    "vmovups [{o} + {os} + 64], ymm6",
+                    "vmovups [{o} + {os} + 96], ymm7",
+                    "vmovups [{o} + {os}*2], ymm8",
+                    "vmovups [{o} + {os}*2 + 32], ymm9",
+                    "vmovups [{o} + {os}*2 + 64], ymm10",
+                    "vmovups [{o} + {os}*2 + 96], ymm11",
+                    "add {ag}, {da}",
+                    "add {pk}, {db}",
+                    "add {o}, {d}",
+                    "dec {cnt}",
+                    "jnz 2b",
+                    "20:",
+                    "mov {cnt}, [{st} + 72]",
+                    "test {cnt}, {cnt}",
+                    "jz 29f",
+                    "sub {da}, [{st} + 80]",
+                    "sub {d}, [{st} + 88]",
+                    ".p2align 5",
+                    "22:",
+                    "vxorps ymm0, ymm0, ymm0",
+                    "vxorps ymm1, ymm1, ymm1",
+                    "vxorps ymm2, ymm2, ymm2",
+                    "vxorps ymm3, ymm3, ymm3",
+                    "vxorps ymm4, ymm4, ymm4",
+                    "vxorps ymm5, ymm5, ymm5",
+                    "vxorps ymm6, ymm6, ymm6",
+                    "vxorps ymm7, ymm7, ymm7",
+                    $($two,)+
+                    "vmovups [{o}], ymm0",
+                    "vmovups [{o} + 32], ymm1",
+                    "vmovups [{o} + 64], ymm2",
+                    "vmovups [{o} + 96], ymm3",
+                    "vmovups [{o} + {os}], ymm4",
+                    "vmovups [{o} + {os} + 32], ymm5",
+                    "vmovups [{o} + {os} + 64], ymm6",
+                    "vmovups [{o} + {os} + 96], ymm7",
+                    "add {ag}, {da}",
+                    "add {pk}, {db}",
+                    "add {o}, {d}",
+                    "dec {cnt}",
+                    "jnz 22b",
+                    "29:",
+                    st = in(reg) $steps.as_ptr(),
+                    ag = inout(reg) a => _,
+                    s = in(reg) s,
+                    pk = inout(reg) b => _,
+                    bs = in(reg) bs,
+                    bs3 = out(reg) _,
+                    o = inout(reg) o => _,
+                    os = in(reg) os,
+                    cnt = out(reg) _,
+                    da = inout(reg) da => _,
+                    db = in(reg) db,
+                    d = inout(reg) d => _,
+                    $($operands)*
+                    out("ymm0") _, out("ymm1") _, out("ymm2") _, out("ymm3") _,
+                    out("ymm4") _, out("ymm5") _, out("ymm6") _, out("ymm7") _,
+                    out("ymm8") _, out("ymm9") _, out("ymm10") _, out("ymm11") _,
+                    out("ymm12") _, out("ymm13") _, out("ymm14") _, out("ymm15") _,
+                    options(nostack),
+                );
+            }
+        }
+    };
+}
+#[cfg(target_arch = "x86_64")]
+broad_asm!(
+    broad_four,
+    steps,
+    [
+        broad_three!("0", "{pk}"),
+        broad_three!("4", "{pk} + {bs}"),
+        broad_three!("8", "{pk} + {bs}*2"),
+        broad_three!("12", "{pk} + {bs3}"),
+    ],
+    [
+        broad_two!("0", "{pk}"),
+        broad_two!("4", "{pk} + {bs}"),
+        broad_two!("8", "{pk} + {bs}*2"),
+        broad_two!("12", "{pk} + {bs3}"),
+    ],
+    []
+);
+#[cfg(target_arch = "x86_64")]
+broad_asm!(
+    broad_eight,
+    steps,
+    [
+        broad_three!("0", "{pk}"),
+        broad_three!("4", "{pk} + {bs}"),
+        broad_three!("8", "{pk} + {bs}*2"),
+        broad_three!("12", "{pk} + {bs3}"),
+        "lea {pk}, [{pk} + {bs}*4]",
+        broad_three!("16", "{pk}"),
+        broad_three!("20", "{pk} + {bs}"),
+        broad_three!("24", "{pk} + {bs}*2"),
+        broad_three!("28", "{pk} + {bs3}"),
+    ],
+    [
+        broad_two!("0", "{pk}"),
+        broad_two!("4", "{pk} + {bs}"),
+        broad_two!("8", "{pk} + {bs}*2"),
+        broad_two!("12", "{pk} + {bs3}"),
+        "lea {pk}, [{pk} + {bs}*4]",
+        broad_two!("16", "{pk}"),
+        broad_two!("20", "{pk} + {bs}"),
+        broad_two!("24", "{pk} + {bs}*2"),
+        broad_two!("28", "{pk} + {bs3}"),
+    ],
+    []
+);
+#[cfg(target_arch = "x86_64")]
+broad_asm!(
+    broad_sixteen,
+    steps,
+    [
+        broad_three!("0", "{pk}"),
+        broad_three!("4", "{pk} + {bs}"),
+        broad_three!("8", "{pk} + {bs}*2"),
+        broad_three!("12", "{pk} + {bs3}"),
+        "lea {pk}, [{pk} + {bs}*4]",
+        broad_three!("16", "{pk}"),
+        broad_three!("20", "{pk} + {bs}"),
+        broad_three!("24", "{pk} + {bs}*2"),
+        broad_three!("28", "{pk} + {bs3}"),
+        "lea {pk}, [{pk} + {bs}*4]",
+        broad_three!("32", "{pk}"),
+        broad_three!("36", "{pk} + {bs}"),
+        broad_three!("40", "{pk} + {bs}*2"),
+        broad_three!("44", "{pk} + {bs3}"),
+        "lea {pk}, [{pk} + {bs}*4]",
+        broad_three!("48", "{pk}"),
+        broad_three!("52", "{pk} + {bs}"),
+        broad_three!("56", "{pk} + {bs}*2"),
+        broad_three!("60", "{pk} + {bs3}"),
+    ],
+    [
+        broad_two!("0", "{pk}"),
+        broad_two!("4", "{pk} + {bs}"),
+        broad_two!("8", "{pk} + {bs}*2"),
+        broad_two!("12", "{pk} + {bs3}"),
+        "lea {pk}, [{pk} + {bs}*4]",
+        broad_two!("16", "{pk}"),
+        broad_two!("20", "{pk} + {bs}"),
+        broad_two!("24", "{pk} + {bs}*2"),
+        broad_two!("28", "{pk} + {bs3}"),
+        "lea {pk}, [{pk} + {bs}*4]",
+        broad_two!("32", "{pk}"),
+        broad_two!("36", "{pk} + {bs}"),
+        broad_two!("40", "{pk} + {bs}*2"),
+        broad_two!("44", "{pk} + {bs3}"),
+        "lea {pk}, [{pk} + {bs}*4]",
+        broad_two!("48", "{pk}"),
+        broad_two!("52", "{pk} + {bs}"),
+        broad_two!("56", "{pk} + {bs}*2"),
+        broad_two!("60", "{pk} + {bs3}"),
+    ],
+    []
+);
+// Any depth: eight products to a turn, then four if there are four, then one to a turn. This one walks
+// the scales too.
+#[cfg(target_arch = "x86_64")]
+broad_asm!(
+    broad_any,
+    steps,
+    [
+        "mov {n}, [{st} + 48]",
+        "test {n}, {n}",
+        "jz 5f",
+        "4:",
+        broad_three!("0", "{pk}"),
+        broad_three!("4", "{pk} + {bs}"),
+        broad_three!("8", "{pk} + {bs}*2"),
+        broad_three!("12", "{pk} + {bs3}"),
+        "lea {pk}, [{pk} + {bs}*4]",
+        broad_three!("16", "{pk}"),
+        broad_three!("20", "{pk} + {bs}"),
+        broad_three!("24", "{pk} + {bs}*2"),
+        broad_three!("28", "{pk} + {bs3}"),
+        "lea {pk}, [{pk} + {bs}*4]",
+        "add {ag}, 32",
+        "dec {n}",
+        "jnz 4b",
+        "5:",
+        "mov {n}, [{st} + 56]",
+        "test {n}, 4",
+        "jz 6f",
+        broad_three!("0", "{pk}"),
+        broad_three!("4", "{pk} + {bs}"),
+        broad_three!("8", "{pk} + {bs}*2"),
+        broad_three!("12", "{pk} + {bs3}"),
+        "lea {pk}, [{pk} + {bs}*4]",
+        "add {ag}, 16",
+        "6:",
+        "and {n}, 3",
+        "jz 8f",
+        "7:",
+        broad_three!("0", "{pk}"),
+        "add {ag}, 4",
+        "add {pk}, {bs}",
+        "dec {n}",
+        "jnz 7b",
+        "8:",
+    ],
+    [
+        "mov {n}, [{st} + 48]",
+        "test {n}, {n}",
+        "jz 35f",
+        "34:",
+        broad_two!("0", "{pk}"),
+        broad_two!("4", "{pk} + {bs}"),
+        broad_two!("8", "{pk} + {bs}*2"),
+        broad_two!("12", "{pk} + {bs3}"),
+        "lea {pk}, [{pk} + {bs}*4]",
+        broad_two!("16", "{pk}"),
+        broad_two!("20", "{pk} + {bs}"),
+        broad_two!("24", "{pk} + {bs}*2"),
+        broad_two!("28", "{pk} + {bs3}"),
+        "lea {pk}, [{pk} + {bs}*4]",
+        "add {ag}, 32",
+        "dec {n}",
+        "jnz 34b",
+        "35:",
+        "mov {n}, [{st} + 56]",
+        "test {n}, 4",
+        "jz 36f",
+        broad_two!("0", "{pk}"),
+        broad_two!("4", "{pk} + {bs}"),
+        broad_two!("8", "{pk} + {bs}*2"),
+        broad_two!("12", "{pk} + {bs3}"),
+        "lea {pk}, [{pk} + {bs}*4]",
+        "add {ag}, 16",
+        "36:",
+        "and {n}, 3",
+        "jz 38f",
+        "37:",
+        broad_two!("0", "{pk}"),
+        "add {ag}, 4",
+        "add {pk}, {bs}",
+        "dec {n}",
+        "jnz 37b",
+        "38:",
+    ],
+    [n = out(reg) _,]
+);
+/// Most groups a broad kernel walks down before it takes them across the next block: with more, their
+/// scales and sums leave the first-level cache between one block and the next.
+#[cfg(target_arch = "x86_64")]
+const BROAD_NEAR: usize = 16;
+/// Every row of a fresh fused pass across whole blocks of 32 columns, in groups of three rows and, for
+/// what three doesn't divide, one or two groups of two: twelve sums, three broadcasts and one vector of
+/// factors fill the sixteen registers, chosen by hand, and a block costs its multiply-adds, broadcasts,
+/// loads and stores and a handful of instructions more. Passes 4, 8 and 16 deep have their products
+/// written out; any other counts them eight at a time. `scales.groups` is the rows. The same
+/// multiply-adds in the same order: the same bits.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn fused_broad(scales: ScaleRows<'_>, factors: FactorRows<'_>, out: &mut [Element], at: Block) {
+    let ScaleRows { rows, groups: m, step, .. } = scales;
+    let FactorRows { blocks, advance, .. } = factors;
+    assert!(rows > 0 && m >= 2 && blocks > 0 && at.fresh && at.cols == BROAD);
+    assert!((m - 1).saturating_mul(step).saturating_add(rows) <= scales.elements.len());
+    let past = (blocks - 1).saturating_mul(advance);
+    assert!(past.saturating_add((rows - 1) * factors.step + BROAD) <= factors.elements.len());
+    let last = (blocks - 1).saturating_mul(BROAD).saturating_add((m - 1).saturating_mul(at.stride));
+    assert!(last.saturating_add(at.base + BROAD) <= out.len());
+    let first = out[at.base..].as_mut_ptr();
+    let (a, b) = (scales.elements.as_ptr(), factors.elements.as_ptr());
+    let threes = if m % 3 == 1 { m / 3 - 1 } else { m / 3 };
+    let twos = (m - 3 * threes) / 2;
+    let (s, bs, os) = (step * 4, factors.step * 4, at.stride * 4);
+    // What a kernel moves the scales and the factors by itself, in bytes: all its rows of factors but
+    // the last four where its products are written out.
+    let (walked, read) = match rows {
+        4 => (0, 0),
+        8 => (0, 4 * bs),
+        16 => (0, 12 * bs),
+        _ => (rows * 4, rows * bs),
+    };
+    let run = |a: *const Element, b: *const Element, o: *mut Element, steps: &[usize; 12]| {
+        // SAFETY: the caller's, below.
+        unsafe {
+            match rows {
+                4 => broad_four(a, b, o, steps),
+                8 => broad_eight(a, b, o, steps),
+                16 => broad_sixteen(a, b, o, steps),
+                _ => broad_any(a, b, o, steps),
+            }
+        }
+    };
+    let back = 0usize.wrapping_sub(read);
+    let (eights, more) = (rows / 8, rows % 8);
+    // SAFETY: the assertions put every row of scales, `rows` long and `step` apart, inside `elements`;
+    // each block's `rows` rows of 32 factors, `step` apart and `advance` after the block before, inside
+    // theirs; and each row's 32 sums for each block, `stride` after the row before and 32 after the block
+    // before, inside `out`. The groups below are `m` rows in all, and each call covers whole groups of
+    // them across whole blocks. The features were confirmed by whoever set `vectors`, as for every
+    // kernel here.
+    unsafe {
+        let down = (3 * s).wrapping_sub(walked);
+        if blocks == 1 {
+            run(a, b, first, &[s, bs, os, down, back, 3 * os, eights, more, threes, twos, s, os]);
+        } else if threes > blocks {
+            // Down each block's groups where they outnumber the blocks, some groups at a time.
+            let mut group = 0;
+            while group < threes {
+                // The last stretch takes up to half as many again, and the groups of two with it.
+                let left = threes - group;
+                let (count, twos) = if left <= BROAD_NEAR + BROAD_NEAR / 2 { (left, twos) } else { (BROAD_NEAR, 0) };
+                let steps = [s, bs, os, down, back, 3 * os, eights, more, count, twos, s, os];
+                let (scales, sums) = (a.add(group * 3 * step), first.add(group * 3 * at.stride));
+                for block in 0..blocks {
+                    run(scales, b.add(block * advance), sums.add(block * BROAD), &steps);
+                }
+                group += count;
+            }
+        } else {
+            // Across each group's blocks otherwise.
+            let (leave, along) = (0usize.wrapping_sub(walked), (advance * 4).wrapping_sub(read));
+            let steps = [s, bs, os, leave, along, BROAD * 4, eights, more, blocks, 0, 0, 0];
+            for group in 0..threes {
+                run(a.add(group * 3 * step), b, first.add(group * 3 * at.stride), &steps);
+            }
+            let steps = [s, bs, os, leave, along, BROAD * 4, eights, more, 0, blocks, 0, 0];
+            let (a, first) = (a.add(threes * 3 * step), first.add(threes * 3 * at.stride));
+            for group in 0..twos {
+                run(a.add(group * 2 * step), b, first.add(group * 2 * at.stride), &steps);
+            }
+        }
+    }
+}
+
+/// Whether a fresh fused pass of `m` rows, `rows` products deep, takes the last of its `cols` columns in
+/// blocks of 32. It does where they are all its columns, unless groups of four rows take them all in
+/// blocks of 24, which cost as little. It does where they leave eight, for rows that three divides
+/// well, unless groups of four take most of them, or the eight would cost too much: from the rows
+/// [`held`] takes, past the depth it holds one vector's factors at. Other widths leave too many columns
+/// to slower kernels, and lose what the blocks gain.
+#[cfg(target_arch = "x86_64")]
+fn broad_takes(m: usize, rows: usize, cols: usize) -> bool {
+    let fours = (8..=FOURS_UP_TO).contains(&m) && m.is_multiple_of(4) && cols >= 2 * WIDE;
+    match cols % BROAD {
+        0 => cols > 0 && m >= 2 && !(fours && cols.is_multiple_of(WIDE)),
+        8 => cols > BROAD && (m == 3 || m >= 6) && !fours && (m < HELD_FROM || rows <= 12),
+        _ => false,
+    }
+}
+
+/// Calls [`fused_broad`] on five rows two deep across two blocks, with too few scales, factors or outputs
+/// for the last of them, or just enough.
+#[cfg(all(test, target_arch = "x86_64"))]
+pub(crate) fn short_broad_reaches_the_kernel(scales: usize, factors: usize, output: usize) {
+    let (scales, elements, mut out) = (vec![[0u8; 4]; scales], vec![[0u8; 4]; factors], vec![[0u8; 4]; output]);
+    let scales = ScaleRows { elements: &scales, step: 2, rows: 2, groups: 5 };
+    let at = Block { base: 0, stride: 64, cols: BROAD, fresh: true };
+    let factors = FactorRows { elements: &elements, step: 64, blocks: 2, advance: BROAD };
+    // SAFETY: the caller confirmed these features. A call the kernel doesn't refuse is within bounds.
+    unsafe { fused_broad(scales, factors, &mut out, at) };
+}
+
 /// Products at most three vectors wide and a few deep, with every factor held in a register for all of
 /// `a`: each output row is then its scales' broadcasts, the multiply-adds and its stores, with no block to
 /// set up. Each sum starts at +0 and adds its products in order, as in the block kernels.
@@ -2040,6 +2524,20 @@ const FOURS_UP_TO: usize = 48;
 /// Every row group of one pass over `b`, `cols` columns wide.
 #[inline(always)]
 fn whole_pass<const FUSED: bool, F: Factors>(pass: Pass<'_>, factors: F, out: &mut [Element], m: usize, cols: usize) {
+    #[cfg(target_arch = "x86_64")]
+    let cols = if FUSED && pass.vectors && F::UNPADDED && pass.start == 0 && broad_takes(m, pass.rows, cols) {
+        let blocks = cols / BROAD;
+        let column = cols - blocks * BROAD;
+        let Pass { a, k, rows, first, n, .. } = pass;
+        let at = Block { base: first + column, stride: n, cols: BROAD, fresh: true };
+        let scales = ScaleRows { elements: a, step: k, rows, groups: m };
+        // SAFETY: `vectors` is only set where `Isa::available` confirmed the kernels' features, with `FUSED`
+        // only for `Isa::Fma`, as in `group`.
+        unsafe { fused_broad(scales, factors.rows(column, BROAD, blocks), out, at) };
+        column
+    } else {
+        cols
+    };
     #[cfg(target_arch = "x86_64")]
     if pass.vectors && F::UNPADDED && m >= HELD_FROM && held::<FUSED, F>(pass, factors, out, m, cols) {
         return;

@@ -307,6 +307,36 @@ fn row_groups_refuse_too_little_output_for_the_last() {
     crate::compute::kernels::short_groups_reach_the_kernel(35, 191);
 }
 
+/// Five rows two deep and two apart read 10 scales; across two blocks of 32 columns, 64 apart, they read
+/// 128 factors and fill 320 outputs.
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn broad_blocks_that_fit_exactly_are_accepted() {
+    assert!(Isa::Fma.available(), "this host can't run the kernel under test");
+    crate::compute::kernels::short_broad_reaches_the_kernel(10, 128, 320);
+}
+#[test]
+#[cfg(target_arch = "x86_64")]
+#[should_panic(expected = "scales.elements.len()")]
+fn broad_blocks_refuse_too_few_scales_for_the_last_row() {
+    assert!(Isa::Fma.available(), "this host can't run the kernel under test");
+    crate::compute::kernels::short_broad_reaches_the_kernel(9, 128, 320);
+}
+#[test]
+#[cfg(target_arch = "x86_64")]
+#[should_panic(expected = "factors.elements.len()")]
+fn broad_blocks_refuse_too_few_factors_for_the_last_block() {
+    assert!(Isa::Fma.available(), "this host can't run the kernel under test");
+    crate::compute::kernels::short_broad_reaches_the_kernel(10, 127, 320);
+}
+#[test]
+#[cfg(target_arch = "x86_64")]
+#[should_panic(expected = "out.len()")]
+fn broad_blocks_refuse_too_little_output_for_the_last_block() {
+    assert!(Isa::Fma.available(), "this host can't run the kernel under test");
+    crate::compute::kernels::short_broad_reaches_the_kernel(10, 128, 319);
+}
+
 /// Everything the engine allocates starts on a cache line, at any size and when empty.
 #[test]
 fn engine_buffers_start_on_a_cache_line() {

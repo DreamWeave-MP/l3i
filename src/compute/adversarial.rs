@@ -693,6 +693,37 @@ const HELD: [(usize, usize, usize); 10] = [
 const RAGGED_ROW: [(usize, usize, usize); 8] =
     [(1, 64, 100), (1, 64, 73), (1, 64, 72), (1, 40, 9), (1, 3, 15), (1, 64, 150), (1, 300, 50), (1, 200, 81)];
 
+/// Blocks of 32 columns in groups of three rows, about each of their bounds: the fewest rows, each
+/// number left over from three, each depth with its products written out, depths counted eight, four and
+/// one at a time, columns before the blocks, groups walked down a block in more than one stretch and
+/// walked across blocks, and a later pass.
+const BROAD: [(usize, usize, usize); 24] = [
+    (2, 8, 32),
+    (3, 8, 32),
+    (4, 8, 32),
+    (5, 8, 32),
+    (7, 8, 32),
+    (6, 4, 32),
+    (10, 4, 64),
+    (7, 16, 32),
+    (8, 16, 64),
+    (5, 9, 32),
+    (4, 12, 64),
+    (9, 23, 33),
+    (10, 8, 63),
+    (100, 8, 64),
+    (79, 4, 96),
+    (76, 16, 64),
+    (8, 5, 96),
+    (200, 8, 32),
+    (64, 4, 64),
+    (100, 16, 32),
+    (32, 32, 32),
+    (6, 300, 32),
+    (5, 520, 64),
+    (2, 1, 128),
+];
+
 /// Every boundary the kernels branch on, in each dimension: row groups, narrow and wide column
 /// blocks, packing passes and column passes. Results must be the ordered triple loop's, to the bit.
 #[test]
@@ -771,7 +802,8 @@ fn matmul_every_kernel_boundary_matches_the_ordered_triple_loop() {
         ])
         .chain(FOURS_WIDE)
         .chain(HELD)
-        .chain(RAGGED_ROW);
+        .chain(RAGGED_ROW)
+        .chain(BROAD);
     let budget = Budget::new(1 << 24);
     for (m, k, n) in shapes {
         let a: Vec<f32> = (0..m * k).map(|_| sign(&mut rng)).collect();
