@@ -47,6 +47,11 @@ lowest of five): `f305992` 535, `53bc069` 565, `62ddc46` 564, `707941d` 568, `5b
 16³ cost is probably code placement or the dispatch in `whole_pass`; not yet isolated. 1×64×100 gained
 nothing.
 
+Follow-up, lowest of six rounds (`regression-16cube-isolated.txt`): `f305992` 536, `8ba84d2` 551
+(+3%), `75de13b` 552 (no change), `e5e9261` 571. So `8ba84d2` costs 3% and the later commits add
+about 3% more; no single change explains the 6.5%. The cost is spread over the three-row dispatch and
+the depth copies in `whole_pass`, which 16³ passes through without using either. Not fixed.
+
 ## 2. Against LIBXSMM, one thread, Fast (final code)
 
 Cycles, lowest of 3 to 5 runs. Positive means we are behind. Numbers from the latest race for each
