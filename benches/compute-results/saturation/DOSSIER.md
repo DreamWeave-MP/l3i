@@ -145,6 +145,10 @@ Recorded with measurements in `README.md` and `small-products.txt`.
   multiple per row), aimed at the per-group overhead of §7: instructions went up, not down.
   200×8×32 +58%, 200×8×40 +36%, 64×4×64 +23%, 8×16×2000 -6%, 100×16×32 and the 16³, 24³, 32³ and
   1000-row shapes level (`rejected-row-pointer-stores.txt`). Reverted.
+- Sharing one packed `b` among eight workers up to 8 MB, instead of 2 MB (1024³ packs `b` per worker
+  today, since its 4 MB pack is over the old limit): 1024³ +1%, 512³ -3%, 256³ +3%, 200×1000×1000 -2%,
+  on a loaded machine, lowest of four rounds (`eight-threads/share-packed-b-threshold.txt`). Within
+  noise, so per-worker packing isn't what holds 1024 at 75% of peak. Reverted.
 - `threes_by_wide` not inlined (to recover 16³): 16³ -0.5%, 24³ +3%, 8×64×24 +5%.
 - Hand-written six-row by 16 kernel (not committed): 200×8×32 -0.3%, 1000×4×16 +4%, 64×4×64 +5%.
 - Eight-thread: column shares for large squares, each worker packing its own `b`, sharing from a
