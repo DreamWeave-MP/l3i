@@ -64,6 +64,13 @@ fn leaf(issuer: &Issuer<'_, KeyPair>, valid: Option<(i32, i32)>) -> Leaf {
     Leaf { chain: params.signed_by(&key, issuer).unwrap().pem(), key: key.serialize_pem() }
 }
 
+/// The ring provider `@dream/tls` uses, for the plain rustls peers. rustls 0.23.48 deprecates it
+/// for having no post-quantum key exchange.
+#[allow(deprecated)]
+pub fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 pub fn pki() -> &'static Pki {
     static PKI: OnceLock<Pki> = OnceLock::new();
     PKI.get_or_init(|| {
@@ -705,7 +712,7 @@ fn a_plain_rustls_server_and_the_luau_client_agree() {
         rustls::pki_types::CertificateDer::pem_slice_iter(pki.leaf.chain.as_bytes()).map(Result::unwrap).collect();
     let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(pki.leaf.key.as_bytes()).unwrap();
     let config = Arc::new(
-        rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        rustls::ServerConfig::builder_with_provider(ring_provider())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()
@@ -781,7 +788,7 @@ fn writes_to_a_vanished_peer_raise_no_sigpipe() {
         rustls::pki_types::CertificateDer::pem_slice_iter(pki.leaf.chain.as_bytes()).map(Result::unwrap).collect();
     let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(pki.leaf.key.as_bytes()).unwrap();
     let config = Arc::new(
-        rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        rustls::ServerConfig::builder_with_provider(ring_provider())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()

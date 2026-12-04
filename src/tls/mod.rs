@@ -61,6 +61,10 @@ pub const EXTENSION_ID: &str = "dream.tls";
 pub const MODULE: &str = "@dream/tls";
 
 /// ring's provider with rustls's default suites and key exchanges, made once.
+///
+/// rustls 0.23.48 deprecates it because ring has no post-quantum key exchange; L3i keeps it until
+/// it moves to a provider that has one.
+#[allow(deprecated)]
 pub(crate) fn provider() -> Arc<CryptoProvider> {
     static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
     Arc::clone(PROVIDER.get_or_init(|| Arc::new(rustls::crypto::ring::default_provider())))
