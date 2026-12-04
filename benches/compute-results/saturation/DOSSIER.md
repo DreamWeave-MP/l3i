@@ -136,6 +136,11 @@ as part of the cycle counts above.
 
 Recorded with measurements in `README.md` and `small-products.txt`.
 
+- Strips of one vector, each a one-vector held kernel, for widths of 16 to 48 with at most 12 depth
+  (scratch, on 6858492): 200x8x32 +22%, 200x8x40 +22%, 200x8x24 +32%, 200x8x16 +9%, against HEAD
+  (lowest of five quiet rounds, Fast, cycles). One broadcast per FMA and one dependent chain per row cost
+  more than the block kernel's per-group overhead. Controls 64x4x64 +8% and 100x16x32 +3% fall outside
+  the path and read as code-placement noise.
 - Four-row groups of two vectors (16 columns), fused, as intrinsics with eight named sums (scratch
   `r6`, on 77d1c0c): 200x8x32 +1.7%, 100x16x32 -0.5%, 40x16x32 -0.6%, 32x32x32 +1.7%, 200x8x40 +0.5%,
   64x4x64 +0.5% (lowest of five quiet rounds, Fast, cycles). Bit-exact on the new boundary shapes. The
