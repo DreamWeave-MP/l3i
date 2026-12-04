@@ -1500,12 +1500,16 @@ fn strict_step(
 }
 #[cfg(target_arch = "x86_64")]
 block_kernel!(fused_block, "avx2,fma", fused_step, 0);
-// Fused strips of whole blocks for passes 32 and 64 deep: 2 to 3% fewer cycles there, 32 square
-// included. A copy for 16 cost 16 square 14%.
+// Fused strips of whole blocks for passes 32, 64, 128 and 256 deep, the last a whole `K_BLOCK`: 1 to 4%
+// fewer cycles there, 32 square and 1024 square included. A copy for 16 cost 16 square 14%.
 #[cfg(target_arch = "x86_64")]
 block_kernel!(fused_block32, "avx2,fma", fused_step, 32);
 #[cfg(target_arch = "x86_64")]
 block_kernel!(fused_block64, "avx2,fma", fused_step, 64);
+#[cfg(target_arch = "x86_64")]
+block_kernel!(fused_block128, "avx2,fma", fused_step, 128);
+#[cfg(target_arch = "x86_64")]
+block_kernel!(fused_block256, "avx2,fma", fused_step, 256);
 #[cfg(target_arch = "x86_64")]
 block_kernel!(strict_block, "avx2", strict_step, 0);
 
@@ -1621,11 +1625,12 @@ fn group<const FUSED: bool, const ROWS: usize, const WIDTH: usize, F: Factors>(
         // `matmul_in_place` and `matmul` reach only after `Isa::available` confirms their features, with
         // `FUSED` only for `Isa::Fma`.
         unsafe {
-            if FUSED && WIDTH == NR && !unpadded && matches!(rows, 32 | 64) {
-                if rows == 32 {
-                    fused_block32::<ROWS, 2, false, true>(scales, factors, out, at);
-                } else {
-                    fused_block64::<ROWS, 2, false, true>(scales, factors, out, at);
+            if FUSED && WIDTH == NR && !unpadded && matches!(rows, 32 | 64 | 128 | 256) {
+                match rows {
+                    32 => fused_block32::<ROWS, 2, false, true>(scales, factors, out, at),
+                    64 => fused_block64::<ROWS, 2, false, true>(scales, factors, out, at),
+                    128 => fused_block128::<ROWS, 2, false, true>(scales, factors, out, at),
+                    _ => fused_block256::<ROWS, 2, false, true>(scales, factors, out, at),
                 }
                 return;
             }
