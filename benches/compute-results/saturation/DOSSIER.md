@@ -136,6 +136,12 @@ as part of the cycle counts above.
 
 Recorded with measurements in `README.md` and `small-products.txt`.
 
+- Four-row groups of two vectors (16 columns), fused, as intrinsics with eight named sums (scratch
+  `r6`, on 77d1c0c): 200x8x32 +1.7%, 100x16x32 -0.5%, 40x16x32 -0.6%, 32x32x32 +1.7%, 200x8x40 +0.5%,
+  64x4x64 +0.5% (lowest of five quiet rounds, Fast, cycles). Bit-exact on the new boundary shapes. The
+  product's per-group overhead is not removed by a four-row group of this width. An earlier version of
+  it ran twice the work (it returned the full column count, so the generic path recomputed every column)
+  and looked 2x slower; that version is not a measurement of the idea.
 - All-fours for 32 rows; 12-row narrow groups (+18%).
 - Narrow (one-vector) depth copies (14–28% slower at 4 and 8 deep).
 - Unpinned three-vector copies (+13%); pinning on the 6×2 kernel (+6%).
