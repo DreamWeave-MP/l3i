@@ -1135,18 +1135,36 @@ public:
                 // cannot see the chunk's locals.
                 const bool raised = !found.inTypeFunction && (compiled || found.shadowed.error);
                 // The old solver does not take `false` from what is left of a boolean without `true`.
-                if (!compiled && booleans[0] && booleans[1] && !(found.shadowed.type && found.shadowed.typeof_))
+                // It narrows by `type` or `typeof` under their global names only; where locals hide
+                // both, it still splits a boolean into `true` and `false` by truthiness, so the
+                // rest is checked on each side.
+                const bool booleansLeft = !compiled && booleans[0] && booleans[1];
+                const bool split = booleansLeft && found.shadowed.type && found.shadowed.typeof_;
+                if (booleansLeft && !split)
                 {
                     parts = tested(found.shadowed.type ? " elseif typeof(" : " elseif type(", ") == \"boolean\" then ");
                     parts.push_back(raised ? operation("_error") : literal("error"));
                     parts.push_back(literal("(\"\")"));
                 }
                 parts.push_back(literal(" else "));
-                if (!compiled)
+                const auto subject = [&](std::string before, std::string after) {
+                    for (Part part : tested(std::move(before), std::move(after))) parts.push_back(std::move(part));
+                };
+                if (split)
+                {
+                    subject("if ", " then if ");
+                    subject("", " ~= true then local ");
+                    parts.push_back(stem(id, "_case: never = "));
+                    subject("", " end elseif ");
+                    subject("", " ~= false then local ");
+                    parts.push_back(stem(id, "_case: never = "));
+                    subject("", " end ");
+                }
+                else if (!compiled)
                 {
                     parts.push_back(literal("local "));
                     parts.push_back(stem(id, "_case: never = "));
-                    for (Part part : tested("", " ")) parts.push_back(std::move(part));
+                    subject("", " ");
                 }
                 if (raised) parts.push_back(operation("_error"));
                 else parts.push_back(literal("error"));

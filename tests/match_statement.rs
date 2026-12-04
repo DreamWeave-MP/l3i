@@ -190,6 +190,56 @@ fn the_checker_takes_shadowed_names_and_safe_subjects() {
     }
 }
 
+/// Booleans are exhaustive under both solvers whatever locals hide `type` and `typeof`, and
+/// what is really left is still reported.
+#[cfg(feature = "analysis")]
+#[test]
+fn booleans_need_no_builtin_names() {
+    use crate::dialect::{SOLVERS, diagnostics};
+    const ARMS: &str = "when true then\nreturn 1\nwhen false then\nreturn 0";
+    for solver in SOLVERS {
+        for good in [
+            format!(
+                "local function test(value: boolean): number\nlocal type = 1\nlocal typeof = 2\nmatch value\n{ARMS}\nend\nend\nreturn test(true)"
+            ),
+            format!(
+                "local type, typeof = 1, 2\nlocal function test(value: boolean): number\nmatch value\n{ARMS}\nend\nend\nreturn test(true)"
+            ),
+            format!(
+                "local function test(type: number, typeof: number, value: boolean): number\nmatch value\n{ARMS}\nend\nend\nreturn test(1, 2, true)"
+            ),
+            "for type = 1, 1 do for _, typeof in {1} do\nlocal value: boolean = true :: any\nmatch value when true then when false then end\nend end"
+                .to_owned(),
+            format!(
+                "local function test(value: boolean): number\ndo local type = 1 end\nlocal typeof = 2\nmatch value\n{ARMS}\nend\nend\nreturn test(true)"
+            ),
+            format!(
+                "local type, typeof = 1, 2\nlocal function test(value: boolean?): number\nmatch value\n{ARMS}\nwhen nil then\nreturn 2\nend\nend\nreturn test(true)"
+            ),
+            format!(
+                "local type, typeof = 1, 2\nlocal function test(value: boolean, c: boolean): number\nmatch value\nwhen true if c then\nreturn 2\n{ARMS}\nend\nend\nreturn test(true, false)"
+            ),
+            format!(
+                "local type, typeof = 1, 2\nlocal function test(value: boolean | 'a'): number\nmatch value\n{ARMS}\nwhen 'a' then\nreturn 2\nend\nend\nreturn test(true)"
+            ),
+        ] {
+            let found = diagnostics(&format!("--!strict\n{good}"), solver);
+            assert!(found.is_empty(), "{solver:?} {good}: {found:?}");
+        }
+        for (subject, what) in [("boolean | 'a'", "\"a\""), ("boolean?", "nil")] {
+            let bad = format!(
+                "--!strict\nlocal type, typeof = 1, 2\nlocal function test(value: {subject}): number\nmatch value\n{ARMS}\nend\nend\nreturn test(true)"
+            );
+            let found = diagnostics(&bad, solver);
+            assert!(found.iter().any(|d| d.starts_with("4: ") && d.contains(what)), "{solver:?} {bad}: {found:?}");
+            assert!(found.iter().all(|d| !d.contains("__l3i")), "{found:?}");
+        }
+    }
+    run(&format!(
+        "local type, typeof = 1, 2\nlocal function test(value: boolean): number\nmatch value\n{ARMS}\nend\nend\nassert(test(true) == 1 and test(false) == 0)"
+    ));
+}
+
 #[test]
 fn many_of_them_compile_in_linear_time() {
     for (first, line, last) in [
