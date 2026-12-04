@@ -131,3 +131,28 @@ fn a_nil_projection_raises_in_every_form() {
         chunk.invoke::<(), _>(&stack, ()).unwrap();
     }
 }
+
+#[test]
+fn many_number_bindings_compile_in_linear_time() {
+    // Each projection operand looks its name up among the bindings, and each binding counts how
+    // often its name is bound. Every clause nests, which takes a thread's stack in a debug build.
+    let source = |n: usize| {
+        let clauses = (0..n).map(|k| format!(" for a{k} in range(1, 2)")).collect::<Vec<_>>().concat();
+        let sum = (0..n).map(|k| format!("a{k}")).collect::<Vec<_>>().join(" + ");
+        format!("local xs = [{clauses} => {sum}]")
+    };
+    let time = move |n: usize| {
+        let source = source(n);
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                let _ = l3i::source::compile(&source, &l3i::source::CompileOptions::default());
+                start.elapsed()
+            })
+            .min()
+            .unwrap()
+    };
+    let thread = std::thread::Builder::new().stack_size(256 << 20);
+    let measured = thread.spawn(move || crate::grows_linearly(time, 2000)).unwrap().join().unwrap();
+    measured.unwrap_or_else(|measured| panic!("number bindings: {measured}"));
+}

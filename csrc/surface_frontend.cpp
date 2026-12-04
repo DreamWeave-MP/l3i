@@ -1014,7 +1014,7 @@ private:
 
     // Whether the expression in tokens [i, end) cannot be nil whatever metamethods exist. `numbers`
     // are names known to hold numbers. False when in doubt: the projection then keeps its guard.
-    bool neverNil(size_t i, size_t end, const std::vector<std::string_view>& numbers, size_t depth) const
+    bool neverNil(size_t i, size_t end, const std::unordered_set<std::string_view>& numbers, size_t depth) const
     {
         if (depth > maxSkipDepth || i >= end) return false;
         if (comprehensionSpan(i, end)) return true;
@@ -1093,7 +1093,7 @@ private:
     }
 
     // Arithmetic over number literals and `numbers` alone, which no metamethod can see.
-    bool numeric(size_t i, size_t end, const std::vector<std::string_view>& numbers, size_t depth) const
+    bool numeric(size_t i, size_t end, const std::unordered_set<std::string_view>& numbers, size_t depth) const
     {
         if (depth > maxSkipDepth) return false;
         for (;;)
@@ -1106,7 +1106,7 @@ private:
                 if (close == SIZE_MAX || close > end || !numeric(i + 1, close - 1, numbers, depth + 1)) return false;
                 i = close;
             }
-            else if (type(i) == T::Number || (type(i) == T::Name && std::find(numbers.begin(), numbers.end(), text(tokens[i].range)) != numbers.end()))
+            else if (type(i) == T::Number || (type(i) == T::Name && numbers.count(text(tokens[i].range))))
                 ++i;
             else
                 return false;
@@ -1119,22 +1119,26 @@ private:
 
     // The bindings of `c` that always hold numbers: a range's, an enumerate's index and a typed
     // slice's element, each bound once. A function literal anywhere in it could assign one, so then none.
-    std::vector<std::string_view> numberBindings(const Comprehension& c, size_t openAt, size_t end) const
+    // Counted, not searched: a comprehension of many clauses lowers in linear time.
+    std::unordered_set<std::string_view> numberBindings(const Comprehension& c, size_t openAt, size_t end) const
     {
         for (size_t i = openAt; i < end; ++i)
             if (type(i) == T::ReservedFunction) return {};
-        std::vector<std::string_view> bound, numbers;
+        std::unordered_map<std::string_view, size_t> bound;
+        std::vector<std::string_view> candidates;
+        std::vector<Range> names;
         for (const Clause& clause : c.clauses)
         {
-            std::vector<Range> names;
+            names.clear();
             for (const Pattern& pattern : clause.patterns) patternNames(pattern, names);
-            for (const Range name : names) bound.push_back(text(name));
+            for (const Range name : names) ++bound[text(name)];
             if (!clause.patterns.empty() && !clause.patterns.front().record &&
                 (!clause.rangeArguments.empty() || !clause.enumerateArgument.empty() || !clause.sliceKind.empty()))
-                numbers.push_back(text(clause.binding));
+                candidates.push_back(text(clause.binding));
         }
-        numbers.erase(std::remove_if(numbers.begin(), numbers.end(),
-            [&](std::string_view name) { return std::count(bound.begin(), bound.end(), name) != 1; }), numbers.end());
+        std::unordered_set<std::string_view> numbers;
+        for (const std::string_view name : candidates)
+            if (bound[name] == 1) numbers.insert(name);
         return numbers;
     }
 
