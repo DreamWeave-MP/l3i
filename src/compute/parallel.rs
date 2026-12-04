@@ -193,21 +193,36 @@ fn work_too_small_to_share_stays_on_the_calling_thread() {
 /// shared among every worker that gets a quarter million multiply-adds, not one per half million.
 #[test]
 fn a_shared_product_gives_every_worker_a_quarter_million_multiply_adds() {
+    /// The most tasks any one call asked for: the workers sharing the product. Where the kernels pack
+    /// `b` first, as without the explicit ones, that is a call of its own.
+    #[derive(Debug)]
+    struct Widest(AtomicUsize);
+    impl Executor for Widest {
+        fn workers(&self) -> usize {
+            8
+        }
+        fn run(&self, tasks: usize, task: &(dyn Fn(usize) + Sync)) {
+            self.0.fetch_max(tasks, Ordering::Relaxed);
+            for index in 0..tasks {
+                task(index);
+            }
+        }
+    }
     let budget = Budget::with_elements(1 << 28, 1 << 24);
-    let tasks = |side: usize| {
+    let workers = |side: usize| {
         let shape = Shape::Matrix(side, side);
         let tensor = Tensor::import(&bytes_of(&values(side * side, 1.0)), shape, &budget).unwrap();
         let slot = Expr::slot(0, shape, Domain::with_limits(64, 64, limits())).unwrap();
         let program = slot.matmul(&slot).unwrap().compile().unwrap();
         let mut out = vec![0u8; side * side * 4];
-        let executor = Counting(AtomicUsize::new(0), 8);
+        let executor = Widest(AtomicUsize::new(0));
         program.run_into_parallel(&[tensor.borrow()], &mut out, &budget, &executor).unwrap();
         executor.0.load(Ordering::Relaxed)
     };
     // 100 cubed is just short of 1 << 20; 104 cubed is past it, and four workers' worth.
-    assert_eq!(tasks(100), 0);
-    assert_eq!(tasks(104), 4, "four multiply, reading so small a `b` in place");
-    assert_eq!(tasks(128), 8, "eight multiply, reading `b` in place");
+    assert_eq!(workers(100), 0);
+    assert_eq!(workers(104), 4);
+    assert_eq!(workers(128), 8);
 }
 
 /// A program that is one formula and nothing else still shares its work, once it is large enough.
