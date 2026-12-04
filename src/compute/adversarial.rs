@@ -651,7 +651,7 @@ fn ordered_product(a: &[f32], b: &[f32], m: usize, k: usize, n: usize, fused: bo
 /// Groups of four rows across 24 columns about each of their bounds: 8 rows, other multiples of four,
 /// 9 to 15 rows that keep groups of three, one to three rows left over from 16 up, and later passes;
 /// then across many blocks, with none to 23 columns before them, and past the most rows.
-const FOURS_WIDE: [(usize, usize, usize); 16] = [
+const FOURS_WIDE: [(usize, usize, usize); 19] = [
     (8, 5, 48),
     (48, 7, 49),
     (52, 4, 48),
@@ -668,6 +668,9 @@ const FOURS_WIDE: [(usize, usize, usize); 16] = [
     (20, 300, 24),
     (13, 4, 24),
     (32, 256, 24),
+    (26, 264, 40),
+    (26, 264, 24),
+    (25, 520, 24),
 ];
 
 /// Factors held in registers, about each bound: the most deep for one, two and three vectors and one
