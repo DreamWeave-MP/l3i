@@ -1333,9 +1333,10 @@ macro_rules! block_kernel {
             // read of a factor, from touching those lanes. Every access tolerates any alignment, and x86
             // is little-endian, so these are the f32s `read` would give. `f` only leaves `elements` after the last row of them.
             unsafe {
+                let offsets: [usize; ROWS] = std::array::from_fn(|r| r * scales.step);
                 for group in 0..groups {
-                    let s: [*const f32; ROWS] =
-                        std::array::from_fn(|r| opaque(a.add((group * ROWS + r) * scales.step)));
+                    let row = a.add(group * ROWS * scales.step);
+                    let s: [*const f32; ROWS] = std::array::from_fn(|r| opaque(row.add(offsets[r])));
                     for index in 0..blocks {
                         let s = if $depth > 0 && VECTORS == 3 { s.map(pinned) } else { s };
                         let base = first.add(group * ROWS * at.stride + index * width);
