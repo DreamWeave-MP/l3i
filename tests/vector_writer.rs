@@ -5,7 +5,6 @@ use l3i::Runtime;
 #[test]
 fn writef32x3_matches_three_writef32_calls_and_keeps_other_methods_intact() {
     let runtime = Runtime::new().unwrap();
-    runtime.install_vector_buffer_writer().unwrap();
     let probe = runtime
         .load_function(
             "return function()\n\
@@ -28,6 +27,114 @@ fn writef32x3_matches_three_writef32_calls_and_keeps_other_methods_intact() {
         )
         .unwrap();
     assert_eq!(probe.invoke::<f64, _>(&runtime.stack(), ()).unwrap(), -0.75);
-    let error = runtime.install_vector_buffer_writer().unwrap_err().to_string();
-    assert!(error.contains("already has a __namecall"), "{error}");
+    // It is already there: installing it again changes nothing.
+    runtime.install_vector_buffer_writer().unwrap();
+    assert_eq!(probe.invoke::<f64, _>(&runtime.stack(), ()).unwrap(), -0.75);
+}
+
+/// A host's own methods, added through `__index` after the library opened, are called as Luau does.
+#[test]
+fn host_methods_still_work_and_may_yield() {
+    let runtime = Runtime::new().unwrap();
+    let metatable = runtime.eval::<l3i::value::Table>("return getmetatable(vector.zero)").unwrap();
+    {
+        let stack = runtime.stack();
+        let frame = stack.frame();
+        let view = metatable.push_to(&frame).unwrap();
+        view.set_read_only(false).unwrap();
+    }
+    for methods in [
+        "{ writef32x3 = before(vector.zero, 'writef32x3'), len = vector.magnitude, dot = vector.dot, n = 4,
+           two = function(v, a, ...) return a, select('#', ...) end, wait = function(v, a) return coroutine.yield(a), v.x end,
+           blame = function() error('blamed', 2) end, down = function(v, n) return if n == 0 then 0 else 1 + v:down(n - 1) end }",
+        "function(v, k) return methods[k] end",
+    ] {
+        runtime
+            .exec(&format!(
+                r"before = before or getmetatable(vector.zero).__index
+                getmetatable(vector.zero).__index = {methods}
+                methods = methods or getmetatable(vector.zero).__index
+                local v, b = vector.create(3, 4, 0), buffer.create(12)
+                assert(v:len() == 5)
+                local a, count = v:two(7, nil, nil) assert(a == 7 and count == 2)
+                local co = coroutine.create(function() return v:wait('out') end)
+                local _, out = coroutine.resume(co) assert(out == 'out')
+                local ok, back, x = coroutine.resume(co, 'in') assert(ok and back == 'in' and x == 3, back)
+                v:writef32x3(b, 0) assert(buffer.readf32(b, 4) == 4)
+                assert(v:down(300) == 300)
+                for _, call in {{function() v:none() end, function() v:dot() end, function() v:blame() end}} do
+                    local ok, e = pcall(call) assert(not ok and string.find(e, ':%d+:'), e)
+                end
+                local ok, e
+                ok, e = pcall(function() v:n() end) assert(not ok and string.find(e, 'attempt to call a number value'), e)"
+            ))
+            .unwrap();
+    }
+}
+
+#[test]
+fn every_other_name_is_luaus_own() {
+    Runtime::new()
+        .unwrap()
+        .exec(
+            r"local v = vector.create(1, -2.5, 3)
+            local function at(k) return v[k] end
+            assert(at('x') == 1 and at('Y') == -2.5 and at('z') == 3 and at('X') == 1 and at('Z') == 3)
+            for _, k in {'w', 'W', '', 'xy', 'a', '\0', 1, true, {}, vector.one} do
+                local ok, e = pcall(at, k)
+                assert(not ok and (string.find(e, 'attempt to index vector with', 1, true) or string.find(e, 'invalid argument #2', 1, true)), e)
+            end
+            local index = getmetatable(v).__index
+            assert(index(v, 'y') == -2.5 and not pcall(index, 'v', 'y') and not pcall(index))",
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_wrong_method_is_reported_on_its_line() {
+    for (call, expected) in
+        [("dot(v)", "attempt to index vector with 'dot'"), ("x()", "attempt to call a number value")]
+    {
+        let error = Runtime::new().unwrap().exec(&format!("local v = vector.one\n\nlocal x = v:{call}")).unwrap_err();
+        assert!(error.to_string().contains(&format!(":3: {expected}")), "{error}");
+    }
+}
+
+#[test]
+fn opening_the_vector_library_alone_brings_the_writer() {
+    use l3i::libraries::Library;
+    let runtime = Runtime::builder().standard_libraries(false).build().unwrap();
+    assert!(runtime.install_vector_buffer_writer().unwrap_err().to_string().contains("not available"));
+    for library in [Library::Base, Library::Buffer, Library::Vector] {
+        runtime.open_library(library).unwrap();
+    }
+    runtime
+        .exec("local b = buffer.create(12) vector.create(1, 2, 3):writef32x3(b, 0) assert(buffer.readf32(b, 8) == 3)")
+        .unwrap();
+}
+
+#[test]
+fn a_sandboxed_runtime_has_it_too() {
+    let runtime = Runtime::new().unwrap();
+    runtime.sandbox_luau().unwrap();
+    runtime
+        .exec("local b = buffer.create(12) vector.create(1, 2, 3):writef32x3(b, 0) assert(buffer.readf32(b, 4) == 2)")
+        .unwrap();
+}
+
+#[test]
+fn a_write_that_does_not_fit_writes_nothing_where_three_calls_write_part() {
+    Runtime::new()
+        .unwrap()
+        .exec(
+            "local a, b = buffer.create(16), buffer.create(16)\n\
+             local v = vector.create(1, 2, 3)\n\
+             assert(not pcall(function() v:writef32x3(a, 8) end))\n\
+             assert(buffer.tostring(a) == string.rep('\\0', 16), 'nothing written')\n\
+             assert(not pcall(function()\n\
+                 buffer.writef32(b, 8, 1) buffer.writef32(b, 12, 2) buffer.writef32(b, 16, 3)\n\
+             end))\n\
+             assert(buffer.readf32(b, 8) == 1 and buffer.readf32(b, 12) == 2, 'three calls write two')",
+        )
+        .unwrap();
 }

@@ -107,9 +107,7 @@ fn runtime(mode: NativeCodeMode) -> Runtime {
         .hooks(PointFields)
         .userdata_types(["Point"]);
     let options = NativeCodeOptions { record_counters: true, ..options };
-    let runtime = Runtime::builder().native_code(options).build().unwrap();
-    runtime.install_vector_buffer_writer().unwrap();
-    runtime
+    Runtime::builder().native_code(options).build().unwrap()
 }
 
 fn compile_options() -> CompileOptions {
@@ -136,6 +134,9 @@ fn writef32x3_is_lowered_to_native_stores_and_stays_exact() {
              assert(buffer.tostring(a) == buffer.tostring(b), 'native stores match the library')\n\
              local ok, err = pcall(function() v:writef32x3(a, 5) end)\n\
              assert(not ok and err:find('buffer access out of bounds'), 'guard exits to the interpreter shim')\n\
+             local kept = buffer.tostring(a)\n\
+             for i = 1, 3 do assert(not pcall(function() v:writef32x3(a, 8) end)) end\n\
+             assert(buffer.tostring(a) == kept, 'a write that does not fit writes nothing')\n\
              return 1",
         )
         .unwrap();
