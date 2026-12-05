@@ -1,11 +1,13 @@
 # CPU compute saturation dossier (RFC #10)
 
-Branch `perf/compute-saturation`, HEAD `e5e9261`. Not pushed or merged. The narrative and every
+Branch `perf/compute-saturation`, code at `48504bc`. Not pushed or merged. The narrative and every
 measurement table are in `README.md` in this directory; this file is the summary a reader can
 reproduce from.
 
-Status: **goal not met.** Several single-thread shapes are still behind LIBXSMM, and saturation is
-not claimed. Section 6 lists what is open.
+Status: **goal not met; a limit is declared in §7a.** Two hand-written kernels (§6b, §6c) put six of
+the seven small products this dossier listed ahead of LIBXSMM or level with it. 8×16×2000, tall
+products of several blocks and the eight-thread gaps are still open, and saturation is not claimed.
+Sections 1 to 3 and 7 are from before §6b; where they disagree, §6b, §6c and §7a are newer.
 
 ## 1. Baseline and final, one thread (Fast, cycles, lowest of three runs)
 
@@ -127,6 +129,9 @@ test run.
 | 44bde42 | narrow shallow products: factors held in registers | 1000×4×8 -46%, 200×3×16 -49% (Fast) |
 | 03d7521 | four-row groups across every whole block, 8–48 rows | 8×4×200 -8%, 12×12×48 -14% |
 | c2e3d85 (earlier) | sharing products among workers by rule | eight-thread gains, see README |
+| 5cffefa, 77d1c0c | one-row products of ragged width in AVX2 panels (§6a) | 1×64×100 -38% |
+| 43dcda2 | three rows × 32 columns in hand-written asm, any depth, `a` read in place (§6b) | 200×8×32 -15%, 64×4×64 -18%, 100×16×32 -13%, 32³ -9% |
+| 48504bc | six rows and fewer down a block of 16 columns in hand-written asm, from seven rows (§6c) | 16³ -23%, 200×8×16 -19%, 100×7×16 -31% |
 
 Code size: compute functions grew by about 70 KB over this campaign (4.50 MB to 4.57 MB) from the
 fixed-size loops, depth copies, and asm kernels. Dispatch cost: one extra match per call; measured
@@ -141,7 +146,8 @@ Recorded with measurements in `README.md` and `small-products.txt`.
   +3.6%, 198x8x32 -0.7%, against HEAD; 200x8x40 control +3.5%; against LIBXSMM in the same session
   200x8x32 is 21.5% behind. The review's falsifying threshold was a drop of at least 9%, so this is
   rejected. Its own harness measured an in-place variant at 0.501 cycles per FMA, which this build does
-  not reproduce. The hand-written asm version the review described was not tested here.
+  not reproduce. The hand-written asm version the review described was tested afterwards and accepted:
+  §6b.
 - Strips of one vector, each a one-vector held kernel, for widths of 16 to 48 with at most 12 depth
   (scratch, on 6858492): 200x8x32 +22%, 200x8x40 +22%, 200x8x24 +32%, 200x8x16 +9%, against HEAD
   (lowest of five quiet rounds, Fast, cycles). One broadcast per FMA and one dependent chain per row cost
@@ -172,7 +178,8 @@ Recorded with measurements in `README.md` and `small-products.txt`.
   on a loaded machine, lowest of four rounds (`eight-threads/share-packed-b-threshold.txt`). Within
   noise, so per-worker packing isn't what holds 1024 at 75% of peak. Reverted.
 - `threes_by_wide` not inlined (to recover 16³): 16³ -0.5%, 24³ +3%, 8×64×24 +5%.
-- Hand-written six-row by 16 kernel (not committed): 200×8×32 -0.3%, 1000×4×16 +4%, 64×4×64 +5%.
+- Hand-written six-row by 16 kernel (not committed): 200×8×32 -0.3%, 1000×4×16 +4%, 64×4×64 +5%. A
+  different one was accepted later, for one block of 16 columns: §6c.
 - Eight-thread: column shares for large squares, each worker packing its own `b`, sharing from a
   quarter million multiply-adds, sleeping workers at 2-3 way splits.
 
@@ -190,6 +197,15 @@ Recorded with measurements in `README.md` and `small-products.txt`.
 - Flaky: one full test run during machine load failed
   `process::the_execution_time_limit_reaches_what_an_unbounded_run_started` (outside the compute code);
   it passed on rerun.
+- At `43dcda2` and `48504bc` (§6b, §6c): the gate passed at each, 995 tests at `48504bc`. Planted bugs
+  for the two kernels, each run on its own commit's source: 21 of 21 caught by assertion for the blocks
+  of 32 columns, 17 of 17 for the block of 16. One more, a single row taken by the blocks of 32, cannot
+  be reached (one row read in place is a vector product) and is left out of the list with its reason.
+  The full list was not rerun (`mutations-asm-kernels.txt`). ARM under QEMU at `48504bc`: 102 compute tests pass on clean sources;
+  both kernels are x86-64 only, so this shows nothing else moved. MSRV check as above, with
+  `DREAM_NET_NATIVE_LTO=off`: passes at `48504bc`. Packaging dry run with verification: passes at
+  `48504bc`. The planted-bug list had gone stale at `5cffefa` (the stream bug's anchor no longer
+  matched); `92c7fcd` repairs it, and all 324 bugs apply.
 - Process incident: a planted-bug run killed by a reboot left a mutation in `src/compute/program.rs`
   in the branch worktree. The ARM run failed on it. It was restored from git and the ARM run was
   repeated on the clean tree.
@@ -219,6 +235,10 @@ fits is to pack each group's six rows of scales into one contiguous 6×8 block, 
 immediate offset from one pointer. That copies `a`, which the constraints forbid (zero-copy contracts),
 so this route is closed and not built.
 
+Superseded by §6b: groups of three rows need no packing, because one register addresses all three
+rows' scales, and the per-group scalar code is gone from the shapes §6b covers (200×8×32 runs 12,877
+instructions against LIBXSMM's 14,205).
+
 ## 6a. Ragged widths of one-row products (commit 5cffefa)
 
 A one-row product whose width isn't a whole number of vectors used to end in a short tail of one
@@ -243,34 +263,204 @@ a loop over a runtime vector count), so the explicit AVX2 form is what works. Ch
 test (`RAGGED_ROW` in `adversarial.rs`). Not measured under QEMU: the AVX2 path is x86-64 only, and
 the generic fallback has no ARM run here.
 
+## 6b. Blocks of 32 columns in groups of three rows, hand-written asm (commit 43dcda2)
+
+The candidate §5 left open: three rows by four vectors, twelve sums, three broadcasts and one vector of
+factors in the sixteen registers, with the rows of `a` read where they lie. Each scale is addressed
+from one register (`[a + 4p]`, `[a + s + 4p]`, `[a + 2s + 4p]`), each vector of factors from one more
+(`[b]`, `[b + bs]`, `[b + 2bs]`, `[b + 3bs]`, with one `lea` every four products), so nothing is packed
+and nothing is spilled. Fast only, the first pass only, products read in place only. Raw rows:
+`broad-tile.txt`, `broad-tile-sweep.txt`.
+
+**The falsifying test.** The candidate exactly as proposed (`a1`: depth 8, one block, groups of three),
+against the code before (`r3`, ee68a8b), same session, lowest of five, cycles. The bar was a drop of 9%
+at 200×8×32 with neither control slower.
+
+| shape | before | candidate | change | LIBXSMM |
+|---|---:|---:|---:|---:|
+| 200×8×32 | 4,323 | 3,704 | **-14.3%** | 3,683 |
+| 198×8×32 (control) | 4,152 | 3,534 | -14.9% | 3,648 |
+| 200×8×40 (control) | 5,365 | 5,383 | +0.3% | 5,192 |
+
+Accepted. Two more sessions gave -14.3% and -15.4% at 200×8×32. The intrinsic version of the same tile (§5)
+was 3.6% slower than the code before: the compiler does not keep twelve sums, three broadcasts and a
+factor vector in sixteen registers, and the asm does.
+
+**What was built from it.** `a1` lost where three does not divide the rows (4×8×32 +9.4%, 5×8×32
++5.7%), so the committed kernel (`fused_broad`) also has groups of two rows for what three leaves
+(four rows are two and two, never three and one), takes any depth (4, 8 and 16 written out; others
+eight products to a turn, then four, then one), any number of blocks, and columns before the blocks.
+One call walks down a block's groups, or across a group's blocks, on steps the caller keeps in
+registers.
+
+**Confirmation**, the kernel as committed (`a9`, same source as the commit) against the code before
+and LIBXSMM, same session, lowest of five, one process per shape:
+
+| shape | before | after | change | LIBXSMM | after against LIBXSMM |
+|---|---:|---:|---:|---:|---:|
+| 200×8×32 | 4,284 | 3,630 | -15.3% | 3,681 | 1.4% ahead |
+| 198×8×32 | 4,131 | 3,604 | -12.8% | 3,651 | 1.3% ahead |
+| 200×8×40 | 5,331 | 4,899 | -8.1% | 5,173 | 5.3% ahead |
+| 64×4×64 | 1,832 | 1,507 | -17.7% | 1,561 | 3.5% ahead |
+| 100×16×32 | 4,036 | 3,511 | -13.0% | 3,515 | level |
+| 32×32×32 | 2,520 | 2,291 | -9.1% | 2,296 | level |
+| 4×8×32 | 288 | 247 | -14.2% | 261 | 5.4% ahead |
+| 7×8×32 | 459 | 311 | -32.2% | 319 | 2.5% ahead |
+| 1000×8×32 | 21,772 | 18,305 | -15.9% | 18,537 | 1.3% ahead |
+| 200×8×64 | 8,167 | 7,131 | -12.7% | 7,087 | 0.6% behind |
+| 500×16×96 | 55,949 | 51,956 | -7.1% | 51,747 | 0.4% behind |
+| 64×64×64 | 17,833 | 17,136 | -3.9% | 17,001 | 0.8% behind |
+| 64×32×64 | 9,252 | 8,819 | -4.7% | 8,583 | 2.7% behind |
+| 1000×4×64 | 37,672 | 33,684 | -10.6% | 32,834 | 2.6% behind (noisy) |
+| 1000×8×64 | 42,472 | 38,872 | -8.5% | 37,680 | 3.2% behind |
+| 8×16×2000 | 21,674 | 20,291 | -6.4% | 18,520 | 9.6% behind (noisy) |
+| 16×16×16 | 593 | 595 | +0.3% | 536 | 11% behind (path not taken) |
+
+Noisy means the five rounds of one binary spread more than 10%: 1000×4×64 (ours 25%), 8×16×2000
+(LIBXSMM 17%), and the code before at 1000×8×64 (51%); a second session put 8×16×2000 at 19,804 against
+18,606 (6.4% behind).
+
+**Where it runs** (`broad_takes`). A sweep of 720 shapes (2 to 100 rows, 1 to 64 deep, widths 32, 40,
+48, 64, 72 and 96; three rounds) with the blocks taken at every width from 32 up showed where they pay:
+
+| width | shapes | faster by 2% or more | slower by 2% or more | mean |
+|---|---:|---:|---:|---:|
+| 32 | 120 | 120 | 0 | -20.4% |
+| 64 | 120 | 116 | 0 | -14.4% |
+| 96 | 120 | 82 | 17 | -8.3% |
+| 40 | 120 | 97 | 18 | -9.7% |
+| 72 | 120 | 46 | 58 | -1.2% |
+| 48 | 120 | 26 | 72 | +4.2% |
+
+The losses are where the blocks leave 16 columns, or leave 8 to a path that isn't cheap, or replace the
+four-row kernel across blocks of 24 (8 to 48 rows in fours), which costs as little. So the rule takes
+the blocks where they are all of a pass's columns unless fours take them all, and where they leave
+eight columns for rows three divides well and a cheap eight. Under that rule, on a second sweep (280
+shapes, widths 32 to 160, three rounds): 192 shapes taken, 181 faster by 2% or more, 2 slower (3×64×40
++4.5%, 3×2×40 +2.9%), mean -14.6%; the 88 left alone run the code before and measure +0.4% on average.
+Left on the table by the rule: 54 of the first sweep's shapes where the blocks won by 4% or more
+outside it, the largest at 100 rows a few deep and 48 wide (-18 to -37%).
+
+**How close to the limit.** This CPU has two ports that multiply and add, so a vector multiply-add
+costs at least half a cycle. A harness that reads the PMU around the kernel alone (`perf_event_open`,
+one core, 198×8×32) measured 52.4 cycles for a block of 96 multiply-adds: 0.546 cycles each, 91.5% of
+that bound. In the bench, 200×8×32 is 3,630 cycles for 6,400 multiply-adds, 0.57 each with about 110 cycles
+of graph overhead in them, against LIBXSMM's 0.58. The same harness showed that indexed addressing
+costs nothing here, that steps added from memory (`add reg, [mem]`) cost about three cycles a block,
+and that each instruction of driver code around a call costs a quarter to a third of a cycle; the
+kernel's shape follows from those three numbers.
+
+Closed on the way (scratch builds, lowest of three unless said):
+- One kernel walking groups and blocks from steps in memory: 7×8×32 330 and 16×8×32 498, against 304
+  and 461 for the committed form, whose steps sit in registers (another session).
+- A second call for the groups of two: 7×8×32 328, against 304 to 311 for one call that runs both.
+- Across the blocks instead of down them for deep passes of many rows: 1000×8×64 40,131 against
+  38,989, 64×64×64 17,361 against 17,121.
+- Down each block wherever a pass has eight blocks or more (`a10`, five rounds): 16×16×1000 -4.7%,
+  5×8×1024 -4.8%, 7×64×320 -7.1%, but 12×16×512 +15.7%, 3×4×512 +15.0%, 6×32×256 +4.1%, against the
+  committed order. No rule separates them yet.
+- `prefetchw` of the next block's sums (PMU harness, kernel alone): 1000×4×64 -6.9%, 1000×8×64 -1.6%,
+  but 200×8×32 +5.9%, 1000×8×32 +6.6%, 64×4×64 +6.2%.
+
+## 6c. One block of 16 columns walked down in groups of six rows, hand-written asm (commit 48504bc)
+
+What §6b showed for 32 columns, tried at 16: six rows by two vectors, twelve sums, two vectors of
+factors and two broadcasts in turn, in asm, with the rows of `a` read in place from two registers (the
+first row and the fourth). One call runs every row: groups of six, then of five, four and three as
+the row count needs, never fewer than four rows in a group except at seven rows (four and three).
+Fast only, the first pass only, products read in place, passes of exactly 16 columns, from seven
+rows; the held kernel keeps what it took (8 rows or more, at most 6 deep). Raw rows: `tall-block.txt`.
+
+A sweep of 180 shapes at 16 columns (2 to 200 rows, 1 to 200 deep, three rounds) set the row bound:
+under seven rows the kernel is level with the compiled ones on average and 2 to 5% slower at three
+rows, so it leaves those alone. The 75 shapes it takes: 74 faster by 2% or more, none slower, mean
+-13.5%, from -2% (200 deep) to -31%.
+
+The kernel as committed (`r5`) against the code before (`r3`, ee68a8b) and LIBXSMM, same session,
+lowest of five, one process per shape:
+
+| shape | before | after | change | LIBXSMM | after against LIBXSMM |
+|---|---:|---:|---:|---:|---:|
+| 16×16×16 | 590 | 457 | -22.5% | 534 | 14% ahead |
+| 13×16×16 | 573 | 419 | -26.9% | 473 | 11% ahead |
+| 7×16×16 | 346 | 297 | -14.2% | 359 | 17% ahead |
+| 100×7×16 | 1,491 | 1,032 | -30.8% | 1,165 | 11% ahead |
+| 200×8×16 | 2,449 | 1,973 | -19.4% | 2,307 | 14% ahead |
+| 64×64×16 | 4,856 | 4,458 | -8.2% | 5,936 | 25% ahead |
+| 1000×4×16 (held) | 5,938 | 5,989 | +0.9% | 6,527 | 8% ahead |
+| 6×8×16 (not taken) | 262 | 241 | -8.0% (242 at 43dcda2 too: code placement) | 271 | 11% ahead |
+| 24×24×24 (not taken) | 1,109 | 1,112 | +0.3% | 1,087 | 2.3% behind |
+| 48×48×48 (not taken) | 7,240 | 7,237 | 0.0% | 7,998 | 10% ahead |
+| 8×8×8 (not taken) | 216 | 215 | -0.5% | 247 | 13% ahead |
+
+The shapes of §6b, in that session, `r5`: 200×8×32 3,634 against LIBXSMM's 3,695, 64×4×64 1,501
+against 1,565, 100×16×32 3,510 against 3,514, 32×32×32 2,289 against 2,298, 200×8×40 4,905 against
+5,166, and 8×16×2000 20,423 against 19,119.
+
+This also retires the 16×16×16 regression §1 left open (529 at the baseline, 572 after; now 457).
+
+The hand-written six-row kernel §5 rejected gained nothing at 200×8×32 and 64×4×64; its design is not
+recorded beyond that. This one follows what §6b measured to matter: two row pointers with indexed
+addresses, steps in registers, and every group of a block in one call.
+
 ## 7a. Status of the goal
 
-Not met. Saturation is not declared.
+Not met. Saturation is not declared for the campaign. What is declared is the limit below: where the
+single-thread small-product work stands after §6b and §6c, with the evidence for each part.
 
-Open against the stated bar (beat LIBXSMM on every shape, beat OpenBLAS and BLIS on eight threads):
-- Single-thread, LIBXSMM ahead: 1×64×100 (36%), 8×16×2000 (14%), 200×8×32 (15%), 100×16×32 (12%),
-  64×4×64 (9%), 16³ (8%, including the unisolated regression in §1), 200×8×40 (6%), 32³ (6%).
-- Eight threads, rayon: behind OpenBLAS at 256³ (7%), 512³ (4%), 1024³ (3%), 200×1000×1000 (9%).
-  Awake workers close most of that, but they are a host decision.
+**Closed since the last status** (single thread, Fast, LIBXSMM in the same session, lowest of five):
+
+| shape | LIBXSMM ahead before | now |
+|---|---:|---:|
+| 200×8×32 | 17 to 21% | ours 1.4% ahead |
+| 64×4×64 | 17% | ours 3.5% ahead |
+| 100×16×32 | 15% | level (3,511 against 3,515) |
+| 32×32×32 | 10% | level (2,291 against 2,296) |
+| 200×8×40 | 3% | ours 5.3% ahead |
+| 16×16×16 | 10% | ours 14% ahead (457 against 534) |
+
+At the 32-column shapes both libraries now run within about 15% of the two-port bound (§6b), so what
+is left there is small for either. At 16×16×16 ours takes 457 cycles for 512 multiply-adds, 0.89
+each with the graph's overhead in them: the bound is far off at this size, where a call's fixed cost
+is a large share. What holds it there was not measured.
+
+**Still open** against the stated bar (beat LIBXSMM on every shape, beat OpenBLAS and BLIS on eight
+threads):
+- 8×16×2000: LIBXSMM 6 to 10% ahead in three sessions, from 15% (noisy: ours was 6 to 9% faster than
+  the code before in two sessions and level with it in the third). The two execute the same
+  number of instructions (63,670 against 63,788), so the rest is not instruction count. The likely
+  cause, not measured, is how `b`, 128 KB, moves through the cache: the order of blocks and groups,
+  which `a10` changed without a consistent gain.
+- Tall products of two blocks or more: 1000×8×64 3.2%, 64×32×64 2.7%, 1000×4×64 2.6% behind. Ours walks
+  16 groups down one block, then the next. An earlier build with both loops inside the asm was 1 to 2%
+  better at 1000×4×64 and 64×32×64 and 2 to 6% worse at 200×8×64 and 1000×8×32.
+- Within noise, behind: 64×64×64 0.8%, 200×8×64 0.6%, 500×16×96 0.4%. 24×24×24 is 2.3% behind (1,112
+  against 1,087); neither kernel reaches 24 columns.
+- Widths that are not whole blocks of 32 (or 32 and 8) keep the code before, and were not raced
+  against LIBXSMM again here.
+- Eight threads, rayon, behind OpenBLAS: 256³ 7%, 512³ 4%, 1024³ 3%, 200×1000×1000 9%. Not touched and
+  not remeasured in this round: these products pack `b`, and the new blocks only run on products read
+  in place. Awake workers close most of that, but they are a host decision.
 
 Closed routes (with evidence): a hand-written six-row kernel, the row-pointer store walk, one block
-instead of two for the four-row path, the scalar one-row tail, inlining the three-row kernel, and
-sharing packed `b` up to 8 MB. Closed by constraint: packing `a` for the depth-8 kernel.
+instead of two for the four-row path, the scalar one-row tail, inlining the three-row kernel, sharing
+packed `b` up to 8 MB, and the five of §6b. The first hand-written six-row kernel stays rejected; §6c
+is a different one. Withdrawn: §7's claim that the depth-8 kernel needs packed `a`. It needed fewer
+rows per group, three, whose scales one register addresses.
 
-What the evidence says about the remaining single-thread gap: it is instruction count (10 to 20% more
-than LIBXSMM at similar IPC), concentrated in per-group scalar code of the depth-8 block kernel. The
-only fix found that removes that code needs packed `a`, which is forbidden, so the remaining gap may be
-a limit of ahead-of-time code with these register counts on this CPU. That is a hypothesis, not a
-measured ceiling: no code path has been shown to be unable to reach LIBXSMM's count.
+What the evidence does not show: that 8×16×2000 or the tall shapes are at a limit. Their gaps are
+measured, their causes are hypotheses, and no bound has been measured for them, so they are open
+work, not saturation.
 
-1. **Single-thread small and tall shapes** (§2): 8×16×2000 (-14%), 200×8×32 (-15%), 100×16×32 (-12%),
-   64×4×64 (-9%), 16³ (-8%), 32³ (-6%), 1×64×100 (-36%). LIBXSMM generates code for each exact shape.
-   Next: hand-written kernels for depth-8 strips, a one-row kernel for widths that are not a multiple
-   of 8, and an investigation of the 16³ regression.
-2. **Eight-thread sharing** (§3): 1024³ runs at 75% of peak against OpenBLAS's 78%. Untried: workers
+1. **More widths for the two asm kernels**: 16-column blocks of wider passes (48, 80 and the like, which
+   the 32-column rule leaves alone because of the 16 it would leave), and 24 columns.
+2. **Order of blocks and groups** for wide passes of few rows and for tall passes of several blocks.
+3. **Eight-thread sharing** (§3): 1024³ runs at 75% of peak against OpenBLAS's 78%. Untried: workers
    sharing one packed pass of `b` at a time, as BLIS does.
-3. **Elementwise and CubeCL**: residual gaps of up to 17% on two memory layouts; cause not found.
-4. **Code size**: the three-step loops (about 1,800) could be trimmed to the combinations real graphs use.
+4. **The widths the rule leaves alone** (54 measured wins of 4% or more), each needing a cheaper path
+   for the columns the blocks leave.
+5. **Elementwise and CubeCL**: residual gaps of up to 17% on two memory layouts; cause not found.
+6. **Code size**: the three-step loops (about 1,800) could be trimmed to the combinations real graphs use.
 
 ## 8. Reproduce
 
