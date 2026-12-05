@@ -249,15 +249,19 @@ public:
         }
         // One receiver per distinct layout the recognized pipelines read (byte slices are u8).
         std::vector<SliceLayout> layouts;
+        bool data = false;
         for (size_t index = 0; dynamicGenerators && index < document.comprehensions.size(); ++index)
         {
             const Comprehension& node = document.comprehensions[index];
-            if (!knownDataOp(node, plan(node, {}, fuse && !node.lengthPrefix.empty(), node.reducer), index)) continue;
+            const auto op = knownDataOp(node, plan(node, {}, fuse && !node.lengthPrefix.empty(), node.reducer), index);
+            if (!op) continue;
+            data = true;
+            if (op->consumer == Consumer::Sink) continue; // A bound call: no receiver.
             const auto layout = sliceLayout(node.clauses.front().sliceKind).value_or(SliceLayout{"u8", 1, 1});
             if (std::none_of(layouts.begin(), layouts.end(), [&](const SliceLayout& known) { return known.receiver() == layout.receiver(); }))
                 layouts.push_back(layout);
         }
-        if (!layouts.empty())
+        if (data)
         {
             // The data plane's alias global (nil when the runtime did not install the extension)
             // and the receivers, annotated so Luau's code generator lowers the calls.
@@ -428,7 +432,40 @@ private:
     const std::vector<size_t>& localFilters;
 
 public:
-    std::vector<size_t> pendingLocalFilters;
+    std::vector<size_t> pendingLocalFilters, assumedLocalFilters;
+    std::unordered_set<std::string_view> declaredNames;
+    bool declaredNamesKnown = false;
+
+    // Whether the source may declare a local called `name`: some occurrence follows `local`,
+    // `const`, `for`, `function`, a comma or an opening bracket. A guess the compiler checks.
+    bool maybeDeclared(std::string_view name)
+    {
+        if (!declaredNamesKnown)
+        {
+            declaredNamesKnown = true;
+            bool declares = false;
+            for (size_t at = 0; at < source.size();)
+            {
+                const auto word = [&](size_t i) { return std::isalnum(static_cast<unsigned char>(source[i])) || source[i] == '_'; };
+                if (!word(at))
+                {
+                    if (!std::isspace(static_cast<unsigned char>(source[at]))) declares = source[at] == ',' || source[at] == '(' || source[at] == '{';
+                    ++at;
+                    continue;
+                }
+                const size_t begin = at;
+                while (at < source.size() && word(at)) ++at;
+                const std::string_view text = std::string_view(source).substr(begin, at - begin);
+                if (text == "local" || text == "const" || text == "for" || text == "function") declares = true;
+                else
+                {
+                    if (declares) declaredNames.insert(text);
+                    declares = false;
+                }
+            }
+        }
+        return declaredNames.count(name) != 0;
+    }
 
 private:
 
@@ -823,18 +860,22 @@ private:
     // A pipeline whose buffer path is a known data operation: a lone leading slice generator,
     // the projection exactly its binding, no filter or one `binding <op> literal` filter, and a
     // consumer the data plane computes bit for bit as the scalar loop would (sum, min, max,
-    // count). Everything else keeps the fused scalar loop: arbitrary expressions have effects.
+    // count); or a float buffer scaled into another. Everything else keeps the fused scalar loop:
+    // arbitrary expressions have effects.
     // How many identifier-threshold candidates one chunk may hand the compiler's second pass.
     static constexpr size_t maxLocalFilterCandidates = 256;
     // Below this many elements the receiver's unrolled native sum beats the bound call under
     // jit; above it the bound call's vectorized loop wins (dream.data, "What it costs").
     static constexpr size_t boundSumThreshold = 4096;
+    // Below this many elements the native loop beats the bound `data.scale` call (it costs about
+    // 120 ns; the loop 6 ns an element).
+    static constexpr size_t boundScaleThreshold = 16;
 
     struct KnownDataOp
     {
         Consumer consumer = Consumer::Count;
         std::string comparison; // Data-plane comparison name; empty without a filter.
-        std::string threshold;  // The literal or identifier, as written.
+        std::string threshold;  // The literal or identifier, as written. A sink's factor.
         bool identifier = false; // The threshold is an identifier verified to be an outer local.
     };
 
@@ -887,6 +928,18 @@ private:
         text = trim(text);
         if (!numberLiteral(text) && !(identifierName(text) && text != name)) return false;
         threshold = std::string(text);
+        return true;
+    }
+
+    // `name * factor` or `factor * name`, a number literal or another name, and nothing else.
+    static bool scaling(std::string_view text, std::string_view name, std::string& factor)
+    {
+        const size_t times = text.find('*');
+        if (times == std::string_view::npos) return false;
+        std::string_view left = trim(text.substr(0, times)), right = trim(text.substr(times + 1));
+        if (right == name) std::swap(left, right);
+        if (left != name || (!numberLiteral(right) && !(identifierName(right) && right != name))) return false;
+        factor = std::string(right);
         return true;
     }
 
@@ -961,11 +1014,19 @@ private:
             if (node.clauses.size() != 1 || !literalComparison(text(node.projection), name, op.comparison, op.threshold))
                 return std::nullopt;
             break;
-        case Consumer::Materialize:
         case Consumer::Sink:
+        {
+            // A buffer scaled into another of the same float layout. Integer kinds keep the loop.
+            const auto from = sliceLayout(generator.sliceKind), to = sliceLayout(node.sinkKind);
+            if (node.clauses.size() != 1 || !from || !to || (from->kind != "f32" && from->kind != "f64") || from->name() != to->name() ||
+                !scaling(text(node.projection), name, op.threshold))
+                return std::nullopt;
+            break;
+        }
+        case Consumer::Materialize:
             return std::nullopt;
         }
-        if (!op.comparison.empty() && !numberLiteral(op.threshold))
+        if (!op.threshold.empty() && !numberLiteral(op.threshold))
         {
             // An identifier: only once the compiler has verified it names an outer local, read
             // once instead of per element with no observable difference. The candidate list is
@@ -973,10 +1034,18 @@ private:
             op.identifier = true;
             if (std::find(localFilters.begin(), localFilters.end(), index) == localFilters.end())
             {
-                if (pendingLocalFilters.size() < maxLocalFilterCandidates &&
-                    std::find(pendingLocalFilters.begin(), pendingLocalFilters.end(), index) == pendingLocalFilters.end())
+                const bool assume = !localFilters.empty() && localFilters.front() == SIZE_MAX && maybeDeclared(op.threshold);
+                if (std::find(pendingLocalFilters.begin(), pendingLocalFilters.end(), index) != pendingLocalFilters.end())
+                {
+                    if (!assume) return std::nullopt;
+                }
+                else
+                {
+                    if (pendingLocalFilters.size() >= maxLocalFilterCandidates) return std::nullopt;
                     pendingLocalFilters.push_back(index);
-                return std::nullopt;
+                    if (!assume) return std::nullopt;
+                    assumedLocalFilters.push_back(index);
+                }
             }
         }
         return op;
@@ -1405,7 +1474,20 @@ private:
         // An empty span after normalization may start past the buffer (`buf[300:400]` of 256
         // bytes); the loop runs zero times and the data plane is not consulted.
         out += "if " + operations + "_data" +
-            (op.identifier ? " and " + operations + "_typeof(" + op.threshold + ") == \"number\"" : "") + " then ";
+            (op.identifier ? " and " + operations + "_typeof(" + op.threshold + ") == \"number\"" : "");
+        if (op.consumer == Consumer::Sink)
+        {
+            // Only when every write fits: otherwise the loop writes what does, then raises.
+            const std::string at = e.sink + "_at" + (e.sinkField ? " + " + std::to_string(e.sinkField) : "");
+            // A NaN factor takes the loop too: which of two NaNs a multiply keeps is unspecified.
+            if (op.identifier) out += " and " + op.threshold + " == " + op.threshold;
+            out += " and " + p + "_n >= " + std::to_string(boundScaleThreshold) + " and " + at + " + (" + p + "_n - 1) * " +
+                std::to_string(e.sinkStride) + " + " + std::to_string(e.sinkSize) + " <= " + e.sink + "_len then " + operations +
+                "_data.scale(" + p + "_src, \"" + layout.name() + "\", " + offset + ", " + p + "_n, " + op.threshold + ", " + e.sink +
+                ", " + at + ") " + e.cursor + " = " + p + "_n ";
+            return;
+        }
+        out += " then ";
         // `sumGt(span, t)`, `min(span)`, `anyLe(span, t)`: the member and its arguments.
         const std::string suffix = op.comparison.empty() ? "" : capitalized(op.comparison);
         const std::string arguments = span + (op.comparison.empty() ? "" : ", " + op.threshold);
@@ -1823,6 +1905,7 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
     result.sliceSites = std::move(output.sliceSites);
     result.preludeStatements = lowerer.prelude();
     result.pendingLocalFilters = std::move(lowerer.pendingLocalFilters);
+    result.assumedLocalFilters = std::move(lowerer.assumedLocalFilters);
     result.localSites.resize(document.locals.size());
     result.parameterSites.resize(document.parameters.size());
     merge(result.localSites, output.localSites);

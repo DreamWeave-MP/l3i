@@ -265,13 +265,10 @@ fn agree(source: &str) {
         let function = runtime.load_function(&script)?;
         function.invoke::<String, _>(&runtime.stack(), ())
     };
-    let expected = run(&plain);
-    let actual = run(&with_data);
-    match (expected, actual) {
-        (Ok(expected), Ok(actual)) => assert_eq!(expected, actual, "{source}"),
-        (Err(expected), Err(actual)) => assert_eq!(expected.to_string(), actual.to_string(), "{source}"),
-        (expected, actual) => panic!("{source}: plain {expected:?} vs data {actual:?}"),
-    }
+    // Errors are reported by the script: one that reaches here would hide everything it reports.
+    let expected = run(&plain).unwrap_or_else(|e| panic!("plain: {e}\n{source}"));
+    let actual = run(&with_data).unwrap_or_else(|e| panic!("data: {e}\n{source}"));
+    assert_eq!(expected, actual, "{source}");
 }
 
 #[test]
@@ -389,6 +386,104 @@ fn recognized_buffer_pipelines_agree_with_the_scalar_loop_and_call_the_data_plan
     runtime
         .exec(&format!("local a, b = 1, 1000 local total, hot, least, n = (function() {pipelines} end)() assert(total == 2997 and hot == 428 and least == 0 and n == 1000) assert(calls == 1, 'no alias, no receiver')"))
         .unwrap();
+}
+
+#[test]
+fn a_scaled_buffer_sink_agrees_with_the_scalar_loop_and_calls_the_data_plane_once() {
+    agree(
+        r"
+        local function note(v) table.insert(report, tostring(v)) end
+        local odd = { 0, -0.0, 1, 0.1, -3.75, 1e-40, 3e38, 1e308, math.huge, -math.huge, 0 / 0, 16777217 }
+        local function filled(kind, count, stride)
+            local b = buffer.create(count * stride + 8)
+            for i = 0, count - 1 do (buffer :: any)['write' .. kind](b, i * stride, odd[i % #odd + 1]) end
+            return b
+        end
+        local half, text, nothing = 0.5, 'ten', nil
+        local singles, doubles, strided = filled('f32', 300, 4), filled('f64', 300, 8), filled('f32', 300, 16)
+        local function bytes(b) note((string.gsub(buffer.tostring(b), '.', function(c) return string.format('%02x', string.byte(c)) end))) end
+        local function attempt(f) local ok, e = pcall(f) note(`{ok}:{e}`) end
+        buffer.writeu32(singles, 40, 0x7fc12345) -- A NaN of its own.
+        for _, k in { 2, -1, 0.1, 0, 1e300, math.huge, 0 / 0, -(0 / 0) } do
+            local f, d, s = buffer.create(1300), buffer.create(2500), buffer.create(5000)
+            into(f, 'f32')[for v in singles[1:300, 'f32'] => v * k] bytes(f)
+            into(d, 'f64', 16)[for v in doubles[1:300, 'f64'] => v * k] bytes(d)
+            into(s, 'f32@16', 4)[for v in strided[2:299, 'f32@16'] => v * k] bytes(s)
+        end
+        local out = buffer.create(1200)
+        local _, n = into(out, 'f32')[for v in singles[1:300, 'f32'] => v * -0x2] note(n) bytes(out)
+        _, n = into(out, 'f32')[for v in singles[10:5, 'f32'] => v * 2] note(n)
+        _, n = into(out, 'f32')[for v in singles[900:999, 'f32'] => v * 2] note(n)
+        -- The last record need only hold its field.
+        local tight = buffer.create(299 * 16 + 4)
+        _, n = into(tight, 'f32@16')[for v in strided[1:300, 'f32@16'] => v * half] note(n) bytes(tight)
+        -- Too small: what fits is written, then it raises.
+        local small = buffer.create(1000)
+        attempt(function() into(small, 'f32')[for v in singles[1:300, 'f32'] => v * half] end) bytes(small)
+        attempt(function() into(small, 'f32', 1e300)[for v in singles[1:300, 'f32'] => v * half] end)
+        attempt(function() into(singles, 'f32')[for v in singles[1:300, 'f32'] => v * half] end)
+        attempt(function() into(small, 'f32')[for v in singles[1:300, 'f32'] => v * text] end)
+        attempt(function() into(small, 'f32')[for v in singles[1:300, 'f32'] => v * nothing] end)
+        attempt(function() into(small, 'f32')[for v in singles[1:10, 'f32'] => v * '2'] end) bytes(small)
+        local scaled = setmetatable({}, { __mul = function(a, b) return 7 end })
+        attempt(function() into(small, 'f32')[for v in singles[1:10, 'f32'] => v * scaled] end) bytes(small)
+    ",
+    );
+    let runtime = runtime();
+    runtime
+        .exec(
+            r"
+            calls = 0
+            local real = __l3i_data
+            __l3i_data = setmetatable({}, {__index = function(_, name)
+                return function(...) calls += 1 return real[name](...) end
+            end})
+            from, to = buffer.create(4000), buffer.create(4000)
+        ",
+        )
+        .unwrap();
+    for (body, calls) in [
+        ("into(to, 'f32')[for v in from[1:1000, 'f32'] => v * 2]", 1),
+        ("local k = 3 into(to, 'f32@16', 4)[for v in from[1:200, 'f32@16'] => v * k]", 1),
+        ("into(to, 'f32')[for v in from[1:1000, 'f32'] => v * global]", 0),
+        ("into(to, 'f32')[for v in from[1:1000, 'f32'] => 2 * v]", 1),
+        ("local k = 3 into(to, 'f32')[for v in from[1:1000, 'f32'] => k * v]", 1),
+        ("local k = 0 / 0 into(to, 'f32')[for v in from[1:1000, 'f32'] => v * k]", 0),
+        ("local k = 3 into(to, 'f32')[for k in from[1:1000, 'f32'] => k * k]", 0),
+        ("into(to, 'f32')[for v in from[1:1000, 'f32'] => global * v] local global = 1", 0),
+        ("do local global = 1 end into(to, 'f32')[for v in from[1:1000, 'f32'] => v * global]", 0),
+        ("into(to, 'f32')[for v in from[1:1000, 'f32'] => v * 2 + 1]", 0),
+        ("into(to, 'f32')[for v in from[1:500, 'f64'] => v * 2]", 0),
+        ("into(to, 'i32')[for v in from[1:1000, 'i32'] => v * 2]", 0),
+        ("into(to, 'f32')[for v in from[1:1000, 'f32'] if v > 0 => v * 2]", 0),
+    ] {
+        runtime
+            .exec(&format!("calls = 0 global = 2 (function() {body} end)() assert(calls == {calls}, calls)"))
+            .unwrap();
+    }
+}
+
+#[test]
+fn named_factors_and_thresholds_compile_in_linear_time() {
+    let time = |count: usize, pipeline: &str| {
+        let source = format!("local a, out, k = ...\n{}", format!("{pipeline}\n").repeat(count));
+        let start = std::time::Instant::now();
+        l3i::source::compile(&source, &l3i::source::CompileOptions::default()).unwrap();
+        start.elapsed()
+    };
+    for pipeline in ["into(out, 'f32')[for v in a[1:9, 'f32'] => v * k]", "out = any[for v in a[1:9, 'f32'] => v > k]"]
+    {
+        time(10, pipeline);
+        // Other tests compete for the machine: the best of a few tries.
+        let (mut short, mut long) = (time(25, pipeline), time(200, pipeline));
+        for _ in 0..8 {
+            if long < short * 30 {
+                break;
+            }
+            (short, long) = (short.min(time(25, pipeline)), long.min(time(200, pipeline)));
+        }
+        assert!(long < short * 30, "{pipeline}: {short:?} {long:?}");
+    }
 }
 
 #[test]
