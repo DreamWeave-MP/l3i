@@ -724,6 +724,28 @@ const BROAD: [(usize, usize, usize); 24] = [
     (2, 1, 128),
 ];
 
+/// One block of 16 columns walked down in groups of six rows and fewer: the fewest rows and one fewer,
+/// each number of rows six leaves, depths counted eight, four and one at a time and past what the held
+/// kernel takes, a later pass, and many groups.
+const TALL: [(usize, usize, usize); 16] = [
+    (6, 8, 16),
+    (7, 7, 16),
+    (7, 1, 16),
+    (8, 7, 16),
+    (9, 8, 16),
+    (10, 9, 16),
+    (11, 12, 16),
+    (12, 16, 16),
+    (13, 23, 16),
+    (14, 7, 16),
+    (15, 13, 16),
+    (16, 16, 16),
+    (19, 31, 16),
+    (200, 8, 16),
+    (7, 300, 16),
+    (13, 520, 16),
+];
+
 /// Every boundary the kernels branch on, in each dimension: row groups, narrow and wide column
 /// blocks, packing passes and column passes. Results must be the ordered triple loop's, to the bit.
 #[test]
@@ -803,7 +825,8 @@ fn matmul_every_kernel_boundary_matches_the_ordered_triple_loop() {
         .chain(FOURS_WIDE)
         .chain(HELD)
         .chain(RAGGED_ROW)
-        .chain(BROAD);
+        .chain(BROAD)
+        .chain(TALL);
     let budget = Budget::new(1 << 24);
     for (m, k, n) in shapes {
         let a: Vec<f32> = (0..m * k).map(|_| sign(&mut rng)).collect();

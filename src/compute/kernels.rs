@@ -2139,6 +2139,230 @@ pub(crate) fn short_broad_reaches_the_kernel(scales: usize, factors: usize, outp
     unsafe { fused_broad(scales, factors, &mut out, at) };
 }
 
+/// Columns of a block two vectors wide, as [`NR`], for the kernel that walks down one.
+#[cfg(target_arch = "x86_64")]
+const TALL: usize = 16;
+/// The fewest rows [`fused_tall`] takes: fewer run as fast or faster through the kernels compiled for
+/// them.
+#[cfg(target_arch = "x86_64")]
+const TALL_FROM: usize = 7;
+/// One product of a tall kernel: two vectors of factors from `$b`, then each row's scale, `$at` bytes
+/// along the row, into the row's two sums.
+#[cfg(target_arch = "x86_64")]
+macro_rules! tall_product {
+    ($at:literal, $b:literal, [$(($row:literal, $scale:literal, $low:literal, $high:literal)),+]) => {
+        concat!(
+            "vmovups ymm12, [", $b, "]\n",
+            "vmovups ymm13, [", $b, " + 32]\n",
+            $(
+                "vbroadcastss ymm", $scale, ", [", $row, " + ", $at, "]\n",
+                "vfmadd231ps ymm", $low, ", ymm", $scale, ", ymm12\n",
+                "vfmadd231ps ymm", $high, ", ymm", $scale, ", ymm13\n",
+            )+
+        )
+    };
+}
+/// Four products of a tall kernel, at those bytes along the rows, and the factors moved past them.
+#[cfg(target_arch = "x86_64")]
+macro_rules! tall_four {
+    ($first:literal, $second:literal, $third:literal, $fourth:literal, $rows:tt) => {
+        concat!(
+            tall_product!($first, "{pk}", $rows),
+            tall_product!($second, "{pk} + {bs}", $rows),
+            tall_product!($third, "{pk} + {bs}*2", $rows),
+            tall_product!($fourth, "{pk} + {bs3}", $rows),
+            "lea {pk}, [{pk} + {bs}*4]\n",
+        )
+    };
+}
+/// The asm of a tall kernel for every group of one size: `steps` counts them `$count` bytes in, and their
+/// labels start with `$t`. Each row is where its scales are, where its sums go, the register its scale
+/// is broadcast to, and its two sums. The products come eight to a turn of the loop, then four if there
+/// are four, then one to a turn. `a3` is the fourth row of scales, then of sums.
+#[cfg(target_arch = "x86_64")]
+macro_rules! tall_groups_of {
+    ($t:literal, $count:literal, [$(($row:literal, $out:literal, $scale:literal, $low:literal, $high:literal)),+]) => {
+        concat!(
+            "cmp qword ptr [{st} + ", $count, "], 0\n",
+            "je ", $t, "9f\n",
+            ".p2align 5\n",
+            $t, "0:\n",
+            $(
+                "vxorps ymm", $low, ", ymm", $low, ", ymm", $low, "\n",
+                "vxorps ymm", $high, ", ymm", $high, ", ymm", $high, "\n",
+            )+
+            "lea {a3}, [{ag} + {s}*2]\n",
+            "add {a3}, {s}\n",
+            "mov {n}, [{st} + 48]\n",
+            "test {n}, {n}\n",
+            "jz ", $t, "2f\n",
+            $t, "1:\n",
+            tall_four!("0", "4", "8", "12", [$(($row, $scale, $low, $high)),+]),
+            tall_four!("16", "20", "24", "28", [$(($row, $scale, $low, $high)),+]),
+            "add {ag}, 32\n",
+            "add {a3}, 32\n",
+            "dec {n}\n",
+            "jnz ", $t, "1b\n",
+            $t, "2:\n",
+            "mov {n}, [{st} + 56]\n",
+            "test {n}, 4\n",
+            "jz ", $t, "3f\n",
+            tall_four!("0", "4", "8", "12", [$(($row, $scale, $low, $high)),+]),
+            "add {ag}, 16\n",
+            "add {a3}, 16\n",
+            $t, "3:\n",
+            "and {n}, 3\n",
+            "jz ", $t, "5f\n",
+            $t, "4:\n",
+            tall_product!("0", "{pk}", [$(($row, $scale, $low, $high)),+]),
+            "add {pk}, {bs}\n",
+            "add {ag}, 4\n",
+            "add {a3}, 4\n",
+            "dec {n}\n",
+            "jnz ", $t, "4b\n",
+            $t, "5:\n",
+            "lea {a3}, [{o} + {os}*2]\n",
+            "add {a3}, {os}\n",
+            $(
+                "vmovups [", $out, "], ymm", $low, "\n",
+                "vmovups [", $out, " + 32], ymm", $high, "\n",
+            )+
+            "add {ag}, {da}\n",
+            "add {pk}, {db}\n",
+            "add {o}, {d}\n",
+            "dec qword ptr [{st} + ", $count, "]\n",
+            "jnz ", $t, "0b\n",
+            $t, "9:\n",
+        )
+    };
+}
+/// Every row of a fresh fused pass down one block of 16 columns, in groups of six rows, then of five,
+/// four and three, as many of each as `steps` says: up to twelve sums, two vectors of factors and
+/// two broadcasts in turn fill the sixteen registers, chosen by hand, and a group costs its
+/// multiply-adds, broadcasts, loads and stores and a handful of instructions more. The same
+/// multiply-adds in the same order: the same bits.
+///
+/// # Safety
+/// `avx2` and `fma` are available. `steps` is the bytes from one row to the next of scales, of factors
+/// and of sums; from one group of six rows to the next in the scales, less the four bytes a product
+/// walks them; what the products walk the factors, negated; from one group of six to the next in the
+/// sums; how many times eight products a group has and how many more; the first and the third again,
+/// which each smaller size of group takes off its steps; and the groups of six, five, four and three
+/// rows, which the kernel counts down. Every row they lead to has its scales and factors readable
+/// and its sums writable, as [`fused_tall`] lays them out.
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn tall_asm(a: *const Element, b: *const Element, o: *mut Element, steps: &mut [usize; 14]) {
+    let [s, bs, os, da, db, d, ..] = *steps;
+    // SAFETY: the caller's.
+    unsafe {
+        std::arch::asm!(
+            "lea {bs3}, [{bs} + {bs}*2]",
+            tall_groups_of!("2", "80", [
+                ("{ag}", "{o}", "14", "0", "1"),
+                ("{ag} + {s}", "{o} + {os}", "15", "2", "3"),
+                ("{ag} + {s}*2", "{o} + {os}*2", "14", "4", "5"),
+                ("{a3}", "{a3}", "15", "6", "7"),
+                ("{a3} + {s}", "{a3} + {os}", "14", "8", "9"),
+                ("{a3} + {s}*2", "{a3} + {os}*2", "15", "10", "11")
+            ]),
+            "sub {da}, [{st} + 64]",
+            "sub {d}, [{st} + 72]",
+            tall_groups_of!("3", "88", [
+                ("{ag}", "{o}", "14", "0", "1"),
+                ("{ag} + {s}", "{o} + {os}", "15", "2", "3"),
+                ("{ag} + {s}*2", "{o} + {os}*2", "14", "4", "5"),
+                ("{a3}", "{a3}", "15", "6", "7"),
+                ("{a3} + {s}", "{a3} + {os}", "14", "8", "9")
+            ]),
+            "sub {da}, [{st} + 64]",
+            "sub {d}, [{st} + 72]",
+            tall_groups_of!("4", "96", [
+                ("{ag}", "{o}", "14", "0", "1"),
+                ("{ag} + {s}", "{o} + {os}", "15", "2", "3"),
+                ("{ag} + {s}*2", "{o} + {os}*2", "14", "4", "5"),
+                ("{a3}", "{a3}", "15", "6", "7")
+            ]),
+            "sub {da}, [{st} + 64]",
+            "sub {d}, [{st} + 72]",
+            tall_groups_of!("5", "104", [
+                ("{ag}", "{o}", "14", "0", "1"),
+                ("{ag} + {s}", "{o} + {os}", "15", "2", "3"),
+                ("{ag} + {s}*2", "{o} + {os}*2", "14", "4", "5")
+            ]),
+            st = in(reg) steps.as_mut_ptr(),
+            ag = inout(reg) a => _,
+            a3 = out(reg) _,
+            s = in(reg) s,
+            pk = inout(reg) b => _,
+            bs = in(reg) bs,
+            bs3 = out(reg) _,
+            o = inout(reg) o => _,
+            os = in(reg) os,
+            n = out(reg) _,
+            da = inout(reg) da => _,
+            db = in(reg) db,
+            d = inout(reg) d => _,
+            out("ymm0") _, out("ymm1") _, out("ymm2") _, out("ymm3") _,
+            out("ymm4") _, out("ymm5") _, out("ymm6") _, out("ymm7") _,
+            out("ymm8") _, out("ymm9") _, out("ymm10") _, out("ymm11") _,
+            out("ymm12") _, out("ymm13") _, out("ymm14") _, out("ymm15") _,
+            options(nostack),
+        );
+    }
+}
+/// How `m` rows, seven or more, divide into groups of six, five, four and three: as many sixes as leave
+/// no group under four rows, which only seven rows have to. A sum waits four cycles for the one before it, so fewer
+/// than eight of them leave the multipliers idle.
+#[cfg(target_arch = "x86_64")]
+const fn tall_groups(m: usize) -> [usize; 4] {
+    let sixes = m / 6;
+    match (m % 6, sixes) {
+        (0, _) => [sixes, 0, 0, 0],
+        (1, 1) => [0, 0, 1, 1],
+        (1, _) => [sixes - 2, 1, 2, 0],
+        (2, _) => [sixes - 1, 0, 2, 0],
+        (3, _) => [sixes - 1, 1, 1, 0],
+        (4, _) => [sixes, 0, 1, 0],
+        _ => [sixes, 1, 0, 0],
+    }
+}
+/// Every row of a fresh fused pass down one whole block of 16 columns, in one call: see [`tall_asm`].
+/// `scales.groups` is the rows.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+fn fused_tall(scales: ScaleRows<'_>, factors: FactorRows<'_>, out: &mut [Element], at: Block) {
+    let ScaleRows { rows, groups: m, step, .. } = scales;
+    assert!(rows > 0 && m >= TALL_FROM && factors.blocks == 1 && at.fresh && at.cols == TALL);
+    assert!((m - 1).saturating_mul(step).saturating_add(rows) <= scales.elements.len());
+    assert!((rows - 1).saturating_mul(factors.step).saturating_add(TALL) <= factors.elements.len());
+    assert!((m - 1).saturating_mul(at.stride).saturating_add(at.base + TALL) <= out.len());
+    let first = out[at.base..].as_mut_ptr();
+    let (s, bs, os) = (step * 4, factors.step * 4, at.stride * 4);
+    let [sixes, fives, fours, threes] = tall_groups(m);
+    assert_eq!(6 * sixes + 5 * fives + 4 * fours + 3 * threes, m);
+    let (down, back) = ((6 * s).wrapping_sub(rows * 4), 0usize.wrapping_sub(rows * bs));
+    let mut steps = [s, bs, os, down, back, 6 * os, rows / 8, rows % 8, s, os, sixes, fives, fours, threes];
+    // SAFETY: the assertions put every row of scales, `rows` long and `step` apart, inside `elements`;
+    // `rows` rows of 16 factors, `step` apart, inside theirs; and each row's 16 sums, `stride` after the
+    // row before, inside `out`. The groups are `m` rows in all, as just asserted. The features were
+    // confirmed by whoever set `vectors`, as for every kernel here.
+    unsafe { tall_asm(scales.elements.as_ptr(), factors.elements.as_ptr(), first, &mut steps) };
+}
+
+/// Calls [`fused_tall`] on seven rows two deep, with too few scales, factors or outputs for the last of
+/// them, or just enough.
+#[cfg(all(test, target_arch = "x86_64"))]
+pub(crate) fn short_tall_reaches_the_kernel(scales: usize, factors: usize, output: usize) {
+    let (scales, elements, mut out) = (vec![[0u8; 4]; scales], vec![[0u8; 4]; factors], vec![[0u8; 4]; output]);
+    let scales = ScaleRows { elements: &scales, step: 2, rows: 2, groups: 7 };
+    let at = Block { base: 0, stride: TALL, cols: TALL, fresh: true };
+    let factors = FactorRows { elements: &elements, step: TALL, blocks: 1, advance: TALL };
+    // SAFETY: the caller confirmed these features. A call the kernel doesn't refuse is within bounds.
+    unsafe { fused_tall(scales, factors, &mut out, at) };
+}
+
 /// Products at most three vectors wide and a few deep, with every factor held in a register for all of
 /// `a`: each output row is then its scales' broadcasts, the multiply-adds and its stores, with no block to
 /// set up. Each sum starts at +0 and adds its products in order, as in the block kernels.
@@ -2540,6 +2764,17 @@ fn whole_pass<const FUSED: bool, F: Factors>(pass: Pass<'_>, factors: F, out: &m
     };
     #[cfg(target_arch = "x86_64")]
     if pass.vectors && F::UNPADDED && m >= HELD_FROM && held::<FUSED, F>(pass, factors, out, m, cols) {
+        return;
+    }
+    // One block of 16 columns that [`held`] left, from seven rows: every row in one call.
+    #[cfg(target_arch = "x86_64")]
+    if FUSED && pass.vectors && F::UNPADDED && pass.start == 0 && m >= TALL_FROM && cols == TALL {
+        let Pass { a, k, rows, first, n, .. } = pass;
+        let at = Block { base: first, stride: n, cols: TALL, fresh: true };
+        let scales = ScaleRows { elements: a, step: k, rows, groups: m };
+        // SAFETY: `vectors` is only set where `Isa::available` confirmed the kernels' features, with `FUSED`
+        // only for `Isa::Fma`, as in `group`.
+        unsafe { fused_tall(scales, factors.rows(0, TALL, 1), out, at) };
         return;
     }
     #[cfg(target_arch = "x86_64")]
