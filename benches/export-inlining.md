@@ -151,38 +151,59 @@ an importer a summary only when the host can show all four of these:
    it. Any other `require` can return any table.
 2. **Resolved revision.** The host resolves the path as that loader would from the importer
    (relative paths, aliases, search order) to a module identity, and the module's **revision**: a
-   digest of the exact source bytes it compiles. The summary carries that identity and digest, and
-   is built from those bytes and nothing else. It is used only where resolving again, when the
-   importer is loaded, gives the same identity and digest. Equal names, equal paths or equal
-   modification times are not enough.
-3. **Export table and summary correspond.** The loader records, when it loads a module, the digest
-   of the source it compiled. When the importer is loaded, the module is either already loaded with
-   a recorded digest equal to the summary's, or the loader is pinned to that revision for as long
-   as the importer's bytecode lives, and loading anything else fails the importer's `require`
-   rather than returning it. The module's table is its export table, frozen by the module's own
-   compiled code before the chunk returns, so no other code sees it unfrozen. Each copied constant
-   is a literal and each copied function is the summarized source, so the frozen table holds
-   exactly what the summary says.
+   digest of the exact source bytes it compiles. The summary is built from those bytes and nothing
+   else. When the importer is loaded, resolving again must give the same identity, and a revision
+   whose summary is the same: the same revision, or one whose summary the host computes again and
+   finds equal (a host may keep a revision's summary hash beside the revision). Equal names, equal
+   paths or equal modification times are not enough.
+3. **Export table and summary correspond.** The loader records, when it loads a module, the
+   revision it compiled. When the importer is loaded, the module is either already loaded with a
+   recorded revision whose summary is the summary's, or the loader is pinned to such a revision for
+   as long as the importer's bytecode lives, and loading anything else fails the importer's
+   `require` rather than returning it. The module's table is its export table, frozen by the
+   module's own compiled code before the chunk returns, so no other code sees it unfrozen. Each
+   copied constant is a literal and each copied function is the summarized source, so the frozen
+   table holds exactly what the summary says.
 4. **Cache validity.** Bytecode compiled with a summary is valid only while 1 to 3 hold. A host
-   that reloads or replaces a module, as hot reload does, gives it a new revision. It must then
-   reload every importer compiled against the old revision, or keep the old module instance for
-   them. An importer running with copies of the old revision while `require` returns the new one is
-   the stale case above.
+   that reloads or replaces a module, as hot reload does, gives it a new revision. Where that
+   revision's summary is the old one's, importers stay valid. Otherwise the host must reload every
+   importer compiled against the old summary, or keep the old module instance for them. An importer
+   running with copies of the old summary while `require` returns a module without it is the stale
+   case above.
+
+A revision whose summary is equal may stand in for the summarized one because a copy depends on
+the summary alone. Its free names are the summary's own exports and Luau's libraries (section 2),
+and nothing it shows names its module: its errors and `debug.info` source and line are the
+importer's (section 3), its name and arity are the summary's, and it is never a value that code
+can compare with `M.f`, as only calls are rewritten. So the summary must not record positions in
+its module either, or moving a function in its file would change every copy for nothing. Two
+modules' tables built from such revisions differ only in what no copy reads.
 
 Where any of these fails or cannot be checked, the summary is dropped and the importer is compiled
 without it. That is always correct, only slower. The spike assumes all four and checks none.
 
 ## 4. Invalidation
 
-An importer's bytecode depends on its own source, the compile options, and the summaries it was
-given, in the order it requires them: which of them it used is known only afterwards. Its cache key
-is a hash of: its source; the compile options; the Luau and L3i versions and the flag policy; the
-summary format's version; what the environments agree on (section 2); and, for each summary, the
-module identity and revision digest from section 3a along with the summary's own hash. Editing a
-private function then recompiles nothing else. A change in one module reaches another only through
-a changed summary. A cache hit does not prove the module is still the one summarized. Before cached
-bytecode is used, each module is resolved again and its revision compared, as when compiling. A
-mismatch is a miss.
+Two questions, kept apart: which bytecode a compile makes, and whether that bytecode may run
+against the modules there are now.
+
+**What the bytecode is.** An importer's bytecode depends on its own source, the compile options, and
+the summaries it was given, in the order it requires them: which of them it used is known only
+afterwards. Its cache key is a hash of: its source; the compile options; the Luau and L3i versions
+and the flag policy; the summary format's version; what the environments agree on (section 2); and,
+for each summary, the module identity and the summary's own hash. Not the module's revision: a copy
+depends on the summary alone (section 3a), so two revisions with one summary make the same bytecode.
+Editing a private function, or moving one in its file, leaves the summary and so the key as they
+were, and recompiles nothing else. A change in one module reaches another only through a changed
+summary.
+
+**Whether it may run.** The key says nothing about the modules there are now, so a hit is not a
+licence to run. Each time bytecode is taken from the cache, as each time it is compiled, section 3a
+is checked again for every summary in its key: the loader is the host's, each module resolves to
+the same identity, and its revision, the one loaded or the one the loader is pinned to, has a
+summary with the key's hash. A host keeps each revision's summary hash, so that this costs a lookup
+where the revision was seen before and one summary otherwise. A failed check is a miss: the importer
+is compiled again with the summaries there are now, or without the one that cannot be shown.
 
 ## 5. The corpus
 
@@ -195,7 +216,8 @@ It changes meaning where a module returns anything but that table, or changes it
 
 The summary type and how a host produces it from source, the rewriting in the frontend with a source
 map, the option (off by default), the four provenance checks of section 3a in the host's loader, and
-tests for every row above, including a replaced `require`, a module reloaded at another revision,
-and a stale cache entry.
+tests for every row above, including a replaced `require`, a module reloaded at another revision
+with another summary and with the same one (a private edit: a hit that runs), a function moved in
+its file (the same key), and a stale cache entry.
 A buffer layout could travel in the same summary: a name, a size, and each field's kind and offset.
 What it would take is an `export layout` form and a namespace for `M.Layout`.
