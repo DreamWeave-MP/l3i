@@ -140,6 +140,7 @@ using namespace Luau;
     X(elseLocation, "elseLocation") \
     X(handler, "handler") \
     X(hasDo, "hasDo") \
+    X(safe, "safe") \
     X(list, "list") \
     X(vars, "vars") \
     X(values, "values") \
@@ -284,6 +285,9 @@ using namespace Luau;
     X(SGe, ">=") \
     X(SAnd, "and") \
     X(SOr, "or") \
+    X(SCoalesce, "\?\?") \
+    X(SSafeDot, "?.") \
+    X(SSafeColon, "?:") \
     X(SDot, ".") \
     X(SColon, ":") \
     X(SRead, "read") \
@@ -498,6 +502,17 @@ struct LocalElseNode
 struct ConstructNodes
 {
     std::unordered_map<AstStatLocal*, LocalElseNode> handlers;
+    std::vector<L3i::Surface::NilOperator> operators;
+
+    // The operator between two nodes, when there is one. `positions` turns a Position into an offset.
+    template<class Positions>
+    const L3i::Surface::NilOperator* between(const Positions& positions, const Location& left, const Location& right) const
+    {
+        if (operators.empty()) return nullptr;
+        auto it = std::lower_bound(operators.begin(), operators.end(), positions.offset(left.end),
+            [](const L3i::Surface::NilOperator& op, size_t at) { return op.token.begin < at; });
+        return it != operators.end() && it->token.end <= positions.offset(right.begin) ? &*it : nullptr;
+    }
 };
 struct Constructs final : AstVisitor
 {
@@ -506,6 +521,7 @@ struct Constructs final : AstVisitor
     {
         for (size_t i = 0; i < source.size(); ++i)
             if (source[i] == '\n') starts.push_back(i + 1);
+        nodes.operators = document.nilOperators;
         for (const auto& record : document.localElses) elses.emplace(record.token.begin + 2, &record);
     }
     size_t offset(Position p) const { return p.line < starts.size() ? starts[p.line] + p.column : SIZE_MAX; }
@@ -1208,13 +1224,15 @@ public:
         setNode(expr, node->expr);
         setName(index, node->index);
         span(indexLocation, node->indexLocation);
-        setString(op, node->op == ':' ? SColon : SDot);
+        const bool isSafe = constructs.between(*this, node->expr->location, node->indexLocation) != nullptr;
+        setString(op, node->op == ':' ? (isSafe ? SSafeColon : SColon) : isSafe ? SSafeDot : SDot);
         return false;
     }
 
     bool visit(AstExprIndexExpr* node) override
     {
-        open(KExprIndexExpr, node->location, 2);
+        open(KExprIndexExpr, node->location, 3);
+        if (constructs.between(*this, node->expr->location, node->index->location)) setBool(safe, true);
         setNode(expr, node->expr);
         setNode(index, node->index);
         return false;
@@ -1281,7 +1299,8 @@ public:
     bool visit(AstExprBinary* node) override
     {
         open(KExprBinary, node->location, 3);
-        setString(op, binaryOp(node->op));
+        setString(op, node->op == AstExprBinary::Or && constructs.between(*this, node->left->location, node->right->location)
+                ? SCoalesce : binaryOp(node->op));
         setNode(left, node->left);
         setNode(right, node->right);
         return false;
@@ -1463,6 +1482,16 @@ public:
 
     bool visit(AstStatAssign* node) override
     {
+        // `x ??= v`
+        if (node->vars.size == 1 && node->values.size == 1 &&
+            constructs.between(*this, node->vars.data[0]->location, node->values.data[0]->location))
+        {
+            stat(node, KStatCompoundAssign, 3);
+            setString(op, SCoalesce);
+            setNode(var, node->vars.data[0]);
+            setNode(value, node->values.data[0]);
+            return false;
+        }
         stat(node, KStatAssign, 2);
         setArray(vars, node->vars);
         setArray(values, node->values);

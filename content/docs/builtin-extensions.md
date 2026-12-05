@@ -1479,6 +1479,9 @@ assert(comprehension.kind == 'ExprComprehension')
 | `ExprReduction` | `op` (`"sum"`, `"min"`, `"max"`, `"any"`, `"all"`, `"first"`, `"keyed"`; a `keyed` comprehension also has `key`, and its `projection` is the value) and `expr`, the `ExprComprehension`; the span includes the reducer name |
 | `ExprSink` | `destination`, optional `elementKind` and `offset`, and `expr`; the span starts at `into`, and the destination and offset keep their own nodes |
 | `ExprUnary` with a comprehension operand | `#[for ...]`; count fusion is a lowering decision, not a tree shape |
+| `ExprIndexName` with `op` `"?."` or `"?:"` | `a?.b`, and the `func` of `a?:m()` |
+| `ExprIndexExpr` with `safe` | `a?[k]` |
+| `ExprBinary`, `StatCompoundAssign` with `op` `"??"` | `a ?? b` and `x ??= v` |
 | `StatLocal` with an `else` | `handler`, its block, and `elseLocation`; the declaration ends where the block does |
 | `StatLocalPattern` | `pattern`, `isExported`, optional `annotation`, `value` and `equalsSignLocation`; a declaration still missing its `=` has no `value` |
 | `PatternRecord` | `fields`, `openLocation`, optional `closeLocation`, `hasClose`, `complete`, and in parameter position the parameter's `annotation`; appears in `ExprFunction.args` and `ComprehensionGenerator.bindings` in the slot's position |

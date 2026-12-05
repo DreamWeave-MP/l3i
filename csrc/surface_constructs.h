@@ -25,12 +25,21 @@ struct ElseCandidate
 struct Candidates
 {
     std::string masked; // The source's length exactly.
+    // What Luau's parse of the masked source needs beyond it: ` or ` for a `??`, whose mask has no
+    // room for the spaces.
+    std::vector<Rewrite> masks;
     std::vector<ElseCandidate> elses;
-    bool empty() const { return elses.empty(); }
+    std::vector<NilOperator> operators;
+    std::vector<size_t> brackets; // Every '[' token.
+    bool empty() const { return elses.empty() && operators.empty(); }
 };
 
 // Negative-only and cheap: false when no construct can appear anywhere in the text.
 bool mayHaveConstructs(std::string_view source);
+
+// Whether the source holds a construct that no stock Luau source can, so that a lowering without
+// constructs need not be tried first.
+bool surelyConstructs(std::string_view source);
 
 Candidates scanConstructs(std::string_view source);
 
@@ -38,6 +47,8 @@ Candidates scanConstructs(std::string_view source);
 std::vector<Range> comments(std::string_view source);
 
 // Fills the document's constructs and the rewrites that lower them, from Luau's parse of the
-// masked source's lowering (`text`, with its provenance).
-void locateConstructs(const Candidates& candidates, const std::string& text, const std::vector<Segment>& segments, Document& document);
+// masked source's lowering (`text`, with its provenance). `calls` pairs each generated slice call
+// with the slice's source range.
+void locateConstructs(const Candidates& candidates, const std::string& text, const std::vector<Segment>& segments,
+    const std::vector<std::pair<Range, Range>>& calls, Document& document);
 }
