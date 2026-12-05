@@ -111,7 +111,12 @@ private:
         const auto keep = [](auto& items, const std::vector<bool>& drop) {
             size_t kept = 0;
             for (size_t k = 0; k < items.size(); ++k)
-                if (!drop[k]) items[kept++] = std::move(items[k]);
+                if (!drop[k])
+                {
+                    // Not onto itself: a vector moved onto itself is left empty.
+                    if (kept != k) items[kept] = std::move(items[k]);
+                    ++kept;
+                }
             items.erase(items.begin() + kept, items.end());
         };
         keep(document.comprehensions, deepComprehensions);

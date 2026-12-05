@@ -1332,5 +1332,12 @@ fn refused_without_taking_the_stack() {
             let _ = lowering_snapshot(&source, mode);
         }
     }
+    // A comprehension beside a chain that is too deep keeps its loops where the lowering recovers.
+    let beside = format!("local t = {{{{1}}}}\nlocal a = [for x in t if x for y in x => y]\n{}", chain(129));
+    for mode in [LoweringMode::Analysis, LoweringMode::AnalysisBuffers, LoweringMode::Tooling] {
+        let lowered = lowering_snapshot(&beside, mode).unwrap();
+        let line = lowered.lines().find(|line| line.starts_with("local a")).unwrap();
+        assert!(line.contains("local x = ") && line.contains("local y = "), "{mode:?}: {line}");
+    }
     Runtime::new().unwrap().exec(&(chain(128) + " assert(#x == 2)")).unwrap();
 }
