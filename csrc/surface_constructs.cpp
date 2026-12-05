@@ -65,6 +65,16 @@ bool expressionEnd(int t)
         t == ']' || t == '}';
 }
 
+// The bytes a layout kind takes; 0 for none.
+size_t kindSize(std::string_view kind)
+{
+    if (kind == "u8" || kind == "i8") return 1;
+    if (kind == "u16" || kind == "i16") return 2;
+    if (kind == "u32" || kind == "i32" || kind == "f32") return 4;
+    if (kind == "f64") return 8;
+    return kind == "f32x3" ? 12 : 0;
+}
+
 // One pass over the tokens with the open blocks, brackets and if-expressions on a stack: enough
 // to tell whose `else` an `else` is. Broken nesting ends the pass; Luau reports it.
 class Scanner
@@ -122,6 +132,7 @@ private:
     size_t expressionElse = SIZE_MAX; // The last `else` an if-expression took.
     size_t attributesEnd = SIZE_MAX;  // The token after the last `@[...]`.
     size_t nilOperatorEnd = SIZE_MAX; // The token after the last `??` or `??=`.
+    std::unordered_set<std::string> layoutNames;
     std::vector<size_t> partners;     // Each opening bracket's (or interpolated string's) closer; SIZE_MAX without one.
     std::vector<size_t> openers;      // Each `>`'s `<`, were both a type's; SIZE_MAX without one.
     mutable size_t budget = 0;        // Tokens `across` may still read: only broken sources use it up.
@@ -567,6 +578,106 @@ private:
         match.arms.push_back(std::move(result));
     }
 
+    std::string spelled(size_t i) const { return std::string(source.substr(tokens[i].range.begin, tokens[i].range.end - tokens[i].range.begin)); }
+
+    // `[Name @` or `[Name.field @`. The lexer reads `@` with the name right after it, if any.
+    void layoutAccess(size_t i)
+    {
+        if (type(i + 1) != T::Name) return;
+        const bool field = type(i + 2) == '.' && type(i + 3) == T::Name;
+        const size_t at = field ? i + 4 : i + 2;
+        if (type(at) != T::Attribute) return;
+        LayoutAccess access;
+        access.bracket = tokens[i].range;
+        access.name = tokens[i + 1].range;
+        if (field) access.field = tokens[i + 3].range;
+        for (size_t k = i + 1; k < at; ++k) mask(tokens[k].range, "");
+        mask({tokens[at].range.begin, tokens[at].range.begin + 1}, "");
+        out.accesses.push_back(access);
+        next = at + 1;
+    }
+
+    void layout(size_t i)
+    {
+        Layout result;
+        result.nameRange = tokens[i + 1].range;
+        result.name = spelled(i + 1);
+        const auto wrong = [&](size_t at, std::string message) { out.errors.push_back({tokens[at].range, std::move(message)}); };
+        if (open.size() > 1) wrong(i, "a layout is declared at the top level of a module");
+        if (!layoutNames.insert(result.name).second)
+            wrong(i + 1, "layout '" + result.name + "' is already declared");
+        std::unordered_set<std::string> fieldNames;
+        size_t at = i + 4, cursor = 0;
+        std::map<size_t, size_t> taken; // The bytes of the fields so far: from where, to where.
+        while (type(at) != '}')
+        {
+            if (type(at) != T::Name || type(at + 1) != ':' || type(at + 2) != T::Name)
+            {
+                wrong(std::min(at, tokens.size() - 1), "expected 'field: kind' in a layout");
+                break;
+            }
+            LayoutField field;
+            field.key = tokens[at].range;
+            field.kindRange = tokens[at + 2].range;
+            field.name = spelled(at);
+            field.kind = spelled(at + 2);
+            const size_t size = kindSize(field.kind);
+            if (size == 0) wrong(at + 2, "unknown layout kind '" + field.kind + "'; the kinds are u8, i8, u16, i16, u32, i32, f32, f64 and f32x3");
+            if (!fieldNames.insert(field.name).second)
+                wrong(at, "layout '" + result.name + "' already has a field '" + field.name + "'");
+            at += 3;
+            const bool placed = type(at) == T::Attribute;
+            if (placed)
+            {
+                const bool number = tokens[at].range.end - tokens[at].range.begin == 1 && type(at + 1) == T::Number;
+                const std::string digits = number ? spelled(at + 1) : "";
+                if (digits.empty() || digits.size() > 9 || digits.find_first_not_of("0123456789") != std::string::npos)
+                    wrong(at, "a field's offset is a whole number of bytes");
+                else
+                    cursor = std::stoul(digits);
+                at += number ? 2 : 1;
+            }
+            field.offset = cursor;
+            cursor += size;
+            // Runs of bytes apart from each other, or a field with no offset of its own overlaps one.
+            auto run = taken.upper_bound(field.offset);
+            if (run != taken.begin() && std::prev(run)->second > field.offset) --run;
+            if (run != taken.end() && run->first < cursor && !placed)
+                wrong(at - 3, "field '" + field.name + "' overlaps one before it: give it an offset if it should");
+            size_t from = field.offset, to = cursor;
+            while (run != taken.end() && run->first < cursor)
+            {
+                from = std::min(from, run->first);
+                to = std::max(to, run->second);
+                run = taken.erase(run);
+            }
+            if (from < to) taken[from] = to;
+            result.size = std::max(result.size, cursor);
+            result.fields.push_back(std::move(field));
+            if (type(at) == ',' || type(at) == ';') ++at;
+            else if (type(at) != '}')
+            {
+                wrong(std::min(at, tokens.size() - 1), "expected ',' or '}' in a layout");
+                break;
+            }
+        }
+        if (type(at) != '}')
+        {
+            // Unfinished: what was read of it, so that the rest of the file stands.
+            at = std::min(at, tokens.size() - 1);
+            if (at > i + 3) --at;
+        }
+        result.range = {tokens[i].range.begin, tokens[at].range.end};
+        std::string marker = "do end";
+        for (size_t k = i; k <= at; ++k) mask(tokens[k].range, "");
+        for (const char c : source.substr(result.range.begin, result.range.end - result.range.begin))
+            if (c == '\n') marker += '\n';
+        marker += ' ';
+        out.masks.push_back({result.range, Rewrite::Replace, result.range, {text(marker)}});
+        out.layouts.push_back(std::move(result));
+        next = at + 1;
+    }
+
     void step(size_t i)
     {
         while (open.back().kind == Kind::Subject && open.back().when == SIZE_MAX)
@@ -611,6 +722,12 @@ private:
                 arm(i);
                 return;
             }
+            if (type(i + 1) == T::Name && type(i + 2) == '=' && type(i + 3) == '{' && statementWord(i, "layout") &&
+                (type(i + 4) == '}' || (type(i + 4) == T::Name && type(i + 5) == ':')))
+            {
+                layout(i);
+                return;
+            }
             if (statementWord(i, "match"))
             {
                 bool literal = false;
@@ -640,7 +757,11 @@ private:
             }
             return;
         case '(': case '[': case '{':
-            if (tokens[i].type == '[') out.brackets.push_back(tokens[i].range.begin);
+            if (tokens[i].type == '[')
+            {
+                out.brackets.push_back(tokens[i].range.begin);
+                layoutAccess(i);
+            }
             open.push_back({Kind::Bracket, tokens[i].type == '(' ? ')' : tokens[i].type == '[' ? ']' : '}',
                 tokens[i].type == '[' && type(i + 1) == T::ReservedFor});
             return;
@@ -788,6 +909,13 @@ public:
         return segment.copied ? segment.originalBegin + (at - segment.begin) : segment.originalEnd;
     }
     Range range(const Luau::Location& location) const { return {begin(location.begin), end(location.end)}; }
+    // Whether the source's own text, or a slice of it, begins there.
+    bool written(Luau::Position position) const
+    {
+        const size_t at = offset(position);
+        auto it = std::upper_bound(segments.begin(), segments.end(), at, [](size_t value, const Segment& s) { return value < s.begin; });
+        return begins.count(at) || (it != segments.begin() && std::prev(it)->copied);
+    }
 
 private:
     size_t offset(Luau::Position p) const { return p.line < starts.size() ? starts[p.line] + p.column : size; }
@@ -808,6 +936,80 @@ public:
         : candidates(candidates), source(source), map(map), clean(clean), document(document), found(candidates.elses.size()),
           used(candidates.operators.size()), matchFound(candidates.matches.size())
     {
+        for (size_t k = 0; k < candidates.layouts.size(); ++k) layoutAt.emplace(candidates.layouts[k].name, k);
+    }
+
+    std::unordered_set<Luau::AstExpr*> assigning; // Assignment targets, as they come.
+
+    // A local is assigned: whether by a function inside the one that declares it.
+    void assigned(Luau::AstExpr* target)
+    {
+        assigning.insert(target);
+        errorAssigned = errorAssigned || isError(target);
+        if (auto* index = target->as<Luau::AstExprIndexName>())
+            if (auto* global = index->expr->as<Luau::AstExprGlobal>(); global && layoutNamed(global->name.value))
+                error(map.range(target->location), "layout '" + std::string(global->name.value) + "' is not a table to assign to");
+        if (auto* local = target->as<Luau::AstExprLocal>(); local && local->local->functionDepth != depth)
+            reassigned.insert(local->local);
+        if (auto* local = target->as<Luau::AstExprLocal>()) everAssigned.insert(local->local);
+    }
+
+    bool visit(Luau::AstStatFor* node) override
+    {
+        if (node->var->annotation) node->var->annotation->visit(this);
+        for (Luau::AstExpr* bound : {node->from, node->to, node->step})
+            if (bound) bound->visit(this);
+        const Shadowed around = shadowed;
+        declared(node->var);
+        node->body->visit(this);
+        shadowed = around;
+        return false;
+    }
+
+    bool visit(Luau::AstStatForIn* node) override
+    {
+        for (Luau::AstLocal* local : node->vars)
+            if (local->annotation) local->annotation->visit(this);
+        for (Luau::AstExpr* value : node->values) value->visit(this);
+        const Shadowed around = shadowed;
+        for (Luau::AstLocal* local : node->vars) declared(local);
+        node->body->visit(this);
+        shadowed = around;
+        return false;
+    }
+
+    bool visit(Luau::AstStatLocalFunction* node) override
+    {
+        declared(node->name);
+        return true;
+    }
+
+    bool visit(Luau::AstExprGlobal* node) override
+    {
+        if (assigning.count(node)) library(node->name.value);
+        if (const Layout* layout = layoutNamed(node->name.value))
+            error(map.range(node->location), "layout '" + layout->name + "' is not a value");
+        return true;
+    }
+
+    const Layout* layoutNamed(std::string_view name) const
+    {
+        const auto found = layoutAt.empty() ? layoutAt.end() : layoutAt.find(std::string(name));
+        return found == layoutAt.end() ? nullptr : &candidates.layouts[found->second];
+    }
+
+    // `Name.size` is a number; a layout has nothing else.
+    bool layoutMember(Luau::AstExprIndexName* node)
+    {
+        auto* global = node->expr->as<Luau::AstExprGlobal>();
+        const Layout* layout = global ? layoutNamed(global->name.value) : nullptr;
+        if (!layout) return false;
+        const Range range = map.range(node->location);
+        if (node->op != '.' || std::string_view(node->index.value) != "size")
+            error(map.range(node->indexLocation), "layout '" + layout->name + "' has no '" + node->index.value + "': only 'size' is a value");
+        else
+            document.rewrites.push_back(gap(range, {literal(" " + std::to_string(layout->size) + " ")}, range)); // Beside a `..`, no number takes a dot.
+        return true;
     }
 
     bool visit(Luau::AstExprFunction* node) override
@@ -836,14 +1038,29 @@ public:
     bool visit(Luau::AstExprIndexName* node) override
     {
         link(node->expr, node);
+        const size_t before = accesses.size();
         access(node, node->expr, map.begin(node->indexLocation.begin));
-        return true;
+        if (!layoutMember(node)) return true;
+        if (accesses.size() > before)
+        {
+            error(candidates.operators[accesses.back().at].token, "a layout is never nil");
+            accesses.pop_back();
+        }
+        return false;
     }
 
     bool visit(Luau::AstExprIndexExpr* node) override
     {
         link(node->expr, node);
         access(node, node->expr, map.begin(node->index->location.begin));
+        auto it = std::lower_bound(candidates.accesses.begin(), candidates.accesses.end(), map.end(node->expr->location.end),
+            [](const LayoutAccess& found, size_t at) { return found.bracket.begin < at; });
+        if (it != candidates.accesses.end() && it->bracket.begin < map.begin(node->index->location.begin) && !laid.count(node))
+        {
+            laid.emplace(node, size_t(it - candidates.accesses.begin()));
+            laidOrder.push_back(node);
+            owners.emplace(node, function);
+        }
         return true;
     }
 
@@ -862,6 +1079,10 @@ public:
     bool visit(Luau::AstStatExpr* node) override
     {
         statements.insert(node->expr);
+        // Not the statement's end: Luau counts a semicolon, which a slice after it may bring.
+        // Nor a statement that the lowering made: what it begins with may be in an expression.
+        if (!candidates.accesses.empty() && map.written(node->location.begin))
+            statementEnds.emplace(map.begin(node->location.begin), map.end(node->expr->location.end));
         return true;
     }
 
@@ -891,38 +1112,31 @@ public:
             if (local->annotation) local->annotation->visit(this);
         for (Luau::AstExpr* value : node->values) value->visit(this);
         for (Luau::AstLocal* local : node->vars) declared(local);
+        if (node->values.size == 1) locals.push_back(node);
+        if (node->values.size == 1 && node->vars.size == 1) alone.emplace(node->values.data[0], node);
         return false;
     }
 
-    bool visit(Luau::AstStatLocalFunction* node) override
+    bool visit(Luau::AstStatReturn* node) override
     {
-        declared(node->name);
+        if (node->list.size == 1) alone.emplace(node->list.data[0], node);
         return true;
     }
 
-    bool visit(Luau::AstStatFor* node) override
+    // The source means something else by a library's name.
+    void library(std::string_view name)
     {
-        if (node->var->annotation) node->var->annotation->visit(this);
-        for (Luau::AstExpr* bound : {node->from, node->to, node->step})
-            if (bound) bound->visit(this);
-        const Shadowed around = shadowed;
-        declared(node->var);
-        node->body->visit(this);
-        shadowed = around;
-        return false;
+        bufferShadowed = bufferShadowed || name == "buffer";
+        vectorShadowed = vectorShadowed || name == "vector";
     }
 
-    bool visit(Luau::AstStatForIn* node) override
+    // The library as the source would spell it, which compiles as handwritten code does, or the
+    // prelude's when the source means something else by that name.
+    Part library(const char* name, bool isShadowed, std::string after) const
     {
-        for (Luau::AstLocal* local : node->vars)
-            if (local->annotation) local->annotation->visit(this);
-        for (Luau::AstExpr* value : node->values) value->visit(this);
-        const Shadowed around = shadowed;
-        for (Luau::AstLocal* local : node->vars) declared(local);
-        node->body->visit(this);
-        shadowed = around;
-        return false;
+        return isShadowed ? operation(std::string("_") + name + after) : literal(name + after);
     }
+    Part bufferCall(std::string after) const { return library("buffer", bufferShadowed, std::move(after)); }
 
     void declared(Luau::AstLocal* local)
     {
@@ -930,6 +1144,9 @@ public:
         shadowed.error = shadowed.error || name == "error";
         shadowed.type = shadowed.type || name == "type";
         shadowed.typeof_ = shadowed.typeof_ || name == "typeof";
+        library(name);
+        if (const Layout* layout = layoutNamed(local->name.value))
+            error(map.range(local->location), "'" + layout->name + "' is the name of a layout");
     }
 
     bool visit(Luau::AstStatAssign* node) override
@@ -939,6 +1156,9 @@ public:
             assigned(target);
             targets.push_back(target);
         }
+        assignments.push_back(node);
+        if (node->vars.size == 1 && node->values.size == 1 && node->vars.data[0]->is<Luau::AstExprLocal>())
+            alone.emplace(node->values.data[0], node);
         if (node->vars.size == 0 || node->values.size == 0) return true;
         const size_t at = operatorBetween(map.end(node->vars.data[node->vars.size - 1]->location.end),
             map.begin(node->values.data[0]->location.begin), NilOperator::Assign, NilOperator::Assign);
@@ -954,6 +1174,9 @@ public:
     bool visit(Luau::AstStatCompoundAssign* node) override
     {
         assigned(node->var);
+        compounds.push_back(node);
+        // An upvalue is read before the value: what it holds would run first.
+        if (auto* local = node->var->as<Luau::AstExprLocal>(); local && !local->upvalue) alone.emplace(node->value, node);
         targets.push_back(node->var);
         return true;
     }
@@ -1007,6 +1230,7 @@ public:
         if (auto* global = node->as<Luau::AstExprGlobal>()) return global->name.value;
         auto* index = node->as<Luau::AstExprIndexName>();
         if (!index || index->op != '.' || safe.count(node)) return "";
+        if (auto* global = index->expr->as<Luau::AstExprGlobal>(); global && layoutNamed(global->name.value)) return "";
         const std::string base = path(index->expr);
         return base.empty() ? base : base + "." + index->index.value;
     }
@@ -1031,6 +1255,9 @@ public:
         if (auto* binary = node->as<Luau::AstExprBinary>())
             return binary->op == Luau::AstExprBinary::Concat ? "a range pattern" : "an operator";
         if (node->is<Luau::AstExprError>()) return "";
+        if (auto* size = node->as<Luau::AstExprIndexName>(); size && size->expr->is<Luau::AstExprGlobal>() &&
+            layoutNamed(size->expr->as<Luau::AstExprGlobal>()->name.value))
+            return nullptr;
         for (const Luau::AstExpr* base = node; base;)
         {
             if (safe.count(base)) return "a safe access";
@@ -1091,7 +1318,7 @@ public:
         const std::string text = subject.begin < subject.end && subject.end <= source.size()
             ? std::string(source.substr(subject.begin, subject.end - subject.begin))
             : std::string();
-        const bool plain = !text.empty() && text.size() < 200 && text.find_first_of("?\n@{") == std::string::npos &&
+        const bool plain = !text.empty() && (candidates.layouts.empty() || text.find("size") == std::string::npos) && text.size() < 200 && text.find_first_of("?\n@{") == std::string::npos &&
             text.find("=>") == std::string::npos && text.find("--") == std::string::npos && text.find("match") == std::string::npos &&
             text.find("function") == std::string::npos && (text.find('[') == std::string::npos || text.find(':') == std::string::npos);
         const auto add = [&](Range range, std::vector<Part> parts, Rewrite::Policy policy, Range anchor) {
@@ -1175,11 +1402,513 @@ public:
         }
     }
 
+    // Generated text in place of a range, which keeps its line breaks.
+    Rewrite gap(Range range, std::vector<Part> parts, Range anchor, Rewrite::Policy policy = Rewrite::Both) const
+    {
+        std::string lines;
+        for (size_t at = range.begin; at < range.end; ++at)
+            if (source[at] == '\n') lines += '\n';
+        if (!lines.empty()) parts.push_back(literal(lines));
+        return {range, range.empty() ? Rewrite::Split : Rewrite::Replace, anchor, std::move(parts), {}, policy};
+    }
+    // `span` is what an insertion belongs to: a slice that begins there must not repeat it.
+    void put(Range range, std::vector<Part> parts, Range anchor, Rewrite::Policy policy = Rewrite::Both, Range span = {})
+    {
+        document.rewrites.push_back(gap(range, std::move(parts), anchor, policy));
+        if (range.empty()) document.rewrites.back().span = span;
+    }
+
+    // The buffer and offset of a layout access: as written when that is a name or a number no
+    // code in between can change, and otherwise what the access holds in locals.
+    struct Place
+    {
+        Range base, index, bracket;
+        size_t id = 0;
+        std::string baseText, indexText; // Empty when held.
+        const Layout* layout = nullptr;
+        const LayoutField* field = nullptr;
+    };
+
+    std::string settled(const Luau::AstExpr* node, bool runs) const
+    {
+        if (auto* local = node->as<Luau::AstExprLocal>(); local && !(runs && changes(local))) return local->local->name.value;
+        if (node->is<Luau::AstExprConstantNumber>())
+        {
+            const Range range = map.range(node->location);
+            return std::string(source.substr(range.begin, range.end - range.begin));
+        }
+        return "";
+    }
+
+    // False when the access cannot be lowered; the reason is reported.
+    bool place(Luau::AstExprIndexExpr* node, bool runs, Place& out)
+    {
+        const LayoutAccess& record = candidates.accesses[laid.at(node)];
+        const std::string name(source.substr(record.name.begin, record.name.end - record.name.begin));
+        out.layout = layoutNamed(name);
+        out.base = map.range(node->expr->location);
+        out.index = map.range(node->index->location);
+        out.bracket = record.bracket;
+        out.id = record.name.begin;
+        out.baseText = settled(node->expr, runs);
+        if (!node->expr->is<Luau::AstExprLocal>()) out.baseText.clear();
+        out.indexText = settled(node->index, runs);
+        if (!out.layout)
+        {
+            error(record.name, "unknown layout '" + name + "'");
+            return false;
+        }
+        if (record.field.empty()) return true;
+        out.field = fieldOf(*out.layout, record.field);
+        return out.field != nullptr;
+    }
+
+    const LayoutField* fieldOf(const Layout& layout, Range key)
+    {
+        const std::string_view name = source.substr(key.begin, key.end - key.begin);
+        auto& fields = fieldsOf[&layout];
+        if (fields.empty())
+            for (const LayoutField& field : layout.fields) fields.emplace(field.name, &field);
+        if (const auto found = fields.find(std::string(name)); found != fields.end()) return kindSize(found->second->kind) ? found->second : nullptr;
+        error(key, "layout '" + layout.name + "' has no field '" + std::string(name) + "'");
+        return nullptr;
+    }
+
+    static void append(std::vector<Part>& out, std::vector<Part> more)
+    {
+        for (Part& part : more) out.push_back(std::move(part));
+    }
+    static Part baseOf(const Place& at, std::string after)
+    {
+        return at.baseText.empty() ? stem(at.id, "_buffer" + after) : literal(at.baseText + after);
+    }
+    static Part indexOf(const Place& at, std::string after)
+    {
+        return at.indexText.empty() ? stem(at.id, "_at" + after) : literal(at.indexText + after);
+    }
+    static std::string plus(size_t offset) { return offset ? " + " + std::to_string(offset) : ""; }
+
+    std::vector<Part> reading(const Place& at, const LayoutField& field) const
+    {
+        if (field.kind != "f32x3")
+            return {bufferCall(".read" + field.kind + "("), baseOf(at, ", "), indexOf(at, plus(field.offset) + ")")};
+        std::vector<Part> out{library("vector", vectorShadowed, ".create(")};
+        for (size_t k = 0; k < 3; ++k)
+            append(out, {bufferCall(".readf32("), baseOf(at, ", "), indexOf(at, plus(field.offset + 4 * k) + (k < 2 ? "), " : "))"))});
+        return out;
+    }
+
+    // Writes `value`, a name or a constant when the kind is f32x3.
+    std::vector<Part> writing(const Place& at, const LayoutField& field, std::vector<Part> value, Rewrite::Policy policy) const
+    {
+        std::vector<Part> out;
+        if (field.kind != "f32x3")
+        {
+            out = {bufferCall(".write" + field.kind + "("), baseOf(at, ", "), indexOf(at, plus(field.offset) + ", ")};
+            append(out, std::move(value));
+            out.push_back(literal(") "));
+        }
+        else if (policy == Rewrite::Compile)
+        {
+            append(out, std::move(value));
+            append(out, {literal(":writef32x3("), baseOf(at, ", "), indexOf(at, plus(field.offset) + ") ")});
+        }
+        else
+            for (size_t k = 0; k < 3; ++k)
+            {
+                append(out, {bufferCall(".writef32("), baseOf(at, ", "), indexOf(at, plus(field.offset + 4 * k) + ", ")});
+                append(out, value);
+                out.push_back(literal(k == 0 ? ".x) " : k == 1 ? ".y) " : ".z) "));
+            }
+        return out;
+    }
+
+    // Rewrites `from` through the access's ']' into the declarations of what is held, between
+    // `before` and `after`. `ends` is where the text after it stops.
+    void hold(const Place& at, size_t from, size_t ends, const char* before, std::vector<Part> after, Range anchor, bool declared,
+        Rewrite::Policy policy = Rewrite::Both)
+    {
+        std::vector<Part> head{literal(before)};
+        size_t cursor = from;
+        if (at.baseText.empty())
+        {
+            if (!declared) head.push_back(literal("local "));
+            declared = false;
+            head.push_back(stem(at.id, "_buffer = "));
+            put({cursor, at.base.begin}, std::move(head), anchor, policy, {from, ends});
+            head = {literal(" ")};
+            cursor = at.base.end;
+        }
+        if (at.indexText.empty())
+        {
+            if (!declared) head.push_back(literal("local "));
+            declared = false;
+            head.push_back(stem(at.id, "_at = "));
+            put({cursor, at.index.begin}, std::move(head), anchor, policy);
+            head = {literal(" ")};
+            cursor = at.index.end;
+        }
+        // Still inside the source's own `local`: the first name is the first read's.
+        if (declared && !after.empty() && after.front().text == "local ") after.erase(after.begin());
+        append(head, std::move(after));
+        put({cursor, ends}, std::move(head), anchor, policy);
+    }
+
+    // Whether a held vector read is the value of a statement that can declare what is held, as
+    // handwritten code would: types keep the wrapper, which changes no declaration.
+    bool heldByStatement(Luau::AstExprIndexExpr* node, Range span, Range bracket)
+    {
+        const auto found = alone.find(node);
+        if (found == alone.end() || coalescing.count(found->second)) return false;
+        for (Luau::AstExpr* base = node->expr; base; base = baseOf(base))
+            if (safe.count(base)) return false;
+        Luau::AstStat* statement = found->second;
+        // `..=` reads its target first; the offset may assign that.
+        if (auto* compound = statement->as<Luau::AstStatCompoundAssign>(); compound && compound->op == Luau::AstExprBinary::Concat) return false;
+        // A pattern rewrites its declaration itself.
+        if (auto* local = statement->as<Luau::AstStatLocal>(); local && patternAt.count(map.begin(local->vars.data[0]->location.begin))) return false;
+        const size_t begin = map.begin(statement->location.begin);
+        if (begin == SIZE_MAX || begin >= span.begin) return false;
+        // An `export` before it would export what is held.
+        const size_t word = source.find_last_not_of(" \t\r\n", begin ? begin - 1 : 0);
+        if (begin != 0 && word != std::string_view::npos && word >= 5 && source.substr(word - 5, 6) == "export") return false;
+        const std::string prefix(source.substr(begin, span.begin - begin));
+        if (prefix.find("typeof") != std::string::npos) return false; // Its expression has rewrites of its own.
+        if (prefix.find('\n') != std::string::npos || prefix.find("--") != std::string::npos) return false;
+        const bool closed = statement->is<Luau::AstStatAssign>() || statement->is<Luau::AstStatCompoundAssign>();
+        // A function has 200 locals at most.
+        if (!closed && !statement->is<Luau::AstStatReturn>() && ++holders[owners[node]] > 16) return false;
+        Place at;
+        if (!place(node, true, at) || (!at.baseText.empty() && !at.indexText.empty())) return false;
+        std::vector<Part> parts{literal(" "), {Part::Source, prefix, begin}};
+        append(parts, reading(at, *at.field));
+        if (closed) parts.push_back(literal(apart(" end", span.end)));
+        hold(at, begin, span.end, closed ? "do " : "", std::move(parts), bracket, false, Rewrite::Compile);
+        return true;
+    }
+
+    void layouts()
+    {
+        document.layouts = candidates.layouts;
+        document.layoutAccesses = candidates.accesses;
+        for (LayoutAccess& access : document.layoutAccesses)
+            if (const auto known = layoutAt.find(std::string(source.substr(access.name.begin, access.name.end - access.name.begin))); known != layoutAt.end())
+                access.layout = known->second;
+        for (const Diagnostic& wrong : candidates.errors) document.errors.push_back(wrong);
+        // A statement stays, so that what is around it does not join.
+        for (const Layout& layout : candidates.layouts) put(layout.range, {literal(apart("do end", layout.range.end))}, layout.range);
+        for (size_t k = 0; k < document.locals.size(); ++k) patternAt.emplace(document.locals[k].pattern.range.begin, k);
+        for (const auto& found : assigns) coalescing.insert(found.first);
+        for (Luau::AstStatLocal* node : locals) layoutRead(node);
+        for (Luau::AstStatAssign* node : assignments)
+            for (Luau::AstExpr* target : node->vars)
+                if (auto* index = target->as<Luau::AstExprIndexExpr>(); index && laid.count(index) && !done.count(index))
+                {
+                    done.insert(index);
+                    if (coalescing.count(node)) error(candidates.accesses[laid[index]].bracket, "'\?\?=' does not assign to a layout");
+                    else if (node->vars.size != 1 || node->values.size != 1)
+                        error(candidates.accesses[laid[index]].bracket, "a layout is written by an assignment of one value");
+                    else
+                        layoutWrite(index, node->values.data[0]);
+                }
+        for (Luau::AstStatCompoundAssign* node : compounds)
+            if (auto* index = node->var->as<Luau::AstExprIndexExpr>(); index && laid.count(index) && !done.count(index))
+            {
+                done.insert(index);
+                layoutCompound(index, node);
+            }
+        for (Luau::AstExprIndexExpr* node : laidOrder)
+            if (!done.count(node)) layoutField(node);
+    }
+
+    void layoutRead(Luau::AstStatLocal* node)
+    {
+        auto* index = node->values.data[0]->as<Luau::AstExprIndexExpr>();
+        if (!index || !laid.count(index) || !candidates.accesses[laid[index]].field.empty()) return;
+        const size_t at = node->vars.size ? map.begin(node->vars.data[0]->location.begin) : SIZE_MAX;
+        const auto pattern = patternAt.find(at);
+        if (pattern == patternAt.end()) return; // Reported as any other use of a whole layout.
+        LocalPattern* const local = &document.locals[pattern->second];
+        done.insert(index);
+        if (throughSafe(index)) return;
+        Place place;
+        if (!this->place(index, true, place)) return;
+        local->layout = true;
+        if (!local->colon.empty()) error(local->colon, "a pattern over a layout takes no annotation");
+        if (!local->exported.empty()) error(local->exported, "a pattern over a layout cannot be exported");
+        std::vector<Part> parts;
+        for (const PatternField& field : local->pattern.fields)
+        {
+            if (field.key.empty() || (!field.target.record && field.target.range.empty())) continue;
+            if (field.target.record)
+            {
+                error(field.target.range, "a layout field is a number or a vector: there is nothing to destructure");
+                continue;
+            }
+            const Range name = field.target.range;
+            const std::string bound(source.substr(name.begin, name.end - name.begin));
+            // A read would see the new name instead.
+            if (bound == place.baseText) place.baseText.clear();
+            if (bound == place.indexText) place.indexText.clear();
+        }
+        for (const PatternField& field : local->pattern.fields)
+        {
+            if (field.key.empty() || field.target.record || field.target.range.empty()) continue;
+            const LayoutField* found = fieldOf(*place.layout, field.key);
+            if (!found) continue;
+            const Range name = field.target.range;
+            parts.push_back(literal("local "));
+            parts.push_back({Part::Source, std::string(source.substr(name.begin, name.end - name.begin)), name.begin});
+            parts.push_back(literal(" = "));
+            append(parts, reading(place, *found));
+            parts.push_back(literal(" "));
+        }
+        // A pattern that binds nothing still evaluates what it would read from.
+        if (local->pattern.fields.empty())
+        {
+            place.baseText.clear();
+            place.indexText.clear();
+        }
+        else if (parts.empty()) return;
+        hold(place, local->pattern.range.begin, map.end(index->location.end), "", std::move(parts), local->pattern.range, true);
+    }
+
+    // Whether a layout access belongs to a safe chain it cannot be lowered in, which is reported.
+    bool throughSafe(Luau::AstExprIndexExpr* node)
+    {
+        if (safe.count(node))
+        {
+            error(candidates.accesses[laid[node]].bracket, "'?[' does not read a layout: test the buffer first");
+            return true;
+        }
+        if (safe.empty()) return false;
+        for (Luau::AstExpr* base = node->expr; base; base = baseOf(base))
+            if (safe.count(base))
+            {
+                const Access* access = safe.at(base);
+                if (access->base->is<Luau::AstExprLocal>() && !candidates.accesses[laid[node]].field.empty()) return false;
+                error(candidates.operators[access->at].token, "a safe access that goes on through a layout takes one operator, after a local, and one field");
+                return true;
+            }
+        return false;
+    }
+
+    // Whether the offset can assign the local that the buffer is read from.
+    bool offsetChanges(Luau::AstExprIndexExpr* node) const
+    {
+        const Luau::AstExpr* base = node->expr;
+        for (;;)
+            if (auto* group = base->as<Luau::AstExprGroup>()) base = group->expr;
+            else if (auto* cast = base->as<Luau::AstExprTypeAssertion>()) base = cast->expr;
+            else break;
+        const auto* local = base->as<Luau::AstExprLocal>();
+        if (!local || !changes(local)) return false;
+        struct Runs final : Luau::AstVisitor
+        {
+            bool found = false;
+            bool visit(Luau::AstExprCall*) override { return !(found = true); }
+            bool visit(Luau::AstExprIndexName*) override { return !(found = true); }
+            bool visit(Luau::AstExprIndexExpr*) override { return !(found = true); }
+            bool visit(Luau::AstExprFunction*) override { return false; }
+        } runs;
+        node->index->visit(&runs);
+        return runs.found;
+    }
+
+    // `buffer[Name.field @ offset]`, and the safe access or chain it may be part of, around it.
+    void layoutField(Luau::AstExprIndexExpr* node)
+    {
+        const LayoutAccess& record = candidates.accesses[laid[node]];
+        if (record.field.empty())
+        {
+            error(record.name, "a whole layout is read by 'local {...} =' and written by '= {...}'");
+            return;
+        }
+        Place at;
+        if (throughSafe(node) || !place(node, false, at)) return;
+        const Range span{at.base.begin, map.end(node->location.end)};
+        const bool simple = !at.baseText.empty() && !at.indexText.empty();
+        if (!simple && (at.field->kind == "f32x3" || offsetChanges(node)))
+        {
+            // Read in order, or three times: held by a wrapper, which -O2 inlines.
+            const Rewrite::Policy policy = heldByStatement(node, span, record.bracket) ? Rewrite::Types : Rewrite::Both;
+            const bool variadic = usesVarargs(span, owners[node]);
+            // A statement cannot begin with a bracket: it would call what is before it.
+            if (const auto statement = statementEnds.find(span.begin); statement != statementEnds.end())
+            {
+                const Range whole{span.begin, statement->second};
+                document.rewrites.push_back({{whole.begin, whole.begin}, Rewrite::Open, record.bracket, {literal("do ")}, whole});
+                document.rewrites.push_back({{whole.end, whole.end}, Rewrite::Close, record.bracket, {literal(apart(" end", whole.end))}, whole});
+                statementEnds.erase(statement);
+            }
+            document.rewrites.push_back({{span.begin, span.begin}, Rewrite::Open, record.bracket,
+                {literal(variadic ? "(function(...) local " : "(function() local "), stem(at.id, "_buffer = ")}, span, policy});
+            put({at.base.end, at.index.begin}, {literal(" local "), stem(at.id, "_at = ")}, record.bracket, policy);
+            at.baseText.clear();
+            at.indexText.clear();
+            std::vector<Part> parts{literal(" return ")};
+            append(parts, reading(at, *at.field));
+            parts.push_back(literal(variadic ? " end)(...)" : " end)()"));
+            put({at.index.end, span.end}, std::move(parts), record.bracket, policy);
+        }
+        else if (simple)
+            put(span, reading(at, *at.field), record.bracket);
+        else
+        {
+            insert(span.begin, record.bracket, {bufferCall(".read" + at.field->kind + "(")}, span);
+            put({at.base.end, at.index.begin}, {literal(", (")}, record.bracket);
+            put({at.index.end, span.end}, {literal(")" + plus(at.field->offset) + ")")}, record.bracket);
+        }
+    }
+
+    void layoutWrite(Luau::AstExprIndexExpr* node, Luau::AstExpr* value)
+    {
+        const LayoutAccess& record = candidates.accesses[laid[node]];
+        Place at;
+        if (throughSafe(node) || !place(node, true, at)) return;
+        const Range bracket = record.bracket, written = map.range(value->location);
+        const Range span{at.base.begin, written.end};
+        if (at.field && at.field->kind != "f32x3")
+        {
+            // Both are read before the value runs: a builtin would read a local after it.
+            const auto changes = [](const Luau::AstExpr* expression, const std::string& text) {
+                for (;;)
+                    if (auto* group = expression->as<Luau::AstExprGroup>()) expression = group->expr;
+                    else if (auto* cast = expression->as<Luau::AstExprTypeAssertion>()) expression = cast->expr;
+                    else return text.empty() && expression->is<Luau::AstExprLocal>();
+            };
+            if (offsetChanges(node) || (settled(value, true).empty() && (changes(node->expr, at.baseText) || changes(node->index, at.indexText))))
+            {
+                hold(at, at.base.begin, written.begin, "do ",
+                    {literal(" "), bufferCall(".write" + at.field->kind + "("), baseOf(at, ", "), indexOf(at, plus(at.field->offset) + ", (")}, bracket,
+                    false);
+                document.rewrites.push_back({{written.end, written.end}, Rewrite::Close, bracket, {literal(apart(")) end", written.end))}, span});
+                return;
+            }
+            insert(span.begin, bracket, {literal("do ")}, span);
+            insert(span.begin, bracket, {bufferCall(".write" + at.field->kind + "(")}, span);
+            put({at.base.end, at.index.begin}, {literal(", (")}, bracket);
+            put({at.index.end, written.begin}, {literal(")" + plus(at.field->offset) + ", (")}, bracket);
+            document.rewrites.push_back({{written.end, written.end}, Rewrite::Close, bracket, {literal(apart(")) end", written.end))}, span});
+            return;
+        }
+        struct Item
+        {
+            const LayoutField* field;
+            Range value;
+            std::string text; // Written as it is; empty when held.
+        };
+        std::vector<Item> items;
+        if (at.field)
+            items.push_back({at.field, written, ""});
+        else
+        {
+            auto* table = value->as<Luau::AstExprTable>();
+            if (!table)
+            {
+                error(written, "a whole layout is written from a table constructor of its fields");
+                return;
+            }
+            std::unordered_set<std::string> seen;
+            for (const Luau::AstExprTable::Item& item : table->items)
+            {
+                auto* key = item.key ? item.key->as<Luau::AstExprConstantString>() : nullptr;
+                if (item.kind != Luau::AstExprTable::Item::Kind::Record || !key)
+                {
+                    error(map.range(item.value->location), "a whole layout is written from a table constructor of its fields");
+                    return;
+                }
+                const Range keyed = map.range(key->location);
+                const LayoutField* field = fieldOf(*at.layout, keyed);
+                if (!field) return;
+                if (!seen.insert(field->name).second)
+                {
+                    error(keyed, "field '" + field->name + "' is written twice");
+                    return;
+                }
+                items.push_back({field, map.range(item.value->location), settled(item.value, true)});
+            }
+        }
+        // The declarations of what is held, the values in source order, then the writes.
+        std::vector<std::pair<Range, std::vector<Part>>> kept; // Copied ranges, and what precedes each.
+        std::unordered_map<size_t, size_t> vectors;            // Of those, the vectors, to their items.
+        std::vector<Part> head{literal("do ")};
+        const auto keep = [&](Range range, Part name) {
+            head.push_back(literal("local "));
+            head.push_back(std::move(name));
+            kept.emplace_back(range, std::move(head));
+            head = {literal(" ")};
+        };
+        if (at.baseText.empty()) keep(at.base, stem(at.id, "_buffer = "));
+        if (at.indexText.empty()) keep(at.index, stem(at.id, "_at = "));
+        for (size_t k = 0; k < items.size(); ++k)
+            if (items[k].text.empty() || items[k].field->kind == "f32x3")
+            {
+                items[k].text.clear();
+                if (items[k].field->kind == "f32x3") vectors.emplace(kept.size(), k);
+                keep(items[k].value, stem(at.id, "_v" + std::to_string(k) + " = "));
+            }
+        for (const Rewrite::Policy policy : {Rewrite::Compile, Rewrite::Types})
+        {
+            size_t cursor = span.begin;
+            for (size_t n = 0; n < kept.size(); ++n)
+            {
+                const auto& [range, before] = kept[n];
+                std::vector<Part> parts = before;
+                // Native code writes what it knows to be a vector with three stores.
+                if (const auto found = vectors.find(n); policy == Rewrite::Compile && found != vectors.end())
+                    parts.back() = stem(at.id, "_v" + std::to_string(found->second) + ": vector = ");
+                put({cursor, range.begin}, std::move(parts), bracket, policy, span);
+                cursor = range.end;
+            }
+            std::vector<Part> tail = head;
+            for (size_t k = 0; k < items.size(); ++k)
+                append(tail, writing(at, *items[k].field,
+                                 {items[k].text.empty() ? stem(at.id, "_v" + std::to_string(k)) : literal(items[k].text)}, policy));
+            tail.push_back(literal(apart("end", span.end)));
+            put({cursor, span.end}, std::move(tail), bracket, policy);
+        }
+    }
+
+    void layoutCompound(Luau::AstExprIndexExpr* node, Luau::AstStatCompoundAssign* statement)
+    {
+        const LayoutAccess& record = candidates.accesses[laid[node]];
+        Place at;
+        if (record.field.empty())
+        {
+            error(record.name, "a whole layout is read by 'local {...} =' and written by '= {...}'");
+            return;
+        }
+        if (throughSafe(node) || !place(node, true, at)) return;
+        const Range value = map.range(statement->value->location);
+        if (at.field->kind == "f32x3")
+        {
+            for (const Rewrite::Policy policy : {Rewrite::Compile, Rewrite::Types})
+            {
+                std::vector<Part> parts{literal(" local "), stem(at.id, policy == Rewrite::Compile ? "_v: vector = " : "_v = ")};
+                append(parts, reading(at, *at.field));
+                parts.push_back(literal(" " + Luau::toString(statement->op) + " ("));
+                hold(at, at.base.begin, value.begin, "do ", std::move(parts), record.bracket, false, policy);
+                parts = {literal(") ")};
+                append(parts, writing(at, *at.field, {stem(at.id, "_v")}, policy));
+                parts.push_back(literal(apart("end", value.end)));
+                document.rewrites.push_back(
+                    {{value.end, value.end}, Rewrite::Close, record.bracket, std::move(parts), {at.base.begin, value.end}, policy});
+            }
+            return;
+        }
+        std::vector<Part> parts{literal(" "), bufferCall(".write" + at.field->kind + "("), baseOf(at, ", "),
+            indexOf(at, plus(at.field->offset) + ", ")};
+        append(parts, reading(at, *at.field));
+        parts.push_back(literal(" " + Luau::toString(statement->op) + " ("));
+        hold(at, at.base.begin, value.begin, "do ", std::move(parts), record.bracket, false);
+        document.rewrites.push_back({{value.end, value.end}, Rewrite::Close, record.bracket, {literal(apart(")) end", value.end))}, {at.base.begin, value.end}});
+    }
+
     // What the tree says once all of it was seen: chains are followed outward.
     void operators()
     {
-        if (!matched.empty())
-            for (const Access& access : accesses) safe.insert(access.node);
+        for (const Access& access : accesses) safe.emplace(access.node, &access);
         for (const Matched& found : matched) match(found);
         struct Piece
         {
@@ -1387,18 +2116,18 @@ public:
             for (Luau::AstExpr* base = target; base && !accessAt.empty(); base = baseOf(base))
                 if (const auto access = accessAt.find(base); access != accessAt.end())
                     error(candidates.operators[access->second].token, "a safe access is not an assignment target");
-        // What a rewrite opens a statement with separates it: a slice or sink there must not.
-        std::unordered_set<size_t> opened;
-        for (const Rewrite& rewrite : document.rewrites)
-            if (rewrite.kind == Rewrite::Open) opened.insert(rewrite.range.begin);
-        for (Slice& slice : document.slices)
-            if (opened.count(slice.range.begin)) slice.statement = false;
-        for (Comprehension& sink : document.comprehensions)
-            if (sink.sinkStatement && opened.count(sink.sinkPrefix.begin)) sink.sinkStatement = false;
     }
 
     void finish()
     {
+        // What a rewrite opens a statement with separates it: a slice or sink there must not.
+        std::unordered_set<size_t> opened;
+        for (const Rewrite& rewrite : document.rewrites)
+            if (rewrite.kind == Rewrite::Open || (rewrite.kind == Rewrite::Split && rewrite.range.empty())) opened.insert(rewrite.range.begin);
+        for (Slice& slice : document.slices)
+            if (opened.count(slice.range.begin)) slice.statement = false;
+        for (Comprehension& sink : document.comprehensions)
+            if (sink.sinkStatement && opened.count(sink.sinkPrefix.begin)) sink.sinkStatement = false;
         if (errorAssigned)
             document.rewrites.insert(document.rewrites.end(), errorRaises.begin(), errorRaises.end());
     }
@@ -1432,30 +2161,15 @@ private:
         const auto* global = expression->as<Luau::AstExprGlobal>();
         return global && global->name == "error";
     }
-    void assigned(const Luau::AstExpr* target)
-    {
-        errorAssigned = errorAssigned || isError(target);
-        if (auto* local = target->as<Luau::AstExprLocal>())
-        {
-            if (local->local->functionDepth != depth) reassigned.insert(local->local);
-            everAssigned.insert(local->local);
-        }
-    }
 
-    size_t depth = 0;                                // Functions around what is visited.
-    std::unordered_set<Luau::AstLocal*> reassigned; // By a function inside the one that declares it.
-    std::unordered_set<Luau::AstLocal*> everAssigned;
-
-    // Whether code that runs in between may assign what `node` reads: another function that has
-    // it, or, while this one yields, the function it belongs to.
-    bool changes(const Luau::AstExprLocal* node) const
-    {
-        return reassigned.count(node->local) || (node->upvalue && everAssigned.count(node->local));
-    }
 
     std::vector<bool> used;
     std::vector<bool> matchFound;
-    std::unordered_set<const Luau::AstExpr*> safe; // The safe accesses, when there are matches.
+    std::unordered_map<std::string, size_t> layoutAt; // By name.
+    std::unordered_map<const Layout*, std::unordered_map<std::string, const LayoutField*>> fieldsOf;
+    std::unordered_set<const Luau::AstStat*> coalescing; // The `??=` assignments.
+    std::unordered_map<const Luau::AstExpr*, Luau::AstStat*> alone; // The one value of a statement.
+    std::unordered_map<Luau::AstExprFunction*, size_t> holders;     // Such reads that declare locals in a function's scope.
     struct Access
     {
         Luau::AstExpr* node;
@@ -1463,6 +2177,7 @@ private:
         size_t at;
         Luau::AstExprFunction* function;
     };
+    std::unordered_map<const Luau::AstExpr*, const Access*> safe; // The safe accesses, once all were seen.
     struct Chain
     {
         std::vector<const Access*> links;
@@ -1478,6 +2193,30 @@ private:
     Luau::AstExprFunction* function = nullptr;
     Shadowed shadowed;
     std::vector<Matched> matched;
+
+    std::unordered_set<Luau::AstLocal*> reassigned; // By a function inside the one that declares it.
+    std::unordered_set<Luau::AstLocal*> everAssigned;
+
+    // Whether code that runs in between may assign what `node` reads: another function that has
+    // it, or, while this one yields, the function it belongs to.
+    bool changes(const Luau::AstExprLocal* node) const
+    {
+        return reassigned.count(node->local) || (node->upvalue && everAssigned.count(node->local));
+    }
+
+    size_t depth = 0;
+    std::unordered_map<Luau::AstExprIndexExpr*, size_t> laid; // Layout accesses.
+    std::vector<Luau::AstExprIndexExpr*> laidOrder;
+    std::unordered_set<Luau::AstExprIndexExpr*> done;
+    std::unordered_map<size_t, size_t> patternAt; // Destructuring locals by their pattern's begin.
+    std::unordered_map<size_t, size_t> statementEnds; // Calls that are statements, by their begin.
+    std::unordered_map<Luau::AstExprIndexExpr*, Luau::AstExprFunction*> owners;
+    bool bufferShadowed = false; // The source has its own `buffer`, or `vector`.
+    bool vectorShadowed = false;
+    std::vector<Luau::AstStatLocal*> locals;
+    std::vector<Luau::AstStatAssign*> assignments;
+    std::vector<Luau::AstStatCompoundAssign*> compounds;
+
 
     std::vector<std::pair<size_t, Luau::AstExprFunction*>> varargs;
     std::unordered_map<Luau::AstExpr*, Luau::AstExpr*> chain; // A postfix expression's base to it.
@@ -1535,8 +2274,7 @@ private:
     // `text`, apart from a word right after it: `t?.f()print()` needs no space.
     std::string apart(std::string text, size_t at) const
     {
-        const std::string& after = candidates.masked; // A masked word may begin with ';'.
-        if (at < after.size() && (std::isalnum(static_cast<unsigned char>(after[at])) || after[at] == '_' || after[at] == ';')) text += ' ';
+        if (at < source.size() && (std::isalnum(static_cast<unsigned char>(source[at])) || source[at] == '_')) text += ' ';
         return text;
     }
 
@@ -1683,9 +2421,34 @@ bool questioned(std::string_view source, std::string_view after)
     return false;
 }
 
+// `layout Name = {`, or a comment somewhere in it. It may be inside a comment or a string.
+static bool layoutDeclared(std::string_view source)
+{
+    const auto wordByte = [](char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; };
+    for (size_t at = source.find("layout"); at != std::string_view::npos; at = source.find("layout", at + 1))
+    {
+        size_t i = at + 6;
+        const auto space = [&] {
+            while (i < source.size() && std::isspace(static_cast<unsigned char>(source[i]))) ++i;
+            return i + 1 < source.size() && source[i] == '-' && source[i + 1] == '-';
+        };
+        if ((at != 0 && wordByte(source[at - 1])) || i >= source.size() || wordByte(source[i])) continue;
+        if (space()) return true;
+        const size_t name = i;
+        while (i < source.size() && wordByte(source[i])) ++i;
+        if (i == name) continue;
+        if (space()) return true;
+        if (i >= source.size() || source[i] != '=') continue;
+        ++i;
+        if (space() || (i < source.size() && source[i] == '{')) return true;
+    }
+    return false;
+}
+
 bool mayHaveConstructs(std::string_view source)
 {
     return (source.find("else") != std::string_view::npos && source.find("local") != std::string_view::npos) || questioned(source, ".[:?") ||
+        layoutDeclared(source) ||
         (source.find("match") != std::string_view::npos && source.find("when") != std::string_view::npos);
 }
 
@@ -1752,7 +2515,7 @@ void locateConstructs(const Candidates& candidates, std::string_view source, con
     document.matches = candidates.matches;
     // Lowered, such a statement could become a call: `g(1) x?.y` would call what `g(1)` returns.
     for (const auto& problem : parsed.errors)
-        if (problem.getMessage().compare(0, 20, "Incomplete statement") == 0)
+        if (candidates.errors.empty() && problem.getMessage().compare(0, 20, "Incomplete statement") == 0)
         {
             const Range at = map.range(problem.getLocation());
             if (at.begin != SIZE_MAX && at.end != SIZE_MAX && at.begin <= at.end) document.errors.push_back({at, problem.getMessage()});
@@ -1760,6 +2523,7 @@ void locateConstructs(const Candidates& candidates, std::string_view source, con
 
     parsed.root->visit(&locator);
     locator.operators();
+    locator.layouts();
     locator.finish();
     if (parsed.errors.empty()) locator.unfound();
     std::stable_sort(document.rewrites.begin(), document.rewrites.end(), [](const Rewrite& a, const Rewrite& b) {

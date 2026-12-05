@@ -491,6 +491,7 @@ int main()
              "local a = f() else return end local b, c = g() else error('x') end return a",
              "local t = f() t.a ?\?= 1 t?.b() local c = t?.x ?? t.y?.z[1]?:m(...) ?? 2 return t?.x",
              "local a = f() match a when 1, 'x' then g() when nil if h() then return 2 else match a?.b when 3 then return end end return a",
+             "layout L = { x: f32, p: f32x3 } local b, i = f() b[L.x @ i] += 1 b[L @ g()] = { x = 1, p = v } b[L.p @ i] = v local {x, p} = b[L @ i * 2] return b[L.p @ i + 1], L.size",
              "local xs = f() else return end local n = [for v in xs => v?.x ?? 1] return n?.y",
          })
         for (size_t size = 0; size <= source.size(); ++size)
@@ -504,6 +505,11 @@ int main()
              "return keyed[for a in xs => (function() match a when 1 then return 2 else return a end end)(), a]",
          })
         assert(L3i::Surface::lower(source, false, true, {}, true, {}, false, true).document.errors.empty());
+    for (const std::string_view source : {
+             "local {a} = o?[\nprint(1)", "local {a} = o?.[\nprint(1)", "local {a,=[?:",
+             "layout L = {x: f32}\nlocal b = buffer.create(9)\nb[L.x @ 0\nb[L.x @ 0] = 1",
+         })
+        for (int reader = 0; reader < 8; ++reader) L3i::Surface::lower(source, reader & 1, reader & 2, {}, reader & 4, {}, false, true);
     contains(rewrite("local{x} = t"), "local __");
     const auto strict = L3i::Surface::lower("return [for x in xs =>]");
     assert(!strict.document.errors.empty() && strict.sites.empty());

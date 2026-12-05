@@ -242,7 +242,8 @@ having written nothing. That is OpenMW's behaviour too, natively as well. The wr
 the vector metatable's `__index`, which hands every other name to Luau's own.
 
 A host with vector methods of its own replaces `__index` after the library is open, and keeps the
-writer by passing `writef32x3` on to the `__index` it replaced. Its methods are called as Luau calls
+writer by passing `writef32x3` on to the `__index` it replaced. [Layouts](@/docs/dialect.md) write
+their vectors with it. The host's methods are called as Luau calls
 them. Native code does not look at the metatable: it lowers `writef32x3` on an annotated vector
 whatever is there. The type checker does not know the method, and reports it in strict code.
 `Runtime::install_vector_buffer_writer()` is for a runtime that opened the library some other way;
