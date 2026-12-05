@@ -726,6 +726,40 @@ fn a_name_that_only_looks_like_a_builtin_is_read_before_its_arguments() {
     ");
 }
 
+#[test]
+fn select_beside_no_varargs_is_read_before_its_arguments() {
+    // Luau compiles `select` as a fastcall only over `...`; here it reads `select` first.
+    let program = "
+        local env = getfenv()
+        env.select = function(i, x) return 10 + x end
+        local t = setmetatable({}, { __index = function()
+            env.select = function(i, x) return 20 + x end
+            return nil
+        end })
+        return select(1, (t.x ?? 0) + 0)";
+    for total in totals(program, &l3i::source::CompileOptions::default()) {
+        assert_eq!(total, "10");
+    }
+}
+
+#[test]
+fn a_disabled_builtin_is_read_before_its_arguments() {
+    use l3i::source::CompileOptions;
+    let program = "
+        local env = getfenv()
+        env.tostring = function(x) return 10 + x end
+        local t = setmetatable({}, { __index = function()
+            env.tostring = function(x) return 20 + x end
+            return nil
+        end })
+        return tostring((t.x ?? 0) + 0)";
+    let disabled_builtins = vec![std::ffi::CString::new("tostring").unwrap()];
+    let options = CompileOptions { optimization_level: 1, disabled_builtins, ..CompileOptions::default() };
+    for total in totals(program, &options) {
+        assert_eq!(total, "10");
+    }
+}
+
 /// What a held argument's call does, under the compile options `options`: the total of a
 /// program whose metamethod replaces the callee while the argument is evaluated, interpreted and,
 /// with `jit`, natively. Every run has a runtime of its own, as the program changes its globals.
@@ -752,8 +786,10 @@ fn totals(program: &str, options: &l3i::source::CompileOptions) -> Vec<String> {
 
 /// The calls an argument may be held before, and whose callee the argument replaces: a name Luau
 /// has a builtin for, through `getfenv` or a field, one that only looks like one, a local and a
-/// table's field. The global each reads, its setup, the replacement, and the call around `{V}`.
-const CALLEES: [(&str, &str, &str, &str); 9] = [
+/// table's field, `select` beside no `...`, and builtins whose last argument the dialect may make
+/// a call, which Luau takes for many values. The global each reads, its setup, the replacement,
+/// and the call around `{V}`.
+const CALLEES: [(&str, &str, &str, &str); 18] = [
     (
         "buffer",
         "env.buffer = setmetatable({ readCustom = old }, { __index = libs.buffer })",
@@ -788,6 +824,46 @@ const CALLEES: [(&str, &str, &str, &str); 9] = [
     ),
     ("", "local f = old", "f = new", "f({V})"),
     ("", "local lib = { f = old }", "lib.f = new", "lib.f({V})"),
+    ("select", "env.select = old", "env.select = new", "select(1, {V})"),
+    ("select", "env.select = old", "env.select = new", "select(1, ({V}) + 0)"),
+    ("tostring", "env.tostring = old", "env.tostring = new", "tostring(({V}) + 0)"),
+    (
+        "vector",
+        "env.vector = setmetatable({ create = old }, { __index = libs.vector })",
+        "env.vector.create = new",
+        "vector.create({V}, 0)",
+    ),
+    (
+        "math",
+        "env.math = setmetatable({ max = old }, { __index = libs.math })",
+        "env.math.max = new",
+        "math.max({V}, u.y ?? 0)",
+    ),
+    (
+        "math",
+        "env.math = setmetatable({ max = old }, { __index = libs.math })",
+        "env.math.max = new",
+        "math.max({V}, u?.y)",
+    ),
+    (
+        "math",
+        "env.math = setmetatable({ max = old }, { __index = libs.math })",
+        "env.math.max = new",
+        "math.max({V}, sum[for k in range(1, 2) => k])",
+    ),
+    (
+        "math",
+        "env.math = setmetatable({ max = old }, { __index = libs.math })",
+        "env.math.max = new",
+        "math.max({V}, #us[1:2])",
+    ),
+    (
+        "math",
+        "layout B = { p: f32 } local b = buffer.create(8)
+env.math = setmetatable({ max = old }, { __index = libs.math })",
+        "env.math.max = new",
+        "math.max({V}, b[B.p @ 0])",
+    ),
 ];
 /// Statements that may hold what they evaluate first, around the call `{C}`.
 const STATEMENTS: [&str; 8] = [
@@ -811,8 +887,8 @@ fn order_program(callee: usize, statement: &str, looped: bool, value: &str) -> S
     format!(
         "local env = getfenv()
 local old, new = function(a) return 10 + a end, function(a) return 20 + a end
-local libs = {{ math = math, bit32 = bit32, buffer = buffer }}
-local box, acc = {{ n = 0 }}, {{}}
+local libs = {{ math = math, bit32 = bit32, buffer = buffer, vector = vector }}
+local box, acc, u, us = {{ n = 0 }}, {{}}, {{}}, {{ 1, 2 }}
 local function id(x) return x end
 local function two() return 0 end
 {setup}
@@ -829,9 +905,29 @@ fn compile_options(callee: usize) -> Vec<(String, l3i::source::CompileOptions)> 
         .map(|level| (format!("O{level}"), CompileOptions { optimization_level: level, ..CompileOptions::default() }))
         .collect();
     let global = CALLEES[callee].0;
+    let name = |name: &str| std::ffi::CString::new(name).unwrap();
     if !global.is_empty() {
-        let mutable_globals = vec![std::ffi::CString::new(global).unwrap()];
+        let mutable_globals = vec![name(global)];
         all.push((format!("O2, {global} mutable"), CompileOptions { mutable_globals, ..CompileOptions::default() }));
+        // Disabled by the name it is called by, and, for the vector constructor, by the other
+        // name an option gives the same builtin.
+        let called = CALLEES[callee].3.split('(').next().unwrap();
+        for level in 1..=2u8 {
+            let disabled_builtins = vec![name(called)];
+            let options = CompileOptions { optimization_level: level, disabled_builtins, ..CompileOptions::default() };
+            all.push((format!("O{level}, {called} disabled"), options));
+        }
+        if called == "vector.create" {
+            for (lib, ctor, spelled) in [(None, "vec", "vec"), (Some("lib"), "make", "lib.make")] {
+                let options = CompileOptions {
+                    vector_lib: lib.map(name),
+                    vector_ctor: Some(name(ctor)),
+                    disabled_builtins: vec![name(spelled)],
+                    ..CompileOptions::default()
+                };
+                all.push((format!("O2, {spelled} disabled"), options));
+            }
+        }
     }
     all
 }
@@ -882,7 +978,9 @@ fn a_held_argument_nested_anywhere_reads_its_callee_when_luau_would() {
     for _ in 0..200 {
         let callee = next(CALLEES.len());
         let (value, plain) = VALUES[next(VALUES.len())];
-        let mut call = CALLEES[callee].3.to_owned();
+        // The value inside more of its argument, as `select(1, (t.x ?? 0) + 0)` has it.
+        let wrapped = ["{V}", "({V}) + 0", "-(-({V}))", "math.abs({V})"][next(4)];
+        let mut call = CALLEES[callee].3.replace("{V}", wrapped);
         for _ in 0..next(4) {
             call = AROUND[next(AROUND.len())].replace("{X}", &call);
         }

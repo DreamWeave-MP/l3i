@@ -522,12 +522,19 @@ char* compileImpl(const char* source, size_t size, lua_CompileOptions* options, 
         }
         Luau::Allocator allocator;
         Luau::AstNameTable names(allocator);
-        // The lowering moves an argument before its call only where Luau would evaluate it first.
+        // The lowering moves an argument before its call only where Luau would evaluate it first:
+        // every option Luau reads to decide that goes to the lowering.
         L3i::Surface::Fastcalls fastcalls;
         fastcalls.enabled = compileOptions.optimizationLevel >= 1;
         if (compileOptions.mutableGlobals)
             for (const char* const* name = compileOptions.mutableGlobals; *name; ++name)
                 fastcalls.mutableGlobals.emplace_back(*name);
+        if (compileOptions.disabledBuiltins)
+            for (const char* const* name = compileOptions.disabledBuiltins; *name; ++name)
+                fastcalls.disabled.emplace_back(*name);
+        if (compileOptions.vectorCtor)
+            fastcalls.vectorConstructor = compileOptions.vectorLib ? std::string(compileOptions.vectorLib) + "." + compileOptions.vectorCtor
+                                                                   : std::string(compileOptions.vectorCtor);
         Parsed parsed = parseForCompile(std::string_view(source, size), names, allocator, fastcalls);
         L3i::Surface::remapLocations(parsed.result, parsed.lowered.map);
         if (!parsed.result.errors.empty())
