@@ -183,6 +183,67 @@ struct Stage {
     live: bool,
 }
 
+/// A program that is one product of its inputs, computed in one pass over `b` where it lies: what
+/// [`Program::lone_product`] works out from the shapes on every run, worked out once. A small product's
+/// arithmetic costs less than that working out does.
+#[cfg(target_arch = "x86_64")]
+#[derive(Debug)]
+struct Lone {
+    a: u16,
+    b: u16,
+    m: usize,
+    k: usize,
+    n: usize,
+    fused: bool,
+    /// How many inputs the program has: one, if the product is of an input with itself.
+    slots: usize,
+}
+#[cfg(target_arch = "x86_64")]
+impl Lone {
+    #[allow(clippy::many_single_char_names)] // The matmul names are the mathematics'.
+    fn of(slots: &[Shape], stages: &[Stage], numeric: Numeric) -> Option<Self> {
+        let [Stage { work, .. }] = stages else { return None };
+        let Work::MatMul { a: Value::Slot(a), b: Value::Slot(b), .. } = work else { return None };
+        // Every input is an operand, so the operands' shapes are all the shapes a run has to check.
+        let read = |slot: usize| slot == *a as usize || slot == *b as usize;
+        if !(0..slots.len()).all(read) {
+            return None;
+        }
+        let (Shape::Matrix(m, k), Shape::Matrix(_, n)) = (slots[*a as usize], slots[*b as usize]) else { return None };
+        // What `run_into` executes with, on this host for as long as the program lasts.
+        let isa = match numeric {
+            Numeric::Strict => Isa::detect(),
+            Numeric::Fast => Isa::detect_fast(),
+        };
+        let fused = isa == Isa::Fma;
+        kernels::lone_in_place(m, k, n, isa).then_some(Self { a: *a, b: *b, m, k, n, fused, slots: slots.len() })
+    }
+
+    /// Runs the product if `inputs` and `out` are what it reads and writes, each lying whole and in
+    /// order, and says whether it did. Anything else is for [`Program::execute`] to run or to refuse.
+    #[inline]
+    #[allow(clippy::many_single_char_names)] // The matmul names are the mathematics'.
+    fn run(&self, inputs: &[View<'_>], out: &mut [u8]) -> bool {
+        let &Self { m, k, n, fused, .. } = self;
+        let (Some(a), Some(b)) = (inputs.get(self.a as usize), inputs.get(self.b as usize)) else { return false };
+        if inputs.len() != self.slots
+            || a.shape != Shape::Matrix(m, k)
+            || b.shape != Shape::Matrix(k, n)
+            || a.strides != [k * 4, 4]
+            || b.strides != [n * 4, 4]
+            || a.prepared.is_some()
+            || b.prepared.is_some()
+            || out.len() != m * n * 4
+        {
+            return false;
+        }
+        let a = a.bytes[a.offset..a.offset + m * k * 4].as_chunks::<4>().0;
+        let b = b.bytes[b.offset..b.offset + k * n * 4].as_chunks::<4>().0;
+        kernels::run_lone_in_place(a, b, (m, k, n), out, fused);
+        true
+    }
+}
+
 /// The validated, reusable computation.
 #[derive(Debug)]
 pub struct Program {
@@ -191,6 +252,8 @@ pub struct Program {
     pub(crate) slots: Vec<Shape>,
     stages: Vec<Stage>,
     numeric: Numeric,
+    #[cfg(target_arch = "x86_64")]
+    lone: Option<Lone>,
 }
 
 /// What a program promises numerically. Chosen at compile time, never implied.
@@ -723,7 +786,26 @@ impl Program {
                 stages[reader].release.push(u16::try_from(temp).expect("bounded by MAX_NODES"));
             }
         }
-        Ok(Self { _lease: lease, steps, slots, stages, numeric })
+        #[cfg(target_arch = "x86_64")]
+        let lone = Lone::of(&slots, &stages, numeric);
+        Ok(Self {
+            _lease: lease,
+            steps,
+            slots,
+            stages,
+            numeric,
+            #[cfg(target_arch = "x86_64")]
+            lone,
+        })
+    }
+
+    /// Whether this program is one product that keeps its route: tests only.
+    #[cfg(test)]
+    pub(crate) fn keeps_a_route(&self) -> bool {
+        #[cfg(target_arch = "x86_64")]
+        return self.lone.is_some();
+        #[cfg(not(target_arch = "x86_64"))]
+        false
     }
 
     /// The instantiation this program executes with on this host.
@@ -809,6 +891,12 @@ impl Program {
         self.check(&views)?;
         let shape = self.output_shape();
         let mut output = budget.allocate(shape.elements()? * 4)?;
+        #[cfg(target_arch = "x86_64")]
+        if let (None, Some(lone)) = (executor, &self.lone)
+            && lone.run(&views, &mut output.bytes)
+        {
+            return Tensor::contiguous(output, shape);
+        }
         self.execute(&views, &mut output.bytes, budget, self.isa(), CHUNK, executor)?;
         Tensor::contiguous(output, shape)
     }
@@ -819,6 +907,12 @@ impl Program {
     /// An `Err` leaves `out` as it was: only the last stage writes to it, and that stage has its
     /// operands, its charge and its scratch before its kernel starts, which cannot fail.
     pub fn run_into(&self, inputs: &[View<'_>], out: &mut [u8], budget: &Arc<Budget>) -> Result<()> {
+        #[cfg(target_arch = "x86_64")]
+        if let Some(lone) = &self.lone
+            && lone.run(inputs, out)
+        {
+            return Ok(());
+        }
         self.check(inputs)?;
         if out.len() != self.output_shape().elements()? * 4 {
             return Err(error("output byte size mismatch"));

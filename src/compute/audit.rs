@@ -521,6 +521,119 @@ fn the_full_size_kernels_at_their_smallest_stay_inside_what_they_were_given() {
     }
 }
 
+/// A program that is one product keeps its route, and takes it only for operands lying whole and in
+/// order: the general path's bits either way, its refusals unchanged, nothing written outside the output
+/// and nothing written at all when a run is refused.
+#[test]
+fn a_lone_product_takes_its_kept_route_only_for_what_it_was_made_for() {
+    let domain = Domain::new(1 << 12, 1 << 12);
+    let budget = Budget::new(1 << 24);
+    let values = |count: usize, seed: usize| -> Vec<f32> {
+        (0..count).map(|i| ((i * 7 + seed) % 23) as f32 * 0.37 - 2.3).collect()
+    };
+    let shifted = |values: &[f32], rows, cols, shift: usize| {
+        let mut bytes = vec![0u8; shift];
+        bytes.extend_from_slice(&bytes_of(values));
+        Tensor::from_storage(Arc::new(Vector(bytes)), Shape::Matrix(rows, cols), shift, [cols * 4, 4]).unwrap()
+    };
+    let slot = |id, rows, cols| Expr::slot(id, Shape::Matrix(rows, cols), domain.clone()).unwrap();
+    let bits = |bytes: &[u8]| floats(bytes).iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    // Either side of what keeps a route: the fixed sizes, the textbook loop, one row and one column,
+    // each kind of block with and without columns left over, and a product that packs `b`.
+    let shapes = [
+        ((2, 2, 2), false),
+        ((4, 4, 4), false),
+        ((2, 1, 8), false),
+        ((1, 8, 8), false),
+        ((8, 8, 1), false),
+        ((64, 64, 300), false),
+        ((2, 300, 8), false),
+        ((8, 200, 250), false),
+        ((64, 64, 200), true),
+        ((2, 2, 8), true),
+        ((2, 2, 32), true),
+        ((3, 5, 17), true),
+        ((6, 3, 16), true),
+        ((7, 4, 16), true),
+        ((9, 8, 32), true),
+        ((5, 16, 40), true),
+        ((8, 8, 64), true),
+        ((12, 4, 56), true),
+        ((24, 24, 24), true),
+        ((13, 2, 33), true),
+        ((4, 200, 40), true),
+    ];
+    for ((m, k, n), kept) in shapes {
+        let (a, b) = (values(m * k, 1), values(k * n, 5));
+        let (ta, tb) = (shifted(&a, m, k, 1), shifted(&b, k, n, 3));
+        let product = slot(0, m, k).matmul(&slot(1, k, n)).unwrap();
+        for numeric in [Numeric::Strict, Numeric::Fast] {
+            let program = product.compile_with(numeric).unwrap();
+            let isa = if numeric == Numeric::Fast { Isa::detect_fast() } else { Isa::detect() };
+            let label = format!("{m}x{k}x{n} {numeric:?}");
+            assert_eq!(
+                program.keeps_a_route(),
+                kept && cfg!(target_arch = "x86_64") && isa != Isa::Baseline,
+                "{label}"
+            );
+            // The general path, which an instantiation named by the caller always takes.
+            let general = |views: &[View<'_>]| {
+                let mut want = vec![0u8; m * n * 4];
+                program.run_with(views, &mut want, &budget, isa, CHUNK).unwrap();
+                bits(&want)
+            };
+            let views = [ta.borrow(), tb.borrow()];
+            let want = general(&views);
+            let mut out = Guarded::new(m * n * 4, 1);
+            program.run_into(&views, out.out(), &budget).unwrap();
+            out.assert_guards(&label);
+            assert_eq!(bits(out.out()), want, "{label}");
+            let made = program.run(&[&ta, &tb], &budget).unwrap();
+            let made = made.borrow();
+            assert_eq!(bits(&made.bytes[made.offset..made.offset + m * n * 4]), want, "{label} into a new tensor");
+            // Operands the route was not made for: spread apart, or packed ahead of time.
+            let spread = (laid_out(&a, m, k, 2, false), laid_out(&b, k, n, 3, false));
+            let packed = (ta.prepare_left(&budget).unwrap(), tb.prepare_right(&budget).unwrap());
+            for (left, right) in [(&spread.0, &tb), (&ta, &spread.1), (&packed.0, &tb), (&ta, &packed.1)] {
+                let views = [left.borrow(), right.borrow()];
+                let mut out = Guarded::new(m * n * 4, 2);
+                program.run_into(&views, out.out(), &budget).unwrap();
+                out.assert_guards(&label);
+                assert_eq!(bits(out.out()), general(&views), "{label} with other operands");
+            }
+            // What every run refuses, without a byte written.
+            let taller = shifted(&values((m + 1) * k, 2), m + 1, k, 0);
+            let deeper = shifted(&values((k + 1) * n, 3), k + 1, n, 0);
+            let mut untouched = vec![0xa5u8; m * n * 4 + 4];
+            let size = m * n * 4;
+            assert!(program.run_into(&views[..1], &mut untouched[..size], &budget).is_err(), "{label}");
+            assert!(program.run_into(&[views[0], views[1], views[1]], &mut untouched[..size], &budget).is_err());
+            assert!(
+                program.run_into(&[taller.borrow(), views[1]], &mut untouched[..size], &budget).is_err(),
+                "{label}"
+            );
+            assert!(
+                program.run_into(&[views[0], deeper.borrow()], &mut untouched[..size], &budget).is_err(),
+                "{label}"
+            );
+            assert!(program.run_into(&views, &mut untouched[..size - 4], &budget).is_err(), "{label}");
+            assert!(program.run_into(&views, &mut untouched, &budget).is_err(), "{label}");
+            assert!(untouched.iter().all(|byte| *byte == 0xa5), "{label}: a refused run wrote");
+        }
+    }
+    // An input multiplied by itself is one input, and a second is refused.
+    let (square, values) = (slot(0, 12, 12), values(144, 9));
+    let program = square.matmul(&square).unwrap().compile_with(Numeric::Fast).unwrap();
+    let tensor = shifted(&values, 12, 12, 2);
+    let (mut want, mut out) = (vec![0u8; 576], Guarded::new(576, 3));
+    program.run_with(&[tensor.borrow()], &mut want, &budget, Isa::detect_fast(), CHUNK).unwrap();
+    program.run_into(&[tensor.borrow()], out.out(), &budget).unwrap();
+    out.assert_guards("a square");
+    assert_eq!(bits(out.out()), bits(&want));
+    assert!(program.run_into(&[tensor.borrow(), tensor.borrow()], out.out(), &budget).is_err());
+    assert_eq!(bits(out.out()), bits(&want), "a refused run wrote");
+}
+
 /// Every element type the engine keeps inline, at the edges of the inline capacity.
 #[test]
 fn inline_lists_hold_any_copy_type_across_their_spill() {

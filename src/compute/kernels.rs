@@ -3385,8 +3385,13 @@ pub(crate) fn matmul_fixed(
     isa: Isa,
 ) -> bool {
     // A range first: every other product pays only for these comparisons, and keeps its code where it was.
+    fixed_size(m, k, n, isa) && fixed_sizes(a, b, (m, k, n), out, isa)
+}
+/// Whether a product is of a size [`matmul_fixed`] has a loop for.
+#[inline(always)]
+fn fixed_size(m: usize, k: usize, n: usize, isa: Isa) -> bool {
     let small = (2..=4).contains(&m) && (1..=4).contains(&k) && (2..=4).contains(&n);
-    (small || ((m, k, n) == (8, 8, 8) && isa == Isa::Fma)) && fixed_sizes(a, b, (m, k, n), out, isa)
+    small || ((m, k, n) == (8, 8, 8) && isa == Isa::Fma)
 }
 #[inline(always)]
 fn fixed_sizes(a: &[Element], b: &[Element], (m, k, n): (usize, usize, usize), out: &mut [u8], isa: Isa) -> bool {
@@ -3581,6 +3586,41 @@ fn matmul_fma(operands: &Operands<'_>, out: &mut [Element], scratch: &mut [Eleme
 #[inline(never)]
 fn matmul_baseline(operands: &Operands<'_>, out: &mut [Element], scratch: &mut [Element]) {
     matmul_body::<false>(operands, out, scratch, false);
+}
+
+/// Whether a program that is this product alone computes it with [`run_lone_in_place`] on this host: one
+/// pass of the block kernels over `b` where it lies, for a product no smaller kernel takes first.
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn lone_in_place(m: usize, k: usize, n: usize, isa: Isa) -> bool {
+    let vectors = has_vectors(isa);
+    isa.available()
+        && vectors
+        && !fixed_size(m, k, n, isa)
+        && !tiny_by_loop(m, k, n, vectors)
+        && m > 1
+        && n > 1
+        && k <= K_BLOCK
+        && n <= column_block(k)
+        && reads_in_place(m, k, n, true)
+}
+/// The product [`lone_in_place`] answered for with these dimensions, fused if it was asked about
+/// `Isa::Fma` and not otherwise: [`matmul_in_place`] of it, without asking again.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn run_lone_in_place(
+    a: &[Element],
+    b: &[Element],
+    (m, k, n): (usize, usize, usize),
+    out: &mut [u8],
+    fused: bool,
+) {
+    let (out, _) = out.as_chunks_mut::<4>();
+    // `lone_in_place` found the instantiation available, which the kernels these reach rely on.
+    if fused {
+        one_pass::<true>(a, b, (m, k, n, n), out);
+    } else {
+        one_pass::<false>(a, b, (m, k, n, n), out);
+    }
 }
 
 /// [`matmul`] of a whole product, if the block kernels compute it in one pass over `b` where it lies, and
