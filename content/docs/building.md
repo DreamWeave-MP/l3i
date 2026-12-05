@@ -262,7 +262,7 @@ module and the source map with Luau's Ast, Common and VM archives:
 ```bash
 clang++ -std=c++17 -O1 -fuse-ld=lld -Wall -Wextra -Werror -pedantic \
   -isystem luau/Ast/include -isystem luau/Common/include -Icsrc \
-  csrc/surface_frontend.cpp csrc/surface_syntax.cpp csrc/source_map.cpp csrc/surface_frontend_test.cpp \
+  csrc/surface_frontend.cpp csrc/surface_constructs.cpp csrc/surface_syntax.cpp csrc/source_map.cpp csrc/surface_frontend_test.cpp \
   -Wl,--start-group "$LUAU_OUT/libluauast.a" "$LUAU_OUT/libluaucommon.a" \
   "$LUAU_OUT/libluauvm.a" -Wl,--end-group \
   -o "$OUT"/l3i-frontend-test
@@ -270,7 +270,7 @@ clang++ -std=c++17 -O1 -fuse-ld=lld -Wall -Wextra -Werror -pedantic \
 
 clang++ -std=c++17 -O1 -fuse-ld=lld -Wall -Wextra -Werror -pedantic \
   -isystem luau/Ast/include -isystem luau/Common/include -Icsrc \
-  csrc/surface_frontend.cpp csrc/surface_syntax.cpp csrc/source_map.cpp csrc/surface_syntax_test.cpp \
+  csrc/surface_frontend.cpp csrc/surface_constructs.cpp csrc/surface_syntax.cpp csrc/source_map.cpp csrc/surface_syntax_test.cpp \
   -Wl,--start-group "$LUAU_OUT/libluauast.a" "$LUAU_OUT/libluaucommon.a" \
   "$LUAU_OUT/libluauvm.a" -Wl,--end-group \
   -o "$OUT"/l3i-surface-test
@@ -284,7 +284,7 @@ that every location it produces is the one a full walk produces:
 clang++ -std=c++17 -O1 -fuse-ld=lld -Wall -Wextra -Werror -pedantic \
   -isystem luau/Ast/include -isystem luau/Common/include -Icsrc \
   csrc/source_locations_test.cpp csrc/source_locations.cpp csrc/source_map.cpp \
-  csrc/surface_frontend.cpp csrc/surface_syntax.cpp \
+  csrc/surface_frontend.cpp csrc/surface_constructs.cpp csrc/surface_syntax.cpp \
   -Wl,--start-group "$LUAU_OUT/libluauast.a" "$LUAU_OUT/libluaucommon.a" -Wl,--end-group \
   -o "$OUT"/l3i-locations-test
 "$OUT"/l3i-locations-test
@@ -299,7 +299,7 @@ overrides the global `operator new`. **Never link it into the Rust host.**
 clang++ -std=c++17 -O1 -fuse-ld=lld -Wall -Wextra -Werror -pedantic \
   -isystem luau/Ast/include -isystem luau/Common/include \
   -isystem luau/Compiler/include -isystem luau/Bytecode/include -Icsrc \
-  csrc/compiler_failure_test.cpp csrc/bytecode.cpp csrc/surface_frontend.cpp csrc/surface_syntax.cpp \
+  csrc/compiler_failure_test.cpp csrc/bytecode.cpp csrc/surface_frontend.cpp csrc/surface_constructs.cpp csrc/surface_syntax.cpp \
   csrc/source_map.cpp csrc/source_locations.cpp -Wl,--start-group \
   "$LUAU_OUT/libluaucompiler.a" "$LUAU_OUT/libluauast.a" \
   "$LUAU_OUT/libluaubytecode.a" "$LUAU_OUT/libluaucommon.a" \

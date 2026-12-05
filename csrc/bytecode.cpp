@@ -49,6 +49,7 @@ struct BinariesAt final : Luau::AstVisitor
 };
 
 // The compile lowering and Luau's parse of it.
+
 struct Parsed
 {
     L3i::Surface::LoweredSource lowered;
@@ -61,11 +62,12 @@ struct Parsed
 // comprehension, in which case reading it once is indistinguishable from reading it per element.
 // Where the guess was wrong the source is lowered and parsed again with what the parse said:
 // globals, and anything it cannot resolve, keep the scalar loop. Not parsed with structural errors.
-Parsed lowerForCompile(std::string_view source, bool estimated, Luau::AstNameTable& names, Luau::Allocator& allocator)
+Parsed lowerForCompile(std::string_view source, bool estimated, Luau::AstNameTable& names, Luau::Allocator& allocator, bool constructs = false)
 {
     Parsed parsed;
     const auto lower = [&](const std::vector<size_t>& locals) {
-        parsed.lowered = L3i::Surface::lower(source, false, true, {}, true, locals, estimated);
+        parsed.lowered = L3i::Surface::lower(source, false, true, {}, true, locals, estimated, constructs);
+        if (constructs && !parsed.lowered.constructs) return; // There are none: nothing was lowered.
         if (parsed.lowered.document.errors.empty())
             parsed.result = Luau::Parser::parse(parsed.lowered.source.data(), parsed.lowered.source.size(), names, allocator);
     };
@@ -136,6 +138,13 @@ Parsed parseForCompile(std::string_view source, Luau::AstNameTable& names, Luau:
     // One parse when it confirms the frontend's record pattern boundaries; otherwise the boundaries
     // are located and it is parsed again.
     Parsed parsed = lowerForCompile(source, true, names, allocator);
+    // Not stock Luau with the older constructs: perhaps with the ones that only then exist.
+    if ((!parsed.lowered.document.errors.empty() || !parsed.result.errors.empty()) && L3i::Surface::mayHaveConstructs(source))
+        if (Parsed other = lowerForCompile(source, false, names, allocator, true); other.lowered.constructs)
+        {
+            throwStructural(other.lowered, source);
+            return other;
+        }
     throwStructural(parsed.lowered, source);
     if (L3i::Surface::boundariesHold(parsed.lowered, parsed.result))
         return parsed;
@@ -666,10 +675,18 @@ std::string dumpImpl(std::string_view source, bool recovery, bool fuseLength, bo
         catch (const Luau::ParseError&)
         {
             lowered = L3i::Surface::lower(source, false, true, {}, true); // Structural errors: the snapshot records them.
+            if (L3i::Surface::mayHaveConstructs(source))
+                if (auto other = L3i::Surface::lower(source, false, true, {}, true, {}, false, true); other.constructs)
+                    lowered = std::move(other);
         }
     }
     else
+    {
         lowered = L3i::Surface::lower(source, recovery, fuseLength, buffers, dynamic);
+        if (L3i::Surface::constructsNeeded(lowered, source))
+            if (auto other = L3i::Surface::lower(source, recovery, fuseLength, buffers, dynamic, {}, false, true); other.constructs)
+                lowered = std::move(other);
+    }
     std::string out = lowered.source;
     out += "\n--prelude ";
     out += std::to_string(lowered.preludeStatements);

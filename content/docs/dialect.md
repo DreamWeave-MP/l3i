@@ -345,6 +345,34 @@ the lowering itself was measured and rejected: the bound names become locals ass
 declaration, 11 percent slower to extract and 70 percent slower when a closure captures one,
 because Luau then captures by reference.
 
+## Local declarations with `else`
+
+```luau
+local folders, problem = fs.list 'jpk' else
+  error(`cannot list: {problem}`, 0)
+end
+
+local entry, why = open(path) else return nil, why end
+```
+
+The declaration runs as written. Then, if its **first** name is `nil` or `false`, the block runs,
+with every name in scope. The block must leave: its last statement is `return`, `break`,
+`continue` or a call, and a call that returns raises
+`JSL local-else handler must leave the scope`. Any other last statement does not compile.
+
+It lowers to the `if` you would have written, on your lines, so Luau narrows the name afterwards
+and it costs the same instructions:
+
+```luau
+local entry, why = open(path) if not entry then return nil, why end
+```
+
+- The first `else` the value does not take is the handler's:
+  `local v = if c then a else b else return end`.
+- Inside an `if`, an `else` is the `if`'s. Wrap the declaration in `do ... end`, or put it in the
+  last branch.
+- It takes plain names. A record pattern, `const` and `export local` cannot have an `else`.
+
 ## Recognized data pipelines
 
 When [`@dream/data`](@/docs/builtin-extensions.md#dream-data) is in the plan, a compiled chunk
@@ -395,6 +423,11 @@ Scripts that do not trust each other must not share a writable global environmen
 shadows it in its own environment only.
 
 ## How it lowers
+
+Local declarations with `else` are not stock Luau, so they are only looked for in a source that
+stock Luau cannot parse. A program that compiles as stock Luau keeps its meaning, and pays nothing.
+Each is masked by stock Luau of the same length (`else` by `  do`); Luau's parse of that says where
+the values and the block end, and then the source is lowered.
 
 ```text
 source → surface frontend (csrc/surface_frontend.cpp, Luau's lexer)
@@ -456,6 +489,8 @@ a deliberate original span.
 | Projection temporary, nil guard, count increment, result store | the projection |
 | Loop exits and the final return | the closing bracket |
 | Record pattern holder | the pattern; field declarations to their fields |
+| `if not name then` of a local declaration's `else` | the `else` |
+| The raise when its block does not leave | its `end` |
 | Field read `holder.key` | the field's key, so a missing field is diagnosed at its name |
 
 What that buys, concretely:

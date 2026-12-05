@@ -96,6 +96,7 @@ mod intern;
 mod intl;
 mod iterator;
 mod libraries;
+mod local_else;
 mod lowering;
 mod luau_0747;
 mod luau_0748;

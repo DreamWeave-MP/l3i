@@ -285,6 +285,7 @@ fn main() {
     let mut surface = luau.base.clone();
     surface
         .include(&ast_include)
+        .file("csrc/surface_constructs.cpp")
         .file("csrc/surface_frontend.cpp")
         .file("csrc/surface_syntax.cpp")
         .file("csrc/source_map.cpp")
