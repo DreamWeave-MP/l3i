@@ -30,8 +30,9 @@ struct Candidates
     std::vector<Rewrite> masks;
     std::vector<ElseCandidate> elses;
     std::vector<NilOperator> operators;
+    std::vector<Match> matches;
     std::vector<size_t> brackets; // Every '[' token.
-    bool empty() const { return elses.empty() && operators.empty(); }
+    bool empty() const { return elses.empty() && operators.empty() && matches.empty(); }
 };
 
 // Negative-only and cheap: false when no construct can appear anywhere in the text.
@@ -49,6 +50,6 @@ std::vector<Range> comments(std::string_view source);
 // Fills the document's constructs and the rewrites that lower them, from Luau's parse of the
 // masked source's lowering (`text`, with its provenance). `calls` pairs each generated slice call
 // with the slice's source range.
-void locateConstructs(const Candidates& candidates, const std::string& text, const std::vector<Segment>& segments,
+void locateConstructs(const Candidates& candidates, std::string_view source, const std::string& text, const std::vector<Segment>& segments,
     const std::vector<std::pair<Range, Range>>& calls, Document& document);
 }

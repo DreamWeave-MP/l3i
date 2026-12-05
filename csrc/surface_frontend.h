@@ -206,11 +206,27 @@ struct NilOperator
     Range token; // The `?`, `??` or `??=`.
 };
 
-// One piece of a rewrite's text: as written, after the name of the lowering's operations, or
-// after the generated name of the construct at `offset`.
+// `match subject when patterns [if guard] then block ... [else block] end`.
+struct MatchArm
+{
+    Range when;
+    std::vector<Range> commas; // Between its patterns.
+    Range guard;               // `if`; empty without one.
+    Range then;                // Empty when missing.
+};
+struct Match
+{
+    Range keyword; // `match`
+    std::vector<MatchArm> arms;
+    Range otherwise; // `else`; empty without one.
+    Range end;       // `end`; empty when missing.
+};
+
+// One piece of a rewrite's text: as written, after the name of the lowering's operations, after
+// the generated name of the construct at `offset`, or a copy of that much source at `offset`.
 struct Part
 {
-    enum Kind { Literal, Operation, Stem } kind;
+    enum Kind { Literal, Operation, Stem, Source } kind;
     std::string text;
     size_t offset;
 };
@@ -220,7 +236,7 @@ struct Part
 struct Rewrite
 {
     Range range;
-    enum Kind { Close, Split, Raise, Open, Replace } kind; // `Raise` only compiles: types cannot see it.
+    enum Kind { Close, Split, Open, Replace } kind;
     Range anchor;
     std::vector<Part> parts;
     // What an insertion and its partner enclose. Empty: it stands alone.
@@ -244,6 +260,7 @@ struct Document
     // Constructs masked before this document was parsed (surface_constructs.h), and what lowers them.
     std::vector<LocalElse> localElses;
     std::vector<NilOperator> nilOperators;
+    std::vector<Match> matches;
     std::vector<Rewrite> rewrites;
     // Original Comment/BlockComment/BrokenComment token ranges, in source order.
     // The no-surface fast path may leave this empty; stock parsing owns trivia
@@ -253,5 +270,6 @@ struct Document
 
 // Tolerant structural parse using stock Luau tokens. Ordinary expression/type checking
 // belongs to Luau; strict consumers reject structural recovery before emitting bytecode.
-Document parseSurface(std::string_view source);
+// `masks` stand for constructs of it where Luau validates a function literal.
+Document parseSurface(std::string_view source, const std::vector<Rewrite>* masks = nullptr);
 }

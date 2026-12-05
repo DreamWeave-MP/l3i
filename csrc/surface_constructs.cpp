@@ -58,6 +58,13 @@ bool expressionExpected(int t)
     }
 }
 
+bool expressionEnd(int t)
+{
+    return t == T::Name || t == T::Number || t == T::QuotedString || t == T::RawString || t == T::InterpStringSimple ||
+        t == T::InterpStringEnd || t == T::ReservedNil || t == T::ReservedTrue || t == T::ReservedFalse || t == T::Dot3 || t == ')' ||
+        t == ']' || t == '}';
+}
+
 // One pass over the tokens with the open blocks, brackets and if-expressions on a stack: enough
 // to tell whose `else` an `else` is. Broken nesting ends the pass; Luau reports it.
 class Scanner
@@ -73,25 +80,37 @@ public:
     {
         pairBrackets();
         pairAngles();
+        budget = tokens.size() * 64;
         open.push_back({Kind::Block});
         for (size_t i = 0; i < tokens.size() && !broken; i = std::max(next, i + 1))
         {
             next = 0;
             step(i);
         }
+        // A match that begins with a function literal was found after what the function holds.
+        const auto before = [](const auto& a, const auto& b) { return a.keyword.begin < b.keyword.begin; };
+        if (!std::is_sorted(out.matches.begin(), out.matches.end(), before))
+        {
+            std::sort(out.matches.begin(), out.matches.end(), before);
+            std::stable_sort(out.masks.begin(), out.masks.end(), [](const auto& a, const auto& b) { return a.range.begin < b.range.begin; });
+        }
         return std::move(out);
     }
 
 private:
-    enum class Kind { Block, Repeat, If, IfExpression, Bracket, Handler };
+    enum class Kind { Block, Repeat, If, IfExpression, Bracket, Handler, Subject, Guard, Match };
     struct Open
     {
         Kind kind;
         int close = 0;              // Brackets: the closing token.
         bool comprehension = false; // Brackets: `[for`.
-        bool hadElse = false;       // If statements.
+        bool hadElse = false;       // If statements and matches.
         size_t local = SIZE_MAX;    // Blocks: the token of the last `local` in this block (or branch).
-        size_t construct = SIZE_MAX; // Handlers: the candidate.
+        size_t construct = SIZE_MAX; // Handlers, matches and their subjects: the candidate.
+        size_t when = SIZE_MAX;      // Subjects: the first `when`'s token; SIZE_MAX until it is found.
+        size_t match = SIZE_MAX;     // Such subjects: the `match`, which its `when` confirms,
+        size_t typed = SIZE_MAX;     // and the token after the last cast.
+        bool attributes = false;     // Brackets: `@[`.
     };
 
     std::string_view source;
@@ -101,18 +120,20 @@ private:
     bool broken = false;
     size_t next = 0; // Where the pass goes on when a step read more than its token.
     size_t expressionElse = SIZE_MAX; // The last `else` an if-expression took.
+    size_t attributesEnd = SIZE_MAX;  // The token after the last `@[...]`.
     size_t nilOperatorEnd = SIZE_MAX; // The token after the last `??` or `??=`.
-    std::vector<size_t> partners;     // Each opening bracket's closer; SIZE_MAX without one.
+    std::vector<size_t> partners;     // Each opening bracket's (or interpolated string's) closer; SIZE_MAX without one.
     std::vector<size_t> openers;      // Each `>`'s `<`, were both a type's; SIZE_MAX without one.
+    mutable size_t budget = 0;        // Tokens `across` may still read: only broken sources use it up.
 
     int type(size_t i) const { return i < tokens.size() ? tokens[i].type : int(T::Eof); }
     int previous(size_t i) const { return i ? tokens[i - 1].type : int(T::Eof); }
-    static bool block(Kind kind) { return kind == Kind::Block || kind == Kind::Repeat || kind == Kind::If || kind == Kind::Handler; }
+    static bool block(Kind kind) { return kind == Kind::Block || kind == Kind::Repeat || kind == Kind::If || kind == Kind::Handler || kind == Kind::Match; }
 
     bool ifExpression(size_t i) const
     {
         const Open& top = open.back();
-        if (top.kind == Kind::IfExpression) return true;
+        if (top.kind == Kind::IfExpression || top.kind == Kind::Subject || top.kind == Kind::Guard) return true;
         if (i == 0) return false;
         return operand(i) || expressionElse == i - 1;
     }
@@ -148,6 +169,7 @@ private:
         default:
             return false;
         }
+
     }
 
     // Pops to the innermost block, which an `end` or `until` closes.
@@ -178,8 +200,8 @@ private:
         for (size_t i = 0; i < tokens.size(); ++i)
         {
             const int t = tokens[i].type;
-            if (t == '(' || t == '[' || t == '{') opened.push_back(i);
-            else if ((t == ')' || t == ']' || t == '}') && !opened.empty())
+            if (t == '(' || t == '[' || t == '{' || t == T::AttributeOpen || t == T::InterpStringBegin) opened.push_back(i);
+            else if ((t == ')' || t == ']' || t == '}' || t == T::InterpStringEnd) && !opened.empty())
             {
                 partners[opened.back()] = i;
                 opened.pop_back();
@@ -201,7 +223,7 @@ private:
         for (size_t i = 0; i < tokens.size(); ++i)
         {
             const int t = tokens[i].type;
-            if (t == '(' || t == '[' || t == '{') bases.push_back(angles.size());
+            if (t == '(' || t == '[' || t == '{' || t == T::AttributeOpen) bases.push_back(angles.size());
             else if (t == ')' || t == ']' || t == '}')
             {
                 angles.resize(bases.back());
@@ -315,8 +337,259 @@ private:
         }
     }
 
+    bool word(size_t i, std::string_view text) const
+    {
+        return type(i) == T::Name && source.substr(tokens[i].range.begin, tokens[i].range.end - tokens[i].range.begin) == text;
+    }
+
+    // A word that a statement's first token is. Where a statement begins is for Luau to say; here
+    // it is enough that no expression could go on with it.
+    bool statementWord(size_t i, std::string_view text) const
+    {
+        const int p = previous(i);
+        return word(i, text) && block(open.back().kind) && !operand(i) && p != '.' && p != ':' &&
+            p != T::ReservedFunction && p != T::ReservedLocal && p != T::ReservedFor && (i == 0 || expressionElse != i - 1);
+    }
+
+    // Whether the token at i begins a function literal: a statement's comes after an expression.
+    bool functionLiteral(size_t i) const
+    {
+        const int t = type(i);
+        return (t == T::ReservedFunction || t == T::Attribute || t == T::AttributeOpen) && !expressionEnd(previous(i));
+    }
+
+    // Whether the `when` at i comes after a whole subject.
+    bool whenAfterSubject(size_t i, bool typed) const
+    {
+        return word(i, "when") && (typed || (!expressionExpected(previous(i)) && previous(i) != '.' && previous(i) != ':' &&
+                                                previous(i) != T::ReservedNot && previous(i) != '?'));
+    }
+
+    // Runs over expressions, from i to the first token outside brackets that `stop` accepts;
+    // SIZE_MAX when a statement, a function literal or the end comes first. `literal` is told of
+    // the function.
+    template<class Stop>
+    size_t across(size_t i, Stop stop, bool* literal = nullptr) const
+    {
+        int conditions = 0;
+        const size_t from = i;
+        size_t typed = SIZE_MAX; // The token after a cast.
+        for (; i < tokens.size(); ++i)
+        {
+            const int t = tokens[i].type;
+            if (budget == 0) return SIZE_MAX;
+            --budget;
+            if (conditions == 0 && stop(i, i == typed)) return i;
+            // Two expressions side by side are two statements.
+            if (i > from && expressionEnd(previous(i)) &&
+                (t == T::Name || t == T::Number || t == T::ReservedNil || t == T::ReservedTrue || t == T::ReservedFalse || t == T::ReservedNot ||
+                    t == T::ReservedIf || t == T::ReservedFunction || t == T::Attribute || t == T::AttributeOpen))
+                return SIZE_MAX;
+            if (literal && functionLiteral(i))
+            {
+                *literal = true;
+                return SIZE_MAX;
+            }
+            switch (t)
+            {
+            case '(': case '[': case '{': case T::InterpStringBegin:
+                i = balanced(i);
+                if (i == SIZE_MAX) return SIZE_MAX;
+                --i;
+                break;
+            case T::DoubleColon:
+                typed = pastType(i + 1);
+                if (typed > i + 1)
+                {
+                    budget -= std::min(budget, typed - i);
+                    i = typed - 1;
+                }
+                break;
+            case T::ReservedIf:
+                ++conditions;
+                break;
+            case T::ReservedElse:
+                if (conditions-- == 0) return SIZE_MAX;
+                break;
+            case T::ReservedThen: case T::ReservedElseif:
+                if (conditions == 0) return SIZE_MAX;
+                break;
+            case T::ReservedLocal: case T::ReservedFunction: case T::ReservedEnd: case T::ReservedDo: case T::ReservedWhile:
+            case T::ReservedRepeat: case T::ReservedUntil: case T::ReservedReturn: case T::ReservedBreak: case T::ReservedFor: case T::Eof:
+            case '=': case ';':
+                return SIZE_MAX;
+            default:
+                if (t >= T::AddAssign && t <= T::ConcatAssign) return SIZE_MAX;
+            }
+        }
+        return SIZE_MAX;
+    }
+
+    // The `then` or `if` after the patterns of an arm, when `when` at i begins one.
+    size_t patternsEnd(size_t i) const
+    {
+        switch (type(i + 1))
+        {
+        case '.': case ':': case '=': case '[': case ',': case T::ReservedThen: case T::Eof:
+            return SIZE_MAX;
+        default:
+            return across(i + 1, [&](size_t at, bool typed) {
+                return type(at) == T::ReservedThen || (type(at) == T::ReservedIf && (typed || expressionEnd(previous(at))));
+            });
+        }
+    }
+
+    // Past the calls and fields that Luau reads on from i; SIZE_MAX when the last is no call.
+    size_t pastCalls(size_t i) const
+    {
+        for (bool call = false;;)
+        {
+            switch (type(i))
+            {
+            case '(': case '{': case T::InterpStringBegin: case '[':
+                call = type(i) != '[';
+                i = balanced(i);
+                if (i == SIZE_MAX) return SIZE_MAX;
+                break;
+            case T::QuotedString: case T::RawString: case T::InterpStringSimple:
+                call = true;
+                ++i;
+                break;
+            case '.': case ':':
+                call = false;
+                i += 2;
+                break;
+            default:
+                return call ? i : SIZE_MAX;
+            }
+        }
+    }
+
+    // The first `when` of the match at i, when it is one. A function literal in the subject leaves
+    // that to the pass, which tells where a function ends.
+    size_t firstWhen(size_t i, bool& literal) const
+    {
+        const int t = type(i + 1);
+        const bool sugar = t == '(' || t == '{' || t == T::QuotedString || t == T::RawString || t == T::InterpStringSimple;
+        if (!sugar && t != T::InterpStringBegin && t != T::Name && t != T::Number && t != '-' && t != '#' && t != T::ReservedNot &&
+            t != T::ReservedIf && t != T::ReservedNil && t != T::ReservedTrue && t != T::ReservedFalse && t != T::Dot3 &&
+            t != T::ReservedFunction && t != T::Attribute && t != T::AttributeOpen && !(t == '[' && type(i + 2) == T::ReservedFor))
+            return SIZE_MAX;
+        // The word `match` is no operand: a function right after it is a literal.
+        if (t == T::ReservedFunction || t == T::Attribute || t == T::AttributeOpen) literal = true;
+        if (literal) return SIZE_MAX;
+        const size_t when = across(i + 1, [&](size_t at, bool typed) { return at > i + 1 && whenAfterSubject(at, typed); }, &literal);
+        if (when == SIZE_MAX) return SIZE_MAX;
+        const size_t after = patternsEnd(when);
+        // `match x when`: never two stock statements, so a match whose header is unfinished.
+        if (after == SIZE_MAX) return sugar || (t == T::Name && when != i + 2) ? SIZE_MAX : when;
+        // `match 'a' when 'b' if c then f() end` is three stock statements, and Luau's own.
+        const bool stock = type(after) == T::ReservedIf && pastCalls(i + 1) == when && pastCalls(when + 1) == after;
+        return stock ? SIZE_MAX : when;
+    }
+
+    void beginMatch(size_t i)
+    {
+        Match match;
+        match.keyword = tokens[i].range;
+        remask(match.keyword, "do _=", {text("do "), {Part::Stem, " = ", match.keyword.begin}});
+        out.matches.push_back(std::move(match));
+    }
+
+    // Whether the token at i ends the expression that the subject on top of the stack is, so that
+    // it is no match after all.
+    bool pastSubject(size_t i) const
+    {
+        const int t = type(i);
+        if (i > open.back().match + 1 && i != open.back().typed && i != attributesEnd && expressionEnd(previous(i)) &&
+            (t == T::Name || t == T::Number || t == T::ReservedNil || t == T::ReservedTrue || t == T::ReservedFalse || t == T::ReservedNot ||
+                t == T::ReservedIf || t == T::ReservedFunction || t == T::Attribute || t == T::AttributeOpen))
+            return true;
+        switch (t)
+        {
+        case T::ReservedLocal: case T::ReservedEnd: case T::ReservedDo: case T::ReservedWhile: case T::ReservedRepeat: case T::ReservedUntil:
+        case T::ReservedReturn: case T::ReservedBreak: case T::ReservedFor: case T::ReservedThen: case T::ReservedElse:
+        case T::ReservedElseif: case T::ReservedIn: case T::Eof: case '=': case ';': case ')': case ']': case '}': case T::InterpStringEnd:
+            return true;
+        default:
+            return t >= T::AddAssign && t <= T::ConcatAssign;
+        }
+    }
+
+    // Both masks of one token: the source's length, and what Luau reads.
+    void remask(Range range, std::string_view text, std::vector<Part> parsed)
+    {
+        mask(range, text);
+        out.masks.push_back({range, Rewrite::Replace, range, std::move(parsed)});
+    }
+
+    static Part text(std::string_view value) { return {Part::Literal, std::string(value), 0}; }
+
+    // The arm whose `when` is at i, in the match on top of the stack.
+    void arm(size_t i)
+    {
+        Match& match = out.matches[open.back().construct];
+        const size_t id = match.keyword.begin;
+        open.back().local = SIZE_MAX;
+        if (match.arms.empty()) remask(tokens[i].range, ";", {text(" ; do "), {Part::Stem, " = ", id}});
+        else remask(tokens[i].range, ";", {text(" end do "), {Part::Stem, " = ", id}});
+        MatchArm result;
+        result.when = tokens[i].range;
+        const size_t after = patternsEnd(i);
+        size_t last = after == SIZE_MAX ? i : after - 1;
+        if (after == SIZE_MAX)
+            while (type(last + 1) == T::QuotedString || type(last + 1) == T::Number || (type(last + 1) == T::Name && last == i)) ++last;
+        int nested = 0;
+        for (size_t at = i + 1; at <= last; ++at)
+        {
+            const int t = type(at);
+            nested += t == '(' || t == '[' || t == '{' ? 1 : t == ')' || t == ']' || t == '}' ? -1 : 0;
+            if (t == ',' && nested == 0) result.commas.push_back(tokens[at].range);
+            if (t == '?') nilOperator(at);
+        }
+        next = last + 1;
+        if (after == SIZE_MAX)
+            result.then = {tokens[last].range.end, tokens[last].range.end};
+        else if (type(after) == T::ReservedThen)
+        {
+            result.then = tokens[after].range;
+            remask(result.then, ";", {text(" ; ")});
+            next = after + 1;
+        }
+        else
+        {
+            result.guard = tokens[after].range;
+            remask(result.guard, "_=", {text(" ; "), {Part::Stem, " = ", id}});
+            next = after + 1;
+            Open guard{Kind::Guard};
+            open.push_back(guard);
+        }
+        match.arms.push_back(std::move(result));
+    }
+
     void step(size_t i)
     {
+        while (open.back().kind == Kind::Subject && open.back().when == SIZE_MAX)
+        {
+            // No stock statement has a function literal there: an unfinished arm is one, too.
+            if (i > open.back().match + 1 && whenAfterSubject(i, i == open.back().typed))
+            {
+                beginMatch(open.back().match);
+                open.back().construct = out.matches.size() - 1;
+                open.back().when = i;
+            }
+            else if (pastSubject(i)) open.pop_back();
+            else break;
+        }
+        if (open.back().kind == Kind::Subject && open.back().when == i)
+        {
+            Open match{Kind::Match};
+            match.construct = open.back().construct;
+            open.pop_back();
+            open.push_back(match);
+            arm(i);
+            return;
+        }
         Open& top = open.back();
         switch (tokens[i].type)
         {
@@ -325,11 +598,37 @@ private:
             return;
         case T::DoubleColon:
             next = pastType(i + 1);
+            if (top.kind == Kind::Subject) top.typed = next;
             return;
         case T::ReservedFor:
             if (!(top.kind == Kind::Bracket && top.comprehension)) next = pastBindings(i + 1);
             return;
         case T::Name:
+            // A `return` ends its arm: no `then` or guard follows what it returns.
+            if (top.kind == Kind::Match && !top.hadElse &&
+                (statementWord(i, "when") || (previous(i) == T::ReservedReturn && word(i, "when"))) && patternsEnd(i) != SIZE_MAX)
+            {
+                arm(i);
+                return;
+            }
+            if (statementWord(i, "match"))
+            {
+                bool literal = false;
+                const size_t when = firstWhen(i, literal);
+                if (when != SIZE_MAX || literal)
+                {
+                    Open subject{Kind::Subject};
+                    if (literal) subject.match = i;
+                    else
+                    {
+                        beginMatch(i);
+                        subject.construct = out.matches.size() - 1;
+                        subject.when = when;
+                    }
+                    open.push_back(subject);
+                    return;
+                }
+            }
             // `type Name [<...>] = ...`
             if (source.substr(tokens[i].range.begin, tokens[i].range.end - tokens[i].range.begin) == "type" && type(i + 1) == T::Name &&
                 (type(i + 2) == '=' || type(i + 2) == '<') && previous(i) != '.' && previous(i) != ':' && !operand(i) &&
@@ -347,6 +646,7 @@ private:
             return;
         case T::AttributeOpen:
             open.push_back({Kind::Bracket, ']'});
+            open.back().attributes = true;
             return;
         case T::InterpStringBegin:
             open.push_back({Kind::Bracket, T::InterpStringEnd});
@@ -354,7 +654,11 @@ private:
         case ')': case ']': case '}': case T::InterpStringEnd:
             while (open.back().kind == Kind::IfExpression) open.pop_back();
             if (open.back().kind != Kind::Bracket || open.back().close != tokens[i].type) broken = true;
-            else open.pop_back();
+            else
+            {
+                if (open.back().attributes) attributesEnd = i + 1;
+                open.pop_back();
+            }
             return;
         case T::ReservedFunction:
         {
@@ -390,6 +694,13 @@ private:
             return;
         case T::ReservedThen:
             if (top.kind == Kind::If) top.local = SIZE_MAX;
+            if (top.kind == Kind::Guard)
+            {
+                open.pop_back();
+                Match& match = out.matches[open.back().construct];
+                match.arms.back().then = tokens[i].range;
+                remask(tokens[i].range, ";", {text(" ; ")});
+            }
             return;
         case T::ReservedElse:
             if (top.kind == Kind::IfExpression)
@@ -401,6 +712,13 @@ private:
             {
                 top.hadElse = true;
                 top.local = SIZE_MAX;
+            }
+            else if (top.kind == Kind::Match && !top.hadElse)
+            {
+                top.hadElse = true;
+                top.local = SIZE_MAX;
+                out.matches[top.construct].otherwise = tokens[i].range;
+                remask(tokens[i].range, ";", {text(" end do ")});
             }
             else if (block(top.kind) && top.local != SIZE_MAX)
             {
@@ -418,6 +736,11 @@ private:
             {
                 broken = true;
                 return;
+            }
+            if (open.back().kind == Kind::Match && tokens[i].type == T::ReservedEnd)
+            {
+                out.matches[open.back().construct].end = tokens[i].range;
+                out.masks.push_back({tokens[i].range, Rewrite::Replace, tokens[i].range, {text(" end end")}});
             }
             if (open.back().kind == Kind::Handler && tokens[i].type == T::ReservedEnd)
                 out.elses[open.back().construct].end = tokens[i].range;
@@ -481,9 +804,9 @@ Part stem(size_t offset, std::string text) { return {Part::Stem, std::move(text)
 class Locator final : public Luau::AstVisitor
 {
 public:
-    Locator(const Candidates& candidates, const Mapping& map, bool clean, Document& document)
-        : candidates(candidates), map(map), clean(clean), document(document), found(candidates.elses.size()),
-          used(candidates.operators.size())
+    Locator(const Candidates& candidates, std::string_view source, const Mapping& map, bool clean, Document& document)
+        : candidates(candidates), source(source), map(map), clean(clean), document(document), found(candidates.elses.size()),
+          used(candidates.operators.size()), matchFound(candidates.matches.size())
     {
     }
 
@@ -491,10 +814,14 @@ public:
     {
         Luau::AstExprFunction* outer = function;
         function = node;
+        const Shadowed around = shadowed;
         ++depth;
+        for (Luau::AstLocal* argument : node->args)
+            declared(argument);
         for (Luau::AstLocal* argument : node->args)
             if (argument->annotation) argument->annotation->visit(this);
         node->body->visit(this);
+        shadowed = around;
         --depth;
         function = outer;
         return false;
@@ -558,6 +885,53 @@ public:
         return true;
     }
 
+    bool visit(Luau::AstStatLocal* node) override
+    {
+        for (Luau::AstLocal* local : node->vars)
+            if (local->annotation) local->annotation->visit(this);
+        for (Luau::AstExpr* value : node->values) value->visit(this);
+        for (Luau::AstLocal* local : node->vars) declared(local);
+        return false;
+    }
+
+    bool visit(Luau::AstStatLocalFunction* node) override
+    {
+        declared(node->name);
+        return true;
+    }
+
+    bool visit(Luau::AstStatFor* node) override
+    {
+        if (node->var->annotation) node->var->annotation->visit(this);
+        for (Luau::AstExpr* bound : {node->from, node->to, node->step})
+            if (bound) bound->visit(this);
+        const Shadowed around = shadowed;
+        declared(node->var);
+        node->body->visit(this);
+        shadowed = around;
+        return false;
+    }
+
+    bool visit(Luau::AstStatForIn* node) override
+    {
+        for (Luau::AstLocal* local : node->vars)
+            if (local->annotation) local->annotation->visit(this);
+        for (Luau::AstExpr* value : node->values) value->visit(this);
+        const Shadowed around = shadowed;
+        for (Luau::AstLocal* local : node->vars) declared(local);
+        node->body->visit(this);
+        shadowed = around;
+        return false;
+    }
+
+    void declared(Luau::AstLocal* local)
+    {
+        const std::string_view name(local->name.value);
+        shadowed.error = shadowed.error || name == "error";
+        shadowed.type = shadowed.type || name == "type";
+        shadowed.typeof_ = shadowed.typeof_ || name == "typeof";
+    }
+
     bool visit(Luau::AstStatAssign* node) override
     {
         for (Luau::AstExpr* target : node->vars)
@@ -593,10 +967,28 @@ public:
 
     bool visit(Luau::AstStatBlock* node) override
     {
+        if (!candidates.matches.empty())
+        {
+            const size_t at = map.begin(node->location.begin);
+            // The scan met them in order.
+            const auto it = std::lower_bound(candidates.matches.begin(), candidates.matches.end(), at,
+                [](const Match& match, size_t value) { return match.keyword.begin < value; });
+            auto* subject = it != candidates.matches.end() && it->keyword.begin == at && node->body.size
+                ? node->body.data[0]->as<Luau::AstStatAssign>()
+                : nullptr;
+            if (subject && subject->values.size == 1 && !matchFound[it - candidates.matches.begin()])
+            {
+                matchFound[it - candidates.matches.begin()] = true;
+                matched.push_back({node, &*it, shadowed, inTypeFunction});
+            }
+        }
         for (size_t i = 0; i + 1 < node->body.size; ++i)
             if (auto* handler = node->body.data[i + 1]->as<Luau::AstStatBlock>())
                 localElse(node->body.data[i], handler);
-        return true;
+        const Shadowed around = shadowed;
+        for (Luau::AstStat* statement : node->body) statement->visit(this);
+        shadowed = around;
+        return false;
     }
 
     // A type function cannot see the chunk's locals.
@@ -608,10 +1000,187 @@ public:
         return false;
     }
 
+    // The names of a local or a field path of one, or of a global; empty for anything else.
+    std::string path(const Luau::AstExpr* node) const
+    {
+        if (auto* local = node->as<Luau::AstExprLocal>()) return local->local->name.value;
+        if (auto* global = node->as<Luau::AstExprGlobal>()) return global->name.value;
+        auto* index = node->as<Luau::AstExprIndexName>();
+        if (!index || index->op != '.' || safe.count(node)) return "";
+        const std::string base = path(index->expr);
+        return base.empty() ? base : base + "." + index->index.value;
+    }
+
+    // Why an expression is not a pattern; null when it is one.
+    const char* unsupported(const Luau::AstExpr* node) const
+    {
+        if (node->is<Luau::AstExprConstantNil>() || node->is<Luau::AstExprConstantBool>() || node->is<Luau::AstExprConstantNumber>() ||
+            node->is<Luau::AstExprConstantString>())
+            return nullptr;
+        if (auto* unary = node->as<Luau::AstExprUnary>())
+            return unary->op == Luau::AstExprUnary::Op::Minus && unary->expr->is<Luau::AstExprConstantNumber>()
+                ? nullptr
+                : "an operator";
+        if (node->is<Luau::AstExprTable>()) return "a record or list pattern";
+        if (node->is<Luau::AstExprCall>()) return "a call";
+        if (node->is<Luau::AstExprInterpString>()) return "an interpolated string";
+        if (node->is<Luau::AstExprGroup>()) return "a group";
+        if (node->is<Luau::AstExprVarargs>()) return "'...'";
+        if (node->is<Luau::AstExprIndexExpr>()) return "an index";
+        if (node->is<Luau::AstExprFunction>()) return "a function";
+        if (auto* binary = node->as<Luau::AstExprBinary>())
+            return binary->op == Luau::AstExprBinary::Concat ? "a range pattern" : "an operator";
+        if (node->is<Luau::AstExprError>()) return "";
+        for (const Luau::AstExpr* base = node; base;)
+        {
+            if (safe.count(base)) return "a safe access";
+            auto* index = base->as<Luau::AstExprIndexName>();
+            base = index ? index->expr : nullptr;
+        }
+        return path(node).empty() ? "an expression" : nullptr;
+    }
+
+    struct Shadowed // The globals that a local hides where the visit is.
+    {
+        bool error = false, type = false, typeof_ = false;
+    };
+    struct Matched
+    {
+        Luau::AstStatBlock* node;
+        const Match* record;
+        Shadowed shadowed;
+        bool inTypeFunction;
+    };
+
+    void match(const Matched& found)
+    {
+        const Luau::AstStatBlock* node = found.node;
+        const Match& record = *found.record;
+        const Luau::AstExpr* condition = node->body.data[0]->as<Luau::AstStatAssign>()->values.data[0];
+        const Range subject = map.range(condition->location);
+        if (record.end.empty()) error(record.keyword, "expected 'end' to close 'match'");
+        bool booleans[2] = {}; // Whether an unguarded arm takes it.
+        bool runs = false; // Whether comparing can run code, which could assign the subject.
+        size_t comparisons = 0;
+        for (size_t k = 0; k < record.arms.size(); ++k)
+        {
+            const MatchArm& arm = record.arms[k];
+            if (arm.then.empty()) error(arm.when, "expected 'then' after the patterns of 'when'");
+            runs = runs || !arm.guard.empty();
+            auto* body = k + 1 < node->body.size ? node->body.data[k + 1]->as<Luau::AstStatBlock>() : nullptr;
+            auto* patterns = body && body->body.size ? body->body.data[0]->as<Luau::AstStatAssign>() : nullptr;
+            if (!patterns) continue;
+            comparisons += patterns->values.size;
+            for (Luau::AstExpr* pattern : patterns->values)
+            {
+                const char* what = unsupported(pattern);
+                if (what && *what)
+                    error(map.range(pattern->location), std::string("match patterns are literals, names and dotted paths; ") + what + " is not one");
+                if (auto* constant = pattern->as<Luau::AstExprConstantBool>(); constant && arm.guard.empty()) booleans[constant->value] = true;
+                // A name's value may have a metatable, with an `__eq` or an `__index`.
+                runs = runs || pattern->is<Luau::AstExprIndexName>() || pattern->is<Luau::AstExprGlobal>() || pattern->is<Luau::AstExprLocal>();
+            }
+        }
+        const size_t id = record.keyword.begin;
+        const auto* local = condition->as<Luau::AstExprLocal>();
+        // What belongs to another function is read once, not for every pattern.
+        const bool direct = local && !(runs && changes(local)) && !(local->upvalue && comparisons > 1);
+        const std::string names = path(condition);
+        const std::string named = local ? std::string(local->local->name.value) : std::string();
+        // What is stock Luau on one line can be written twice in the text that types read.
+        const std::string text = subject.begin < subject.end && subject.end <= source.size()
+            ? std::string(source.substr(subject.begin, subject.end - subject.begin))
+            : std::string();
+        const bool plain = !text.empty() && text.size() < 200 && text.find_first_of("?\n@{") == std::string::npos &&
+            text.find("=>") == std::string::npos && text.find("--") == std::string::npos && text.find("match") == std::string::npos &&
+            text.find("function") == std::string::npos && (text.find('[') == std::string::npos || text.find(':') == std::string::npos);
+        const auto add = [&](Range range, std::vector<Part> parts, Rewrite::Policy policy, Range anchor) {
+            document.rewrites.push_back({range, range.empty() ? Rewrite::Open : Rewrite::Replace, anchor, std::move(parts), {}, policy});
+        };
+        for (const Rewrite::Policy policy : {Rewrite::Compile, Rewrite::Types})
+        {
+            const bool compiled = policy == Rewrite::Compile;
+            const bool held = !compiled || !direct;
+            // Each test names the subject again: what is wrong with it is reported there, once.
+            const auto at = [&](Range token) { return compiled || names.empty() ? token : subject; };
+            const auto tested = [&](std::string before, std::string after) {
+                const std::string text = compiled ? (direct ? named : "") : names;
+                return text.empty() ? std::vector<Part>{literal(std::move(before)), stem(id, std::move(after))}
+                                    : std::vector<Part>{literal(before + text + after)};
+            };
+            if (held && !compiled && names.empty() && plain)
+                // The old solver forgets which strings or booleans an unannotated local can hold.
+                add(record.keyword, {literal("do local "), stem(id, ": typeof("), {Part::Source, text, subject.begin}, literal(") =")}, policy,
+                    record.keyword);
+            else if (held) add(record.keyword, {literal("do local "), stem(id, " =")}, policy, record.keyword);
+            else
+            {
+                add(record.keyword, {}, policy, record.keyword);
+                add(subject, {}, policy, subject);
+            }
+            for (size_t k = 0; k < record.arms.size(); ++k)
+            {
+                const MatchArm& arm = record.arms[k];
+                const bool guarded = !arm.guard.empty();
+                add(arm.when, tested(std::string(k ? "elseif " : " if ") + (guarded ? "(" : ""), " =="), policy, at(arm.when));
+                for (const Range comma : arm.commas) add(comma, tested(" or ", " =="), policy, at(comma));
+                if (guarded) add(arm.guard, {literal(") and (")}, policy, arm.guard);
+                if (guarded && !arm.then.empty()) add(arm.then, {literal(") then")}, policy, arm.then);
+                if (arm.then.empty()) add(arm.then, {literal(guarded ? ") then " : " then ")}, policy, arm.when);
+            }
+            if (record.otherwise.empty() && !record.end.empty())
+            {
+                std::vector<Part> parts;
+                // Control flow analysis knows `error` by that name only, and a type function
+                // cannot see the chunk's locals.
+                const bool raised = !found.inTypeFunction && (compiled || found.shadowed.error);
+                // The old solver does not take `false` from what is left of a boolean without `true`.
+                // It narrows by `type` or `typeof` under their global names only; where locals hide
+                // both, it still splits a boolean into `true` and `false` by truthiness, so the
+                // rest is checked on each side.
+                const bool booleansLeft = !compiled && booleans[0] && booleans[1];
+                const bool split = booleansLeft && found.shadowed.type && found.shadowed.typeof_;
+                if (booleansLeft && !split)
+                {
+                    parts = tested(found.shadowed.type ? " elseif typeof(" : " elseif type(", ") == \"boolean\" then ");
+                    parts.push_back(raised ? operation("_error") : literal("error"));
+                    parts.push_back(literal("(\"\")"));
+                }
+                parts.push_back(literal(" else "));
+                const auto subject = [&](std::string before, std::string after) {
+                    for (Part part : tested(std::move(before), std::move(after))) parts.push_back(std::move(part));
+                };
+                if (split)
+                {
+                    subject("if ", " then if ");
+                    subject("", " ~= true then local ");
+                    parts.push_back(stem(id, "_case: never = "));
+                    subject("", " end elseif ");
+                    subject("", " ~= false then local ");
+                    parts.push_back(stem(id, "_case: never = "));
+                    subject("", " end ");
+                }
+                else if (!compiled)
+                {
+                    parts.push_back(literal("local "));
+                    parts.push_back(stem(id, "_case: never = "));
+                    subject("", " ");
+                }
+                if (raised) parts.push_back(operation("_error"));
+                else parts.push_back(literal("error"));
+                parts.push_back(literal("(\"JSL match had no matching case\") "));
+                document.rewrites.push_back({{record.end.begin, record.end.begin}, Rewrite::Split, record.keyword, std::move(parts), {}, policy});
+            }
+            if (held && !record.end.empty()) add(record.end, {literal("end end")}, policy, record.end);
+        }
+    }
 
     // What the tree says once all of it was seen: chains are followed outward.
     void operators()
     {
+        if (!matched.empty())
+            for (const Access& access : accesses) safe.insert(access.node);
+        for (const Matched& found : matched) match(found);
         struct Piece
         {
             Range range;
@@ -836,6 +1405,9 @@ public:
 
     void unfound()
     {
+        if (matched.size() < candidates.matches.size()) // Luau found no such statement there.
+            for (size_t k = 0; k < matchFound.size(); ++k)
+                if (!matchFound[k]) error(candidates.matches[k].keyword, "'match' is a statement");
         for (size_t k = 0; k < used.size(); ++k)
             if (!used[k])
                 error(candidates.operators[k].token, "'" + std::string(spelling(candidates.operators[k].kind)) + "' is an operator of expressions");
@@ -846,6 +1418,7 @@ public:
 
 private:
     const Candidates& candidates;
+    std::string_view source;
     const Mapping& map;
     bool clean; // Luau reported no syntax error.
     Document& document;
@@ -881,6 +1454,8 @@ private:
     }
 
     std::vector<bool> used;
+    std::vector<bool> matchFound;
+    std::unordered_set<const Luau::AstExpr*> safe; // The safe accesses, when there are matches.
     struct Access
     {
         Luau::AstExpr* node;
@@ -901,6 +1476,9 @@ private:
         Luau::AstExprFunction* function;
     };
     Luau::AstExprFunction* function = nullptr;
+    Shadowed shadowed;
+    std::vector<Matched> matched;
+
     std::vector<std::pair<size_t, Luau::AstExprFunction*>> varargs;
     std::unordered_map<Luau::AstExpr*, Luau::AstExpr*> chain; // A postfix expression's base to it.
     std::map<std::pair<size_t, size_t>, Luau::AstExpr*> bases; // The same, by the base's range.
@@ -1063,12 +1641,14 @@ private:
             return;
         if (const auto* statementCall = last ? last->as<Luau::AstStatExpr>() : nullptr)
         {
-            Rewrite raise{{it->end.begin, it->end.begin}, Rewrite::Raise, it->end,
-                {inTypeFunction ? literal("error") : operation("_error"), literal("(\"JSL local-else handler must leave the scope\") ")}};
+            Rewrite raise{{it->end.begin, it->end.begin}, Rewrite::Split, it->end,
+                {inTypeFunction ? literal("error") : operation("_error"), literal("(\"JSL local-else handler must leave the scope\") ")}, {},
+                Rewrite::Compile};
             // The global `error` leaves by itself, unless this source replaces it.
             const auto* call = statementCall->expr->as<Luau::AstExprCall>();
             (call && isError(call->func) ? errorRaises : document.rewrites).push_back(std::move(raise));
         }
+
         else if (clean)
             error(it->token, "the 'else' of a local declaration must end with return, break, continue or a call that does not return");
     }
@@ -1105,7 +1685,8 @@ bool questioned(std::string_view source, std::string_view after)
 
 bool mayHaveConstructs(std::string_view source)
 {
-    return (source.find("else") != std::string_view::npos && source.find("local") != std::string_view::npos) || questioned(source, ".[:?");
+    return (source.find("else") != std::string_view::npos && source.find("local") != std::string_view::npos) || questioned(source, ".[:?") ||
+        (source.find("match") != std::string_view::npos && source.find("when") != std::string_view::npos);
 }
 
 // Whether one is outside every comment and quote that its own line shows. A guess: it decides
@@ -1158,7 +1739,7 @@ Candidates scanConstructs(std::string_view source)
     return none;
 }
 
-void locateConstructs(const Candidates& candidates, const std::string& text, const std::vector<Segment>& segments,
+void locateConstructs(const Candidates& candidates, std::string_view source, const std::string& text, const std::vector<Segment>& segments,
     const std::vector<std::pair<Range, Range>>& calls, Document& document)
 {
     Luau::Allocator allocator;
@@ -1166,8 +1747,9 @@ void locateConstructs(const Candidates& candidates, const std::string& text, con
     const Luau::ParseResult parsed = Luau::Parser::parse(text.data(), text.size(), names, allocator);
     if (!parsed.root) return;
     const Mapping map(text, segments, calls);
-    Locator locator(candidates, map, parsed.errors.empty(), document);
+    Locator locator(candidates, source, map, parsed.errors.empty(), document);
     document.nilOperators = candidates.operators;
+    document.matches = candidates.matches;
     // Lowered, such a statement could become a call: `g(1) x?.y` would call what `g(1)` returns.
     for (const auto& problem : parsed.errors)
         if (problem.getMessage().compare(0, 20, "Incomplete statement") == 0)
@@ -1175,6 +1757,7 @@ void locateConstructs(const Candidates& candidates, const std::string& text, con
             const Range at = map.range(problem.getLocation());
             if (at.begin != SIZE_MAX && at.end != SIZE_MAX && at.begin <= at.end) document.errors.push_back({at, problem.getMessage()});
         }
+
     parsed.root->visit(&locator);
     locator.operators();
     locator.finish();
