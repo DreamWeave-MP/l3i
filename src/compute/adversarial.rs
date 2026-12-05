@@ -839,22 +839,30 @@ fn matmul_every_kernel_boundary_matches_the_ordered_triple_loop() {
         for isa in strict_isas() {
             let mut out = vec![0x55u8; m * n * 4];
             program.run_with(&[ta.borrow(), tb.borrow()], &mut out, &budget, isa, CHUNK).unwrap();
-            let actual = floats(&out);
-            for (i, (p, q)) in actual.iter().zip(&strict).enumerate() {
-                assert_eq!(p.to_bits(), q.to_bits(), "{m}x{k}x{n} {isa:?} element {i}");
-            }
+            same_bits(&out, &strict, &format!("{m}x{k}x{n} {isa:?}"));
         }
+        // And by the route or the plan a lone product keeps, where it keeps one.
+        let mut out = vec![0x55u8; m * n * 4];
+        program.run_into(&[ta.borrow(), tb.borrow()], &mut out, &budget).unwrap();
+        same_bits(&out, &strict, &format!("{m}x{k}x{n} as the host runs it"));
         if Isa::Fma.available() {
             let fused = ordered_product(&a, &b, m, k, n, true);
             let program = x.matmul(&y).unwrap().compile_with(Numeric::Fast).unwrap();
             let mut out = vec![0x55u8; m * n * 4];
             program.run_with(&[ta.borrow(), tb.borrow()], &mut out, &budget, Isa::Fma, CHUNK).unwrap();
-            for (i, (p, q)) in floats(&out).iter().zip(&fused).enumerate() {
-                assert_eq!(p.to_bits(), q.to_bits(), "fused {m}x{k}x{n} element {i}");
-            }
+            same_bits(&out, &fused, &format!("fused {m}x{k}x{n}"));
+            let mut out = vec![0x55u8; m * n * 4];
+            program.run_into(&[ta.borrow(), tb.borrow()], &mut out, &budget).unwrap();
+            same_bits(&out, &fused, &format!("fused {m}x{k}x{n} as the host runs it"));
         }
     }
     assert_eq!(budget.used(), 0);
+}
+/// Refuses `out` unless its elements are `want`'s to the bit.
+fn same_bits(out: &[u8], want: &[f32], label: &str) {
+    for (i, (p, q)) in floats(out).iter().zip(want).enumerate() {
+        assert_eq!(p.to_bits(), q.to_bits(), "{label} element {i}");
+    }
 }
 
 /// Padding lanes hold zeros that meet whatever `a` holds, so a NaN or infinity in `a` makes NaN in

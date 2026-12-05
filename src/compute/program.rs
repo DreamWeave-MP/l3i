@@ -195,6 +195,8 @@ struct Lone {
     k: usize,
     n: usize,
     fused: bool,
+    /// Its kernels' calls, where they were planned.
+    planned: Option<kernels::Planned>,
     /// How many inputs the program has: one, if the product is of an input with itself.
     slots: usize,
 }
@@ -216,15 +218,25 @@ impl Lone {
             Numeric::Fast => Isa::detect_fast(),
         };
         let fused = isa == Isa::Fma;
-        kernels::lone_in_place(m, k, n, isa).then_some(Self { a: *a, b: *b, m, k, n, fused, slots: slots.len() })
+        let planned = if fused { kernels::Planned::new(m, k, n) } else { None };
+        kernels::lone_in_place(m, k, n, isa).then_some(Self {
+            a: *a,
+            b: *b,
+            m,
+            k,
+            n,
+            fused,
+            planned,
+            slots: slots.len(),
+        })
     }
 
     /// Runs the product if `inputs` and `out` are what it reads and writes, each lying whole and in
     /// order, and says whether it did. Anything else is for [`Program::execute`] to run or to refuse.
-    #[inline]
+    #[inline(always)]
     #[allow(clippy::many_single_char_names)] // The matmul names are the mathematics'.
     fn run(&self, inputs: &[View<'_>], out: &mut [u8]) -> bool {
-        let &Self { m, k, n, fused, .. } = self;
+        let &Self { m, k, n, fused, ref planned, .. } = self;
         let (Some(a), Some(b)) = (inputs.get(self.a as usize), inputs.get(self.b as usize)) else { return false };
         if inputs.len() != self.slots
             || a.shape != Shape::Matrix(m, k)
@@ -239,7 +251,10 @@ impl Lone {
         }
         let a = a.bytes[a.offset..a.offset + m * k * 4].as_chunks::<4>().0;
         let b = b.bytes[b.offset..b.offset + k * n * 4].as_chunks::<4>().0;
-        kernels::run_lone_in_place(a, b, (m, k, n), out, fused);
+        match planned {
+            Some(planned) => planned.run(a, b, out),
+            None => kernels::run_lone_in_place(a, b, (m, k, n), out, fused),
+        }
         true
     }
 }
@@ -804,6 +819,15 @@ impl Program {
     pub(crate) fn keeps_a_route(&self) -> bool {
         #[cfg(target_arch = "x86_64")]
         return self.lone.is_some();
+        #[cfg(not(target_arch = "x86_64"))]
+        false
+    }
+
+    /// Whether this program is one product whose kernels' calls it planned: tests only.
+    #[cfg(test)]
+    pub(crate) fn plans_its_calls(&self) -> bool {
+        #[cfg(target_arch = "x86_64")]
+        return self.lone.as_ref().is_some_and(|lone| lone.planned.is_some());
         #[cfg(not(target_arch = "x86_64"))]
         false
     }

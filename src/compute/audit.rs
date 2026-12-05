@@ -317,21 +317,21 @@ fn broad_blocks_that_fit_exactly_are_accepted() {
 }
 #[test]
 #[cfg(target_arch = "x86_64")]
-#[should_panic(expected = "scales.elements.len()")]
+#[should_panic(expected = "<= scales")]
 fn broad_blocks_refuse_too_few_scales_for_the_last_row() {
     assert!(Isa::Fma.available(), "this host can't run the kernel under test");
     crate::compute::kernels::short_broad_reaches_the_kernel(9, 128, 320);
 }
 #[test]
 #[cfg(target_arch = "x86_64")]
-#[should_panic(expected = "factors.elements.len()")]
+#[should_panic(expected = "<= factors")]
 fn broad_blocks_refuse_too_few_factors_for_the_last_block() {
     assert!(Isa::Fma.available(), "this host can't run the kernel under test");
     crate::compute::kernels::short_broad_reaches_the_kernel(10, 127, 320);
 }
 #[test]
 #[cfg(target_arch = "x86_64")]
-#[should_panic(expected = "out.len()")]
+#[should_panic(expected = "<= sums")]
 fn broad_blocks_refuse_too_little_output_for_the_last_block() {
     assert!(Isa::Fma.available(), "this host can't run the kernel under test");
     crate::compute::kernels::short_broad_reaches_the_kernel(10, 128, 319);
@@ -347,21 +347,21 @@ fn a_tall_block_that_fits_exactly_is_accepted() {
 }
 #[test]
 #[cfg(target_arch = "x86_64")]
-#[should_panic(expected = "scales.elements.len()")]
+#[should_panic(expected = "<= scales")]
 fn a_tall_block_refuses_too_few_scales_for_the_last_row() {
     assert!(Isa::Fma.available(), "this host can't run the kernel under test");
     crate::compute::kernels::short_tall_reaches_the_kernel(13, 32, 112);
 }
 #[test]
 #[cfg(target_arch = "x86_64")]
-#[should_panic(expected = "factors.elements.len()")]
+#[should_panic(expected = "<= factors")]
 fn a_tall_block_refuses_too_few_factors_for_the_last_product() {
     assert!(Isa::Fma.available(), "this host can't run the kernel under test");
     crate::compute::kernels::short_tall_reaches_the_kernel(14, 31, 112);
 }
 #[test]
 #[cfg(target_arch = "x86_64")]
-#[should_panic(expected = "out.len()")]
+#[should_panic(expected = "<= sums")]
 fn a_tall_block_refuses_too_little_output_for_the_last_row() {
     assert!(Isa::Fma.available(), "this host can't run the kernel under test");
     crate::compute::kernels::short_tall_reaches_the_kernel(14, 32, 111);
@@ -636,6 +636,90 @@ fn a_lone_product_takes_its_kept_route_only_for_what_it_was_made_for() {
     assert_eq!(bits(out.out()), bits(&want));
     assert!(program.run_into(&[tensor.borrow(), tensor.borrow()], out.out(), &budget).is_err());
     assert_eq!(bits(out.out()), bits(&want), "a refused run wrote");
+}
+
+/// Products either side of what a fused program plans its kernels' calls for, and whether it does: one
+/// block of 32 columns and several, down them and across; one block of 16 from seven rows, unless the
+/// kernel that holds its factors takes it; columns left over; and one call too many to keep.
+const PLANNED: [((usize, usize, usize), bool); 22] = [
+    ((2, 2, 32), true),
+    ((3, 4, 32), true),
+    ((200, 8, 32), true),
+    ((5, 8, 64), true),
+    ((3, 4, 96), true),
+    ((9, 16, 32), true),
+    ((100, 4, 64), true),
+    ((1560, 1, 64), true),
+    ((1563, 1, 64), false),
+    ((12, 4, 48), false),
+    ((3, 4, 40), false),
+    ((7, 4, 40), false),
+    ((7, 3, 16), true),
+    ((7, 8, 16), true),
+    ((13, 16, 16), true),
+    ((8, 7, 16), true),
+    ((8, 6, 16), false),
+    ((8, 4, 16), false),
+    ((6, 3, 16), false),
+    ((3, 5, 16), false),
+    ((2, 2, 8), false),
+    ((7, 8, 24), false),
+];
+/// A fused program that is one product plans its kernels' calls where they compute all of it in few
+/// calls, a strict one never, and either way the product is the general path's to the bit, inside its
+/// output.
+#[test]
+fn a_fused_lone_product_plans_its_calls_where_the_asm_kernels_compute_all_of_it() {
+    let domain = Domain::new(1 << 12, 1 << 12);
+    let budget = Budget::new(1 << 24);
+    let fma = cfg!(target_arch = "x86_64") && Isa::Fma.available();
+    let values = |count: usize, seed: usize| -> Vec<f32> {
+        (0..count).map(|i| ((i * 11 + seed) % 29) as f32 * 0.31 - 4.1).collect()
+    };
+    let bits = |bytes: &[u8]| floats(bytes).iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    for ((m, k, n), planned) in PLANNED {
+        let (ta, tb) = (laid_out(&values(m * k, 3), m, k, 1, false), laid_out(&values(k * n, 7), k, n, 1, false));
+        let slot = |id, rows, cols| Expr::slot(id, Shape::Matrix(rows, cols), domain.clone()).unwrap();
+        let product = slot(0, m, k).matmul(&slot(1, k, n)).unwrap();
+        let views = [ta.borrow(), tb.borrow()];
+        assert!(!product.compile().unwrap().plans_its_calls(), "{m}x{k}x{n}: a strict program has no fused calls");
+        let program = product.compile_with(Numeric::Fast).unwrap();
+        assert_eq!(program.plans_its_calls(), planned && fma, "{m}x{k}x{n}");
+        let mut want = vec![0u8; m * n * 4];
+        program.run_with(&views, &mut want, &budget, Isa::detect_fast(), CHUNK).unwrap();
+        let mut out = Guarded::new(m * n * 4, 1);
+        program.run_into(&views, out.out(), &budget).unwrap();
+        out.assert_guards(&format!("{m}x{k}x{n}"));
+        assert_eq!(bits(out.out()), bits(&want), "{m}x{k}x{n}");
+    }
+}
+/// A plan runs only on operands of the sizes it was made for: its calls were checked against no others.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn a_plan_runs_on_operands_of_its_sizes() {
+    assert!(Isa::Fma.available(), "this host can't run the kernel under test");
+    kernels::a_plan_runs_on(56, 128, 112);
+}
+#[cfg(target_arch = "x86_64")]
+#[test]
+#[should_panic(expected = "operands of its sizes")]
+fn a_plan_refuses_too_few_scales() {
+    assert!(Isa::Fma.available(), "this host can't run the kernel under test");
+    kernels::a_plan_runs_on(55, 128, 112);
+}
+#[cfg(target_arch = "x86_64")]
+#[test]
+#[should_panic(expected = "operands of its sizes")]
+fn a_plan_refuses_too_few_factors() {
+    assert!(Isa::Fma.available(), "this host can't run the kernel under test");
+    kernels::a_plan_runs_on(56, 127, 112);
+}
+#[cfg(target_arch = "x86_64")]
+#[test]
+#[should_panic(expected = "operands of its sizes")]
+fn a_plan_refuses_too_little_output() {
+    assert!(Isa::Fma.available(), "this host can't run the kernel under test");
+    kernels::a_plan_runs_on(56, 128, 111);
 }
 
 /// Every element type the engine keeps inline, at the edges of the inline capacity.

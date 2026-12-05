@@ -1655,6 +1655,81 @@ fn fused_fours_wide(scales: ScaleRows<'_>, factors: FactorRows<'_>, out: &mut [E
     }
 }
 
+/// What an asm kernel is told besides where its operands lie: sizes of steps in bytes and counts, each
+/// kernel's own.
+#[cfg(target_arch = "x86_64")]
+type Steps = [usize; 14];
+/// An asm kernel.
+#[cfg(target_arch = "x86_64")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kernel {
+    BroadFour,
+    BroadEight,
+    BroadSixteen,
+    BroadAny,
+    Tall,
+}
+/// One call of an asm kernel: the elements from the start of the scales, of the factors and of the sums
+/// to the first it reads and writes, and its steps.
+#[cfg(target_arch = "x86_64")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Call {
+    kernel: Kernel,
+    at: [usize; 3],
+    steps: Steps,
+}
+#[cfg(target_arch = "x86_64")]
+impl Call {
+    /// # Safety
+    /// `avx2` and `fma` are available, and every block this call's steps lead to from these starts has its
+    /// scales and factors readable and its sums writable.
+    #[inline(always)]
+    unsafe fn run(&self, a: *const Element, b: *const Element, o: *mut Element) {
+        let [scales, factors, sums] = self.at;
+        // SAFETY: the caller's.
+        unsafe {
+            let (a, b, o) = (a.add(scales), b.add(factors), o.add(sums));
+            match self.kernel {
+                Kernel::BroadFour => broad_four(a, b, o, &self.steps),
+                Kernel::BroadEight => broad_eight(a, b, o, &self.steps),
+                Kernel::BroadSixteen => broad_sixteen(a, b, o, &self.steps),
+                Kernel::BroadAny => broad_any(a, b, o, &self.steps),
+                // It counts its groups down where they are.
+                Kernel::Tall => tall_asm(a, b, o, &mut { self.steps }),
+            }
+        }
+    }
+}
+/// The rows an asm kernel computes, in elements: `m` rows of `rows` scales, each `step` after the one
+/// before; for each of `blocks` column blocks `rows` rows of factors `factor_step` apart, a block's first
+/// `advance` after the one before's; and rows of sums `stride` apart.
+#[cfg(target_arch = "x86_64")]
+#[derive(Clone, Copy)]
+struct Extent {
+    m: usize,
+    rows: usize,
+    step: usize,
+    factor_step: usize,
+    advance: usize,
+    blocks: usize,
+    stride: usize,
+}
+#[cfg(target_arch = "x86_64")]
+impl Extent {
+    /// Refuses rows whose blocks of `width` columns reach past this many scales, factors or sums, the
+    /// first sum being at `base`.
+    #[inline(always)]
+    fn check(&self, width: usize, scales: usize, factors: usize, sums: usize, base: usize) {
+        let Self { m, rows, step, factor_step, advance, blocks, stride } = *self;
+        assert!(rows > 0 && m > 0 && blocks > 0);
+        assert!((m - 1).saturating_mul(step).saturating_add(rows) <= scales);
+        let past = (blocks - 1).saturating_mul(advance).saturating_add((rows - 1).saturating_mul(factor_step));
+        assert!(past.saturating_add(width) <= factors);
+        let last = (blocks - 1).saturating_mul(width).saturating_add((m - 1).saturating_mul(stride));
+        assert!(last.saturating_add(base).saturating_add(width) <= sums);
+    }
+}
+
 /// Columns of a block four vectors wide.
 #[cfg(target_arch = "x86_64")]
 const BROAD: usize = 32;
@@ -1749,7 +1824,7 @@ macro_rules! broad_asm {
         /// factors readable and its sums writable, as [`fused_broad`] lays them out.
         #[inline(never)]
         #[target_feature(enable = "avx2,fma")]
-        unsafe fn $name(a: *const Element, b: *const Element, o: *mut Element, $steps: &[usize; 12]) {
+        unsafe fn $name(a: *const Element, b: *const Element, o: *mut Element, $steps: &Steps) {
             let &[s, bs, os, da, db, d, ..] = $steps;
             // SAFETY: the caller's.
             unsafe {
@@ -1821,6 +1896,7 @@ macro_rules! broad_asm {
                     "dec {cnt}",
                     "jnz 22b",
                     "29:",
+                    "vzeroupper",
                     st = in(reg) $steps.as_ptr(),
                     ag = inout(reg) a => _,
                     s = in(reg) s,
@@ -2039,74 +2115,64 @@ const BROAD_NEAR: usize = 16;
 fn fused_broad(scales: ScaleRows<'_>, factors: FactorRows<'_>, out: &mut [Element], at: Block) {
     let ScaleRows { rows, groups: m, step, .. } = scales;
     let FactorRows { blocks, advance, .. } = factors;
-    assert!(rows > 0 && m >= 2 && blocks > 0 && at.fresh && at.cols == BROAD);
-    assert!((m - 1).saturating_mul(step).saturating_add(rows) <= scales.elements.len());
-    let past = (blocks - 1).saturating_mul(advance);
-    assert!(past.saturating_add((rows - 1) * factors.step + BROAD) <= factors.elements.len());
-    let last = (blocks - 1).saturating_mul(BROAD).saturating_add((m - 1).saturating_mul(at.stride));
-    assert!(last.saturating_add(at.base + BROAD) <= out.len());
+    let tile = Extent { m, rows, step, factor_step: factors.step, advance, blocks, stride: at.stride };
+    assert!(m >= 2 && at.fresh && at.cols == BROAD);
+    tile.check(BROAD, scales.elements.len(), factors.elements.len(), out.len(), at.base);
     let first = out[at.base..].as_mut_ptr();
     let (a, b) = (scales.elements.as_ptr(), factors.elements.as_ptr());
+    // SAFETY: the check put every row of scales, `rows` long and `step` apart, inside `elements`; each
+    // block's `rows` rows of 32 factors, `step` apart and `advance` after the block before, inside theirs;
+    // and each row's 32 sums for each block, `stride` after the row before and 32 after the block before,
+    // inside `out`. The calls are of whole groups, `m` rows in all, across whole blocks. The features
+    // were confirmed by whoever set `vectors`, as for every kernel here.
+    broad_calls(tile, |call| unsafe { call.run(a, b, first) });
+}
+/// [`fused_broad`]'s calls for these rows, two or more: one for every group where there is one block;
+/// down each block's groups where they outnumber the blocks, some groups at a time; and across each
+/// group's blocks otherwise.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn broad_calls(tile: Extent, mut call: impl FnMut(Call)) {
+    let Extent { m, rows, step, factor_step, advance, blocks, stride } = tile;
     let threes = if m % 3 == 1 { m / 3 - 1 } else { m / 3 };
     let twos = (m - 3 * threes) / 2;
-    let (s, bs, os) = (step * 4, factors.step * 4, at.stride * 4);
+    let (s, bs, os) = (step * 4, factor_step * 4, stride * 4);
     // What a kernel moves the scales and the factors by itself, in bytes: all its rows of factors but
     // the last four where its products are written out.
-    let (walked, read) = match rows {
-        4 => (0, 0),
-        8 => (0, 4 * bs),
-        16 => (0, 12 * bs),
-        _ => (rows * 4, rows * bs),
-    };
-    let run = |a: *const Element, b: *const Element, o: *mut Element, steps: &[usize; 12]| {
-        // SAFETY: the caller's, below.
-        unsafe {
-            match rows {
-                4 => broad_four(a, b, o, steps),
-                8 => broad_eight(a, b, o, steps),
-                16 => broad_sixteen(a, b, o, steps),
-                _ => broad_any(a, b, o, steps),
-            }
-        }
+    let (kernel, walked, read) = match rows {
+        4 => (Kernel::BroadFour, 0, 0),
+        8 => (Kernel::BroadEight, 0, 4 * bs),
+        16 => (Kernel::BroadSixteen, 0, 12 * bs),
+        _ => (Kernel::BroadAny, rows * 4, rows * bs),
     };
     let back = 0usize.wrapping_sub(read);
     let (eights, more) = (rows / 8, rows % 8);
-    // SAFETY: the assertions put every row of scales, `rows` long and `step` apart, inside `elements`;
-    // each block's `rows` rows of 32 factors, `step` apart and `advance` after the block before, inside
-    // theirs; and each row's 32 sums for each block, `stride` after the row before and 32 after the block
-    // before, inside `out`. The groups below are `m` rows in all, and each call covers whole groups of
-    // them across whole blocks. The features were confirmed by whoever set `vectors`, as for every
-    // kernel here.
-    unsafe {
-        let down = (3 * s).wrapping_sub(walked);
-        if blocks == 1 {
-            run(a, b, first, &[s, bs, os, down, back, 3 * os, eights, more, threes, twos, s, os]);
-        } else if threes > blocks {
-            // Down each block's groups where they outnumber the blocks, some groups at a time.
-            let mut group = 0;
-            while group < threes {
-                // The last stretch takes up to half as many again, and the groups of two with it.
-                let left = threes - group;
-                let (count, twos) = if left <= BROAD_NEAR + BROAD_NEAR / 2 { (left, twos) } else { (BROAD_NEAR, 0) };
-                let steps = [s, bs, os, down, back, 3 * os, eights, more, count, twos, s, os];
-                let (scales, sums) = (a.add(group * 3 * step), first.add(group * 3 * at.stride));
-                for block in 0..blocks {
-                    run(scales, b.add(block * advance), sums.add(block * BROAD), &steps);
-                }
-                group += count;
+    let down = (3 * s).wrapping_sub(walked);
+    if blocks == 1 {
+        let steps = [s, bs, os, down, back, 3 * os, eights, more, threes, twos, s, os, 0, 0];
+        call(Call { kernel, at: [0; 3], steps });
+    } else if threes > blocks {
+        let mut group = 0;
+        while group < threes {
+            // The last stretch takes up to half as many again, and the groups of two with it.
+            let left = threes - group;
+            let (count, twos) = if left <= BROAD_NEAR + BROAD_NEAR / 2 { (left, twos) } else { (BROAD_NEAR, 0) };
+            let steps = [s, bs, os, down, back, 3 * os, eights, more, count, twos, s, os, 0, 0];
+            for block in 0..blocks {
+                let at = [group * 3 * step, block * advance, group * 3 * stride + block * BROAD];
+                call(Call { kernel, at, steps });
             }
-        } else {
-            // Across each group's blocks otherwise.
-            let (leave, along) = (0usize.wrapping_sub(walked), (advance * 4).wrapping_sub(read));
-            let steps = [s, bs, os, leave, along, BROAD * 4, eights, more, blocks, 0, 0, 0];
-            for group in 0..threes {
-                run(a.add(group * 3 * step), b, first.add(group * 3 * at.stride), &steps);
-            }
-            let steps = [s, bs, os, leave, along, BROAD * 4, eights, more, 0, blocks, 0, 0];
-            let (a, first) = (a.add(threes * 3 * step), first.add(threes * 3 * at.stride));
-            for group in 0..twos {
-                run(a.add(group * 2 * step), b, first.add(group * 2 * at.stride), &steps);
-            }
+            group += count;
+        }
+    } else {
+        let (leave, along) = (0usize.wrapping_sub(walked), (advance * 4).wrapping_sub(read));
+        let steps = [s, bs, os, leave, along, BROAD * 4, eights, more, blocks, 0, 0, 0, 0, 0];
+        for group in 0..threes {
+            call(Call { kernel, at: [group * 3 * step, 0, group * 3 * stride], steps });
+        }
+        let steps = [s, bs, os, leave, along, BROAD * 4, eights, more, 0, blocks, 0, 0, 0, 0];
+        for row in (threes * 3..threes * 3 + twos * 2).step_by(2) {
+            call(Call { kernel, at: [row * step, 0, row * stride], steps });
         }
     }
 }
@@ -2253,7 +2319,7 @@ macro_rules! tall_groups_of {
 #[cfg(target_arch = "x86_64")]
 #[inline(never)]
 #[target_feature(enable = "avx2,fma")]
-unsafe fn tall_asm(a: *const Element, b: *const Element, o: *mut Element, steps: &mut [usize; 14]) {
+unsafe fn tall_asm(a: *const Element, b: *const Element, o: *mut Element, steps: &mut Steps) {
     let [s, bs, os, da, db, d, ..] = *steps;
     // SAFETY: the caller's.
     unsafe {
@@ -2291,6 +2357,7 @@ unsafe fn tall_asm(a: *const Element, b: *const Element, o: *mut Element, steps:
                 ("{ag} + {s}", "{o} + {os}", "15", "2", "3"),
                 ("{ag} + {s}*2", "{o} + {os}*2", "14", "4", "5")
             ]),
+            "vzeroupper",
             st = in(reg) steps.as_mut_ptr(),
             ag = inout(reg) a => _,
             a3 = out(reg) _,
@@ -2334,21 +2401,28 @@ const fn tall_groups(m: usize) -> [usize; 4] {
 #[target_feature(enable = "avx2,fma")]
 fn fused_tall(scales: ScaleRows<'_>, factors: FactorRows<'_>, out: &mut [Element], at: Block) {
     let ScaleRows { rows, groups: m, step, .. } = scales;
-    assert!(rows > 0 && m >= TALL_FROM && factors.blocks == 1 && at.fresh && at.cols == TALL);
-    assert!((m - 1).saturating_mul(step).saturating_add(rows) <= scales.elements.len());
-    assert!((rows - 1).saturating_mul(factors.step).saturating_add(TALL) <= factors.elements.len());
-    assert!((m - 1).saturating_mul(at.stride).saturating_add(at.base + TALL) <= out.len());
+    let tile =
+        Extent { m, rows, step, factor_step: factors.step, advance: TALL, blocks: factors.blocks, stride: at.stride };
+    assert!(m >= TALL_FROM && factors.blocks == 1 && at.fresh && at.cols == TALL);
+    tile.check(TALL, scales.elements.len(), factors.elements.len(), out.len(), at.base);
     let first = out[at.base..].as_mut_ptr();
-    let (s, bs, os) = (step * 4, factors.step * 4, at.stride * 4);
+    // SAFETY: the check put every row of scales, `rows` long and `step` apart, inside `elements`; `rows`
+    // rows of 16 factors, `step` apart, inside theirs; and each row's 16 sums, `stride` after the row
+    // before, inside `out`. The call's groups are `m` rows in all. The features were confirmed by whoever
+    // set `vectors`, as for every kernel here.
+    tall_call(tile, |call| unsafe { call.run(scales.elements.as_ptr(), factors.elements.as_ptr(), first) });
+}
+/// [`fused_tall`]'s call for these rows, seven or more, of one block.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn tall_call(tile: Extent, mut call: impl FnMut(Call)) {
+    let Extent { m, rows, step, factor_step, stride, .. } = tile;
+    let (s, bs, os) = (step * 4, factor_step * 4, stride * 4);
     let [sixes, fives, fours, threes] = tall_groups(m);
     assert_eq!(6 * sixes + 5 * fives + 4 * fours + 3 * threes, m);
     let (down, back) = ((6 * s).wrapping_sub(rows * 4), 0usize.wrapping_sub(rows * bs));
-    let mut steps = [s, bs, os, down, back, 6 * os, rows / 8, rows % 8, s, os, sixes, fives, fours, threes];
-    // SAFETY: the assertions put every row of scales, `rows` long and `step` apart, inside `elements`;
-    // `rows` rows of 16 factors, `step` apart, inside theirs; and each row's 16 sums, `stride` after the
-    // row before, inside `out`. The groups are `m` rows in all, as just asserted. The features were
-    // confirmed by whoever set `vectors`, as for every kernel here.
-    unsafe { tall_asm(scales.elements.as_ptr(), factors.elements.as_ptr(), first, &mut steps) };
+    let steps = [s, bs, os, down, back, 6 * os, rows / 8, rows % 8, s, os, sixes, fives, fours, threes];
+    call(Call { kernel: Kernel::Tall, at: [0; 3], steps });
 }
 
 /// Calls [`fused_tall`] on seven rows two deep, with too few scales, factors or outputs for the last of
@@ -2424,6 +2498,11 @@ held_kernel!(strict_held, "avx2", strict_step);
 /// The fewest rows [`held`] takes.
 #[cfg(target_arch = "x86_64")]
 const HELD_FROM: usize = 8;
+/// Whether [`held`] has a kernel for a pass of `cols` columns, `depth` deep.
+#[cfg(target_arch = "x86_64")]
+fn held_holds(cols: usize, depth: usize) -> bool {
+    cols.is_multiple_of(8) && matches!((cols / 8, depth), (1, 1..=12) | (2, 1..=6) | (3, 1..=4))
+}
 /// Runs a fresh pass of `m` rows by `cols`, a whole number of vectors, through [`fused_held`] or
 /// [`strict_held`] where its factors fit in registers beside the sums and a broadcast; answers whether it
 /// did.
@@ -2431,7 +2510,7 @@ const HELD_FROM: usize = 8;
 #[inline(always)]
 fn held<const FUSED: bool, F: Factors>(pass: Pass<'_>, factors: F, out: &mut [Element], m: usize, cols: usize) -> bool {
     let Pass { a, k, start, rows, first, n, .. } = pass;
-    if start != 0 || !cols.is_multiple_of(8) {
+    if start != 0 || !held_holds(cols, rows) {
         return false;
     }
     let at = Block { base: first, stride: n, cols, fresh: true };
@@ -3602,6 +3681,71 @@ pub(crate) fn lone_in_place(m: usize, k: usize, n: usize, isa: Isa) -> bool {
         && k <= K_BLOCK
         && n <= column_block(k)
         && reads_in_place(m, k, n, true)
+}
+/// Most calls a product's plan holds: more are a product whose arithmetic dwarfs their planning.
+#[cfg(target_arch = "x86_64")]
+const PLANNED_CALLS: usize = 64;
+/// The asm kernels' calls for a whole fused product read in place, planned once. Choosing a small
+/// product's kernels and their steps costs more than its arithmetic does.
+#[cfg(target_arch = "x86_64")]
+#[derive(Debug)]
+pub(crate) struct Planned {
+    /// The elements of `a`, of `b` and of the product.
+    sizes: [usize; 3],
+    calls: Box<[Call]>,
+}
+#[cfg(target_arch = "x86_64")]
+impl Planned {
+    /// The plan for a product [`lone_in_place`] answers for under `Isa::Fma`, if the asm kernels compute
+    /// all of it in few calls: what [`whole_pass`] would choose for it, where that is only they.
+    #[allow(clippy::many_single_char_names)] // The matmul names are the mathematics'.
+    pub(crate) fn new(m: usize, k: usize, n: usize) -> Option<Self> {
+        if !lone_in_place(m, k, n, Isa::Fma) {
+            return None;
+        }
+        let sizes = [m * k, k * n, m * n];
+        let [scales, factors, sums] = sizes;
+        let mut calls = Vec::new();
+        let mut cols = n;
+        if broad_takes(m, k, cols) {
+            let blocks = cols / BROAD;
+            cols -= blocks * BROAD;
+            let tile = Extent { m, rows: k, step: k, factor_step: n, advance: BROAD, blocks, stride: n };
+            tile.check(BROAD, scales, factors - cols, sums, cols);
+            broad_calls(tile, |call| {
+                let [scales, factors, sums] = call.at;
+                calls.push(Call { at: [scales, cols + factors, cols + sums], ..call });
+            });
+        }
+        if cols > 0 {
+            if cols != TALL || m < TALL_FROM || m >= HELD_FROM && held_holds(cols, k) {
+                return None;
+            }
+            let tile = Extent { m, rows: k, step: k, factor_step: n, advance: TALL, blocks: 1, stride: n };
+            tile.check(TALL, scales, factors, sums, 0);
+            tall_call(tile, |call| calls.push(call));
+        }
+        (calls.len() <= PLANNED_CALLS).then(|| Self { sizes, calls: calls.into() })
+    }
+
+    /// The product of `a` and `b`, which are what the plan was made for.
+    #[inline(always)]
+    pub(crate) fn run(&self, a: &[Element], b: &[Element], out: &mut [u8]) {
+        let (out, _) = out.as_chunks_mut::<4>();
+        assert_eq!([a.len(), b.len(), out.len()], self.sizes, "a plan runs on operands of its sizes");
+        let (a, b, out) = (a.as_ptr(), b.as_ptr(), out.as_mut_ptr());
+        for call in &self.calls {
+            // SAFETY: `new` found `avx2` and `fma` on this host, and checked each call's rows against
+            // operands of the sizes just asserted: every block lies inside them.
+            unsafe { call.run(a, b, out) };
+        }
+    }
+}
+/// Runs the plan for seven rows eight deep by 16 columns on operands of these sizes.
+#[cfg(all(test, target_arch = "x86_64"))]
+pub(crate) fn a_plan_runs_on(scales: usize, factors: usize, output: usize) {
+    let (a, b, mut out) = (vec![[0u8; 4]; scales], vec![[0u8; 4]; factors], vec![0u8; output * 4]);
+    Planned::new(7, 8, 16).expect("a block of 16 columns from seven rows is planned").run(&a, &b, &mut out);
 }
 /// The product [`lone_in_place`] answered for with these dimensions, fused if it was asked about
 /// `Isa::Fma` and not otherwise: [`matmul_in_place`] of it, without asking again.
