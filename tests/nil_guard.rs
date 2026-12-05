@@ -152,6 +152,10 @@ fn many_number_bindings_compile_in_linear_time() {
             .min()
             .unwrap()
     };
+    // WebAssembly has no threads, and the stack it has would not hold this many clauses.
+    if cfg!(target_family = "wasm") {
+        return;
+    }
     let thread = std::thread::Builder::new().stack_size(256 << 20);
     let measured = thread.spawn(move || crate::grows_linearly(time, 2000)).unwrap().join().unwrap();
     measured.unwrap_or_else(|measured| panic!("number bindings: {measured}"));
