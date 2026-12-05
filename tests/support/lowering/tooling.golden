@@ -471,6 +471,288 @@ local __l3i_comp_34_error = error return (function() local __l3i_comp_10_g0_src 
 --segment 556 689 33 34 synthetic
 --site 0 call=41,689 projection=300,307
 --clause binding=226,227 expression=83,85
+==== first
+return first[for x in xs if p(x) => f(x)]
+----
+local __l3i_comp_41_error = error return (function() local __l3i_comp_12_g0_src = (xs) local __l3i_comp_12_g0_len = #__l3i_comp_12_g0_src for __l3i_comp_12_g0_i = 1, __l3i_comp_12_g0_len do local x = __l3i_comp_12_g0_src[__l3i_comp_12_g0_i] if (p(x)) then local __l3i_comp_12_value = (f(x)) if __l3i_comp_12_value == nil then __l3i_comp_41_error("L3i comprehension projection produced nil; filter nil explicitly") end do return __l3i_comp_12_value end end end return (__l3i_comp_41_error("JSL first reducer received no elements") :: never) end)()
+--prelude 1
+--segment 0 34 12 41 synthetic
+--segment 34 41 0 7 copied
+--segment 41 53 7 41 synthetic
+--segment 53 82 13 24 synthetic
+--segment 82 83 22 22 synthetic
+--segment 83 85 22 24 copied
+--segment 85 86 24 24 synthetic
+--segment 86 196 22 24 synthetic
+--segment 196 197 17 18 copied
+--segment 197 241 22 24 synthetic
+--segment 241 244 25 32 synthetic
+--segment 244 245 28 28 synthetic
+--segment 245 249 28 32 copied
+--segment 249 250 32 32 synthetic
+--segment 250 256 28 32 synthetic
+--segment 256 284 36 40 synthetic
+--segment 284 285 36 36 synthetic
+--segment 285 289 36 40 copied
+--segment 289 290 40 40 synthetic
+--segment 290 452 36 40 synthetic
+--segment 452 546 40 41 synthetic
+--site 0 call=41,546 projection=285,289
+--clause binding=196,197 expression=83,85
+--clause binding=41,41 expression=245,249
+==== first_dense
+return first[for x in xs => x]
+----
+local __l3i_comp_30_error = error return (function() local __l3i_comp_12_g0_src = (xs) local __l3i_comp_12_g0_len = #__l3i_comp_12_g0_src for __l3i_comp_12_g0_i = 1, __l3i_comp_12_g0_len do local x = __l3i_comp_12_g0_src[__l3i_comp_12_g0_i] local __l3i_comp_12_value = (x) if __l3i_comp_12_value == nil then __l3i_comp_30_error("L3i comprehension projection produced nil; filter nil explicitly") end do return __l3i_comp_12_value end end return (__l3i_comp_30_error("JSL first reducer received no elements") :: never) end)()
+--prelude 1
+--segment 0 34 12 30 synthetic
+--segment 34 41 0 7 copied
+--segment 41 53 7 30 synthetic
+--segment 53 82 13 24 synthetic
+--segment 82 83 22 22 synthetic
+--segment 83 85 22 24 copied
+--segment 85 86 24 24 synthetic
+--segment 86 196 22 24 synthetic
+--segment 196 197 17 18 copied
+--segment 197 241 22 24 synthetic
+--segment 241 269 28 29 synthetic
+--segment 269 270 28 28 synthetic
+--segment 270 271 28 29 copied
+--segment 271 272 29 29 synthetic
+--segment 272 434 28 29 synthetic
+--segment 434 524 29 30 synthetic
+--site 0 call=41,524 projection=270,271
+--clause binding=196,197 expression=83,85
+==== first_nested
+return first[for x in xs for y in x => y]
+----
+local __l3i_comp_41_error = error return (function() local __l3i_comp_12_g0_src = (xs) local __l3i_comp_12_g0_len = #__l3i_comp_12_g0_src for __l3i_comp_12_g0_i = 1, __l3i_comp_12_g0_len do local x = __l3i_comp_12_g0_src[__l3i_comp_12_g0_i] local __l3i_comp_12_g1_src = (x) local __l3i_comp_12_g1_len = #__l3i_comp_12_g1_src for __l3i_comp_12_g1_i = 1, __l3i_comp_12_g1_len do local y = __l3i_comp_12_g1_src[__l3i_comp_12_g1_i] local __l3i_comp_12_value = (y) if __l3i_comp_12_value == nil then __l3i_comp_41_error("L3i comprehension projection produced nil; filter nil explicitly") end do return __l3i_comp_12_value end end end return (__l3i_comp_41_error("JSL first reducer received no elements") :: never) end)()
+--prelude 1
+--segment 0 34 12 41 synthetic
+--segment 34 41 0 7 copied
+--segment 41 53 7 41 synthetic
+--segment 53 82 13 24 synthetic
+--segment 82 83 22 22 synthetic
+--segment 83 85 22 24 copied
+--segment 85 86 24 24 synthetic
+--segment 86 196 22 24 synthetic
+--segment 196 197 17 18 copied
+--segment 197 241 22 24 synthetic
+--segment 241 270 25 35 synthetic
+--segment 270 271 34 34 synthetic
+--segment 271 272 34 35 copied
+--segment 272 273 35 35 synthetic
+--segment 273 383 34 35 synthetic
+--segment 383 384 29 30 copied
+--segment 384 428 34 35 synthetic
+--segment 428 456 39 40 synthetic
+--segment 456 457 39 39 synthetic
+--segment 457 458 39 40 copied
+--segment 458 459 40 40 synthetic
+--segment 459 621 39 40 synthetic
+--segment 621 715 40 41 synthetic
+--site 0 call=41,715 projection=457,458
+--clause binding=196,197 expression=83,85
+--clause binding=383,384 expression=271,272
+==== keyed
+return keyed[for r in rs if p(r) => r.id, r]
+----
+local __l3i_comp_44_error = error return (function() local __l3i_comp_12_g0_src = (rs) local __l3i_comp_12_g0_len = #__l3i_comp_12_g0_src local __l3i_comp_12_out = {} for __l3i_comp_12_g0_i = 1, __l3i_comp_12_g0_len do local r = __l3i_comp_12_g0_src[__l3i_comp_12_g0_i] if (p(r)) then local __l3i_comp_12_key = (r.id) local __l3i_comp_12_value = (r) if __l3i_comp_12_key == nil then __l3i_comp_44_error("JSL keyed reducer produced a nil key") end if __l3i_comp_12_value == nil then __l3i_comp_44_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_12_out[__l3i_comp_12_key] = __l3i_comp_12_value end end return __l3i_comp_12_out end)()
+--prelude 1
+--segment 0 34 12 44 synthetic
+--segment 34 41 0 7 copied
+--segment 41 53 7 44 synthetic
+--segment 53 82 13 24 synthetic
+--segment 82 83 22 22 synthetic
+--segment 83 85 22 24 copied
+--segment 85 86 24 24 synthetic
+--segment 86 225 22 24 synthetic
+--segment 225 226 17 18 copied
+--segment 226 270 22 24 synthetic
+--segment 270 273 25 32 synthetic
+--segment 273 274 28 28 synthetic
+--segment 274 278 28 32 copied
+--segment 278 279 32 32 synthetic
+--segment 279 285 28 32 synthetic
+--segment 285 311 36 40 synthetic
+--segment 311 312 36 36 synthetic
+--segment 312 316 36 40 copied
+--segment 316 317 40 40 synthetic
+--segment 317 318 36 40 synthetic
+--segment 318 346 42 43 synthetic
+--segment 346 347 42 42 synthetic
+--segment 347 348 42 43 copied
+--segment 348 349 43 43 synthetic
+--segment 349 350 42 43 synthetic
+--segment 350 447 36 40 synthetic
+--segment 447 633 42 43 synthetic
+--segment 633 672 43 44 synthetic
+--site 0 call=41,672 projection=347,348 key=312,316
+--clause binding=225,226 expression=83,85
+--clause binding=41,41 expression=274,278
+==== keyed_known
+return keyed[for i in range(1, n) => i, true]
+----
+local __l3i_comp_45_error = error return (function() local __l3i_comp_12_out = {} local __l3i_comp_12_g0_r0 = (1) local __l3i_comp_12_g0_r1 = (n) local __l3i_comp_12_g0_r2 = 1 if __l3i_comp_12_g0_r2 == 0 then __l3i_comp_45_error("JSL range step must not be zero") end for i = __l3i_comp_12_g0_r0, __l3i_comp_12_g0_r1, __l3i_comp_12_g0_r2 do local __l3i_comp_12_key = (i) local __l3i_comp_12_value = (true) if __l3i_comp_12_key == nil then __l3i_comp_45_error("JSL keyed reducer produced a nil key") end if __l3i_comp_12_value == nil then __l3i_comp_45_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_12_out[__l3i_comp_12_key] = __l3i_comp_12_value end return __l3i_comp_12_out end)()
+--prelude 1
+--segment 0 34 12 45 synthetic
+--segment 34 41 0 7 copied
+--segment 41 82 7 45 synthetic
+--segment 82 110 13 33 synthetic
+--segment 110 111 28 28 synthetic
+--segment 111 112 28 29 copied
+--segment 112 113 29 29 synthetic
+--segment 113 142 28 29 synthetic
+--segment 142 143 31 31 synthetic
+--segment 143 144 31 32 copied
+--segment 144 145 32 32 synthetic
+--segment 145 272 31 32 synthetic
+--segment 272 273 17 18 copied
+--segment 273 341 31 32 synthetic
+--segment 341 367 37 38 synthetic
+--segment 367 368 37 37 synthetic
+--segment 368 369 37 38 copied
+--segment 369 370 38 38 synthetic
+--segment 370 371 37 38 synthetic
+--segment 371 399 40 44 synthetic
+--segment 399 400 40 40 synthetic
+--segment 400 404 40 44 copied
+--segment 404 405 44 44 synthetic
+--segment 405 406 40 44 synthetic
+--segment 406 503 37 38 synthetic
+--segment 503 689 40 44 synthetic
+--segment 689 724 44 45 synthetic
+--site 0 call=41,724 projection=400,404 key=368,369
+--clause binding=272,273 expression=41,41 range=110,113 range=142,145
+==== keyed_empty
+return keyed[for r in rs =>]
+----
+local __l3i_comp_28_error = error return (function() local __l3i_comp_12_g0_src = (rs) local __l3i_comp_12_g0_len = #__l3i_comp_12_g0_src local __l3i_comp_12_out = {} for __l3i_comp_12_g0_i = 1, __l3i_comp_12_g0_len do local r = __l3i_comp_12_g0_src[__l3i_comp_12_g0_i] local __l3i_comp_12_key = (nil :: any) local __l3i_comp_12_value = (nil :: any) if __l3i_comp_12_key == nil then __l3i_comp_28_error("JSL keyed reducer produced a nil key") end if __l3i_comp_12_value == nil then __l3i_comp_28_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_12_out[__l3i_comp_12_key] = __l3i_comp_12_value end return __l3i_comp_12_out end)()
+--prelude 1
+--segment 0 34 12 28 synthetic
+--segment 34 41 0 7 copied
+--segment 41 53 7 28 synthetic
+--segment 53 82 13 24 synthetic
+--segment 82 83 22 22 synthetic
+--segment 83 85 22 24 copied
+--segment 85 86 24 24 synthetic
+--segment 86 225 22 24 synthetic
+--segment 225 226 17 18 copied
+--segment 226 270 22 24 synthetic
+--segment 270 633 27 27 synthetic
+--segment 633 668 27 28 synthetic
+--site 0 call=41,668 projection=337,349 key=296,308
+--clause binding=225,226 expression=83,85
+--error 27 27 expected key expression after '=>'
+==== keyed_key_only
+return keyed[for r in rs => r.id]
+----
+local __l3i_comp_33_error = error return (function() local __l3i_comp_12_g0_src = (rs) local __l3i_comp_12_g0_len = #__l3i_comp_12_g0_src local __l3i_comp_12_out = {} for __l3i_comp_12_g0_i = 1, __l3i_comp_12_g0_len do local r = __l3i_comp_12_g0_src[__l3i_comp_12_g0_i] local __l3i_comp_12_key = (r.id) local __l3i_comp_12_value = (nil :: any) if __l3i_comp_12_key == nil then __l3i_comp_33_error("JSL keyed reducer produced a nil key") end if __l3i_comp_12_value == nil then __l3i_comp_33_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_12_out[__l3i_comp_12_key] = __l3i_comp_12_value end return __l3i_comp_12_out end)()
+--prelude 1
+--segment 0 34 12 33 synthetic
+--segment 34 41 0 7 copied
+--segment 41 53 7 33 synthetic
+--segment 53 82 13 24 synthetic
+--segment 82 83 22 22 synthetic
+--segment 83 85 22 24 copied
+--segment 85 86 24 24 synthetic
+--segment 86 225 22 24 synthetic
+--segment 225 226 17 18 copied
+--segment 226 270 22 24 synthetic
+--segment 270 296 28 32 synthetic
+--segment 296 297 28 28 synthetic
+--segment 297 301 28 32 copied
+--segment 301 302 32 32 synthetic
+--segment 302 303 28 32 synthetic
+--segment 303 344 32 32 synthetic
+--segment 344 441 28 32 synthetic
+--segment 441 627 32 32 synthetic
+--segment 627 662 32 33 synthetic
+--site 0 call=41,662 projection=331,343 key=297,301
+--clause binding=225,226 expression=83,85
+--error 32 32 expected ',' and a value after the keyed reducer's key
+==== keyed_no_value
+return keyed[for r in rs => r.id,]
+----
+local __l3i_comp_34_error = error return (function() local __l3i_comp_12_g0_src = (rs) local __l3i_comp_12_g0_len = #__l3i_comp_12_g0_src local __l3i_comp_12_out = {} for __l3i_comp_12_g0_i = 1, __l3i_comp_12_g0_len do local r = __l3i_comp_12_g0_src[__l3i_comp_12_g0_i] local __l3i_comp_12_key = (r.id) local __l3i_comp_12_value = (nil :: any) if __l3i_comp_12_key == nil then __l3i_comp_34_error("JSL keyed reducer produced a nil key") end if __l3i_comp_12_value == nil then __l3i_comp_34_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_12_out[__l3i_comp_12_key] = __l3i_comp_12_value end return __l3i_comp_12_out end)()
+--prelude 1
+--segment 0 34 12 34 synthetic
+--segment 34 41 0 7 copied
+--segment 41 53 7 34 synthetic
+--segment 53 82 13 24 synthetic
+--segment 82 83 22 22 synthetic
+--segment 83 85 22 24 copied
+--segment 85 86 24 24 synthetic
+--segment 86 225 22 24 synthetic
+--segment 225 226 17 18 copied
+--segment 226 270 22 24 synthetic
+--segment 270 296 28 32 synthetic
+--segment 296 297 28 28 synthetic
+--segment 297 301 28 32 copied
+--segment 301 302 32 32 synthetic
+--segment 302 303 28 32 synthetic
+--segment 303 344 33 33 synthetic
+--segment 344 441 28 32 synthetic
+--segment 441 627 33 33 synthetic
+--segment 627 662 33 34 synthetic
+--site 0 call=41,662 projection=331,343 key=297,301
+--clause binding=225,226 expression=83,85
+--error 33 33 expected value expression after the keyed reducer's key
+==== keyed_unfinished
+return keyed[for r in rs => r.id, r.
+----
+local __l3i_comp_36_error = error return (function() local __l3i_comp_12_g0_src = (rs) local __l3i_comp_12_g0_len = #__l3i_comp_12_g0_src local __l3i_comp_12_out = {} for __l3i_comp_12_g0_i = 1, __l3i_comp_12_g0_len do local r = __l3i_comp_12_g0_src[__l3i_comp_12_g0_i] local __l3i_comp_12_key = (r.id) local __l3i_comp_12_value = (r.) if __l3i_comp_12_key == nil then __l3i_comp_36_error("JSL keyed reducer produced a nil key") end if __l3i_comp_12_value == nil then __l3i_comp_36_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_12_out[__l3i_comp_12_key] = __l3i_comp_12_value end return __l3i_comp_12_out end)()
+--prelude 1
+--segment 0 34 12 36 synthetic
+--segment 34 41 0 7 copied
+--segment 41 53 7 36 synthetic
+--segment 53 82 13 24 synthetic
+--segment 82 83 22 22 synthetic
+--segment 83 85 22 24 copied
+--segment 85 86 24 24 synthetic
+--segment 86 225 22 24 synthetic
+--segment 225 226 17 18 copied
+--segment 226 270 22 24 synthetic
+--segment 270 296 28 32 synthetic
+--segment 296 297 28 28 synthetic
+--segment 297 301 28 32 copied
+--segment 301 302 32 32 synthetic
+--segment 302 303 28 32 synthetic
+--segment 303 331 34 36 synthetic
+--segment 331 332 34 34 synthetic
+--segment 332 334 34 36 copied
+--segment 334 335 36 36 synthetic
+--segment 335 336 34 36 synthetic
+--segment 336 433 28 32 synthetic
+--segment 433 619 34 36 synthetic
+--segment 619 654 36 36 synthetic
+--site 0 call=41,654 projection=332,334 key=297,301
+--clause binding=225,226 expression=83,85
+--error 36 36 expected ']' to close comprehension
+==== member_first_is_not_a_reducer
+return t.first[for x in xs => x]
+----
+local __l3i_comp_32_error = error local __l3i_comp_32_table_create = table.create return t.first[(function() local __l3i_comp_14_g0_src = (xs) local __l3i_comp_14_g0_len = #__l3i_comp_14_g0_src local __l3i_comp_14_out = __l3i_comp_32_table_create(__l3i_comp_14_g0_len) :: typeof({}) for __l3i_comp_14_g0_i = 1, __l3i_comp_14_g0_len do local x = __l3i_comp_14_g0_src[__l3i_comp_14_g0_i] local __l3i_comp_14_value = (x) if __l3i_comp_14_value == nil then __l3i_comp_32_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_14_out[__l3i_comp_14_g0_i] = __l3i_comp_14_value end return __l3i_comp_14_out end)()]
+--prelude 2
+--segment 0 82 14 32 synthetic
+--segment 82 96 0 14 copied
+--segment 96 109 14 32 synthetic
+--segment 109 138 15 26 synthetic
+--segment 138 139 24 24 synthetic
+--segment 139 141 24 26 copied
+--segment 141 142 26 26 synthetic
+--segment 142 341 24 26 synthetic
+--segment 341 342 19 20 copied
+--segment 342 386 24 26 synthetic
+--segment 386 414 30 31 synthetic
+--segment 414 415 30 30 synthetic
+--segment 415 416 30 31 copied
+--segment 416 417 31 31 synthetic
+--segment 417 605 30 31 synthetic
+--segment 605 641 31 32 synthetic
+--site 0 call=97,640 projection=415,416
+--clause binding=341,342 expression=139,141
+--error 14 15 invalid postfix comprehension; use an explicit parenthesized collection index, e.g. values[([for ...])]
 ==== any
 return any[for x in xs if p(x) => q(x)]
 ----

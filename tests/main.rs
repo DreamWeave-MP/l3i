@@ -78,10 +78,12 @@ mod comprehension;
 #[cfg(feature = "data")]
 mod data;
 mod debug;
+mod dialect;
 mod direct;
 #[cfg(feature = "dns")]
 mod dns;
 mod extension;
+mod first_keyed;
 #[cfg(feature = "fs")]
 mod fs;
 #[cfg(feature = "fs-authenticated")]

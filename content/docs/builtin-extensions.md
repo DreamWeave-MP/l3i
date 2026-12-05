@@ -1476,7 +1476,7 @@ assert(comprehension.kind == 'ExprComprehension')
 | `ComprehensionFilter` | `condition`, `keywordLocation` |
 | `ExprRange`, `ExprEnumerate`, `ExprZip` | the intrinsic generator sources, with their original `args`; a binding named `range` is never resolved |
 | `ExprSlice` | `source`, `first`, `last`, and `elementKind` (the literal's content) for a typed slice, in generator and standalone positions alike |
-| `ExprReduction` | `op` (`"sum"`, `"min"`, `"max"`, `"any"`, `"all"`) and `expr`, the `ExprComprehension`; the span includes the reducer name |
+| `ExprReduction` | `op` (`"sum"`, `"min"`, `"max"`, `"any"`, `"all"`, `"first"`, `"keyed"`; a `keyed` comprehension also has `key`, and its `projection` is the value) and `expr`, the `ExprComprehension`; the span includes the reducer name |
 | `ExprSink` | `destination`, optional `elementKind` and `offset`, and `expr`; the span starts at `into`, and the destination and offset keep their own nodes |
 | `ExprUnary` with a comprehension operand | `#[for ...]`; count fusion is a lowering decision, not a tree shape |
 | `StatLocalPattern` | `pattern`, `isExported`, optional `annotation`, `value` and `equalsSignLocation`; a declaration still missing its `=` has no `value` |

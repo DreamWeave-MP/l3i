@@ -78,8 +78,9 @@ struct ParameterPattern
 };
 
 // The JSL reducer consuming a comprehension: `sum`, `min`, `max` accumulate every accepted
-// projection; `any` and `all` are language-level short-circuit reducers.
-enum class Reducer { None, Sum, Min, Max, Any, All };
+// projection; `any`, `all` and `first` are language-level short-circuit reducers; `keyed` builds
+// a table from a key and a value.
+enum class Reducer { None, Sum, Min, Max, Any, All, First, Keyed };
 
 struct Clause
 {
@@ -123,8 +124,8 @@ struct Comprehension
     // Immediately preceding real '#' token, ignoring comment trivia. Empty
     // when absent; unary length stays separate from the comprehension range.
     Range lengthPrefix;
-    // Immediately preceding code Name naming a reducer (`sum`, `min`, `max`, `any`,
-    // `all`), ignoring trivia, unless preceded by '.' or ':'. JSL-owned reducer syntax,
+    // Immediately preceding code Name naming a reducer (`sum`, `min`, `max`, `any`, `all`,
+    // `first`, `keyed`), ignoring trivia, unless preceded by '.' or ':'. JSL-owned reducer syntax,
     // not a lexical/global helper call. Empty when absent; the consumer is excluded from
     // the comprehension range.
     Range reducerPrefix;
@@ -149,6 +150,10 @@ struct Comprehension
     std::string projectionSuffix; // Recovery-only, like Clause::expressionSuffix.
     // The projection cannot be nil whatever metamethods exist, so compiling it needs no guard.
     bool neverNil = false;
+    // `keyed[... => key, value]`: the key; the projection is then the value. Empty otherwise.
+    Range key;
+    std::string keySuffix;
+    bool keyNeverNil = false;
     std::vector<Clause> clauses;
     bool postfix = false; // Invalid unparenthesized collection-index usage.
     bool complete = false;

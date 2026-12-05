@@ -508,6 +508,31 @@ fn reducer_comparisons(c: &mut Criterion) {
         ),
         Output::Any,
     );
+    bench_case(
+        &mut reducers,
+        "l3i first nil-checked",
+        &format!("return first[for x in values if x > {half} => x - {half} + 3]"),
+        Output::Min,
+    );
+    bench_case(
+        &mut reducers,
+        "handwritten first nil-checked",
+        &format!(
+            "local src = values for i = 1, #src do local x = src[i] if x > {half} then \
+             local value = x - {half} + 3 {NIL_GUARD} return value end end error('empty')"
+        ),
+        Output::Min,
+    );
+    bench_case(&mut reducers, "l3i keyed nil-checked", "return keyed[for x in values => x + 0, x * 2]", Output::Dense);
+    bench_case(
+        &mut reducers,
+        "handwritten keyed nil-checked",
+        &format!(
+            "local src = values local out = {{}} for i = 1, #src do local x = src[i] local key = x + 0 local value = x * 2 \
+             if key == nil then error('key') end out[key] = value {NIL_GUARD} end return out"
+        ),
+        Output::Dense,
+    );
     reducers.finish();
 }
 

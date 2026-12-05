@@ -29,7 +29,7 @@
 //! ordered `ComprehensionGenerator` / `ComprehensionFilter` clauses and a projection; generator
 //! sources precede their binding's scope. Scope depths and upvalues exclude generated functions.
 //! `#[for ...]` remains an `ExprUnary` around an `ExprComprehension`.
-//! A reducer (`sum`, `min`, `max`, `any`, `all` before `[for ...]`) is an `ExprReduction` with
+//! A reducer (`sum`, `min`, `max`, `any`, `all`, `first`, `keyed` before `[for ...]`) is an `ExprReduction` with
 //! that `op` and an inner `ExprComprehension`; its outer span includes the reducer name, while
 //! the inner span starts at `[`. A reducer never refers to a local/global of its name; member
 //! accesses are excluded. A sink `into(destination[, "kind"[, offset]])[for ...]` is an
@@ -235,11 +235,11 @@ pub const TYPES: &[(&str, &str)] = &[
     ),
     (
         "dream_luau_ExprComprehension",
-        "{ kind: \"ExprComprehension\", line: number, column: number, endLine: number, endColumn: number, clauses: { dream_luau_ComprehensionClause }, projection: dream_luau_Expr, openLocation: dream_luau_Span, closeLocation: dream_luau_Span?, arrowLocation: dream_luau_Span?, hasClose: boolean, hasArrow: boolean, complete: boolean }",
+        "{ kind: \"ExprComprehension\", line: number, column: number, endLine: number, endColumn: number, clauses: { dream_luau_ComprehensionClause }, key: dream_luau_Expr?, projection: dream_luau_Expr, openLocation: dream_luau_Span, closeLocation: dream_luau_Span?, arrowLocation: dream_luau_Span?, hasClose: boolean, hasArrow: boolean, complete: boolean }",
     ),
     (
         "dream_luau_ExprReduction",
-        "{ kind: \"ExprReduction\", line: number, column: number, endLine: number, endColumn: number, op: \"sum\" | \"min\" | \"max\" | \"any\" | \"all\", expr: dream_luau_ExprComprehension }",
+        "{ kind: \"ExprReduction\", line: number, column: number, endLine: number, endColumn: number, op: \"sum\" | \"min\" | \"max\" | \"any\" | \"all\" | \"first\" | \"keyed\", expr: dream_luau_ExprComprehension }",
     ),
     (
         "dream_luau_ExprSink",
