@@ -1302,10 +1302,23 @@ fn integer_literal_bounds_need_no_run_time_check() {
 
 #[test]
 fn nesting_deeper_than_luau_takes_is_refused_without_taking_the_stack() {
+    // Luau's parser recurses to its own depth limit before it refuses, and a debug build of it
+    // needs more than a test thread's stack on macOS, as `compiles_in_linear_time` says. The
+    // lowering itself takes no stack for depth: forty thousand clauses used to take a frame each,
+    // which is more than these 16 MiB.
+    if cfg!(target_family = "wasm") {
+        return refused_without_taking_the_stack();
+    }
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().stack_size(16 << 20);
+        thread.spawn_scoped(scope, refused_without_taking_the_stack).unwrap().join().unwrap();
+    });
+}
+
+fn refused_without_taking_the_stack() {
     use l3i::source::{CompileOptions, LoweringMode, compile, lowering_snapshot};
-    // Ten thousand clauses nest ten thousand loops, which Luau refuses as too deep; lowering
-    // them used to take a frame each and overflow a test thread's stack first.
-    let clauses = (0..10_000).map(|k| format!(" for a{k} in range(1, 2)")).collect::<Vec<_>>().concat();
+    // Forty thousand clauses nest forty thousand loops, which Luau refuses as too deep.
+    let clauses = (0..40_000).map(|k| format!(" for a{k} in range(1, 2)")).collect::<Vec<_>>().concat();
     let deep = format!("local xs = [{clauses} => a0]");
     // A chain of slices nests each in the next one's source, so it is as deep as it is long.
     let chain = |links: usize| format!("local t = {{1, 2}} local x = t{}", "[1:2]".repeat(links));
