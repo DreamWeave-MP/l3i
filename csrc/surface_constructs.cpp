@@ -999,24 +999,24 @@ public:
         return node->is<Luau::AstExprConstantNil>() || node->is<Luau::AstExprConstantBool>() || node->is<Luau::AstExprConstantNumber>() ||
             node->is<Luau::AstExprConstantString>();
     }
-    // Its fast call needs its arguments in their registers.
-    static bool isSelect(const Luau::AstExpr* node)
-    {
-        auto* global = node->as<Luau::AstExprGlobal>();
-        return global && global->name == "select";
-    }
     // Whether Luau evaluates this call's arguments before it reads the callee, so that an argument
     // may be evaluated before the statement. A name proves nothing about what it holds: `getfenv`, a
-    // metamethod or a field write may replace it. But Luau compiles a call to a name it has a
-    // builtin for as a fastcall, whose arguments are evaluated first, and whose fallback reads the
-    // callee only then, whatever it holds (Compiler.cpp, compileExprFastcallN). This mirrors when
-    // it does, or less often: optimization on, the name neither assigned nor mutable, one or two
-    // arguments (a third makes it a fastcall only beside a local in a register), the last not of
-    // many values, so not `select` over `...` either. Every other call reads its callee first.
+    // metamethod or a field write may replace it. But a call that Luau resolves to a builtin, of
+    // any shape, evaluates its arguments, tries the builtin, and only then reads the callee for its
+    // fallback, whatever it holds (Compiler.cpp, compileExprCall: `bfid < 0` alone reads it first).
+    // Every other call reads its callee first. This is the one place that decides it, and it says
+    // yes only where Luau resolves a builtin, for every compile option Luau reads (Builtins.cpp,
+    // analyzeBuiltins and getBuiltinFunctionId): optimization on; a global no statement assigns and
+    // no option makes mutable, or a `.` member of one; a name Luau 0.742 has a builtin for with no
+    // flag; that builtin disabled under none of its names. `select` is left out: Luau resolves it
+    // only over `...`, and only where one value is taken. It says no in more places than it must,
+    // as margin, not as a rule: past two arguments, after a last one of many values, for a local
+    // that names a builtin, for the vector constructor an option adds. A wrong no costs a held
+    // value; a wrong yes reorders the program.
     bool builtin(const Luau::AstExprCall* call) const
     {
-        static const std::unordered_set<std::string_view> functions{"assert", "type", "typeof", "tostring", "tonumber", "select", "rawget",
-            "rawequal", "rawlen"};
+        static const std::unordered_set<std::string_view> functions{"assert", "type", "typeof", "tostring", "tonumber", "rawget", "rawequal",
+            "rawlen"};
         static const std::unordered_set<std::string_view> maths{"abs", "acos", "asin", "atan", "atan2", "ceil", "clamp", "cos", "cosh", "deg",
             "exp", "floor", "fmod", "ldexp", "lerp", "log", "log10", "max", "min", "pow", "rad", "round", "sign", "sin", "sinh", "sqrt", "tan",
             "tanh"};
@@ -1036,10 +1036,17 @@ public:
         const std::string_view name = global->name.value;
         for (const std::string& mutableGlobal : fastcalls.mutableGlobals)
             if (mutableGlobal == name) return false;
-        if (!index) return functions.count(name);
-        const std::string_view member = index->index.value;
-        return (name == "math" && maths.count(member)) || (name == "bit32" && bits.count(member)) || (name == "vector" && vectors.count(member)) ||
-            (name == "buffer" && buffers.count(member));
+        const std::string_view member = index ? std::string_view(index->index.value) : std::string_view();
+        const bool known = index ? (name == "math" && maths.count(member)) || (name == "bit32" && bits.count(member)) ||
+                                       (name == "vector" && vectors.count(member)) || (name == "buffer" && buffers.count(member))
+                                 : functions.count(name) != 0;
+        if (!known) return false;
+        // No two of these names share a builtin; only the vector constructor an option adds shares
+        // `vector.create`'s.
+        const std::string spelled = index ? std::string(name) + "." + std::string(member) : std::string(name);
+        for (const std::string& disabled : fastcalls.disabled)
+            if (disabled == spelled || (spelled == "vector.create" && disabled == fastcalls.vectorConstructor)) return false;
+        return true;
     }
 
     void evaluatesFirst(Luau::AstStat* statement, Luau::AstExpr* expression)
@@ -2814,7 +2821,7 @@ private:
         const bool unrolled = first.unrolled && field && plain && (inert(coalesced->right) || coalesced->right->is<Luau::AstExprLocal>());
         const bool tight = first.tight && field;
         const bool inlines = base && base->upvalue && !everAssigned.count(base->local) && inlined(first);
-        if (auto* call = outer ? outer->as<Luau::AstExprCall>() : nullptr; call && !(unrolled && builtin(call) && !isSelect(call->func)))
+        if (auto* call = outer ? outer->as<Luau::AstExprCall>() : nullptr; call && !(unrolled && builtin(call)))
         {
             const auto is = [&](const Luau::AstExpr* node) {
                 for (;;)
