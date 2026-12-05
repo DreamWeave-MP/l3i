@@ -1299,3 +1299,44 @@ fn integer_literal_bounds_need_no_run_time_check() {
     assert!(error.contains("slice first bound must be a finite integer"), "{error}");
     runtime.exec("local t = {1, 2, 3} local s = t[0x1:0b10] assert(#s == 2 and s[2] == 2)").unwrap();
 }
+
+#[test]
+fn nesting_deeper_than_luau_takes_is_refused_without_taking_the_stack() {
+    // Luau's parser recurses to its own depth limit before it refuses, and a debug build of it
+    // needs more than a test thread's stack on macOS, as `compiles_in_linear_time` says. The
+    // lowering itself takes no stack for depth: forty thousand clauses used to take a frame each,
+    // which is more than these 16 MiB.
+    if cfg!(target_family = "wasm") {
+        return refused_without_taking_the_stack();
+    }
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().stack_size(16 << 20);
+        thread.spawn_scoped(scope, refused_without_taking_the_stack).unwrap().join().unwrap();
+    });
+}
+
+fn refused_without_taking_the_stack() {
+    use l3i::source::{CompileOptions, LoweringMode, compile, lowering_snapshot};
+    // Forty thousand clauses nest forty thousand loops, which Luau refuses as too deep.
+    let clauses = (0..40_000).map(|k| format!(" for a{k} in range(1, 2)")).collect::<Vec<_>>().concat();
+    let deep = format!("local xs = [{clauses} => a0]");
+    // A chain of slices nests each in the next one's source, so it is as deep as it is long.
+    let chain = |links: usize| format!("local t = {{1, 2}} local x = t{}", "[1:2]".repeat(links));
+    for (source, message) in
+        [(deep, "Exceeded allowed recursion depth"), (chain(1_000), "surface nesting limit exceeded (128)")]
+    {
+        let error = compile(&source, &CompileOptions::default()).unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
+        for mode in [LoweringMode::Analysis, LoweringMode::AnalysisBuffers, LoweringMode::Tooling] {
+            let _ = lowering_snapshot(&source, mode);
+        }
+    }
+    // A comprehension beside a chain that is too deep keeps its loops where the lowering recovers.
+    let beside = format!("local t = {{{{1}}}}\nlocal a = [for x in t if x for y in x => y]\n{}", chain(129));
+    for mode in [LoweringMode::Analysis, LoweringMode::AnalysisBuffers, LoweringMode::Tooling] {
+        let lowered = lowering_snapshot(&beside, mode).unwrap();
+        let line = lowered.lines().find(|line| line.starts_with("local a")).unwrap();
+        assert!(line.contains("local x = ") && line.contains("local y = "), "{mode:?}: {line}");
+    }
+    Runtime::new().unwrap().exec(&(chain(128) + " assert(#x == 2)")).unwrap();
+}
