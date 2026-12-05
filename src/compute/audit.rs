@@ -521,6 +521,35 @@ fn the_full_size_kernels_at_their_smallest_stay_inside_what_they_were_given() {
     }
 }
 
+/// Products either side of what keeps a route, and whether each does: the fixed sizes, the textbook
+/// loop, one row and one column, each kind of block with and without columns left over, and products
+/// too deep, too wide or too large to read `b` in one pass where it lies.
+const LONE: [((usize, usize, usize), bool); 24] = [
+    ((2, 2, 2), false),
+    ((4, 4, 4), false),
+    ((2, 1, 8), false),
+    ((1, 8, 8), false),
+    ((8, 8, 1), false),
+    ((64, 64, 300), false),
+    ((2, 300, 8), false),
+    ((8, 200, 250), false),
+    ((1, 32, 32), false),
+    ((32, 32, 1), false),
+    ((100, 64, 256), false),
+    ((64, 64, 200), true),
+    ((2, 2, 8), true),
+    ((2, 2, 32), true),
+    ((3, 5, 17), true),
+    ((6, 3, 16), true),
+    ((7, 4, 16), true),
+    ((9, 8, 32), true),
+    ((5, 16, 40), true),
+    ((8, 8, 64), true),
+    ((12, 4, 56), true),
+    ((24, 24, 24), true),
+    ((13, 2, 33), true),
+    ((4, 200, 40), true),
+];
 /// A program that is one product keeps its route, and takes it only for operands lying whole and in
 /// order: the general path's bits either way, its refusals unchanged, nothing written outside the output
 /// and nothing written at all when a run is refused.
@@ -538,32 +567,7 @@ fn a_lone_product_takes_its_kept_route_only_for_what_it_was_made_for() {
     };
     let slot = |id, rows, cols| Expr::slot(id, Shape::Matrix(rows, cols), domain.clone()).unwrap();
     let bits = |bytes: &[u8]| floats(bytes).iter().map(|v| v.to_bits()).collect::<Vec<_>>();
-    // Either side of what keeps a route: the fixed sizes, the textbook loop, one row and one column,
-    // each kind of block with and without columns left over, and a product that packs `b`.
-    let shapes = [
-        ((2, 2, 2), false),
-        ((4, 4, 4), false),
-        ((2, 1, 8), false),
-        ((1, 8, 8), false),
-        ((8, 8, 1), false),
-        ((64, 64, 300), false),
-        ((2, 300, 8), false),
-        ((8, 200, 250), false),
-        ((64, 64, 200), true),
-        ((2, 2, 8), true),
-        ((2, 2, 32), true),
-        ((3, 5, 17), true),
-        ((6, 3, 16), true),
-        ((7, 4, 16), true),
-        ((9, 8, 32), true),
-        ((5, 16, 40), true),
-        ((8, 8, 64), true),
-        ((12, 4, 56), true),
-        ((24, 24, 24), true),
-        ((13, 2, 33), true),
-        ((4, 200, 40), true),
-    ];
-    for ((m, k, n), kept) in shapes {
+    for ((m, k, n), kept) in LONE {
         let (a, b) = (values(m * k, 1), values(k * n, 5));
         let (ta, tb) = (shifted(&a, m, k, 1), shifted(&b, k, n, 3));
         let product = slot(0, m, k).matmul(&slot(1, k, n)).unwrap();
