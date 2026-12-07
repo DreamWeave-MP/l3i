@@ -79,18 +79,32 @@ The `require` stays, so a module still loads once and its load-time effects stil
 - The member is declared with `export const` and a literal, or `export function`. An exporting
   module's table is frozen, so what is copied cannot change. `export local` is not eligible: it can
   change while its module loads.
-- A function's free names are its parameters, its locals, Luau's own libraries, and other eligible
-  exports declared before it. It has no varargs and no function inside it.
-- It never calls a value that it was passed, nor hands one to a library function that may call it
-  (`table.sort(t, f)`, `string.gsub(s, p, f)`): that call could ask about the copy (section 3).
+- A copy may read parameters, locals created for that invocation, literal exported constants,
+  Luau's own libraries, and earlier eligible exports. Resolve every reference by binding. Reject
+  module-private state, mutable exports, writes to shared bindings, nested closures and varargs.
+  Copies may operate on caller-supplied state under the same effect rules as the original.
+- Prove the call graph closed before copying. Follow calls through local and member aliases and
+  through eligible exports. Calls must resolve to a proved export or a built-in operation with
+  known effects for those argument types. Reject dynamic calls and operations that could invoke
+  user code through a callback or metamethod unless the reachable code is proved eligible.
+  Reject stack and function introspection throughout this graph, including `debug.info` and
+  `debug.traceback` accessed through aliases, table lookups or another export. An unresolved
+  binding or call makes the member ineligible. Propagate that result to its callers.  An
+  eligible export used as a value inside a copy must still refer to the module's original
+  function. In the first implementation, reject bodies that capture, return or otherwise
+  expose a reference to another export as a value; aliases used only at proved call sites
+  may be resolved to those calls.
 - It is small enough. The spike's limit is 80 syntax nodes, which says nothing about whether Luau
   inlines it: Luau's own limit is a cost of 25, or up to three times that for what constant arguments save. A
   copy over that is a plain call, which costs size and gains little. Stage B should estimate that
   cost, with what the copies it calls cost, as Luau does not add up nested inlining. It should copy
   functions only at `-O2`, and only a few: Luau stops inlining past 128 registers, and a copy that
   needs more than 32 is not inlined.
-- A native module's functions are not copied into an importer that is not native: a loop would lose
-  its native code. Stage B should measure this mix.
+- Compare effective compiler settings after applying the header directives in order and all
+  compiler-recognized native attributes. Copy only when the importer can preserve the member's
+  native eligibility and relevant compilation semantics, including effective optimization,
+  type information and native function attributes. A source spelling of `--!native` alone
+  does not establish a match.
 - Neither file assigns or shadows a library name that a copy uses, at any depth.
 - Both modules have Luau's own libraries, unchanged, in one environment. `setfenv`, `_G.math = ...`
   and `math.abs = ...` each change what a call means in one module and not in the other. A frozen
@@ -127,9 +141,10 @@ importer, so types in copies are inlined: native code uses the types of locals.
 
 | Observable | Plan |
 |---|---|
-| Error lines and tracebacks | A copy's bytes map to the importer's `require` line today. Luau keeps one chunk name per function, so an inlined error can name only the importer. This is accepted, so functions that can raise stay eligible. |
-| `debug.info` | A function that a copy calls can ask about the copy: `debug.info(2, "f")` is then not `M.f`, and `"s"` names the importer. Functions that call what they were passed, or have a library call it, are therefore not eligible, nor are those that can reach such a call through a metamethod of an argument, unless stage B accepts the difference. An `xpcall` handler around a copy that raises sees it too, which is accepted with error lines. Levels differ, as Luau's own inlining already makes them differ. |
-| Coverage and breakpoints | Off whenever either is asked for. A breakpoint is set on a loaded function, which is after it compiled, so the host has to say so beforehand. |
+| Error behavior | Preserve whether evaluation succeeds, raises or yields, and its effects up to that point. Preserve explicit error payloads, including the identity of existing objects. In this opt-in mode, compiler-generated source and line text can change, including in strings returned by `pcall`. Applications that depend on exact error locations, stack depth or tracebacks must leave copying off. |
+| Function identity and stack inspection | A value read such as `M.f` must always return the original export. A copy must never expose itself through introspection or calls reachable from its body. For example, an export returning `debug.info(1, "f")` cannot be copied because its result must compare equal to `M.f`. External profilers and error handlers can observe changed frames in this opt-in mode. |
+| Coverage and breakpoints | Disable copying when coverage, debugging or breakpoints are requested for either side. Coverage must accrue to the original chunk. A host that enables these facilities after compilation must use unmodified importer bytecode. |
+| Loading order | Keep each `require` at its original position, including requires whose uses were all rewritten. Do not execute a module to build a summary, insert a dependency load, or run a copied body before the original require succeeds. Preserve loader effects, errors, one-time initialization and cycle behavior. |
 | 200 locals | A copy is one local. Stop adding copies at a budget, and leave the rest as calls. |
 | Recursion | A function that reaches itself is not eligible. Copies go one way, from required to requirer, so modules that require each other copy nothing. |
 | Two names for one module | A summary belongs to a digest, not to a name. They share one copy. |
@@ -171,13 +186,21 @@ an importer a summary only when the host can show all four of these:
    running with copies of the old summary while `require` returns a module without it is the stale
    case above.
 
-A revision whose summary is equal may stand in for the summarized one because a copy depends on
-the summary alone. Its free names are the summary's own exports and Luau's libraries (section 2),
-and nothing it shows names its module: its errors and `debug.info` source and line are the
-importer's (section 3), its name and arity are the summary's, and it is never a value that code
-can compare with `M.f`, as only calls are rewritten. So the summary must not record positions in
-its module either, or moving a function in its file would change every copy for nothing. Two
-modules' tables built from such revisions differ only in what no copy reads.
+An equal summary must supply all inputs that determine the meaning and eligibility of every
+copy. Hash the normalized, resolved representation of literal values and function bodies,
+including ordered dependencies on other exports, builtin bindings, effective compilation modes,
+native eligibility, and resolved type dependencies. A type reference includes the meaning of
+the referenced type and its transitive dependencies, including anything used to lower or specialize
+operations. Distinguish types by their resolved identity where identity matters. Include any
+module-level fact that the eligibility proof relies on, and any lowering input or option that
+can change copied code or its effects. Compiler, flag-policy and summary-format versions bound
+that interpretation. A proof that depends on state outside the summary must be checked again
+at compile or load time, as appropriate.
+
+Omit original source positions from the summary when they do not affect lowering, eligibility,
+or supported observables. A private edit may leave the summary unchanged only when it changes
+none of these inputs. Keep the loader checks even on a summary hash hit because distinct revisions
+can have equal summaries and still have different initialization effects or export identities.
 
 Where any of these fails or cannot be checked, the summary is dropped and the importer is compiled
 without it. That is always correct, only slower. The spike assumes all four and checks none.

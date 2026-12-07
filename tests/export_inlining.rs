@@ -178,7 +178,7 @@ fn same_file() -> String {
     MAIN.replace("local R = require(\"reader\")\n", &local).replace("R.", "")
 }
 
-fn rewritten() -> String {
+fn spike_runtime() -> Runtime {
     let plan = RuntimePlan::builder()
         .policy(RuntimePolicy::new().compat_global("@dream/luau", "luau"))
         .extension(l3i::syntax::SyntaxExtension)
@@ -186,6 +186,11 @@ fn rewritten() -> String {
         .unwrap();
     let runtime = Runtime::from_plan(&plan).unwrap();
     runtime.exec(SPIKE).unwrap();
+    runtime
+}
+
+fn rewritten() -> String {
+    let runtime = spike_runtime();
     runtime.set_global("reader", &READER).unwrap();
     runtime.set_global("main", &MAIN).unwrap();
     runtime.eval::<String>("return rewrite(main, { reader = summarize(reader) })").unwrap()
@@ -225,6 +230,53 @@ fn measure(main: &str, name: &str, native: bool, n: u32) -> (f64, f64) {
         assert!(generator.execution_stats(&runtime.stack()).regular_blocks_executed > 0, "{name} did not run natively");
     }
     (best * 1e9 / f64::from(n), runtime.eval::<f64>("return get('result')").unwrap())
+}
+
+#[test]
+fn a_copy_can_expose_its_own_identity() {
+    use l3i::source::LoadScope;
+
+    let runtime = Runtime::new().unwrap();
+    let source = "export function identity() return debug.info(1, 'f') end";
+    let module = {
+        let stack = runtime.stack();
+        stack.load_source("=module", source, &CompileOptions::default()).unwrap()
+    };
+    runtime.set_global("load_module", &module).unwrap();
+    assert!(runtime.eval::<bool>("local M = load_module() return M.identity() == M.identity").unwrap());
+    assert!(
+        runtime
+            .eval::<bool>(
+                "local M = load_module() local function copy() return debug.info(1, 'f') end
+             return copy() ~= M.identity"
+            )
+            .unwrap()
+    );
+}
+
+#[test]
+fn the_spike_excludes_direct_and_transitive_debug_access() {
+    let runtime = spike_runtime();
+    assert!(
+        runtime
+            .eval::<bool>("return summarize('export function double(x) return x * 2 end').functions.double ~= nil")
+            .unwrap()
+    );
+    for body in [
+        "return debug.info(1, 'f')",
+        "local info = debug.info return info(1, 'f')",
+        "local d = debug return d.traceback()",
+    ] {
+        let source = format!(
+            "export function inspect() {body} end
+             export function outer() return inspect() end"
+        );
+        runtime.set_global("source", &source.as_str()).unwrap();
+        assert!(
+            runtime.eval::<bool>("local summary = summarize(source) return next(summary.functions) == nil").unwrap(),
+            "{source}"
+        );
+    }
 }
 
 #[test]
