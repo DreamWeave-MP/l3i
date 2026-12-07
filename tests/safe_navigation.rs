@@ -760,6 +760,80 @@ fn a_disabled_builtin_is_read_before_its_arguments() {
     }
 }
 
+#[test]
+fn a_disabled_buffer_write_alias_is_read_before_its_argument() {
+    use l3i::source::CompileOptions;
+    for width in [8, 16, 32] {
+        for (disabled, called) in [('i', 'u'), ('u', 'i')] {
+            let disabled = format!("write{disabled}{width}");
+            let called = format!("write{called}{width}");
+            let setup = format!("local spelling = {{ {disabled} = true }}");
+            let options = CompileOptions {
+                optimization_level: 1,
+                disabled_builtins: vec![std::ffi::CString::new(format!("buffer.{disabled}")).unwrap()],
+                ..CompileOptions::default()
+            };
+            assert_call_order(&format!("buffer.{called}"), "buffer", &setup, &options, "12");
+        }
+    }
+}
+
+#[test]
+fn builtin_hoisting_respects_effective_optimization() {
+    use l3i::source::CompileOptions;
+    for level in 0..=2 {
+        let options = CompileOptions { optimization_level: level, ..CompileOptions::default() };
+        for (header, attribute, expected) in [
+            ("", "", if level == 0 { "12" } else { "21" }),
+            ("--!optimize 0\n", "", "12"),
+            ("--!optimize 1\n", "", "21"),
+            ("--!optimize 2\n--!optimize 0\n", "", "12"),
+            ("--!native\n--!optimize 0\n", "", "12"),
+            ("--!optimize 0\n--!native\n", "", "21"),
+            ("--!optimize 0\n", "@native ", "21"),
+        ] {
+            let setup = format!("{attribute}local function marked() end");
+            assert_call_order("math.abs", "math", &format!("{header}{setup}"), &options, expected);
+        }
+    }
+}
+
+#[test]
+fn assigned_globals_in_nested_expressions_block_builtin_hoisting() {
+    use l3i::source::CompileOptions;
+    for (setup, expected) in [
+        ("local function unused() return [for _ in {} => function() math = nil end] end", "12"),
+        ("local function unused() math ??= {} end", "12"),
+        ("local function unused() t[(function() math = nil end)()] = 1 end", "12"),
+        ("local function unused(): typeof((function() math = nil end)()) end", "21"),
+    ] {
+        assert_call_order("math.abs", "math", setup, &CompileOptions::default(), expected);
+    }
+}
+
+// The two digits record callee lookup and RHS evaluation in the order they happen.
+fn assert_call_order(callee: &str, library: &str, setup: &str, options: &l3i::source::CompileOptions, expected: &str) {
+    for operator in ["or", "??"] {
+        let program = format!(
+            "{setup}
+            local events = 0
+            getfenv().{library} = setmetatable({{}}, {{ __index = function()
+                events = events * 10 + 1
+                return function(x) return x end
+            end }})
+            local function rhs()
+                events = events * 10 + 2
+                return nil
+            end
+            local result = {callee}((rhs() {operator} 0) + 0)
+            return events + result"
+        );
+        for total in totals(&program, options) {
+            assert_eq!(total, expected, "{program}");
+        }
+    }
+}
+
 /// What a held argument's call does, under the compile options `options`: the total of a
 /// program whose metamethod replaces the callee while the argument is evaluated, interpreted and,
 /// with `jit`, natively. Every run has a runtime of its own, as the program changes its globals.

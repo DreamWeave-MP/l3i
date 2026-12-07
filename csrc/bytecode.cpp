@@ -520,12 +520,10 @@ char* compileImpl(const char* source, size_t size, lua_CompileOptions* options, 
             static_assert(sizeof(lua_CompileOptions) == sizeof(Luau::CompileOptions), "C and C++ compile options must match");
             std::memcpy(&compileOptions, options, sizeof(compileOptions));
         }
-        Luau::Allocator allocator;
-        Luau::AstNameTable names(allocator);
         // The lowering moves an argument before its call only where Luau would evaluate it first:
         // every option Luau reads to decide that goes to the lowering.
         L3i::Surface::Fastcalls fastcalls;
-        fastcalls.enabled = compileOptions.optimizationLevel >= 1;
+        fastcalls.optimizationLevel = compileOptions.optimizationLevel;
         if (compileOptions.mutableGlobals)
             for (const char* const* name = compileOptions.mutableGlobals; *name; ++name)
                 fastcalls.mutableGlobals.emplace_back(*name);
@@ -535,16 +533,27 @@ char* compileImpl(const char* source, size_t size, lua_CompileOptions* options, 
         if (compileOptions.vectorCtor)
             fastcalls.vectorConstructor = compileOptions.vectorLib ? std::string(compileOptions.vectorLib) + "." + compileOptions.vectorCtor
                                                                    : std::string(compileOptions.vectorCtor);
-        Parsed parsed = parseForCompile(std::string_view(source, size), names, allocator, fastcalls);
-        L3i::Surface::remapLocations(parsed.result, parsed.lowered.map);
-        if (!parsed.result.errors.empty())
-            throw parsed.result.errors.front();
-        if (!parsed.lowered.map.empty())
-            L3i::Surface::orderLocalReads(parsed.result);
-        ErasePackedTypes erase(names, erased);
-        if (erase.active())
-            parsed.result.root->visit(&erase);
-        Luau::compileOrThrow(bytecode, parsed.result, names, compileOptions);
+        for (;;)
+        {
+            Luau::Allocator allocator;
+            Luau::AstNameTable names(allocator);
+            Parsed parsed = parseForCompile(std::string_view(source, size), names, allocator, fastcalls);
+            L3i::Surface::remapLocations(parsed.result, parsed.lowered.map);
+            if (!parsed.result.errors.empty())
+                throw parsed.result.errors.front();
+            if (!L3i::Surface::fastcallHoistsHold(parsed.lowered.document, parsed.result, fastcalls.optimizationLevel))
+            {
+                fastcalls.allowHoisting = false;
+                continue;
+            }
+            if (!parsed.lowered.map.empty())
+                L3i::Surface::orderLocalReads(parsed.result);
+            ErasePackedTypes erase(names, erased);
+            if (erase.active())
+                parsed.result.root->visit(&erase);
+            Luau::compileOrThrow(bytecode, parsed.result, names, compileOptions);
+            break;
+        }
         output = dump ? bytecode.dumpEverything() : bytecode.getBytecode();
     }
     catch (const Luau::ParseError& error)

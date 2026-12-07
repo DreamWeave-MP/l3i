@@ -266,10 +266,11 @@ struct Part
 // are L3i's compile defaults.
 struct Fastcalls
 {
-    bool enabled = true; // Optimization level 1 or more.
+    bool allowHoisting = true;
+    int optimizationLevel = 1; // The requested level, before source directives.
     std::vector<std::string> mutableGlobals;
     // `disabledBuiltins`, as written: `name` or `library.name`. Luau disables a builtin, not a
-    // name, so the vector constructor below disables `vector.create` too.
+    // name. This includes the signed/unsigned buffer writes and the configured vector constructor.
     std::vector<std::string> disabled;
     // `vectorCtor`, prefixed `vectorLib.` where there is one; empty without one.
     std::string vectorConstructor;
@@ -308,6 +309,7 @@ struct Document
     std::vector<Layout> layouts;
     std::vector<LayoutAccess> layoutAccesses;
     std::vector<Rewrite> rewrites;
+    std::vector<std::string> hoistedBuiltinGlobals; // Globals that must stay unassigned after lowering.
     // Original Comment/BlockComment/BrokenComment token ranges, in source order.
     // The no-surface fast path may leave this empty; stock parsing owns trivia
     // when no rewrite is needed. Resource truncation retains only lexed trivia.
