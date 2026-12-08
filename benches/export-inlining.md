@@ -43,6 +43,29 @@ What it costs, for an importer with 400 functions that each call the export once
 A copy stays in the module even when every call of it is inlined, as a function that is compiled.
 These figures leave out making the summary and rewriting the importer.
 
+### Crossing a native prototype boundary
+
+The exporter computes `x * 3 + 1`. An interpreted loop calls it two million times and
+accumulates every result. All four chunks use O2 and type information level 1, with annotated
+native selection. Each reported value is the median of nine release-build samples on x86-64
+Linux. The regression checks the loop disassembly for a surviving call and checks executed
+native blocks independently, with counters switched off in the timed run.
+
+| Loop and callee | ns/iteration |
+|---|---:|
+| Interpreted caller, original native export through its module | 27.05 |
+| Interpreted caller, out-of-line local copy carrying `@native` | 22.85 |
+| Body fully inlined into the interpreted caller | 6.52 |
+| Body fully inlined into the individually annotated native caller | 2.37 |
+
+For this arithmetic loop, removing the call saves 76% against the original even when the
+caller stays interpreted. Keeping a native copy out of line saves 16%. Prefer direct-call
+substitution for small hot exports when the existing chunk settings permit it. Consider
+promoting an individual hot caller only under explicit host policy and after measuring it.
+The result does not price compilation or establish a benefit for cold callers or costly bodies.
+Reproduce with `cargo test --release --features jit,syntax,intern --test integration
+time_native_boundaries -- --ignored --nocapture`.
+
 ### Copies of the same function
 
 Bytecode of one chunk with eight calls of `vertexAt`, all inlined, by how many copies they share:
@@ -79,74 +102,56 @@ The `require` stays, so a module still loads once and its load-time effects stil
 - The member is declared with `export const` and a literal, or `export function`. An exporting
   module's table is frozen, so what is copied cannot change. `export local` is not eligible: it can
   change while its module loads.
-- A copy may read parameters, locals created for that invocation, literal exported constants,
-  Luau's own libraries, and earlier eligible exports. Resolve every reference by binding. Reject
-  module-private state, mutable exports, writes to shared bindings, nested closures and varargs.
-  Copies may operate on caller-supplied state under the same effect rules as the original.
-- Prove the call graph closed before copying. Follow calls through local and member aliases and
-  through eligible exports. Calls must resolve to a proved export or a built-in operation with
-  known effects for those argument types. Reject dynamic calls and operations that could invoke
-  user code through a callback or metamethod unless the reachable code is proved eligible.
-  Reject stack and function introspection throughout this graph, including `debug.info` and
-  `debug.traceback` accessed through aliases, table lookups or another export. An unresolved
-  binding or call makes the member ineligible. Propagate that result to its callers.  An
-  eligible export used as a value inside a copy must still refer to the module's original
-  function. In the first implementation, reject bodies that capture, return or otherwise
-  expose a reference to another export as a value; aliases used only at proved call sites
-  may be resolved to those calls.
-- It is small enough. The spike's limit is 80 syntax nodes, which says nothing about whether Luau
-  inlines it: Luau's own limit is a cost of 25, or up to three times that for what constant arguments save. A
-  copy over that is a plain call, which costs size and gains little. Stage B should estimate that
-  cost, with what the copies it calls cost, as Luau does not add up nested inlining. It should copy
-  functions only at `-O2`, and only a few: Luau stops inlining past 128 registers, and a copy that
-  needs more than 32 is not inlined.
-- Compare effective compiler settings after applying the header directives in order and all
-  compiler-recognized native attributes. Copy only when the importer can preserve the member's
-  native eligibility and relevant compilation semantics, including effective optimization,
-  type information and native function attributes. A source spelling of `--!native` alone
-  does not establish a match.
-- Neither file assigns or shadows a library name that a copy uses, at any depth.
-- Both modules have Luau's own libraries, unchanged, in one environment. `setfenv`, `_G.math = ...`
-  and `math.abs = ...` each change what a call means in one module and not in the other. A frozen
-  library rules out the last only: `sandbox_globals` leaves `setfenv`, and code in a `Sandbox` may
-  assign to its own `_G`. A file that names `setfenv`, `getfenv` or `_G` is therefore not eligible.
-- **The contract for the host.** Reading the files cannot establish the bullet above, as code in a
-  third file can change an environment. A host may give an importer a module's summary only when, for
-  every library name that the summary lists as used: in both chunks' environments the name is Luau's
-  own library or function, as the host saved it before any script ran, a library was already frozen
-  then (frozen by now is not enough: it may have been changed first), and neither environment can
-  later give the name another value (it is frozen itself, or has no writable table in front of the
-  frozen one). The same custom library in both is not enough: the
-  compiler computes `math.abs(-3)` from the name, whatever the environment holds. Equal names are
-  not enough either, nor is agreeing when the importer is loaded: `environments_must_agree` and
-  `agreeing_when_loaded_is_not_enough_for_an_open_environment` show a copy and its module
-  returning different results in each case. Each part is checked when the importer is loaded, and
-  the summary is dropped when one fails: the importer is then compiled without it. A `Sandbox`
-  gives each script a writable environment of its own, so it does not meet the contract today.
-  Where an environment differs, a copy's bytecode must not be shared either: what the environments
-  agree on is part of the cache key (section 4).
+- Resolve free variables by binding. Parameters and invocation locals belong to each call.
+  A captured module variable still belongs to the loaded exporting instance. Stage B needs a
+  private loader-supplied reference to that instance's storage or accessors for its live cells.
+  Two importers of one instance share writes. Two instances of the same source keep separate
+  cells. Copying a value at load time is valid only for a proven constant. Leave the original
+  call in place if a capture cannot be represented. The text spike implements literal and
+  earlier-export dependencies only.
+- Preserve the order, count and arguments of ordinary operations, including writes, callbacks,
+  yields, errors and metamethod dispatch on caller objects and host userdata. Dynamic calls
+  continue to dispatch dynamically. A copy needs no purity proof or closed call graph.
+  A reference used as a value, including a self-reference or an alias returned to the caller,
+  resolves to the original function. Only direct calls may be redirected.
+- Resolve library and loader references against the exporter's sealed environment. Lexical
+  shadowing in the importer must never capture a free name in a copy. Sealing a binding only
+  fixes its identity. Read mutable object fields at the original point of use. A library used
+  for builtin folding must have the compiler's expected meaning in both environments.
+- Carry the exporter's effective optimization and native intent in the summary. An out-of-line
+  copy can carry `@native` on its own prototype even in an interpreted importer. Inlining its
+  body places those operations in the caller's execution mode. Caller promotion is an explicit
+  choice for a specific function, subject to its existing intent and the cost measurements.
+- Luau 0.748's `Compiler/src/Compiler.cpp` processes header directives in order, then any native
+  function attribute requests optimization level 2 and type information level 1 for the **whole
+  chunk**. Native selection still distinguishes individual prototypes from a native module.
+  No independent optimization-level override exists for a copied function. If the required
+  settings cannot be expressed without changing an unrelated function's compilation policy,
+  keep the original call or use a separately compiled closure under the exporter's settings.
+  Adding a module-wide native directive is never implicit.
+- Use a size and register budget to select profitable sites. The spike limits bodies to 80
+  AST nodes. Upstream O2 uses its own cost and register-pressure heuristics and can leave
+  a call in place. A private prototype may remain in bytecode even after all calls inline.
 - Only `M.f(...)` and reads of `M.CONST` are rewritten. A function used as a value is the module's.
 - `M` may be passed anywhere: the table is frozen, so no code changes it once the importer has it.
   That it is the summarized module's table at all is section 3a's question, not this one.
 
-**Found by the spike:** copying must work on names the parser resolved, not on text. The spike
-replaces names in a copy's text, which is wrong when a string or comment holds that name. It also
-joins a copy's lines, so a `--` comment in it hides the rest, and it misses `function M()` as an
-assignment of `M`. A literal cannot be written in parentheses where a statement begins: after
-`a(1)`, `("x"):upper()` calls what `a(1)` returns. Such a read stays `M.S`. Types
-need the same care: a copy that mentions a type its module declares does not type check in the
-importer, so types in copies are inlined: native code uses the types of locals.
+The spike substitutes resolved free-variable references by source range and leaves ordinary
+function reads on the module. A production rewrite also needs hygienic generated names, type
+dependencies, native attributes and complete assignment detection (including function
+declarations). It must respect statement boundaries when inserting literals and retain source
+anchors. The private spike exercises a subset of these operations on its benchmark corpus.
 
 ## 3. What stays observable
 
 | Observable | Plan |
 |---|---|
 | Error behavior | Preserve whether evaluation succeeds, raises or yields, and its effects up to that point. Preserve explicit error payloads, including the identity of existing objects. In this opt-in mode, compiler-generated source and line text can change, including in strings returned by `pcall`. Applications that depend on exact error locations, stack depth or tracebacks must leave copying off. |
-| Function identity and stack inspection | A value read such as `M.f` must always return the original export. A copy must never expose itself through introspection or calls reachable from its body. For example, an export returning `debug.info(1, "f")` cannot be copied because its result must compare equal to `M.f`. External profilers and error handlers can observe changed frames in this opt-in mode. |
+| Function identity and stack inspection | Ordinary references, including a function stored in a table, captured or returned, keep the original identity. Frame identity, stack depth, traceback locations and the result of inspecting an executing frame are optimization-dependent. A callback may inspect the stack without making the export ineligible. |
 | Coverage and breakpoints | Disable copying when coverage, debugging or breakpoints are requested for either side. Coverage must accrue to the original chunk. A host that enables these facilities after compilation must use unmodified importer bytecode. |
 | Loading order | Keep each `require` at its original position, including requires whose uses were all rewritten. Do not execute a module to build a summary, insert a dependency load, or run a copied body before the original require succeeds. Preserve loader effects, errors, one-time initialization and cycle behavior. |
 | 200 locals | A copy is one local. Stop adding copies at a budget, and leave the rest as calls. |
-| Recursion | A function that reaches itself is not eligible. Copies go one way, from required to requirer, so modules that require each other copy nothing. |
+| Recursion | Keep recursive calls directed to the original binding when further expansion exceeds the budget. Keep module initialization and cycles under the original loader. |
 | Two names for one module | A summary belongs to a digest, not to a name. They share one copy. |
 | A host that replaces a module | The copy would be stale. Section 3a says when a summary may be given, and what replacing a module must do. |
 
@@ -188,7 +193,7 @@ an importer a summary only when the host can show all four of these:
 
 An equal summary must supply all inputs that determine the meaning and eligibility of every
 copy. Hash the normalized, resolved representation of literal values and function bodies,
-including ordered dependencies on other exports, builtin bindings, effective compilation modes,
+including ordered dependencies on other exports, the layout and access semantics of captured module cells, builtin bindings, effective compilation modes,
 native eligibility, and resolved type dependencies. A type reference includes the meaning of
 the referenced type and its transitive dependencies, including anything used to lower or specialize
 operations. Distinguish types by their resolved identity where identity matters. Include any
@@ -216,8 +221,7 @@ afterwards. Its cache key is a hash of: its source; the compile options; the Lua
 and the flag policy; the summary format's version; what the environments agree on (section 2); and,
 for each summary, the module identity and the summary's own hash. Not the module's revision: a copy
 depends on the summary alone (section 3a), so two revisions with one summary make the same bytecode.
-Editing a private function, or moving one in its file, leaves the summary and so the key as they
-were, and recompiles nothing else. A change in one module reaches another only through a changed
+Editing or moving a private function preserves the key when the resolved summary and all its dependencies stay equal. A change in one module reaches another only through a changed
 summary.
 
 **Whether it may run.** The key says nothing about the modules there are now, so a hit is not a

@@ -5,10 +5,12 @@ use l3i::Runtime;
 use l3i::extension::{NativeCodePolicy, RuntimePlan, RuntimePolicy};
 use l3i::native_code::NativeCodeMode;
 use l3i::source::CompileOptions;
+use l3i::source::LoadScope;
+use l3i::value::Function;
 
 /// `summarize(source)` lists what of a module may be copied; `rewrite(source, summaries)` copies it.
 const SPIKE: &str = r#"
-local BUILTINS = { buffer = true, vector = true, math = true, bit32 = true, string = true, table = true, type = true, typeof = true, select = true }
+local BUILTINS = { buffer = true, vector = true, math = true, bit32 = true, string = true, table = true, type = true, typeof = true, select = true, debug = true }
 local LIMIT = 80 -- Nodes in a function's body.
 
 local function offsets(source)
@@ -27,7 +29,7 @@ local function walk(node, visit, seen)
 end
 local LITERAL = { ExprConstantNumber = true, ExprConstantString = true, ExprConstantBool = true }
 
-function summarize(source)
+local function summarize(source)
     local tree, at = luau.parse(source), offsets(source)
     local text = function(n) return string.sub(source, at(n.line, n.column), at(n.endLine, n.endColumn)) end
     local out, known, order = { constants = {}, functions = {}, order = {} }, {}, {}
@@ -44,17 +46,24 @@ function summarize(source)
             local inside, nodes, fits = {}, 0, true
             -- Declarations first: a local is known wherever it is used.
             walk(stat.func, function(n) if n.kind == "Local" then inside[n] = true end end)
-            local needs = {}
+            local needs, refs, callees = {}, {}, {}
             walk(stat.func.body, function(n)
                 nodes += 1
+                if n.kind == "ExprCall" then callees[n.func] = true end
                 if n.kind == "ExprLocal" and not inside[n["local"]] then
-                    if known[n["local"]] then needs[n["local"].name] = true else fits = false end
+                    local name = n["local"].name
+                    if known[n["local"]] then
+                        table.insert(refs, { at(n.line, n.column), at(n.endLine, n.endColumn), name, callees[n] })
+                        if callees[n] then needs[name] = true end
+                    else fits = false end
                 elseif n.kind == "ExprGlobal" and not BUILTINS[n.name] then fits = false
                 elseif n.kind == "ExprFunction" or n.kind == "ExprVarargs" then fits = false end
             end)
             if fits and nodes <= LIMIT then
                 known[stat.name] = true
-                out.functions[stat.name.name] = { text = "(" .. string.match(text(stat.func), "%((.*)$"), needs = needs }
+                local start = string.find(source, "(", at(stat.func.line, stat.func.column), true)
+                table.sort(refs, function(a, b) return a[1] > b[1] end)
+                out.functions[stat.name.name] = { text = string.sub(source, start, at(stat.func.endLine, stat.func.endColumn)), start = start, refs = refs, needs = needs }
                 table.insert(out.order, stat.name.name)
             end
         end
@@ -62,7 +71,7 @@ function summarize(source)
     return out
 end
 
-function rewrite(source, summaries)
+local function rewrite(source, summaries)
     local tree, at = luau.parse(source), offsets(source)
     local modules, edits = {}, {}
     for _, stat in tree.root.body do
@@ -105,10 +114,12 @@ function rewrite(source, summaries)
         local text = ""
         for _, f in m.summary.order do
             if not wanted[f] then continue end
-            local body = string.gsub(m.summary.functions[f].text, "%s*\n%s*", " ")
-            for need in m.summary.functions[f].needs do
-                local with = m.summary.constants[need] or `__x_{m.name}_{need}`
-                body = string.gsub(body, `%f[%w_]{need}%f[^%w_]`, (string.gsub(with, "%%", "%%%%")))
+            local fn = m.summary.functions[f]
+            local body = fn.text
+            for _, ref in fn.refs do
+                local name = ref[3]
+                local replacement = m.summary.constants[name] or (if ref[4] then `__x_{m.name}_{name}` else `{m.name}.{name}`)
+                body = string.sub(body, 1, ref[1] - fn.start) .. replacement .. string.sub(body, ref[2] - fn.start + 2)
             end
             text ..= ` local function __x_{m.name}_{f}{body}`
         end
@@ -121,6 +132,7 @@ function rewrite(source, summaries)
     end
     return source
 end
+return function(main, reader) return rewrite(main, {reader = summarize(reader)}) end
 "#;
 
 const READER: &str = "--!native
@@ -178,22 +190,19 @@ fn same_file() -> String {
     MAIN.replace("local R = require(\"reader\")\n", &local).replace("R.", "")
 }
 
-fn spike_runtime() -> Runtime {
+fn rewritten_source(main: &str, reader: &str) -> String {
     let plan = RuntimePlan::builder()
         .policy(RuntimePolicy::new().compat_global("@dream/luau", "luau"))
         .extension(l3i::syntax::SyntaxExtension)
         .finalize()
         .unwrap();
     let runtime = Runtime::from_plan(&plan).unwrap();
-    runtime.exec(SPIKE).unwrap();
-    runtime
+    let rewrite = runtime.eval::<Function>(SPIKE).unwrap();
+    rewrite.invoke(&runtime.stack(), (main, reader)).unwrap()
 }
 
 fn rewritten() -> String {
-    let runtime = spike_runtime();
-    runtime.set_global("reader", &READER).unwrap();
-    runtime.set_global("main", &MAIN).unwrap();
-    runtime.eval::<String>("return rewrite(main, { reader = summarize(reader) })").unwrap()
+    rewritten_source(MAIN, READER)
 }
 
 /// Runs `bench[name]` of `main` `runs` times; the best time in nanoseconds per iteration, and the result.
@@ -205,77 +214,72 @@ fn measure(main: &str, name: &str, native: bool, n: u32) -> (f64, f64) {
     let policy = RuntimePolicy::new().native_code(native_code);
     let runtime = Runtime::from_plan(&RuntimePlan::builder().policy(policy).finalize().unwrap()).unwrap();
     // Fast paths need a safe environment, and imports resolve at load: sandbox, then load.
-    runtime.exec("local box = {} function put(k, v) box[k] = v end function get(k) return box[k] end function require(_) box.made = box.made or box.reader() return box.made end").unwrap();
     runtime.sandbox_globals().unwrap();
-    let (reader, chunk) = {
-        use l3i::source::LoadScope;
-        let stack = runtime.stack();
-        (
-            stack.load_source("=reader", READER, &CompileOptions::default()).unwrap(),
-            stack.load_source("=main", main, &CompileOptions::default()).unwrap(),
+    let stack = runtime.stack();
+    let reader = stack.load_source("=reader", READER, &CompileOptions::default()).unwrap();
+    let loader = stack
+        .load_source(
+            "=loader",
+            "local read = ... local m return function() m = m or read() return m end",
+            &CompileOptions::default(),
         )
-    };
-    let put = runtime.eval::<l3i::value::Function>("return put").unwrap();
-    put.invoke::<(), _>(&runtime.stack(), ("reader", &reader)).unwrap();
-    put.invoke::<(), _>(&runtime.stack(), ("main", &chunk)).unwrap();
-    let run = format!(
-        "local data = buffer.create(8192) for i = 0, 8188, 4 do buffer.writef32(data, i, i % 97) end \
-         local run, best = get('main')().{name}, math.huge run(data, 100) \
-         for _ = 1, 7 do local t = os.clock() local result = run(data, {n}) put('result', result) best = math.min(best, os.clock() - t) end return best"
-    );
-    let best = runtime.eval::<f64>(&run).unwrap();
+        .unwrap()
+        .invoke::<Function, _>(&stack, (&reader,))
+        .unwrap();
+    let main = main.replacen("--!optimize 2\n", "--!optimize 2\nlocal require = ...\n", 1);
+    let chunk = stack.load_source("=main", &main, &CompileOptions::default()).unwrap();
+    let timer = stack.load_source("=timer",
+        "local chunk, loader, name, n = ... local data = buffer.create(8192) for i = 0, 8188, 4 do buffer.writef32(data, i, i % 97) end
+         local run, best, result = chunk(loader)[name], math.huge, 0 run(data, 100)
+         for _ = 1, 7 do local t = os.clock() result = run(data, n) best = math.min(best, os.clock() - t) end return best, result",
+        &CompileOptions::default()).unwrap();
+    let (best, result) = timer.invoke::<(f64, f64), _>(&stack, (&chunk, &loader, name, n)).unwrap();
     if counted {
         let generator = runtime.native_code().unwrap();
         assert!(generator.is_available(), "this platform has no Luau code generator");
-        assert!(generator.execution_stats(&runtime.stack()).regular_blocks_executed > 0, "{name} did not run natively");
+        assert!(generator.execution_stats(&stack).regular_blocks_executed > 0, "{name} did not run natively");
     }
-    (best * 1e9 / f64::from(n), runtime.eval::<f64>("return get('result')").unwrap())
+    (best * 1e9 / f64::from(n), result)
 }
 
 #[test]
 fn a_copy_can_expose_its_own_identity() {
-    use l3i::source::LoadScope;
-
     let runtime = Runtime::new().unwrap();
     let source = "export function identity() return debug.info(1, 'f') end";
     let module = {
         let stack = runtime.stack();
         stack.load_source("=module", source, &CompileOptions::default()).unwrap()
     };
-    runtime.set_global("load_module", &module).unwrap();
-    assert!(runtime.eval::<bool>("local M = load_module() return M.identity() == M.identity").unwrap());
-    assert!(
-        runtime
-            .eval::<bool>(
-                "local M = load_module() local function copy() return debug.info(1, 'f') end
-             return copy() ~= M.identity"
-            )
-            .unwrap()
-    );
+    let stack = runtime.stack();
+    let original = module.invoke::<l3i::value::Table, _>(&stack, ()).unwrap();
+    let inspect = stack.load_source("=inspect",
+        "local M = ... local function copy() return debug.info(1, 'f') end return M.identity() == M.identity and copy() ~= M.identity", &CompileOptions::default()).unwrap();
+    assert!(inspect.invoke::<bool, _>(&stack, (&original,)).unwrap());
 }
 
 #[test]
-fn the_spike_excludes_direct_and_transitive_debug_access() {
-    let runtime = spike_runtime();
-    assert!(
-        runtime
-            .eval::<bool>("return summarize('export function double(x) return x * 2 end').functions.double ~= nil")
+fn copying_preserves_callback_and_metamethod_effects() {
+    let reader = "export function bump(t, callback) t.value += 1 return callback(t) + t.extra end\nexport function identity() return bump end";
+    let main = "local R = require('reader') local original = R.bump return function(t, cb) return R.bump(t, cb), if original == R.identity() then original else nil end";
+    let copy = rewritten_source(main, reader);
+    assert!(copy.contains("__x_R_bump(t, cb)") && copy.contains("original = R.bump"));
+    let runtime = Runtime::new().unwrap();
+    let exports = runtime.eval::<l3i::value::Table>(reader).unwrap();
+    let stack = runtime.stack();
+    let options = CompileOptions::default();
+    let get = stack
+        .load_source("=loader", "local m = ... return function() return m end", &options)
+        .unwrap()
+        .invoke::<Function, _>(&stack, (&exports,))
+        .unwrap();
+    for source in [main, &copy] {
+        let run = stack
+            .load_source("=main", &format!("local require = ... {source}"), &options)
             .unwrap()
-    );
-    for body in [
-        "return debug.info(1, 'f')",
-        "local info = debug.info return info(1, 'f')",
-        "local d = debug return d.traceback()",
-    ] {
-        let source = format!(
-            "export function inspect() {body} end
-             export function outer() return inspect() end"
-        );
-        runtime.set_global("source", &source.as_str()).unwrap();
-        assert!(
-            runtime.eval::<bool>("local summary = summarize(source) return next(summary.functions) == nil").unwrap(),
-            "{source}"
-        );
+            .invoke::<Function, _>(&stack, (&get,))
+            .unwrap();
+        let observe = stack.load_source("=observe", "local run, m = ... local calls = 0 local t = setmetatable({ value = 0 }, {__index = function() calls += 1 return 7 end}) local n, f = run(t, function(obj) calls += 1 return obj.value end) return n, f == m.bump, t.value + calls", &options).unwrap();
+        assert_eq!(observe.invoke::<(i32, bool, i32), _>(&stack, (&run, &exports)).unwrap(), (8, true, 3));
     }
 }
 
@@ -314,101 +318,94 @@ fn ratios() {
     }
 }
 
-/// What both environments must agree on before the host gives the importer a module's summary: each
-/// name that is copied is Luau's own in both, as the host saved it, and frozen if it is a library.
-/// Equal to each other is not enough: the compiler computes `math.abs(-3)` from the name alone.
-/// So is frozen by now: a library that was open when the host saved it may have been changed since.
-const AGREE: &str = r"
-function save(names)
-    local own = {}
-    for _, name in names do
-        local x = getfenv()[name]
-        if type(x) ~= 'table' or table.isfrozen(x) then own[name] = x end
-    end
-    return own
-end
-function agree(names, own, a, b)
-    for _, name in names do
-        local x = own[name]
-        if x == nil or not rawequal(a[name], x) or not rawequal(b[name], x) then return false end
-    end
-    return true
-end";
-
 #[test]
-fn environments_must_agree() {
-    use l3i::source::LoadScope;
-    let source = "export function f(x: number): number return math.abs(x) end";
-    let inlined = "local R = require('r') local function copy(x) return math.abs(x) end return copy(...)";
-    let called = "local R = require('r') return R.f(...)";
-    // The compiler computes this from the name alone, whatever the environment holds.
-    let folded = "local R = require('r') local function copy(x) return math.abs(x) end local y = copy(-3) return y";
-    // How the two environments differ, whether they agree, and what each importer returns.
-    for (change, agrees, same) in [
-        ("", true, true),
-        ("module.math = table.freeze({ abs = function(x) return 'other' end })", false, false),
-        ("importer.math = table.freeze({ abs = function(x) return 'other' end })", false, false),
-        // The same library in both, but not Luau's own: the folded copy does not call it.
-        ("local m = { abs = function(x) return 'other' end } module.math, importer.math = m, m", false, false),
-        (
-            "local m = table.freeze({ abs = function(x) return 'other' end }) module.math, importer.math = m, m",
-            false,
-            false,
-        ),
-        // Luau's own table, but changed before it was frozen.
-        ("math.abs = function(x) return 'other' end table.freeze(math)", false, false),
-        // Other names do not matter.
-        ("module.string = nil importer.print = nil module.own = 1", true, true),
+fn a_copy_uses_the_loaded_instances_capture() {
+    let runtime = Runtime::new().unwrap();
+    let stack = runtime.stack();
+    let options = CompileOptions::default();
+    // Model the private loader result separately from the public export table.
+    let factory = stack.load_source("=module", "local cell = {n = 0} local function add(k) cell.n += k return cell.n end return table.freeze({add = add}), cell", &options).unwrap();
+    let importer = stack
+        .load_source("=copy", "local cell = ... return function(k) cell.n += k return cell.n end", &options)
+        .unwrap();
+    for _ in 0..2 {
+        let (exports, cell) = factory.invoke::<(l3i::value::Table, l3i::value::Table), _>(&stack, ()).unwrap();
+        let original = exports.get::<Function>(&stack, "add").unwrap();
+        let first = importer.invoke::<Function, _>(&stack, (&cell,)).unwrap();
+        let second = importer.invoke::<Function, _>(&stack, (&cell,)).unwrap();
+        for (f, expected) in [(&first, 1), (&original, 2), (&second, 3)] {
+            assert_eq!(f.invoke::<i32, _>(&stack, (1,)).unwrap(), expected);
+        }
+    }
+}
+
+// The loop is the same in all four cases. Passing the annotated copy through
+// an opaque identity function keeps the call boundary in the second case.
+fn native_boundary(n: i32, counters: bool) {
+    const BODY: &str = "(x: number): number return x * 3 + 1 end";
+    for (case, setup, attribute, has_call, executes_native) in [
+        ("original", "", "", true, true),
+        ("local copy", "local target = keep(copy)", "", true, true),
+        ("interpreted inline", "local target = copy", "", false, false),
+        ("native inline", "local target = copy", "@native ", false, true),
     ] {
-        let runtime = Runtime::new().unwrap();
-        runtime.exec(AGREE).unwrap();
-        runtime.exec("local box = {} function put(k, v) box[k] = v end function get(k) return box[k] end").unwrap();
-        if !change.starts_with("math.abs") {
-            runtime.exec("table.freeze(math)").unwrap();
+        let policy = RuntimePolicy::new().native_code(NativeCodePolicy {
+            mode: NativeCodeMode::Annotated,
+            record_counters: counters,
+            ..NativeCodePolicy::default()
+        });
+        let runtime = Runtime::from_plan(&RuntimePlan::builder().policy(policy).finalize().unwrap()).unwrap();
+        runtime.sandbox_globals().unwrap();
+        let stack = runtime.stack();
+        let options = CompileOptions { optimization_level: 2, type_info_level: 1, ..Default::default() };
+        let reader = stack.load_source("=reader", &format!("--!native\nexport function step{BODY}"), &options).unwrap();
+        let module = reader.invoke::<l3i::value::Table, _>(&stack, ()).unwrap();
+        let keep = stack.load_source("=identity", "return ...", &options).unwrap();
+        let callee = if setup.is_empty() { "M.step" } else { "target" };
+        let copy = if setup.is_empty() { String::new() } else { format!("@native local function copy{BODY}") };
+        let source = format!(
+            "local M, keep = ... {copy} {setup}
+             {attribute}local function run(n: number): number local sum = 0 for i = 1,n do sum += {callee}(i) end return sum end return run"
+        );
+        let listing = l3i::source::disassemble(&source, &options).unwrap();
+        let body =
+            listing.split_once("(run)").unwrap_or_else(|| panic!("{listing}")).1.split("Function ").next().unwrap();
+        assert_eq!(body.contains("CALLFB ") || body.contains("CALL "), has_call, "{case}: {listing}");
+        let main = stack.load_source("=caller", &source, &options).unwrap();
+        let run = main.invoke::<Function, _>(&stack, (&module, &keep)).unwrap();
+        let generator = runtime.native_code().unwrap();
+        assert!(generator.is_available());
+        let before = generator.execution_stats(&stack);
+        let mut times = Vec::new();
+        for _ in 0..9 {
+            let start = std::time::Instant::now();
+            let result = run.invoke::<f64, _>(&stack, (n,)).unwrap();
+            times.push(start.elapsed().as_secs_f64() * 1e9 / f64::from(n));
+            let n = f64::from(n);
+            assert_eq!(result, 1.5 * n * (n + 1.0) + n);
         }
-        {
-            let put = runtime.eval::<l3i::value::Function>("return put").unwrap();
-            let stack = runtime.stack();
-            for (name, text) in [("reader", source), ("inlined", inlined), ("folded", folded), ("called", called)] {
-                let chunk = stack.load_source("=chunk", text, &CompileOptions::default()).unwrap();
-                put.invoke::<(), _>(&stack, (name, &chunk)).unwrap();
-            }
+        if counters {
+            assert_eq!(
+                generator.execution_stats(&stack).regular_blocks_executed > before.regular_blocks_executed,
+                executes_native,
+                "{case}"
+            );
+        } else {
+            times.sort_by(f64::total_cmp);
+            println!("{case}: median {:.2} ns/iteration", times[4]);
         }
-        let (agreed, matches) = runtime
-            .eval::<(bool, bool)>(&format!(
-                "local module, importer = table.clone(getfenv()), table.clone(getfenv()) local own = save({{ 'math' }}) {change}
-                setfenv(get('reader'), module)
-                local made = get('reader')()
-                importer.require = function() return made end
-                local function run(name) return setfenv(get(name), importer)(-3) end
-                return agree({{ 'math' }}, own, module, importer), run('inlined') == run('called') and run('folded') == run('called')"
-            ))
-            .unwrap();
-        assert_eq!((agreed, matches), (agrees, same), "{change}");
-        assert!(matches || !agreed, "a difference that the check missed: {change}");
     }
 }
 
 #[test]
-fn agreeing_when_loaded_is_not_enough_for_an_open_environment() {
-    // Both libraries are the same frozen table when the importer loads. Its script then replaces its
-    // own name: the copy follows it, and the module does not. So the environment itself has to be
-    // frozen, or the importer must not assign the name (a file that names `_G` or `getfenv` might).
-    let run = |env: &str| {
-        Runtime::new()
-            .unwrap()
-            .eval::<(f64, String)>(&format!(
-                "table.freeze(math)
-            local env = {env}
-            local function real(x) return math.abs(x) end
-            local copy = setfenv(function(x) return math.abs(x) end, env)
-            pcall(function() env.math = {{ abs = function() return 'other' end }} end)
-            return real(-3), tostring(copy(-3))"
-            ))
-            .unwrap()
-    };
-    assert_eq!(run("table.clone(getfenv())"), (3.0, "other".to_owned()));
-    assert_eq!(run("table.freeze(table.clone(getfenv()))"), (3.0, "3".to_owned()));
+fn annotated_prototypes_and_inlined_loops() {
+    native_boundary(1000, true);
+}
+
+#[test]
+#[ignore = "a measurement"]
+fn time_native_boundaries() {
+    native_boundary(2_000_000, false);
 }
 
 #[test]
