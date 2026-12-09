@@ -610,7 +610,11 @@ difference is an inference from about 20 cycles each, not a measurement.
 Validation at this head: the commit gate (format, pedantic clippy, the workspace's tests); the compute
 tests for AArch64 under QEMU (104 pass; they prove the portable paths, not speed: no ARM machine was
 available); the minimum-Rust check (1.95, with `DREAM_NET_NATIVE_LTO=off` on this machine, whose
-clang and rustc disagree on LLVM's version); a packaging dry run.
+clang and rustc disagree on LLVM's version); a packaging dry run; and the planted bugs of the plan's
+kernels, tiler, rule and selection (`mutations-39509e6.txt`): of 181, 172 were caught by an assertion
+and 8 by a test binary that died on the bug without naming a test. The one that survived steps
+the output wrongly after a group of two rows in the kernel down 24 columns, which is the last group of
+every plan that has one, so nothing a plan computes changes; it was left out of the list.
 
 Not in this status: eight threads against OpenBLAS and BLIS (§3, §7a), parked on 2026-12-09 in
 favour of small shapes; 8×16×2000 and products that pack `b`, untouched since §7a.

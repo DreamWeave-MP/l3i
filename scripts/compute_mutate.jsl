@@ -20,7 +20,9 @@ type Mutation = { label: string, file: string, old: string, new: string, integra
 -- 32 columns, which only products read in place reach, where one row is a vector product; and a lone
 -- product's kept route taken for operands packed ahead of time, or kept by a program with an input it
 -- does not read: the first gives the same bits by another path, and no graph compiles to the second.
--- The same holds for a lone loop's kept route and an input it does not read.
+-- The same holds for a lone loop's kept route and an input it does not read. Also out: the kernel down
+-- 24 columns stepping its output wrongly after a group of two rows, which is the last group of every plan,
+-- two or five rows being the only counts that have one.
 local mutations: { Mutation } = {
 	{ label = "control: comment only, must survive", file = "reduction.rs",
 	  old = "/// Independent f64 accumulators per row.", new = "/// Independent f64 accumulators, per row." },
@@ -425,8 +427,6 @@ local mutations: { Mutation } = {
 	  old = '$($("vmovups [", $out, $to, "], ymm", $sum, "\\n",)+)+', new = '$($("vmovups [", $out, "], ymm", $sum, "\\n",)+)+' },
 	{ label = "wide: the groups of three start a row late", file = "kernels.rs",
 	  old = '"sub {da}, [{st} + 64]",\n            "sub {d}, [{st} + 72]",\n            block_groups_of!("3", "88",', new = '"nop",\n            "sub {d}, [{st} + 72]",\n            block_groups_of!("3", "88",' },
-	{ label = "wide: the groups of two write a row late", file = "kernels.rs",
-	  old = '"sub {da}, [{st} + 64]",\n            "sub {d}, [{st} + 72]",\n            block_groups_of!("4", "96",', new = '"sub {da}, [{st} + 64]",\n            "nop",\n            block_groups_of!("4", "96",' },
 	-- The kernel down a block of 8 columns.
 	{ label = "narrow: four products past the eights skipped", file = "kernels.rs",
 	  old = [=["jz ", $t, "3f\n",
