@@ -290,13 +290,15 @@ local mutations: { Mutation } = {
 	{ label = "broad: a row left over from three skipped", file = "kernels.rs",
 	  old = "let threes = if m % 3 == 1 { m / 3 - 1 } else { m / 3 };", new = "let threes = m / 3;" },
 	{ label = "broad: the second group of two rows starts one row on", file = "kernels.rs",
-	  old = "let steps = steps([s, bs, os, down, back, 3 * os, eights, more, threes, twos, s, os]);", new = "let steps = steps([s, bs, os, down, back, 3 * os, eights, more, threes, twos, s + s, os]);" },
+	  old = "let steps = steps([s, bs, os, down, back, 3 * os, eights, more, threes, twos, s, os, 1]);", new = "let steps = steps([s, bs, os, down, back, 3 * os, eights, more, threes, twos, s + s, os, 1]);" },
 	{ label = "broad: down a block, every block reads the first one's factors", file = "kernels.rs",
 	  old = "let at = [group * 3 * step, block * advance, group * 3 * stride + block * BROAD];", new = "let at = [group * 3 * step, 0, group * 3 * stride + block * BROAD];" },
 	{ label = "broad: down a block, a later stretch reads the first one's scales", file = "kernels.rs",
 	  old = "let at = [group * 3 * step, block * advance, group * 3 * stride + block * BROAD];", new = "let at = [0, block * advance, group * 3 * stride + block * BROAD];" },
 	{ label = "broad: across the blocks, every block reads the first one's factors", file = "kernels.rs",
-	  old = "let across = steps([s, bs, os, leave, along, BROAD * 4, eights, more, blocks]);", new = "let across = steps([s, bs, os, leave, back, BROAD * 4, eights, more, blocks]);" },
+	  old = "steps([s, bs, os, leave, along, BROAD * 4, eights, more, blocks, 0, 0, 0, threes, 3 * s, back, next]);", new = "steps([s, bs, os, leave, 0usize.wrapping_sub(read), BROAD * 4, eights, more, blocks, 0, 0, 0, threes, 3 * s, back, next]);" },
+	{ label = "broad: across the blocks, a group of two reads the first block's factors", file = "kernels.rs",
+	  old = "let across = steps([s, bs, os, leave, along, BROAD * 4, eights, more, 0, blocks, 0, 0, 1]);", new = "let across = steps([s, bs, os, leave, 0usize.wrapping_sub(read), BROAD * 4, eights, more, 0, blocks, 0, 0, 1]);" },
 	{ label = "broad: across the blocks, the groups of two start where the threes did", file = "kernels.rs",
 	  old = "call(Call { kernel, at: [row * step, 0, row * stride], steps: across });", new = "call(Call { kernel, at: [(row - threes * 3) * step, 0, row * stride], steps: across });" },
 	{ label = "broad: the third row broadcasts the second", file = "kernels.rs",
@@ -310,9 +312,9 @@ local mutations: { Mutation } = {
 	{ label = "broad sixteen: the first product scales by the second's", file = "kernels.rs",
 	  old = '    broad_sixteen,\n    steps,\n    [\n        broad_three!("0", "{pk}"),', new = '    broad_sixteen,\n    steps,\n    [\n        broad_three!("4", "{pk}"),' },
 	{ label = "broad eight: the next block's factors start four rows on", file = "kernels.rs",
-	  old = "8 => (Kernel::BroadEight, 0, 4 * bs),", new = "8 => (Kernel::BroadEight, 0, 0)," },
+	  old = "(8, _) => (Kernel::BroadEight, 0, 4 * bs),", new = "(8, _) => (Kernel::BroadEight, 0, 0)," },
 	{ label = "broad sixteen: the next block's factors start four rows early", file = "kernels.rs",
-	  old = "16 => (Kernel::BroadSixteen, 0, 12 * bs),", new = "16 => (Kernel::BroadSixteen, 0, 16 * bs)," },
+	  old = "(16, _) => (Kernel::BroadSixteen, 0, 12 * bs),", new = "(16, _) => (Kernel::BroadSixteen, 0, 16 * bs)," },
 	{ label = "broad any: three rows skip four products past the eights", file = "kernels.rs",
 	  old = '"jz 6f",', new = '"jmp 6f",' },
 	{ label = "broad any: two rows skip four products past the eights", file = "kernels.rs",
@@ -572,6 +574,213 @@ local mutations: { Mutation } = {
 	  old = "        _ if n < TALL => {\
 ", new = "        _ if n < WIDE_DOWN => {\
 " },
+	-- The broad kernels for one depth, the call across every group's blocks, and which of them a plan calls.
+	{ label = "broad_deep_one: a group of three rereads the factors before its last", file = "kernels.rs",
+	  old = "broad_asm!(broad_deep_one, steps, [broad_three!(\"0\", \"{pk}\")], [broad_two!(\"0\", \"{pk}\")], []);", new = "broad_asm!(broad_deep_one, steps, [broad_three!(\"0\", \"{pk} + {bs}\")], [broad_two!(\"0\", \"{pk}\")], []);" },
+	{ label = "broad_deep_one: a group of two rereads the factors before its last", file = "kernels.rs",
+	  old = "broad_asm!(broad_deep_one, steps, [broad_three!(\"0\", \"{pk}\")], [broad_two!(\"0\", \"{pk}\")], []);", new = "broad_asm!(broad_deep_one, steps, [broad_three!(\"0\", \"{pk}\")], [broad_two!(\"0\", \"{pk} + {bs}\")], []);" },
+	{ label = "broad_deep_one_far: a group of three rereads the factors before its last", file = "kernels.rs",
+	  old = "    broad_deep_one_far,\
+    steps,\
+    [broad_far!(), broad_three!(\"0\", \"{pk}\")],\
+    [broad_two!(\"0\", \"{pk}\")],\
+    [n = out(reg) _,]\
+);", new = "    broad_deep_one_far,\
+    steps,\
+    [broad_far!(), broad_three!(\"0\", \"{pk} + {bs}\")],\
+    [broad_two!(\"0\", \"{pk}\")],\
+    [n = out(reg) _,]\
+);" },
+	{ label = "broad_deep_one_far: a group of two rereads the factors before its last", file = "kernels.rs",
+	  old = "    broad_deep_one_far,\
+    steps,\
+    [broad_far!(), broad_three!(\"0\", \"{pk}\")],\
+    [broad_two!(\"0\", \"{pk}\")],\
+    [n = out(reg) _,]\
+);", new = "    broad_deep_one_far,\
+    steps,\
+    [broad_far!(), broad_three!(\"0\", \"{pk}\")],\
+    [broad_two!(\"0\", \"{pk} + {bs}\")],\
+    [n = out(reg) _,]\
+);" },
+	{ label = "broad_deep_two: a group of three rereads the factors before its last", file = "kernels.rs",
+	  old = "    broad_deep_two,\
+    steps,\
+    [broad_three!(\"0\", \"{pk}\"), broad_three!(\"4\", \"{pk} + {bs}\")],\
+    [broad_two!(\"0\", \"{pk}\"), broad_two!(\"4\", \"{pk} + {bs}\")],\
+    []\
+);", new = "    broad_deep_two,\
+    steps,\
+    [broad_three!(\"0\", \"{pk}\"), broad_three!(\"4\", \"{pk}\")],\
+    [broad_two!(\"0\", \"{pk}\"), broad_two!(\"4\", \"{pk} + {bs}\")],\
+    []\
+);" },
+	{ label = "broad_deep_two: a group of two rereads the factors before its last", file = "kernels.rs",
+	  old = "    broad_deep_two,\
+    steps,\
+    [broad_three!(\"0\", \"{pk}\"), broad_three!(\"4\", \"{pk} + {bs}\")],\
+    [broad_two!(\"0\", \"{pk}\"), broad_two!(\"4\", \"{pk} + {bs}\")],\
+    []\
+);", new = "    broad_deep_two,\
+    steps,\
+    [broad_three!(\"0\", \"{pk}\"), broad_three!(\"4\", \"{pk} + {bs}\")],\
+    [broad_two!(\"0\", \"{pk}\"), broad_two!(\"4\", \"{pk}\")],\
+    []\
+);" },
+	{ label = "broad_deep_two_far: a group of three rereads the factors before its last", file = "kernels.rs",
+	  old = "    broad_deep_two_far,\
+    steps,\
+    [broad_far!(), broad_three!(\"0\", \"{pk}\"), broad_three!(\"4\", \"{pk} + {bs}\")],\
+    [broad_two!(\"0\", \"{pk}\"), broad_two!(\"4\", \"{pk} + {bs}\")],\
+    [n = out(reg) _,]\
+);", new = "    broad_deep_two_far,\
+    steps,\
+    [broad_far!(), broad_three!(\"0\", \"{pk}\"), broad_three!(\"4\", \"{pk}\")],\
+    [broad_two!(\"0\", \"{pk}\"), broad_two!(\"4\", \"{pk} + {bs}\")],\
+    [n = out(reg) _,]\
+);" },
+	{ label = "broad_deep_two_far: a group of two rereads the factors before its last", file = "kernels.rs",
+	  old = "    broad_deep_two_far,\
+    steps,\
+    [broad_far!(), broad_three!(\"0\", \"{pk}\"), broad_three!(\"4\", \"{pk} + {bs}\")],\
+    [broad_two!(\"0\", \"{pk}\"), broad_two!(\"4\", \"{pk} + {bs}\")],\
+    [n = out(reg) _,]\
+);", new = "    broad_deep_two_far,\
+    steps,\
+    [broad_far!(), broad_three!(\"0\", \"{pk}\"), broad_three!(\"4\", \"{pk} + {bs}\")],\
+    [broad_two!(\"0\", \"{pk}\"), broad_two!(\"4\", \"{pk}\")],\
+    [n = out(reg) _,]\
+);" },
+	{ label = "broad_deep_three: a group of three rereads the factors before its last", file = "kernels.rs",
+	  old = "    broad_deep_three,\
+    steps,\
+    [broad_three!(\"0\", \"{pk}\"), broad_three!(\"4\", \"{pk} + {bs}\"), broad_three!(\"8\", \"{pk} + {bs}*2\")],\
+    [broad_two!(\"0\", \"{pk}\"), broad_two!(\"4\", \"{pk} + {bs}\"), broad_two!(\"8\", \"{pk} + {bs}*2\")],\
+    []\
+);", new = "    broad_deep_three,\
+    steps,\
+    [broad_three!(\"0\", \"{pk}\"), broad_three!(\"4\", \"{pk} + {bs}\"), broad_three!(\"8\", \"{pk} + {bs}\")],\
+    [broad_two!(\"0\", \"{pk}\"), broad_two!(\"4\", \"{pk} + {bs}\"), broad_two!(\"8\", \"{pk} + {bs}*2\")],\
+    []\
+);" },
+	{ label = "broad_deep_three: a group of two rereads the factors before its last", file = "kernels.rs",
+	  old = "    broad_deep_three,\
+    steps,\
+    [broad_three!(\"0\", \"{pk}\"), broad_three!(\"4\", \"{pk} + {bs}\"), broad_three!(\"8\", \"{pk} + {bs}*2\")],\
+    [broad_two!(\"0\", \"{pk}\"), broad_two!(\"4\", \"{pk} + {bs}\"), broad_two!(\"8\", \"{pk} + {bs}*2\")],\
+    []\
+);", new = "    broad_deep_three,\
+    steps,\
+    [broad_three!(\"0\", \"{pk}\"), broad_three!(\"4\", \"{pk} + {bs}\"), broad_three!(\"8\", \"{pk} + {bs}*2\")],\
+    [broad_two!(\"0\", \"{pk}\"), broad_two!(\"4\", \"{pk} + {bs}\"), broad_two!(\"8\", \"{pk} + {bs}\")],\
+    []\
+);" },
+	{ label = "broad_deep_three_far: a group of three rereads the factors before its last", file = "kernels.rs",
+	  old = "    broad_deep_three_far,\
+    steps,\
+    [broad_far!(), broad_three!(\"0\", \"{pk}\"), broad_three!(\"4\", \"{pk} + {bs}\"), broad_three!(\"8\", \"{pk} + {bs}*2\")],\
+    [broad_two!(\"0\", \"{pk}\"), broad_two!(\"4\", \"{pk} + {bs}\"), broad_two!(\"8\", \"{pk} + {bs}*2\")],\
+    [n = out(reg) _,]\
+);", new = "    broad_deep_three_far,\
+    steps,\
+    [broad_far!(), broad_three!(\"0\", \"{pk}\"), broad_three!(\"4\", \"{pk} + {bs}\"), broad_three!(\"8\", \"{pk} + {bs}\")],\
+    [broad_two!(\"0\", \"{pk}\"), broad_two!(\"4\", \"{pk} + {bs}\"), broad_two!(\"8\", \"{pk} + {bs}*2\")],\
+    [n = out(reg) _,]\
+);" },
+	{ label = "broad_deep_three_far: a group of two rereads the factors before its last", file = "kernels.rs",
+	  old = "    broad_deep_three_far,\
+    steps,\
+    [broad_far!(), broad_three!(\"0\", \"{pk}\"), broad_three!(\"4\", \"{pk} + {bs}\"), broad_three!(\"8\", \"{pk} + {bs}*2\")],\
+    [broad_two!(\"0\", \"{pk}\"), broad_two!(\"4\", \"{pk} + {bs}\"), broad_two!(\"8\", \"{pk} + {bs}*2\")],\
+    [n = out(reg) _,]\
+);", new = "    broad_deep_three_far,\
+    steps,\
+    [broad_far!(), broad_three!(\"0\", \"{pk}\"), broad_three!(\"4\", \"{pk} + {bs}\"), broad_three!(\"8\", \"{pk} + {bs}*2\")],\
+    [broad_two!(\"0\", \"{pk}\"), broad_two!(\"4\", \"{pk} + {bs}\"), broad_two!(\"8\", \"{pk} + {bs}\")],\
+    [n = out(reg) _,]\
+);" },
+	{ label = "broad_four_far: the fourth product rereads the third factors", file = "kernels.rs",
+	  old = "broad_far!(),\
+        broad_three!(\"0\", \"{pk}\"),\
+        broad_three!(\"4\", \"{pk} + {bs}\"),\
+        broad_three!(\"8\", \"{pk} + {bs}*2\"),\
+        broad_three!(\"12\", \"{pk} + {bs3}\"),", new = "broad_far!(),\
+        broad_three!(\"0\", \"{pk}\"),\
+        broad_three!(\"4\", \"{pk} + {bs}\"),\
+        broad_three!(\"8\", \"{pk} + {bs}*2\"),\
+        broad_three!(\"12\", \"{pk} + {bs}*2\")," },
+	{ label = "across: one group of three only", file = "kernels.rs",
+	  old = "steps([s, bs, os, leave, along, BROAD * 4, eights, more, blocks, 0, 0, 0, threes, 3 * s, back, next]);", new = "steps([s, bs, os, leave, along, BROAD * 4, eights, more, blocks, 0, 0, 0, 1, 3 * s, back, next]);" },
+	{ label = "across: every group reads the first group's scales", file = "kernels.rs",
+	  old = "steps([s, bs, os, leave, along, BROAD * 4, eights, more, blocks, 0, 0, 0, threes, 3 * s, back, next]);", new = "steps([s, bs, os, leave, along, BROAD * 4, eights, more, blocks, 0, 0, 0, threes, 0, back, next]);" },
+	{ label = "across: the factors stay at the last block", file = "kernels.rs",
+	  old = "steps([s, bs, os, leave, along, BROAD * 4, eights, more, blocks, 0, 0, 0, threes, 3 * s, back, next]);", new = "steps([s, bs, os, leave, along, BROAD * 4, eights, more, blocks, 0, 0, 0, threes, 3 * s, 0, next]);" },
+	{ label = "across: the sums go down three rows from the last block", file = "kernels.rs",
+	  old = "let next = (3 * os).wrapping_sub(blocks * BROAD * 4);", new = "let next = 3 * os;" },
+	{ label = "across: the factors go back one block too few", file = "kernels.rs",
+	  old = "let back = 0usize.wrapping_sub(blocks * advance * 4);", new = "let back = 0usize.wrapping_sub((blocks - 1) * advance * 4);" },
+	{ label = "across: the scales never move on in the kernel", file = "kernels.rs",
+	  old = "\"add {ag}, [{st} + 104]\",", new = "\"nop\"," },
+	{ label = "across: the factors never move back in the kernel", file = "kernels.rs",
+	  old = "\"add {pk}, [{st} + 112]\",", new = "\"nop\"," },
+	{ label = "across: the sums never move on in the kernel", file = "kernels.rs",
+	  old = "\"add {o}, [{st} + 120]\",", new = "\"nop\"," },
+	{ label = "across: the kernel runs its groups once", file = "kernels.rs",
+	  old = "\"jnz 90b\",", new = "\"nop\"," },
+	{ label = "choice: one deep run by the kernel for two", file = "kernels.rs",
+	  old = "(1, false) => (Kernel::BroadOne, 0, 0),", new = "(1, false) => (Kernel::BroadTwo, 0, 0)," },
+	{ label = "choice: two deep run by the kernel for one", file = "kernels.rs",
+	  old = "(2, false) => (Kernel::BroadTwo, 0, 0),", new = "(2, false) => (Kernel::BroadOne, 0, 0)," },
+	{ label = "choice: three deep run by the kernel for two", file = "kernels.rs",
+	  old = "(3, false) => (Kernel::BroadThree, 0, 0),", new = "(3, false) => (Kernel::BroadTwo, 0, 0)," },
+	{ label = "choice: three deep and far run by the kernel for two", file = "kernels.rs",
+	  old = "(3, true) => (Kernel::BroadThreeFar, 0, 0),", new = "(3, true) => (Kernel::BroadTwoFar, 0, 0)," },
+	{ label = "choice: four deep and far run by the kernel for three", file = "kernels.rs",
+	  old = "(4, true) => (Kernel::BroadFourFar, 0, 0),", new = "(4, true) => (Kernel::BroadThreeFar, 0, 0)," },
+	{ label = "choice: one deep and far run by the near kernel", file = "kernels.rs",
+	  old = "(1, true) => (Kernel::BroadOneFar, 0, 0),", new = "(1, true) => (Kernel::BroadOne, 0, 0)," },
+	{ label = "choice: two deep and far run by the near kernel", file = "kernels.rs",
+	  old = "(2, true) => (Kernel::BroadTwoFar, 0, 0),", new = "(2, true) => (Kernel::BroadTwo, 0, 0)," },
+	{ label = "choice: four deep and near run by the far kernel", file = "kernels.rs",
+	  old = "(4, false) => (Kernel::BroadFour, 0, 0),", new = "(4, false) => (Kernel::BroadFourFar, 0, 0)," },
+	{ label = "choice: five deep asks ahead", file = "kernels.rs",
+	  old = "depth <= 4 && sums > 32 << 10", new = "depth <= 5 && sums > 32 << 10" },
+	{ label = "choice: four deep never asks ahead", file = "kernels.rs",
+	  old = "depth <= 4 && sums > 32 << 10", new = "depth <= 3 && sums > 32 << 10" },
+	{ label = "choice: sums that fill the cache exactly asked for ahead", file = "kernels.rs",
+	  old = "depth <= 4 && sums > 32 << 10", new = "depth <= 4 && sums >= 32 << 10" },
+	{ label = "choice: asked ahead by the row's bytes alone", file = "kernels.rs",
+	  old = "let far = asks_ahead(m * os, rows);", new = "let far = asks_ahead(os, rows);" },
+	{ label = "choice: far products go down", file = "kernels.rs",
+	  old = "if far || depth >= 4 && blocks >= 4 {", new = "if depth >= 4 && blocks >= 4 {" },
+	{ label = "choice: three deep goes across four blocks whatever its rows", file = "kernels.rs",
+	  old = "if far || depth >= 4 && blocks >= 4 {", new = "if far || depth >= 3 && blocks >= 4 {" },
+	{ label = "choice: four deep goes across three blocks whatever its rows", file = "kernels.rs",
+	  old = "if far || depth >= 4 && blocks >= 4 {", new = "if far || depth >= 4 && blocks >= 3 {" },
+	{ label = "choice: four deep goes down four blocks", file = "kernels.rs",
+	  old = "if far || depth >= 4 && blocks >= 4 {", new = "if far || depth >= 5 && blocks >= 4 {" },
+	{ label = "choice: shallow products over four blocks go down as over five", file = "kernels.rs",
+	  old = "} else if depth <= 3 && blocks > 4 {", new = "} else if depth <= 3 && blocks >= 4 {" },
+	{ label = "choice: shallow products over many blocks go across as over few", file = "kernels.rs",
+	  old = "} else if depth <= 3 && blocks > 4 {\
+        threes <= blocks", new = "} else if depth <= 3 && blocks > 4 {\
+        threes <= 2 * blocks" },
+	{ label = "choice: one group to a block goes down", file = "kernels.rs",
+	  old = "} else if depth <= 3 && blocks > 4 {\
+        threes <= blocks", new = "} else if depth <= 3 && blocks > 4 {\
+        threes < blocks" },
+	{ label = "choice: two groups to a block go down", file = "kernels.rs",
+	  old = "        threes <= 2 * blocks\
+", new = "        threes < 2 * blocks\
+" },
+	{ label = "choice: three groups to a block go across", file = "kernels.rs",
+	  old = "        threes <= 2 * blocks\
+", new = "        threes <= 3 * blocks\
+" },
+	{ label = "choice: across never", file = "kernels.rs",
+	  old = "} else if !goes_across(threes, blocks, rows, far) {", new = "} else if true {" },
+	{ label = "choice: across always", file = "kernels.rs",
+	  old = "} else if !goes_across(threes, blocks, rows, far) {", new = "} else if false {" },
 	-- A lone product's planned calls.
 	{ label = "plan: a strict program plans fused calls", file = "program.rs",
 	  old = "let planned = if fused { kernels::Planned::new(m, k, n) } else { None };", new = "let planned = kernels::Planned::new(m, k, n);" },

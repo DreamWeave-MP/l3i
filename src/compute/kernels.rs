@@ -1675,6 +1675,13 @@ enum Kernel {
     BroadEight,
     BroadSixteen,
     BroadAny,
+    BroadFourFar,
+    BroadOne,
+    BroadTwo,
+    BroadThree,
+    BroadOneFar,
+    BroadTwoFar,
+    BroadThreeFar,
     Tall,
     Wide,
     Narrow,
@@ -1704,6 +1711,13 @@ impl Call {
                 Kernel::BroadEight => broad_eight(a, b, o, &self.steps),
                 Kernel::BroadSixteen => broad_sixteen(a, b, o, &self.steps),
                 Kernel::BroadAny => broad_any(a, b, o, &self.steps),
+                Kernel::BroadFourFar => broad_four_far(a, b, o, &self.steps),
+                Kernel::BroadOne => broad_deep_one(a, b, o, &self.steps),
+                Kernel::BroadTwo => broad_deep_two(a, b, o, &self.steps),
+                Kernel::BroadThree => broad_deep_three(a, b, o, &self.steps),
+                Kernel::BroadOneFar => broad_deep_one_far(a, b, o, &self.steps),
+                Kernel::BroadTwoFar => broad_deep_two_far(a, b, o, &self.steps),
+                Kernel::BroadThreeFar => broad_deep_three_far(a, b, o, &self.steps),
                 Kernel::Tall => tall_asm(a, b, o, &self.steps),
                 Kernel::Wide => wide_asm(a, b, o, &self.steps),
                 Kernel::Narrow => narrow_asm(a, b, o, &self.steps),
@@ -2197,6 +2211,27 @@ macro_rules! broad_three {
         )
     };
 }
+/// The lines the next group of three rows writes its sums to, asked for before this group's products:
+/// its rows are the three after this group's, down a block or across the blocks alike. `n` is free here.
+/// Sums that have left the first-level cache each wait on their line coming back before they are
+/// stored, and a shallow product stores faster than the lines come: the store buffer fills and the
+/// multipliers stop. Asked for a group ahead, the lines are there. Where the sums stay in the cache
+/// the asking is eight instructions a group for nothing, several percent of a shallow product.
+#[cfg(target_arch = "x86_64")]
+macro_rules! broad_far {
+    () => {
+        concat!(
+            "lea {n}, [{o} + {os}*2]\n",
+            "prefetchw [{n} + {os}]\n",
+            "prefetchw [{n} + {os} + 64]\n",
+            "prefetchw [{o} + {os}*4]\n",
+            "prefetchw [{o} + {os}*4 + 64]\n",
+            "lea {n}, [{n} + {os}*2]\n",
+            "prefetchw [{n} + {os}]\n",
+            "prefetchw [{n} + {os} + 64]",
+        )
+    };
+}
 /// [`broad_three`] for two rows.
 #[cfg(target_arch = "x86_64")]
 macro_rules! broad_two {
@@ -2236,6 +2271,9 @@ macro_rules! broad_two {
 /// the scales, the factors and the sums. Those steps are the caller's, so one kernel walks down a
 /// block's groups or across a group's blocks, and they sit in registers: added from memory they cost each
 /// block three cycles. The groups of two take `steps[10]` and `steps[11]` off `da` and `do` first.
+/// All of that happens `steps[12]` times, the scales, the factors and the sums moving on by `steps[13]`,
+/// `steps[14]` and `steps[15]` bytes between: every group's blocks in one call, where one call would
+/// otherwise go across each group's.
 #[cfg(target_arch = "x86_64")]
 macro_rules! broad_asm {
     ($name:ident, $steps:ident, [$($three:expr),+ $(,)?], [$($two:expr),+ $(,)?], [$($operands:tt)*]) => {
@@ -2252,6 +2290,8 @@ macro_rules! broad_asm {
             unsafe {
                 std::arch::asm!(
                     "lea {bs3}, [{bs} + {bs}*2]",
+                    "push qword ptr [{st} + 96]",
+                    "90:",
                     "mov {cnt}, [{st} + 64]",
                     "test {cnt}, {cnt}",
                     "jz 20f",
@@ -2318,6 +2358,12 @@ macro_rules! broad_asm {
                     "dec {cnt}",
                     "jnz 22b",
                     "29:",
+                    "add {ag}, [{st} + 104]",
+                    "add {pk}, [{st} + 112]",
+                    "add {o}, [{st} + 120]",
+                    "dec qword ptr [rsp]",
+                    "jnz 90b",
+                    "pop {cnt}",
                     "vzeroupper",
                     st = in(reg) $steps.as_ptr(),
                     ag = inout(reg) a => _,
@@ -2336,12 +2382,53 @@ macro_rules! broad_asm {
                     out("ymm4") _, out("ymm5") _, out("ymm6") _, out("ymm7") _,
                     out("ymm8") _, out("ymm9") _, out("ymm10") _, out("ymm11") _,
                     out("ymm12") _, out("ymm13") _, out("ymm14") _, out("ymm15") _,
-                    options(nostack),
                 );
             }
         }
     };
 }
+#[cfg(target_arch = "x86_64")]
+broad_asm!(broad_deep_one, steps, [broad_three!("0", "{pk}")], [broad_two!("0", "{pk}")], []);
+#[cfg(target_arch = "x86_64")]
+broad_asm!(
+    broad_deep_one_far,
+    steps,
+    [broad_far!(), broad_three!("0", "{pk}")],
+    [broad_two!("0", "{pk}")],
+    [n = out(reg) _,]
+);
+#[cfg(target_arch = "x86_64")]
+broad_asm!(
+    broad_deep_two,
+    steps,
+    [broad_three!("0", "{pk}"), broad_three!("4", "{pk} + {bs}")],
+    [broad_two!("0", "{pk}"), broad_two!("4", "{pk} + {bs}")],
+    []
+);
+#[cfg(target_arch = "x86_64")]
+broad_asm!(
+    broad_deep_two_far,
+    steps,
+    [broad_far!(), broad_three!("0", "{pk}"), broad_three!("4", "{pk} + {bs}")],
+    [broad_two!("0", "{pk}"), broad_two!("4", "{pk} + {bs}")],
+    [n = out(reg) _,]
+);
+#[cfg(target_arch = "x86_64")]
+broad_asm!(
+    broad_deep_three,
+    steps,
+    [broad_three!("0", "{pk}"), broad_three!("4", "{pk} + {bs}"), broad_three!("8", "{pk} + {bs}*2")],
+    [broad_two!("0", "{pk}"), broad_two!("4", "{pk} + {bs}"), broad_two!("8", "{pk} + {bs}*2")],
+    []
+);
+#[cfg(target_arch = "x86_64")]
+broad_asm!(
+    broad_deep_three_far,
+    steps,
+    [broad_far!(), broad_three!("0", "{pk}"), broad_three!("4", "{pk} + {bs}"), broad_three!("8", "{pk} + {bs}*2")],
+    [broad_two!("0", "{pk}"), broad_two!("4", "{pk} + {bs}"), broad_two!("8", "{pk} + {bs}*2")],
+    [n = out(reg) _,]
+);
 #[cfg(target_arch = "x86_64")]
 broad_asm!(
     broad_four,
@@ -2359,6 +2446,25 @@ broad_asm!(
         broad_two!("12", "{pk} + {bs3}"),
     ],
     []
+);
+#[cfg(target_arch = "x86_64")]
+broad_asm!(
+    broad_four_far,
+    steps,
+    [
+        broad_far!(),
+        broad_three!("0", "{pk}"),
+        broad_three!("4", "{pk} + {bs}"),
+        broad_three!("8", "{pk} + {bs}*2"),
+        broad_three!("12", "{pk} + {bs3}"),
+    ],
+    [
+        broad_two!("0", "{pk}"),
+        broad_two!("4", "{pk} + {bs}"),
+        broad_two!("8", "{pk} + {bs}*2"),
+        broad_two!("12", "{pk} + {bs3}"),
+    ],
+    [n = out(reg) _,]
 );
 #[cfg(target_arch = "x86_64")]
 broad_asm!(
@@ -2549,9 +2655,31 @@ fn fused_broad(scales: ScaleRows<'_>, factors: FactorRows<'_>, out: &mut [Elemen
     // were confirmed by whoever set `vectors`, as for every kernel here.
     broad_calls(tile, |call| unsafe { call.run(a, b, first) });
 }
+/// Whether sums these many bytes in all are asked for a group ahead, in a product `depth` deep: where
+/// they are more than the first-level cache holds, and the product is shallow enough to store them
+/// faster than their lines come back. Measured: `saturation/broad-selection.txt`.
+#[cfg(target_arch = "x86_64")]
+const fn asks_ahead(sums: usize, depth: usize) -> bool {
+    depth <= 4 && sums > 32 << 10
+}
+/// Whether the broad kernels go across each group's blocks, not down each block's groups, by
+/// measurement. Sums asked for ahead come back in time only if their group follows at once. Deep
+/// products over four blocks or more reread fewer factors across. Otherwise it is across while the
+/// groups are few to a block, down once they are many: shallow products over many blocks sooner.
+#[cfg(target_arch = "x86_64")]
+const fn goes_across(threes: usize, blocks: usize, depth: usize, far: bool) -> bool {
+    if far || depth >= 4 && blocks >= 4 {
+        true
+    } else if depth <= 3 && blocks > 4 {
+        threes <= blocks
+    } else {
+        threes <= 2 * blocks
+    }
+}
 /// [`fused_broad`]'s calls for these rows, two or more: one for every group where there is one block;
-/// down each block's groups where they outnumber the blocks, some groups at a time; and across each
-/// group's blocks otherwise.
+/// across each group's blocks in one call where [`goes_across`] says so; and down each block's groups
+/// otherwise, some groups at a time. The kernel is the one for the depth, which asks for its sums
+/// ahead where [`asks_ahead`] says so.
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
 fn broad_calls(tile: Extent, mut call: impl FnMut(Call)) {
@@ -2561,25 +2689,33 @@ fn broad_calls(tile: Extent, mut call: impl FnMut(Call)) {
     let (s, bs, os) = (step * 4, factor_step * 4, stride * 4);
     // What a kernel moves the scales and the factors by itself, in bytes: all its rows of factors but
     // the last four where its products are written out.
-    let (kernel, walked, read) = match rows {
-        4 => (Kernel::BroadFour, 0, 0),
-        8 => (Kernel::BroadEight, 0, 4 * bs),
-        16 => (Kernel::BroadSixteen, 0, 12 * bs),
+    let far = asks_ahead(m * os, rows);
+    let (kernel, walked, read) = match (rows, far) {
+        (1, false) => (Kernel::BroadOne, 0, 0),
+        (2, false) => (Kernel::BroadTwo, 0, 0),
+        (3, false) => (Kernel::BroadThree, 0, 0),
+        (4, false) => (Kernel::BroadFour, 0, 0),
+        (1, true) => (Kernel::BroadOneFar, 0, 0),
+        (2, true) => (Kernel::BroadTwoFar, 0, 0),
+        (3, true) => (Kernel::BroadThreeFar, 0, 0),
+        (4, true) => (Kernel::BroadFourFar, 0, 0),
+        (8, _) => (Kernel::BroadEight, 0, 4 * bs),
+        (16, _) => (Kernel::BroadSixteen, 0, 12 * bs),
         _ => (Kernel::BroadAny, rows * 4, rows * bs),
     };
     let back = 0usize.wrapping_sub(read);
     let (eights, more) = (rows / 8, rows % 8);
     let down = (3 * s).wrapping_sub(walked);
     if blocks == 1 {
-        let steps = steps([s, bs, os, down, back, 3 * os, eights, more, threes, twos, s, os]);
+        let steps = steps([s, bs, os, down, back, 3 * os, eights, more, threes, twos, s, os, 1]);
         call(Call { kernel, at: [0; 3], steps });
-    } else if threes > blocks {
+    } else if !goes_across(threes, blocks, rows, far) {
         let mut group = 0;
         while group < threes {
             // The last stretch takes up to half as many again, and the groups of two with it.
             let left = threes - group;
             let (count, twos) = if left <= BROAD_NEAR + BROAD_NEAR / 2 { (left, twos) } else { (BROAD_NEAR, 0) };
-            let steps = steps([s, bs, os, down, back, 3 * os, eights, more, count, twos, s, os]);
+            let steps = steps([s, bs, os, down, back, 3 * os, eights, more, count, twos, s, os, 1]);
             for block in 0..blocks {
                 let at = [group * 3 * step, block * advance, group * 3 * stride + block * BROAD];
                 call(Call { kernel, at, steps });
@@ -2588,11 +2724,16 @@ fn broad_calls(tile: Extent, mut call: impl FnMut(Call)) {
         }
     } else {
         let (leave, along) = (0usize.wrapping_sub(walked), (advance * 4).wrapping_sub(read));
-        let across = steps([s, bs, os, leave, along, BROAD * 4, eights, more, blocks]);
-        for group in 0..threes {
-            call(Call { kernel, at: [group * 3 * step, 0, group * 3 * stride], steps: across });
+        // Every group of three in one call: after a group's blocks, the scales and the sums go down
+        // three rows and the factors and the sums back to the first block.
+        let back = 0usize.wrapping_sub(blocks * advance * 4);
+        let next = (3 * os).wrapping_sub(blocks * BROAD * 4);
+        if threes > 0 {
+            let across =
+                steps([s, bs, os, leave, along, BROAD * 4, eights, more, blocks, 0, 0, 0, threes, 3 * s, back, next]);
+            call(Call { kernel, at: [0; 3], steps: across });
         }
-        let across = steps([s, bs, os, leave, along, BROAD * 4, eights, more, 0, blocks]);
+        let across = steps([s, bs, os, leave, along, BROAD * 4, eights, more, 0, blocks, 0, 0, 1]);
         for row in (threes * 3..threes * 3 + twos * 2).step_by(2) {
             call(Call { kernel, at: [row * step, 0, row * stride], steps: across });
         }
@@ -4214,6 +4355,11 @@ impl Planned {
 #[cfg(all(test, target_arch = "x86_64"))]
 pub(crate) fn tiled_product(m: usize, k: usize, n: usize, a: &[Element], b: &[Element], out: &mut [u8]) -> bool {
     Planned::tiled(m, k, n).map(|plan| plan.run(a, b, out)).is_some()
+}
+/// The kernels a product's tiling calls, in order, by name.
+#[cfg(all(test, target_arch = "x86_64"))]
+pub(crate) fn tiled_kernels(m: usize, k: usize, n: usize) -> Option<Vec<String>> {
+    Planned::tiled(m, k, n).map(|plan| plan.calls.iter().map(|call| format!("{:?}", call.kernel)).collect())
 }
 /// Runs the plan for seven rows eight deep by 16 columns on operands of these sizes.
 #[cfg(all(test, target_arch = "x86_64"))]

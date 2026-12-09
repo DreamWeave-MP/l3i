@@ -639,11 +639,11 @@ fn a_lone_product_takes_its_kept_route_only_for_what_it_was_made_for() {
 }
 
 /// Products either side of what a fused program plans its kernels' calls for, and whether it does:
-/// blocks of 32 columns, down them and across, and one call too many to keep; blocks of other widths
+/// blocks of 32 columns, across them in one call and down them, where one call too many is not kept; blocks of other widths
 /// beside them; the smallest products, which loops take; many rows a few products deep in 8, 16 and 24
 /// columns, which the kernel that holds their factors takes; and ragged widths under 24 columns too
 /// deep for their rows.
-const PLANNED: [((usize, usize, usize), bool); 46] = [
+const PLANNED: [((usize, usize, usize), bool); 48] = [
     ((2, 2, 32), true),
     ((3, 4, 32), true),
     ((200, 8, 32), true),
@@ -651,8 +651,10 @@ const PLANNED: [((usize, usize, usize), bool); 46] = [
     ((3, 4, 96), true),
     ((9, 16, 32), true),
     ((100, 4, 64), true),
-    ((1560, 1, 64), true),
-    ((1563, 1, 64), false),
+    ((1563, 1, 64), true),
+    ((2000, 4, 64), true),
+    ((1560, 5, 64), true),
+    ((1563, 5, 64), false),
     ((12, 4, 48), true),
     ((3, 4, 40), true),
     ((7, 4, 40), true),
@@ -717,6 +719,64 @@ fn a_fused_lone_product_plans_its_calls_where_the_asm_kernels_compute_all_of_it(
         program.run_into(&views, out.out(), &budget).unwrap();
         out.assert_guards(&format!("{m}x{k}x{n}"));
         assert_eq!(bits(out.out()), bits(&want), "{m}x{k}x{n}");
+    }
+}
+/// Which kernel a plan calls for blocks of 32 columns, and how often: the one for the depth; the one
+/// that asks for its sums ahead where they are more than the first-level cache holds and the product
+/// is at most four deep; one call across every group's blocks, or one down each block's groups for
+/// every stretch of them, as measured. No result shows any of this: every choice gives the same bits.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn a_plan_calls_the_broad_kernel_and_the_order_measured_soonest() {
+    if !Isa::Fma.available() {
+        return;
+    }
+    let cases: [((usize, usize, usize), &str, usize); 35] = [
+        // Twelve rows are four groups, no more than two to a block: across, in one call.
+        ((12, 1, 64), "BroadOne", 1),
+        ((12, 2, 64), "BroadTwo", 1),
+        ((12, 3, 64), "BroadThree", 1),
+        ((12, 4, 64), "BroadFour", 1),
+        ((12, 5, 64), "BroadAny", 1),
+        ((12, 8, 64), "BroadEight", 1),
+        ((12, 16, 64), "BroadSixteen", 1),
+        ((12, 17, 64), "BroadAny", 1),
+        // One group more than two to a block: down each block.
+        ((15, 2, 64), "BroadTwo", 2),
+        ((18, 2, 96), "BroadTwo", 1),
+        ((21, 2, 96), "BroadTwo", 3),
+        ((24, 3, 128), "BroadThree", 1),
+        ((27, 3, 128), "BroadThree", 4),
+        // Groups of two rows go across one at a time.
+        ((14, 2, 96), "BroadTwo", 2),
+        ((16, 2, 96), "BroadTwo", 3),
+        // One block: one call, whatever its rows.
+        ((100, 3, 32), "BroadThree", 1),
+        ((7, 9, 32), "BroadAny", 1),
+        // Four blocks or more: deep products across whatever their rows, shallow ones down sooner.
+        ((36, 3, 128), "BroadThree", 4),
+        ((36, 4, 128), "BroadFour", 1),
+        ((60, 12, 128), "BroadAny", 1),
+        ((60, 12, 96), "BroadAny", 3),
+        ((78, 12, 96), "BroadAny", 6),
+        ((18, 3, 192), "BroadThree", 1),
+        ((21, 3, 192), "BroadThree", 6),
+        ((21, 4, 192), "BroadFour", 1),
+        ((30, 2, 160), "BroadTwo", 5),
+        ((15, 2, 160), "BroadTwo", 1),
+        // More sums than the first-level cache holds, 32 KiB: asked for ahead, across in one call.
+        ((128, 2, 64), "BroadTwo", 6),
+        ((129, 1, 64), "BroadOneFar", 1),
+        ((129, 2, 64), "BroadTwoFar", 1),
+        ((129, 3, 64), "BroadThreeFar", 1),
+        ((129, 4, 64), "BroadFourFar", 1),
+        ((129, 5, 64), "BroadAny", 6),
+        ((300, 3, 32), "BroadThreeFar", 1),
+        ((300, 8, 128), "BroadEight", 1),
+    ];
+    for ((m, k, n), kernel, calls) in cases {
+        let got = kernels::tiled_kernels(m, k, n).expect("a product the kernels tile");
+        assert_eq!(got, vec![kernel.to_owned(); calls], "{m}x{k}x{n}");
     }
 }
 /// A plan runs only on operands of the sizes it was made for: its calls were checked against no others.
