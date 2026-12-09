@@ -638,10 +638,12 @@ fn a_lone_product_takes_its_kept_route_only_for_what_it_was_made_for() {
     assert_eq!(bits(out.out()), bits(&want), "a refused run wrote");
 }
 
-/// Products either side of what a fused program plans its kernels' calls for, and whether it does: one
-/// block of 32 columns and several, down them and across; one block of 16 from seven rows, unless the
-/// kernel that holds its factors takes it; columns left over; and one call too many to keep.
-const PLANNED: [((usize, usize, usize), bool); 22] = [
+/// Products either side of what a fused program plans its kernels' calls for, and whether it does:
+/// blocks of 32 columns, down them and across, and one call too many to keep; blocks of other widths
+/// beside them; the smallest products, which loops take; many rows a few products deep in 8, 16 and 24
+/// columns, which the kernel that holds their factors takes; and ragged widths under 24 columns too
+/// deep for their rows.
+const PLANNED: [((usize, usize, usize), bool); 46] = [
     ((2, 2, 32), true),
     ((3, 4, 32), true),
     ((200, 8, 32), true),
@@ -651,19 +653,43 @@ const PLANNED: [((usize, usize, usize), bool); 22] = [
     ((100, 4, 64), true),
     ((1560, 1, 64), true),
     ((1563, 1, 64), false),
-    ((12, 4, 48), false),
-    ((3, 4, 40), false),
-    ((7, 4, 40), false),
-    ((7, 3, 16), true),
+    ((12, 4, 48), true),
+    ((3, 4, 40), true),
+    ((7, 4, 40), true),
     ((7, 8, 16), true),
-    ((13, 16, 16), true),
-    ((8, 7, 16), true),
-    ((8, 6, 16), false),
-    ((8, 4, 16), false),
-    ((6, 3, 16), false),
-    ((3, 5, 16), false),
-    ((2, 2, 8), false),
-    ((7, 8, 24), false),
+    ((3, 5, 16), true),
+    ((7, 8, 24), true),
+    ((2, 2, 8), true),
+    ((2, 1, 8), false),
+    ((8, 8, 8), false),
+    ((2, 2, 7), false),
+    ((16, 3, 8), true),
+    ((17, 3, 8), false),
+    ((17, 4, 8), true),
+    ((12, 3, 16), true),
+    ((13, 3, 16), false),
+    ((13, 4, 16), true),
+    ((8, 3, 24), true),
+    ((9, 3, 24), false),
+    ((20, 4, 24), true),
+    ((21, 4, 24), false),
+    ((21, 5, 24), true),
+    ((6, 6, 12), true),
+    ((6, 7, 12), false),
+    ((7, 48, 9), true),
+    ((8, 48, 12), true),
+    ((8, 49, 12), false),
+    ((9, 16, 15), true),
+    ((9, 17, 9), false),
+    ((100, 16, 12), true),
+    ((100, 17, 12), false),
+    ((3, 15, 20), true),
+    ((3, 16, 20), false),
+    ((4, 64, 20), true),
+    ((9, 31, 23), true),
+    ((9, 32, 17), false),
+    ((10, 64, 17), true),
+    ((3, 64, 25), true),
 ];
 /// A fused program that is one product plans its kernels' calls where they compute all of it in few
 /// calls, a strict one never, and either way the product is the general path's to the bit, inside its
@@ -720,6 +746,81 @@ fn a_plan_refuses_too_few_factors() {
 fn a_plan_refuses_too_little_output() {
     assert!(Isa::Fma.available(), "this host can't run the kernel under test");
     kernels::a_plan_runs_on(56, 128, 111);
+}
+
+/// Every tiling a plan makes of a small product: each kind of block alone and beside the others, the
+/// last one over the one before, every size of row group, and stretches of rows; to the textbook's bits
+/// and inside the output. The tiling is run for every product it covers, the ones a program leaves to
+/// the general path too.
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn planned_tilings_match_the_textbook_at_every_width_and_row_count() {
+    if !Isa::Fma.available() {
+        return;
+    }
+    let domain = Domain::new(1 << 12, 1 << 12);
+    let budget = Budget::new(1 << 24);
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut unit = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 40) as f32 / (1u64 << 24) as f32 * 4.0 - 2.0
+    };
+    let rows = (2..=20).chain([25, 49, 73, 97, 150]);
+    for m in rows {
+        for k in [1usize, 2, 3, 4, 5, 6, 7, 8, 9, 12, 16, 17, 32, 33, 48, 49] {
+            for n in (8..=72).chain([80, 96, 100, 127, 128]) {
+                let a: Vec<f32> = (0..m * k).map(|_| unit()).collect();
+                let b: Vec<f32> = (0..k * n).map(|_| unit()).collect();
+                let (ta, tb) = (laid_out(&a, m, k, 1, false), laid_out(&b, k, n, 1, false));
+                let product = Expr::slot(0, Shape::Matrix(m, k), domain.clone())
+                    .unwrap()
+                    .matmul(&Expr::slot(1, Shape::Matrix(k, n), domain.clone()).unwrap())
+                    .unwrap();
+                let program = product.compile_with(Numeric::Fast).unwrap();
+                // The textbook loop takes the smallest, and a loop of its own size 8x8x8. The general
+                // path is sooner where few rows leave a block's pass waiting on its own sums.
+                let held = match n {
+                    8 => k <= 3 && m >= 17,
+                    16 => k <= 3 && m >= 13,
+                    24 => k <= 3 && m >= 9 || k == 4 && m >= 21,
+                    _ => false,
+                };
+                let deepest = if m <= 6 {
+                    6
+                } else if m <= 8 {
+                    48
+                } else {
+                    16
+                };
+                let ragged = (9..16).contains(&n) && k > deepest
+                    || (17..24).contains(&n) && (m == 3 && k >= 16 || m == 9 && k >= 32);
+                let tiled = m * k * n > 16 && (m, k, n) != (8, 8, 8);
+                let name = format!("{m}x{k}x{n}");
+                assert_eq!(program.plans_its_calls(), tiled && !held && !ragged, "{name}");
+                let want: Vec<u32> = (0..m * n)
+                    .map(|at| {
+                        let (i, j) = (at / n, at % n);
+                        (0..k).fold(0.0f32, |sum, p| a[i * k + p].mul_add(b[p * n + j], sum)).to_bits()
+                    })
+                    .collect();
+                let bits = |bytes: &[u8]| floats(bytes).iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+                let mut out = Guarded::new(m * n * 4, (m + n) % 4);
+                program.run_into(&[ta.borrow(), tb.borrow()], out.out(), &budget).unwrap();
+                out.assert_guards(&name);
+                assert_eq!(bits(out.out()), want, "{name}");
+                // The tiling itself, where the program left the product to the general path.
+                let elements = |values: &[f32]| values.iter().map(|v| v.to_le_bytes()).collect::<Vec<_>>();
+                let mut out = Guarded::new(m * n * 4, (m + k) % 4);
+                assert_eq!(kernels::tiled_product(m, k, n, &elements(&a), &elements(&b), out.out()), tiled, "{name}");
+                out.assert_guards(&name);
+                if tiled {
+                    assert_eq!(bits(out.out()), want, "{name}, tiled");
+                }
+            }
+        }
+    }
 }
 
 /// Every element type the engine keeps inline, at the edges of the inline capacity.

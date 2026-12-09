@@ -1658,7 +1658,15 @@ fn fused_fours_wide(scales: ScaleRows<'_>, factors: FactorRows<'_>, out: &mut [E
 /// What an asm kernel is told besides where its operands lie: sizes of steps in bytes and counts, each
 /// kernel's own.
 #[cfg(target_arch = "x86_64")]
-type Steps = [usize; 14];
+type Steps = [usize; 18];
+/// Steps that begin with `head`; the rest are zeros.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn steps<const N: usize>(head: [usize; N]) -> Steps {
+    let mut steps = [0; 18];
+    steps[..N].copy_from_slice(&head);
+    steps
+}
 /// An asm kernel.
 #[cfg(target_arch = "x86_64")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1668,6 +1676,8 @@ enum Kernel {
     BroadSixteen,
     BroadAny,
     Tall,
+    Wide,
+    Narrow,
 }
 /// One call of an asm kernel: the elements from the start of the scales, of the factors and of the sums
 /// to the first it reads and writes, and its steps.
@@ -1694,8 +1704,9 @@ impl Call {
                 Kernel::BroadEight => broad_eight(a, b, o, &self.steps),
                 Kernel::BroadSixteen => broad_sixteen(a, b, o, &self.steps),
                 Kernel::BroadAny => broad_any(a, b, o, &self.steps),
-                // It counts its groups down where they are.
-                Kernel::Tall => tall_asm(a, b, o, &mut { self.steps }),
+                Kernel::Tall => tall_asm(a, b, o, &self.steps),
+                Kernel::Wide => wide_asm(a, b, o, &self.steps),
+                Kernel::Narrow => narrow_asm(a, b, o, &self.steps),
             }
         }
     }
@@ -1729,6 +1740,417 @@ impl Extent {
         assert!(last.saturating_add(base).saturating_add(width) <= sums);
     }
 }
+
+/// One product of a kernel that walks down a block: its vectors of factors from `$b`, each into a
+/// register, then each row's scale, `$at` bytes along the row, into the row's sums.
+#[cfg(target_arch = "x86_64")]
+macro_rules! block_product {
+    ($at:literal, $b:literal, [$(($factor:literal, $from:literal)),+], [$(($row:literal, $scale:literal, [$(($sum:literal, $by:literal)),+])),+]) => {
+        concat!(
+            $("vmovups ymm", $factor, ", [", $b, $from, "]\n",)+
+            $(
+                "vbroadcastss ymm", $scale, ", [", $row, " + ", $at, "]\n",
+                $("vfmadd231ps ymm", $sum, ", ymm", $scale, ", ymm", $by, "\n",)+
+            )+
+        )
+    };
+}
+/// Four products of such a kernel, at those bytes along the rows, and the factors moved past them.
+#[cfg(target_arch = "x86_64")]
+macro_rules! block_four {
+    ($first:literal, $second:literal, $third:literal, $fourth:literal, $factors:tt, $rows:tt) => {
+        concat!(
+            block_product!($first, "{pk}", $factors, $rows),
+            block_product!($second, "{pk} + {bs}", $factors, $rows),
+            block_product!($third, "{pk} + {bs}*2", $factors, $rows),
+            block_product!($fourth, "{pk} + {bs3}", $factors, $rows),
+            "lea {pk}, [{pk} + {bs}*4]\n",
+        )
+    };
+}
+/// The asm of such a kernel for every group of one size: `steps` counts them `$count` bytes in, and their
+/// labels start with `$t`. `$factors` is each vector of factors: its register and where it is in a row.
+/// Each row is where its scales are, where its sums go, the register its scale is broadcast to, and
+/// its sums: each one's register, its factors' and where it goes in the row. The products come eight to
+/// a turn of the loop, then four if there are four, then one to a turn. `a3` is the fourth row of scales,
+/// then of sums.
+#[cfg(target_arch = "x86_64")]
+macro_rules! block_groups_of {
+    ($t:literal, $count:literal, [$(($factor:literal, $from:literal)),+], [$(($row:literal, $out:literal, $scale:literal, [$(($sum:literal, $by:literal, $to:literal)),+])),+]) => {
+        concat!(
+            "mov {n}, [{st} + ", $count, "]\n",
+            "test {n}, {n}\n",
+            "jz ", $t, "9f\n",
+            "push {n}\n",
+            ".p2align 5\n",
+            $t, "0:\n",
+            $($("vxorps ymm", $sum, ", ymm", $sum, ", ymm", $sum, "\n",)+)+
+            "lea {a3}, [{ag} + {s}*2]\n",
+            "add {a3}, {s}\n",
+            "mov {n}, [{st} + 48]\n",
+            "test {n}, {n}\n",
+            "jz ", $t, "2f\n",
+            $t, "1:\n",
+            block_four!("0", "4", "8", "12", [$(($factor, $from)),+], [$(($row, $scale, [$(($sum, $by)),+])),+]),
+            block_four!("16", "20", "24", "28", [$(($factor, $from)),+], [$(($row, $scale, [$(($sum, $by)),+])),+]),
+            "add {ag}, 32\n",
+            "add {a3}, 32\n",
+            "dec {n}\n",
+            "jnz ", $t, "1b\n",
+            $t, "2:\n",
+            "mov {n}, [{st} + 56]\n",
+            "test {n}, 4\n",
+            "jz ", $t, "3f\n",
+            block_four!("0", "4", "8", "12", [$(($factor, $from)),+], [$(($row, $scale, [$(($sum, $by)),+])),+]),
+            "add {ag}, 16\n",
+            "add {a3}, 16\n",
+            $t, "3:\n",
+            "and {n}, 3\n",
+            "jz ", $t, "5f\n",
+            $t, "4:\n",
+            block_product!("0", "{pk}", [$(($factor, $from)),+], [$(($row, $scale, [$(($sum, $by)),+])),+]),
+            "add {pk}, {bs}\n",
+            "add {ag}, 4\n",
+            "add {a3}, 4\n",
+            "dec {n}\n",
+            "jnz ", $t, "4b\n",
+            $t, "5:\n",
+            "lea {a3}, [{o} + {os}*2]\n",
+            "add {a3}, {os}\n",
+            $($("vmovups [", $out, $to, "], ymm", $sum, "\n",)+)+
+            "add {ag}, {da}\n",
+            "add {pk}, {db}\n",
+            "add {o}, {d}\n",
+            "dec qword ptr [rsp]\n",
+            "jnz ", $t, "0b\n",
+            "pop {n}\n",
+            $t, "9:\n",
+        )
+    };
+}
+/// Columns of a block three vectors wide, for the kernel that walks down one.
+#[cfg(target_arch = "x86_64")]
+const WIDE_DOWN: usize = 24;
+/// Every row of a fresh fused pass down one block of 24 columns, in groups of four rows, then of three
+/// and of two, as many of each as `steps` says: up to twelve sums, three vectors of factors and one
+/// broadcast fill the sixteen registers, chosen by hand. The same multiply-adds in the same order: the
+/// same bits.
+///
+/// # Safety
+/// `avx2` and `fma` are available. `steps` is as for [`tall_asm`], for groups of four rows, with the
+/// groups of four, three and two rows last. Every row they lead to has its scales and factors readable
+/// and its sums writable.
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn wide_asm(a: *const Element, b: *const Element, o: *mut Element, steps: &Steps) {
+    let [s, bs, os, da, db, d, ..] = *steps;
+    // SAFETY: the caller's.
+    unsafe {
+        std::arch::asm!(
+            "lea {bs3}, [{bs} + {bs}*2]",
+            block_groups_of!("2", "80", [("12", ""), ("13", " + 32"), ("14", " + 64")], [
+                ("{ag}", "{o}", "15", [("0", "12", ""), ("1", "13", " + 32"), ("2", "14", " + 64")]),
+                ("{ag} + {s}", "{o} + {os}", "15", [("3", "12", ""), ("4", "13", " + 32"), ("5", "14", " + 64")]),
+                ("{ag} + {s}*2", "{o} + {os}*2", "15", [("6", "12", ""), ("7", "13", " + 32"), ("8", "14", " + 64")]),
+                ("{a3}", "{a3}", "15", [("9", "12", ""), ("10", "13", " + 32"), ("11", "14", " + 64")])
+            ]),
+            "sub {da}, [{st} + 64]",
+            "sub {d}, [{st} + 72]",
+            block_groups_of!("3", "88", [("12", ""), ("13", " + 32"), ("14", " + 64")], [
+                ("{ag}", "{o}", "15", [("0", "12", ""), ("1", "13", " + 32"), ("2", "14", " + 64")]),
+                ("{ag} + {s}", "{o} + {os}", "15", [("3", "12", ""), ("4", "13", " + 32"), ("5", "14", " + 64")]),
+                ("{ag} + {s}*2", "{o} + {os}*2", "15", [("6", "12", ""), ("7", "13", " + 32"), ("8", "14", " + 64")])
+            ]),
+            "sub {da}, [{st} + 64]",
+            "sub {d}, [{st} + 72]",
+            block_groups_of!("4", "96", [("12", ""), ("13", " + 32"), ("14", " + 64")], [
+                ("{ag}", "{o}", "15", [("0", "12", ""), ("1", "13", " + 32"), ("2", "14", " + 64")]),
+                ("{ag} + {s}", "{o} + {os}", "15", [("3", "12", ""), ("4", "13", " + 32"), ("5", "14", " + 64")])
+            ]),
+            "vzeroupper",
+            st = in(reg) steps.as_ptr(),
+            ag = inout(reg) a => _,
+            a3 = out(reg) _,
+            s = in(reg) s,
+            pk = inout(reg) b => _,
+            bs = in(reg) bs,
+            bs3 = out(reg) _,
+            o = inout(reg) o => _,
+            os = in(reg) os,
+            n = out(reg) _,
+            da = inout(reg) da => _,
+            db = in(reg) db,
+            d = inout(reg) d => _,
+            out("ymm0") _, out("ymm1") _, out("ymm2") _, out("ymm3") _,
+            out("ymm4") _, out("ymm5") _, out("ymm6") _, out("ymm7") _,
+            out("ymm8") _, out("ymm9") _, out("ymm10") _, out("ymm11") _,
+            out("ymm12") _, out("ymm13") _, out("ymm14") _, out("ymm15") _,
+        );
+    }
+}
+/// One product of the kernel one vector wide: its factors into a register, then each row's scale, `$at`
+/// bytes along the row, into the row's sum.
+#[cfg(target_arch = "x86_64")]
+macro_rules! narrow_product {
+    ($at:literal, $b:literal, [$(($row:literal, $sum:literal, $scale:literal)),+]) => {
+        concat!(
+            "vmovups ymm8, [", $b, "]\n",
+            $(
+                "vbroadcastss ymm", $scale, ", [", $row, " + ", $at, "]\n",
+                "vfmadd231ps ymm", $sum, ", ymm", $scale, ", ymm8\n",
+            )+
+        )
+    };
+}
+/// Four products of that kernel, at those bytes along the rows, and the factors moved past them.
+#[cfg(target_arch = "x86_64")]
+macro_rules! narrow_four {
+    ($first:literal, $second:literal, $third:literal, $fourth:literal, $rows:tt) => {
+        concat!(
+            narrow_product!($first, "{pk}", $rows),
+            narrow_product!($second, "{pk} + {bs}", $rows),
+            narrow_product!($third, "{pk} + {bs}*2", $rows),
+            narrow_product!($fourth, "{pk} + {bs3}", $rows),
+            "lea {pk}, [{pk} + {bs}*4]\n",
+        )
+    };
+}
+/// [`block_groups_of`] for the kernel one vector wide: each row is where its scales are, where its sum
+/// goes, its sum's register and its broadcast's. `a6` is the seventh row, as `a3` is the fourth, and
+/// what the factors step back by comes from `steps`, for want of a register.
+#[cfg(target_arch = "x86_64")]
+macro_rules! narrow_groups_of {
+    ($t:literal, $count:literal, [$(($row:literal, $out:literal, $sum:literal, $scale:literal)),+]) => {
+        concat!(
+            "mov {n}, [{st} + ", $count, "]\n",
+            "test {n}, {n}\n",
+            "jz ", $t, "9f\n",
+            "push {n}\n",
+            ".p2align 5\n",
+            $t, "0:\n",
+            $("vxorps ymm", $sum, ", ymm", $sum, ", ymm", $sum, "\n",)+
+            "lea {a3}, [{ag} + {s}*2]\n",
+            "add {a3}, {s}\n",
+            "lea {a6}, [{a3} + {s}*2]\n",
+            "add {a6}, {s}\n",
+            "mov {n}, [{st} + 48]\n",
+            "test {n}, {n}\n",
+            "jz ", $t, "2f\n",
+            $t, "1:\n",
+            narrow_four!("0", "4", "8", "12", [$(($row, $sum, $scale)),+]),
+            narrow_four!("16", "20", "24", "28", [$(($row, $sum, $scale)),+]),
+            "add {ag}, 32\n",
+            "add {a3}, 32\n",
+            "add {a6}, 32\n",
+            "dec {n}\n",
+            "jnz ", $t, "1b\n",
+            $t, "2:\n",
+            "mov {n}, [{st} + 56]\n",
+            "test {n}, 4\n",
+            "jz ", $t, "3f\n",
+            narrow_four!("0", "4", "8", "12", [$(($row, $sum, $scale)),+]),
+            "add {ag}, 16\n",
+            "add {a3}, 16\n",
+            "add {a6}, 16\n",
+            $t, "3:\n",
+            "and {n}, 3\n",
+            "jz ", $t, "5f\n",
+            $t, "4:\n",
+            narrow_product!("0", "{pk}", [$(($row, $sum, $scale)),+]),
+            "add {pk}, {bs}\n",
+            "add {ag}, 4\n",
+            "add {a3}, 4\n",
+            "add {a6}, 4\n",
+            "dec {n}\n",
+            "jnz ", $t, "4b\n",
+            $t, "5:\n",
+            "lea {a3}, [{o} + {os}*2]\n",
+            "add {a3}, {os}\n",
+            "lea {a6}, [{a3} + {os}*2]\n",
+            "add {a6}, {os}\n",
+            $("vmovups [", $out, "], ymm", $sum, "\n",)+
+            "add {ag}, {da}\n",
+            "add {pk}, [{st} + 32]\n",
+            "add {o}, {d}\n",
+            "dec qword ptr [rsp]\n",
+            "jnz ", $t, "0b\n",
+            "pop {n}\n",
+            $t, "9:\n",
+        )
+    };
+}
+/// Columns of a block one vector wide.
+#[cfg(target_arch = "x86_64")]
+const NARROW: usize = 8;
+/// Every row of a fresh fused pass down one block of 8 columns, in groups of eight rows, then of seven
+/// and so on down to one, as many of each as `steps` says: eight sums are as many as the multipliers
+/// keep up with, each waiting four cycles for the one before. The same multiply-adds in the same order:
+/// the same bits.
+///
+/// # Safety
+/// `avx2` and `fma` are available. `steps` is as for [`tall_asm`], for groups of eight rows, with the
+/// groups of eight rows down to one last. Every row they lead to has its scales and factors readable
+/// and its sums writable.
+#[cfg(target_arch = "x86_64")]
+#[inline(never)]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn narrow_asm(a: *const Element, b: *const Element, o: *mut Element, steps: &Steps) {
+    let [s, bs, os, da, _, d, ..] = *steps;
+    // SAFETY: the caller's.
+    unsafe {
+        std::arch::asm!(
+            "lea {bs3}, [{bs} + {bs}*2]",
+            narrow_groups_of!("2", "80", [
+                ("{ag}", "{o}", "0", "9"),
+                ("{ag} + {s}", "{o} + {os}", "1", "10"),
+                ("{ag} + {s}*2", "{o} + {os}*2", "2", "11"),
+                ("{a3}", "{a3}", "3", "12"),
+                ("{a3} + {s}", "{a3} + {os}", "4", "13"),
+                ("{a3} + {s}*2", "{a3} + {os}*2", "5", "14"),
+                ("{a6}", "{a6}", "6", "15"),
+                ("{a6} + {s}", "{a6} + {os}", "7", "9")
+            ]),
+            "sub {da}, [{st} + 64]",
+            "sub {d}, [{st} + 72]",
+            narrow_groups_of!("3", "88", [
+                ("{ag}", "{o}", "0", "9"),
+                ("{ag} + {s}", "{o} + {os}", "1", "10"),
+                ("{ag} + {s}*2", "{o} + {os}*2", "2", "11"),
+                ("{a3}", "{a3}", "3", "12"),
+                ("{a3} + {s}", "{a3} + {os}", "4", "13"),
+                ("{a3} + {s}*2", "{a3} + {os}*2", "5", "14"),
+                ("{a6}", "{a6}", "6", "15")
+            ]),
+            "sub {da}, [{st} + 64]",
+            "sub {d}, [{st} + 72]",
+            narrow_groups_of!("4", "96", [
+                ("{ag}", "{o}", "0", "9"),
+                ("{ag} + {s}", "{o} + {os}", "1", "10"),
+                ("{ag} + {s}*2", "{o} + {os}*2", "2", "11"),
+                ("{a3}", "{a3}", "3", "12"),
+                ("{a3} + {s}", "{a3} + {os}", "4", "13"),
+                ("{a3} + {s}*2", "{a3} + {os}*2", "5", "14")
+            ]),
+            "sub {da}, [{st} + 64]",
+            "sub {d}, [{st} + 72]",
+            narrow_groups_of!("5", "104", [
+                ("{ag}", "{o}", "0", "9"),
+                ("{ag} + {s}", "{o} + {os}", "1", "10"),
+                ("{ag} + {s}*2", "{o} + {os}*2", "2", "11"),
+                ("{a3}", "{a3}", "3", "12"),
+                ("{a3} + {s}", "{a3} + {os}", "4", "13")
+            ]),
+            "sub {da}, [{st} + 64]",
+            "sub {d}, [{st} + 72]",
+            narrow_groups_of!("6", "112", [
+                ("{ag}", "{o}", "0", "9"),
+                ("{ag} + {s}", "{o} + {os}", "1", "10"),
+                ("{ag} + {s}*2", "{o} + {os}*2", "2", "11"),
+                ("{a3}", "{a3}", "3", "12")
+            ]),
+            "sub {da}, [{st} + 64]",
+            "sub {d}, [{st} + 72]",
+            narrow_groups_of!("7", "120", [
+                ("{ag}", "{o}", "0", "9"),
+                ("{ag} + {s}", "{o} + {os}", "1", "10"),
+                ("{ag} + {s}*2", "{o} + {os}*2", "2", "11")
+            ]),
+            "sub {da}, [{st} + 64]",
+            "sub {d}, [{st} + 72]",
+            narrow_groups_of!("8", "128", [
+                ("{ag}", "{o}", "0", "9"),
+                ("{ag} + {s}", "{o} + {os}", "1", "10")
+            ]),
+            "sub {da}, [{st} + 64]",
+            "sub {d}, [{st} + 72]",
+            narrow_groups_of!("9", "136", [
+                ("{ag}", "{o}", "0", "9")
+            ]),
+            "vzeroupper",
+            st = in(reg) steps.as_ptr(),
+            ag = inout(reg) a => _,
+            a3 = out(reg) _,
+            a6 = out(reg) _,
+            s = in(reg) s,
+            pk = inout(reg) b => _,
+            bs = in(reg) bs,
+            bs3 = out(reg) _,
+            o = inout(reg) o => _,
+            os = in(reg) os,
+            n = out(reg) _,
+            da = inout(reg) da => _,
+            d = inout(reg) d => _,
+            out("ymm0") _, out("ymm1") _, out("ymm2") _, out("ymm3") _,
+            out("ymm4") _, out("ymm5") _, out("ymm6") _, out("ymm7") _,
+            out("ymm8") _, out("ymm9") _, out("ymm10") _, out("ymm11") _,
+            out("ymm12") _, out("ymm13") _, out("ymm14") _, out("ymm15") _,
+        );
+    }
+}
+/// The call of a kernel that walks down one block `width` columns wide, for `rows` rows `depth` deep
+/// whose scales, factors and sums are these elements apart: two rows or more unless the block is 8
+/// columns. The rows go in as few groups as the kernel's largest allows, as even as they come: sizes
+/// one apart at most.
+#[cfg(target_arch = "x86_64")]
+fn down_call(width: usize, rows: usize, depth: usize, [step, factor_step, stride]: [usize; 3]) -> Call {
+    let (kernel, most) = match width {
+        WIDE_DOWN => (Kernel::Wide, 4),
+        TALL => (Kernel::Tall, 6),
+        _ => (Kernel::Narrow, 8),
+    };
+    assert!(rows >= 2 || rows == 1 && width == NARROW);
+    let (s, bs, os) = (step * 4, factor_step * 4, stride * 4);
+    let (down, back) = ((most * s).wrapping_sub(depth * 4), 0usize.wrapping_sub(depth * bs));
+    let mut steps = steps([s, bs, os, down, back, most * os, depth / 8, depth % 8, s, os]);
+    let groups = rows.div_ceil(most);
+    let size = rows / groups;
+    let larger = rows - size * groups;
+    steps[10 + most - size] = groups - larger;
+    if larger > 0 {
+        steps[9 + most - size] = larger;
+    }
+    Call { kernel, at: [0; 3], steps }
+}
+/// The blocks that cover `n` columns, eight or more: where each starts and how wide it is. They are as
+/// few vectors as hold the columns, in blocks of 32 and 24 where those divide them and one of 16 or 8
+/// where they don't; the last ends with the columns, over the one before where they are no whole number
+/// of vectors: the same sums twice, to the bit.
+#[cfg(target_arch = "x86_64")]
+fn column_blocks(n: usize) -> Vec<(usize, usize)> {
+    let vectors = n.div_ceil(8);
+    let widths = match vectors {
+        1 => vec![NARROW],
+        2 if n < TALL => vec![NARROW, NARROW],
+        2 => vec![TALL],
+        3 if n < WIDE_DOWN => vec![TALL, NARROW],
+        3 => vec![WIDE_DOWN],
+        4 if n < BROAD => vec![TALL, TALL],
+        5 => vec![WIDE_DOWN, TALL],
+        _ => {
+            let threes = 3 * vectors % 4;
+            let mut widths = vec![BROAD; (vectors - 3 * threes) / 4];
+            widths.resize(widths.len() + threes, WIDE_DOWN);
+            widths
+        }
+    };
+    let last = widths.len() - 1;
+    let mut column = 0;
+    widths
+        .into_iter()
+        .enumerate()
+        .map(|(index, width)| {
+            assert!(width <= n);
+            let start = if index == last { n - width } else { column };
+            column += width;
+            (start, width)
+        })
+        .collect()
+}
+/// Most rows a plan's kernels walk down one block before the next, where there are several: with more,
+/// their scales and sums leave the first-level cache between one block and the next.
+#[cfg(target_arch = "x86_64")]
+const STRETCH: usize = 48;
 
 /// Columns of a block four vectors wide.
 #[cfg(target_arch = "x86_64")]
@@ -2149,7 +2571,7 @@ fn broad_calls(tile: Extent, mut call: impl FnMut(Call)) {
     let (eights, more) = (rows / 8, rows % 8);
     let down = (3 * s).wrapping_sub(walked);
     if blocks == 1 {
-        let steps = [s, bs, os, down, back, 3 * os, eights, more, threes, twos, s, os, 0, 0];
+        let steps = steps([s, bs, os, down, back, 3 * os, eights, more, threes, twos, s, os]);
         call(Call { kernel, at: [0; 3], steps });
     } else if threes > blocks {
         let mut group = 0;
@@ -2157,7 +2579,7 @@ fn broad_calls(tile: Extent, mut call: impl FnMut(Call)) {
             // The last stretch takes up to half as many again, and the groups of two with it.
             let left = threes - group;
             let (count, twos) = if left <= BROAD_NEAR + BROAD_NEAR / 2 { (left, twos) } else { (BROAD_NEAR, 0) };
-            let steps = [s, bs, os, down, back, 3 * os, eights, more, count, twos, s, os, 0, 0];
+            let steps = steps([s, bs, os, down, back, 3 * os, eights, more, count, twos, s, os]);
             for block in 0..blocks {
                 let at = [group * 3 * step, block * advance, group * 3 * stride + block * BROAD];
                 call(Call { kernel, at, steps });
@@ -2166,13 +2588,13 @@ fn broad_calls(tile: Extent, mut call: impl FnMut(Call)) {
         }
     } else {
         let (leave, along) = (0usize.wrapping_sub(walked), (advance * 4).wrapping_sub(read));
-        let steps = [s, bs, os, leave, along, BROAD * 4, eights, more, blocks, 0, 0, 0, 0, 0];
+        let across = steps([s, bs, os, leave, along, BROAD * 4, eights, more, blocks]);
         for group in 0..threes {
-            call(Call { kernel, at: [group * 3 * step, 0, group * 3 * stride], steps });
+            call(Call { kernel, at: [group * 3 * step, 0, group * 3 * stride], steps: across });
         }
-        let steps = [s, bs, os, leave, along, BROAD * 4, eights, more, 0, blocks, 0, 0, 0, 0];
+        let across = steps([s, bs, os, leave, along, BROAD * 4, eights, more, 0, blocks]);
         for row in (threes * 3..threes * 3 + twos * 2).step_by(2) {
-            call(Call { kernel, at: [row * step, 0, row * stride], steps });
+            call(Call { kernel, at: [row * step, 0, row * stride], steps: across });
         }
     }
 }
@@ -2249,8 +2671,10 @@ macro_rules! tall_four {
 macro_rules! tall_groups_of {
     ($t:literal, $count:literal, [$(($row:literal, $out:literal, $scale:literal, $low:literal, $high:literal)),+]) => {
         concat!(
-            "cmp qword ptr [{st} + ", $count, "], 0\n",
-            "je ", $t, "9f\n",
+            "mov {n}, [{st} + ", $count, "]\n",
+            "test {n}, {n}\n",
+            "jz ", $t, "9f\n",
+            "push {n}\n",
             ".p2align 5\n",
             $t, "0:\n",
             $(
@@ -2296,8 +2720,9 @@ macro_rules! tall_groups_of {
             "add {ag}, {da}\n",
             "add {pk}, {db}\n",
             "add {o}, {d}\n",
-            "dec qword ptr [{st} + ", $count, "]\n",
+            "dec qword ptr [rsp]\n",
             "jnz ", $t, "0b\n",
+            "pop {n}\n",
             $t, "9:\n",
         )
     };
@@ -2319,7 +2744,7 @@ macro_rules! tall_groups_of {
 #[cfg(target_arch = "x86_64")]
 #[inline(never)]
 #[target_feature(enable = "avx2,fma")]
-unsafe fn tall_asm(a: *const Element, b: *const Element, o: *mut Element, steps: &mut Steps) {
+unsafe fn tall_asm(a: *const Element, b: *const Element, o: *mut Element, steps: &Steps) {
     let [s, bs, os, da, db, d, ..] = *steps;
     // SAFETY: the caller's.
     unsafe {
@@ -2357,8 +2782,11 @@ unsafe fn tall_asm(a: *const Element, b: *const Element, o: *mut Element, steps:
                 ("{ag} + {s}", "{o} + {os}", "15", "2", "3"),
                 ("{ag} + {s}*2", "{o} + {os}*2", "14", "4", "5")
             ]),
+            "sub {da}, [{st} + 64]",
+            "sub {d}, [{st} + 72]",
+            tall_groups_of!("6", "112", [("{ag}", "{o}", "14", "0", "1"), ("{ag} + {s}", "{o} + {os}", "15", "2", "3")]),
             "vzeroupper",
-            st = in(reg) steps.as_mut_ptr(),
+            st = in(reg) steps.as_ptr(),
             ag = inout(reg) a => _,
             a3 = out(reg) _,
             s = in(reg) s,
@@ -2375,7 +2803,6 @@ unsafe fn tall_asm(a: *const Element, b: *const Element, o: *mut Element, steps:
             out("ymm4") _, out("ymm5") _, out("ymm6") _, out("ymm7") _,
             out("ymm8") _, out("ymm9") _, out("ymm10") _, out("ymm11") _,
             out("ymm12") _, out("ymm13") _, out("ymm14") _, out("ymm15") _,
-            options(nostack),
         );
     }
 }
@@ -2421,7 +2848,7 @@ fn tall_call(tile: Extent, mut call: impl FnMut(Call)) {
     let [sixes, fives, fours, threes] = tall_groups(m);
     assert_eq!(6 * sixes + 5 * fives + 4 * fours + 3 * threes, m);
     let (down, back) = ((6 * s).wrapping_sub(rows * 4), 0usize.wrapping_sub(rows * bs));
-    let steps = [s, bs, os, down, back, 6 * os, rows / 8, rows % 8, s, os, sixes, fives, fours, threes];
+    let steps = steps([s, bs, os, down, back, 6 * os, rows / 8, rows % 8, s, os, sixes, fives, fours, threes]);
     call(Call { kernel: Kernel::Tall, at: [0; 3], steps });
 }
 
@@ -3685,6 +4112,32 @@ pub(crate) fn lone_in_place(m: usize, k: usize, n: usize, isa: Isa) -> bool {
 /// Most calls a product's plan holds: more are a product whose arithmetic dwarfs their planning.
 #[cfg(target_arch = "x86_64")]
 const PLANNED_CALLS: usize = 64;
+/// Whether the general path computes this product sooner than its plan would, as measured over rows,
+/// depths and widths on an i7-10870H (`benches/compute-results/saturation/planner-sweep.txt`). A sum
+/// waits four cycles for the one before it, so a pass over fewer than eight sums leaves the multipliers
+/// idle, and a plan makes one pass for each block of columns.
+#[cfg(target_arch = "x86_64")]
+fn sooner_unplanned(m: usize, k: usize, n: usize) -> bool {
+    match n {
+        // Many rows a few products deep, whose factors `held` keeps in registers.
+        NARROW => k <= 3 && m >= 17,
+        TALL => k <= 3 && m >= 13,
+        WIDE_DOWN => k <= 3 && m >= 9 || k == 4 && m >= 21,
+        // Short of two vectors: two blocks of one, each pass with a sum to a row, where the general
+        // path's one pass has two. Seven and eight rows fill a block's one group.
+        _ if n < TALL => {
+            k > match m {
+                ..=6 => 6,
+                7 | 8 => 48,
+                _ => 16,
+            }
+        }
+        // Short of three: a block of two and one of one, which only the general path's groups of
+        // three rows beat, and only on deep products.
+        _ if n < WIDE_DOWN => m == 3 && k >= 16 || m == 9 && k >= 32,
+        _ => false,
+    }
+}
 /// The asm kernels' calls for a whole fused product read in place, planned once. Choosing a small
 /// product's kernels and their steps costs more than its arithmetic does.
 #[cfg(target_arch = "x86_64")]
@@ -3697,33 +4150,49 @@ pub(crate) struct Planned {
 #[cfg(target_arch = "x86_64")]
 impl Planned {
     /// The plan for a product [`lone_in_place`] answers for under `Isa::Fma`, if the asm kernels compute
-    /// all of it in few calls: what [`whole_pass`] would choose for it, where that is only they.
-    #[allow(clippy::many_single_char_names)] // The matmul names are the mathematics'.
+    /// all of it in few calls and sooner than the general path would.
     pub(crate) fn new(m: usize, k: usize, n: usize) -> Option<Self> {
-        if !lone_in_place(m, k, n, Isa::Fma) {
+        if sooner_unplanned(m, k, n) { None } else { Self::tiled(m, k, n) }
+    }
+
+    /// The asm kernels' calls for a product [`lone_in_place`] answers for under `Isa::Fma`, eight
+    /// columns or more, whichever path is sooner: blocks of columns that cover its width, each walked
+    /// down its rows.
+    #[allow(clippy::many_single_char_names)] // The matmul names are the mathematics'.
+    fn tiled(m: usize, k: usize, n: usize) -> Option<Self> {
+        if !lone_in_place(m, k, n, Isa::Fma) || n < NARROW {
             return None;
         }
         let sizes = [m * k, k * n, m * n];
         let [scales, factors, sums] = sizes;
+        let blocks = column_blocks(n);
         let mut calls = Vec::new();
-        let mut cols = n;
-        if broad_takes(m, k, cols) {
-            let blocks = cols / BROAD;
-            cols -= blocks * BROAD;
-            let tile = Extent { m, rows: k, step: k, factor_step: n, advance: BROAD, blocks, stride: n };
-            tile.check(BROAD, scales, factors - cols, sums, cols);
-            broad_calls(tile, |call| {
-                let [scales, factors, sums] = call.at;
-                calls.push(Call { at: [scales, cols + factors, cols + sums], ..call });
-            });
+        // Blocks of 32 columns side by side take their rows as `fused_broad` has them.
+        let broad =
+            blocks.iter().take_while(|&&(column, width)| width == BROAD && column.is_multiple_of(BROAD)).count();
+        if broad > 0 {
+            let tile = Extent { m, rows: k, step: k, factor_step: n, advance: BROAD, blocks: broad, stride: n };
+            tile.check(BROAD, scales, factors, sums, 0);
+            broad_calls(tile, |call| calls.push(call));
         }
-        if cols > 0 {
-            if cols != TALL || m < TALL_FROM || m >= HELD_FROM && held_holds(cols, k) {
-                return None;
+        let rest = &blocks[broad..];
+        let mut row = 0;
+        while row < m && !rest.is_empty() {
+            // The last stretch takes up to half as many rows again.
+            let left = m - row;
+            let rows = if rest.len() == 1 || left <= STRETCH + STRETCH / 2 { left } else { STRETCH };
+            for &(column, width) in rest {
+                let at = [row * k, column, row * n + column];
+                let tile = Extent { m: rows, rows: k, step: k, factor_step: n, advance: width, blocks: 1, stride: n };
+                assert!(at[0] <= scales && at[1] <= factors && at[2] <= sums);
+                tile.check(width, scales - at[0], factors - at[1], sums - at[2], 0);
+                if width == BROAD {
+                    broad_calls(tile, |call| calls.push(Call { at, ..call }));
+                } else {
+                    calls.push(Call { at, ..down_call(width, rows, k, [k, n, n]) });
+                }
             }
-            let tile = Extent { m, rows: k, step: k, factor_step: n, advance: TALL, blocks: 1, stride: n };
-            tile.check(TALL, scales, factors, sums, 0);
-            tall_call(tile, |call| calls.push(call));
+            row += rows;
         }
         (calls.len() <= PLANNED_CALLS).then(|| Self { sizes, calls: calls.into() })
     }
@@ -3740,6 +4209,11 @@ impl Planned {
             unsafe { call.run(a, b, out) };
         }
     }
+}
+/// The product by the tiling of it alone, whether or not a program would plan it: whether it has one.
+#[cfg(all(test, target_arch = "x86_64"))]
+pub(crate) fn tiled_product(m: usize, k: usize, n: usize, a: &[Element], b: &[Element], out: &mut [u8]) -> bool {
+    Planned::tiled(m, k, n).map(|plan| plan.run(a, b, out)).is_some()
 }
 /// Runs the plan for seven rows eight deep by 16 columns on operands of these sizes.
 #[cfg(all(test, target_arch = "x86_64"))]
