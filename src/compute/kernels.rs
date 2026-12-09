@@ -1005,7 +1005,7 @@ fn run_tile(
 
 /// Most scratch that stays on the stack. The allocator's aligned path costs hundreds of cycles, as
 /// much as the arithmetic of a small run.
-const STACK_SCRATCH: usize = 8192;
+pub(crate) const STACK_SCRATCH: usize = 8192;
 #[repr(align(64))]
 struct StackScratch(std::mem::MaybeUninit<[u8; STACK_SCRATCH]>);
 /// Scratch lives only for the charged call. No thread-local allocation survives its budget.

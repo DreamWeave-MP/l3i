@@ -832,6 +832,228 @@ fn a_lone_loop_takes_its_kept_route_only_for_inputs_lying_whole_and_in_order() {
     assert_eq!(kept_once, 7 * 2 * 9 + 2 + 2 * 4, "every kind of loop was kept at every length");
 }
 
+// A program of several small stages keeps how each runs and where its temporaries lie, and takes that
+/// only for inputs lying whole and in order: the general path's bits, its charge and its refusals either
+/// way, with no allocation, nothing written outside the output and nothing at all by a refused run.
+#[test]
+#[allow(clippy::too_many_lines)] // One walk over every kind of small program, with what each has to keep.
+fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order() {
+    let domain = Domain::new(1 << 12, 1 << 12);
+    let matrix = |id, rows, cols| Expr::slot(id, Shape::Matrix(rows, cols), domain.clone()).unwrap();
+    let values = |count: usize, seed: usize, special: bool| -> Vec<f32> {
+        let value = |i: usize| match (special, (i * 5 + seed) % 11) {
+            (true, 0) => f32::NAN,
+            (true, 3) => f32::INFINITY,
+            (true, 6) => -0.0,
+            (true, 8) => f32::MIN_POSITIVE / 4.0,
+            _ => ((i * 7 + seed) % 23) as f32 * 0.37 - 2.3,
+        };
+        (0..count).map(value).collect()
+    };
+    let whole = |values: &[f32], shape: Shape, shift: usize| {
+        let mut bytes = vec![0u8; shift];
+        bytes.extend_from_slice(&bytes_of(values));
+        Tensor::from_storage(Arc::new(Vector(bytes)), shape, shift, [shape.dims().1 * 4, 4]).unwrap()
+    };
+    let same = |got: &[u8], want: &[u8]| {
+        let (got, want) = (floats(got), floats(want));
+        let alike = |(a, b): (&f32, &f32)| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
+        got.len() == want.len() && got.iter().zip(&want).all(alike)
+    };
+    let untouched = |bytes: &[u8]| bytes.iter().all(|byte| *byte == 0xa5);
+    // Each kind of program, the shapes of its inputs and whether it keeps its stages.
+    let graphs = |m: usize, k: usize, n: usize| -> Vec<(&'static str, Expr, Vec<Shape>, bool)> {
+        let (x, w) = (matrix(0, m, k), matrix(1, k, n));
+        let (mk, kn, mn, row) = (Shape::Matrix(m, k), Shape::Matrix(k, n), Shape::Matrix(m, n), Shape::Matrix(1, n));
+        let (nk, nn) = (Shape::Matrix(n, k), Shape::Matrix(n, n));
+        let product = x.matmul(&w).unwrap();
+        let layer = product.add(&matrix(2, 1, n)).unwrap().relu().unwrap();
+        let twice = product.matmul(&matrix(2, n, n)).unwrap();
+        let thrice = twice.matmul(&matrix(2, n, n)).unwrap();
+        let scalar = Expr::slot(2, Shape::Scalar, domain.clone()).unwrap();
+        let constant = |value| Expr::constant(value, domain.clone()).unwrap();
+        vec![
+            ("a layer", layer.clone(), vec![mk, kn, row], true),
+            ("a product and an addend", product.add(&matrix(2, m, n)).unwrap(), vec![mk, kn, mn], true),
+            (
+                "two layers",
+                layer.matmul(&matrix(3, n, k)).unwrap().add(&matrix(4, 1, k)).unwrap(),
+                vec![mk, kn, row, nk, Shape::Matrix(1, k)],
+                true,
+            ),
+            ("three products", product.matmul(&matrix(2, n, k)).unwrap().matmul(&w).unwrap(), vec![mk, kn, nk], true),
+            ("two products summed", product.add(&matrix(2, m, k).matmul(&w).unwrap()).unwrap(), vec![mk, kn, mk], true),
+            (
+                "a product read by three stages",
+                thrice.add(&product.mul(&twice).unwrap()).unwrap(),
+                vec![mk, kn, nn],
+                true,
+            ),
+            (
+                "a scaled layer",
+                product.mul(&scalar).unwrap().add(&matrix(3, 1, n)).unwrap(),
+                vec![mk, kn, Shape::Scalar, row],
+                true,
+            ),
+            (
+                "a loop before a product",
+                x.add(&matrix(2, m, k)).unwrap().relu().unwrap().matmul(&w).unwrap(),
+                vec![mk, kn, mk],
+                true,
+            ),
+            (
+                "a row made by a product",
+                matrix(0, 1, k).matmul(&w).unwrap().add(&matrix(2, m, n)).unwrap(),
+                vec![Shape::Matrix(1, k), kn, mn],
+                true,
+            ),
+            (
+                "a layer with constants",
+                product.mul(&constant(0.5)).unwrap().add(&constant(1.0)).unwrap().relu().unwrap(),
+                vec![mk, kn],
+                true,
+            ),
+            // A column for every column of the output is not laid out, unless it is the output's shape
+            // or one element.
+            (
+                "a column addend",
+                product.add(&matrix(2, m, 1)).unwrap(),
+                vec![mk, kn, Shape::Matrix(m, 1)],
+                m == 1 || n == 1,
+            ),
+            ("a transposed product", product.transpose().unwrap(), vec![mk, kn], false),
+            ("a layer and a softmax", layer.softmax().unwrap(), vec![mk, kn, row], false),
+            ("a layer summed by rows", layer.sum_rows().unwrap(), vec![mk, kn, row], false),
+        ]
+    };
+    // Where every product of these shapes keeps a route, which the expectations above take for granted.
+    let every_product_kept = cfg!(target_arch = "x86_64") && Isa::detect_fast() == Isa::Fma;
+    let mut kept_once = 0;
+    let shapes = [(1, 1, 1), (2, 2, 2), (8, 12, 12), (8, 12, 1), (1, 12, 8), (3, 5, 7), (5, 4, 9), (16, 16, 16)];
+    let mut cases = Vec::new();
+    for (m, k, n) in shapes.into_iter().chain([(4, 24, 24), (7, 3, 2)]) {
+        cases.extend(
+            graphs(m, k, n).into_iter().map(|case| (format!("{} {m}x{k}x{n}", case.0), case.1, case.2, case.3)),
+        );
+    }
+    // A row for more elements than one chunk of the loop, which is what a run is charged for it.
+    let chunks = graphs(40, 4, 48).swap_remove(8);
+    cases.push((format!("{} over two chunks", chunks.0), chunks.1, chunks.2, true));
+    // Temporaries that fill the stack's scratch to the byte are kept, and four bytes more are not.
+    for (rows, fits) in [(32, true), (33, false)] {
+        let graph = matrix(0, rows, 4).matmul(&matrix(1, 4, 64)).unwrap().relu().unwrap();
+        cases.push((format!("{rows} rows of 64"), graph, vec![Shape::Matrix(rows, 4), Shape::Matrix(4, 64)], fits));
+    }
+    for (name, graph, slots, expected) in cases {
+        for (numeric, special) in [(Numeric::Strict, false), (Numeric::Strict, true), (Numeric::Fast, false)] {
+            let program = graph.compile_with(numeric).unwrap();
+            let isa = if numeric == Numeric::Fast { Isa::detect_fast() } else { Isa::detect() };
+            let label = format!("{name} {numeric:?}");
+            let kept = program.keeps_its_stages();
+            assert!(expected || kept.is_none(), "{label}");
+            if every_product_kept {
+                assert_eq!(kept.is_some(), expected, "{label}");
+            }
+            let size = program.output_shape().elements().unwrap() * 4;
+            let filled = |slot: usize, shape: Shape| values(shape.elements().unwrap(), slot * 3 + 1, special);
+            let inputs: Vec<Tensor> =
+                slots.iter().enumerate().map(|(slot, shape)| whole(&filled(slot, *shape), *shape, slot % 4)).collect();
+            let views: Vec<View<'_>> = inputs.iter().map(Tensor::borrow).collect();
+            // The general path, which an instantiation named by the caller always takes.
+            let general = |views: &[View<'_>], budget: &Arc<Budget>| {
+                let mut want = vec![0u8; size];
+                program.run_with(views, &mut want, budget, isa, CHUNK).map(|()| want)
+            };
+            let roomy = Budget::new(1 << 24);
+            let want = general(&views, &roomy).unwrap();
+            let (needed, budget) = (roomy.peak(), Budget::new(1 << 24));
+            let mut out = Guarded::new(size, 1);
+            program.run_into(&views, out.out(), &budget).unwrap();
+            out.assert_guards(&label);
+            assert!(same(out.out(), &want), "{label}");
+            let mut routed = Guarded::new(size, 3);
+            assert_eq!(program.runs_by_its_route(&views, routed.out()), kept.is_some(), "{label}");
+            routed.assert_guards(&label);
+            assert!(kept.is_none() || same(routed.out(), &want), "{label} by its route");
+            if let Some((arena, charge)) = kept {
+                kept_once += 1;
+                // The same charge as the general path's most, and not one allocation for it.
+                assert!(roomy.allocations() > 0 && needed > 0, "{label} proves nothing");
+                assert_eq!((budget.peak(), budget.allocations(), budget.used()), (needed, 0, 0), "{label}");
+                assert!(charge == needed && arena <= 8192, "{label}: {charge} of {needed}, {arena}");
+                // Refused wherever the general path is, the same way: once, with nothing written.
+                let step = (needed / 40).next_multiple_of(4).max(4);
+                for limit in (0..needed).step_by(step).chain([needed - 1]) {
+                    let (tight, mut out) = (Budget::new(limit), vec![0xa5u8; size]);
+                    assert!(program.run_into(&views, &mut out, &tight).is_err(), "{label} at {limit}");
+                    assert!(untouched(&out), "{label} at {limit}: wrote before failing");
+                    assert_eq!((tight.denials(), tight.used()), (1, 0), "{label} at {limit}");
+                    let tight = Budget::new(limit);
+                    assert!(general(&views, &tight).is_err(), "{label} at {limit}: newly refused");
+                    assert_eq!((tight.denials(), tight.used()), (1, 0), "{label} at {limit}");
+                }
+                let (exact, mut out) = (Budget::new(needed), vec![0xa5u8; size]);
+                program.run_into(&views, &mut out, &exact).unwrap();
+                assert!(same(&out, &want) && exact.denials() == 0, "{label} at its charge");
+            }
+            let made = program.run(&inputs.iter().collect::<Vec<_>>(), &budget).unwrap();
+            let made = made.borrow();
+            assert!(same(&made.bytes[made.offset..made.offset + size], &want), "{label} into a new tensor");
+            // Each input in turn spread apart: only one element lies whole wherever it is.
+            for other in 0..inputs.len() {
+                let Shape::Matrix(rows, cols) = slots[other] else { continue };
+                let spread = laid_out(&filled(other, slots[other]), rows, cols, 2, false);
+                let mut views = views.clone();
+                views[other] = spread.borrow();
+                let mut out = Guarded::new(size, 2);
+                program.run_into(&views, out.out(), &budget).unwrap();
+                out.assert_guards(&label);
+                assert!(same(out.out(), &general(&views, &roomy).unwrap()), "{label} with input {other} spread");
+                let mut refused = vec![0xa5u8; size];
+                let ran = program.runs_by_its_route(&views, &mut refused);
+                assert_eq!(ran, kept.is_some() && rows * cols == 1, "{label} with input {other} spread");
+                assert!(ran || untouched(&refused), "{label}: stages not taken wrote");
+                // Packed ahead of time, for the kernels that read it packed.
+                let packed = [inputs[other].prepare_left(&roomy), inputs[other].prepare_right(&roomy)];
+                for packed in packed.map(Result::unwrap) {
+                    let mut views = views.clone();
+                    views[other] = packed.borrow();
+                    let mut out = Guarded::new(size, 2);
+                    program.run_into(&views, out.out(), &budget).unwrap();
+                    out.assert_guards(&label);
+                    assert!(same(out.out(), &general(&views, &roomy).unwrap()), "{label} with input {other} packed");
+                    let mut refused = vec![0xa5u8; size];
+                    assert!(!program.runs_by_its_route(&views, &mut refused), "{label} with input {other} packed");
+                    assert!(untouched(&refused), "{label}: stages not taken wrote");
+                }
+            }
+            // What every run refuses, without a byte written.
+            let mut refused = vec![0xa5u8; size + 4];
+            let Shape::Matrix(rows, cols) = slots[0] else { unreachable!() };
+            let taller = whole(&values((rows + 1) * cols, 2, false), Shape::Matrix(rows + 1, cols), 0);
+            let mut longer = views.clone();
+            longer.push(views[0]);
+            let mut other = views.clone();
+            other[0] = taller.borrow();
+            assert!(program.run_into(&views[1..], &mut refused[..size], &budget).is_err(), "{label}");
+            assert!(program.run_into(&longer, &mut refused[..size], &budget).is_err(), "{label}");
+            assert!(program.run_into(&other, &mut refused[..size], &budget).is_err(), "{label}");
+            assert!(program.run_into(&views, &mut refused, &budget).is_err(), "{label}");
+            assert!(program.run_into(&views, &mut refused[..size - 4], &budget).is_err(), "{label}");
+            assert!(untouched(&refused), "{label}: a refused run wrote");
+            for views in [&views[1..], &longer, &other] {
+                assert!(!program.runs_by_its_route(views, &mut refused[..size]), "{label}");
+            }
+            assert!(!program.runs_by_its_route(&views, &mut refused), "{label}");
+            assert!(!program.runs_by_its_route(&views, &mut refused[..size - 4]), "{label}");
+            assert!(untouched(&refused), "{label}: stages not taken wrote");
+        }
+    }
+    if every_product_kept {
+        assert_eq!(kept_once, 3 * (10 * 10 + 3 + 1 + 1));
+    }
+}
+
 /// One output column is each row's products added in increasing `k` from +0, however many rows are
 /// computed at once and however the last of them and of their columns are reached: the textbook's bits
 /// at every row count and depth around the kernels' blocks, by the kept route and by the general path,
