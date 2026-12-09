@@ -97,13 +97,16 @@ environment passed to `load_with_env`, a sandbox instance's environment, and a s
 thread's proxy are sealed the same way when code first loads into them.
 
 The seal refuses an environment whose lookups could run code or lose a value: a chain with
-`__newindex`, an `__index` that is not a table, a weak table (`__mode`, whose entries the
-collector clears even when frozen), a chain deeper than 16, or a library name holding something
-other than a table. It checks everything before it changes anything, so a refused load fails
-with the runtime exactly as the host left it, unsealed, for the host to mend. The seal binds
-the host too: `set_read_only_field` refuses a table the seal froze (an environment, a library,
-a view's backing, a table on their chains) and keeps working on the host's own read-only
-packages, and `install_vector_buffer_writer` refuses once the vector metatable is sealed.
+`__newindex`, an `__index` that is not a table, a weak table or weak metatable (`__mode`: the
+collector clears its entries even when frozen), a chain deeper than 16, or a library name
+holding something other than a table. It checks everything before it changes anything, so a
+refused load fails with the runtime exactly as the host left it, unsealed, for the host to mend.
+The seal binds the host too: `set_read_only_field` and `TableView::set_read_only(false)` refuse
+a table the seal froze (an environment, a library, a view's backing, a table on their chains)
+and keep working on the host's own read-only packages; `make_frozen_package` refuses a table
+already frozen; and `install_vector_buffer_writer` refuses once the vector metatable is sealed.
+`Runtime::is_sealed` turns true only once a seal has committed: one that ran out of memory
+partway leaves it false.
 
 ## Read-only tables
 

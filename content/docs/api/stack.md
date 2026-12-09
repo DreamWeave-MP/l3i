@@ -192,7 +192,7 @@ frame. `Clone`, `Copy`, `Debug`.
 | `fn len(&self, frame: &Frame<'_>) -> Result<usize>` | Length honouring `__len` |
 | `fn raw_len(&self) -> usize` | Raw border length |
 | `fn is_read_only(&self) -> bool` | |
-| `fn set_read_only(&self, read_only: bool) -> Result<()>` | `lua_setreadonly` |
+| `fn set_read_only(&self, read_only: bool) -> Result<()>` | `lua_setreadonly`; thawing a table a seal froze is an error |
 | `fn clone_table<'f>(&self, frame: &'f Frame<'_>) -> Result<TableView<'f>>` | A shallow copy (`lua_clonetable`): same array and hash parts, same metatable, not read-only |
 | `fn clear(&self, frame: &Frame<'_>) -> Result<()>` | Removes every key (`lua_cleartable`), keeping the capacity; raises for a read-only table |
 

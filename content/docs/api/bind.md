@@ -453,7 +453,7 @@ recognised later.
 | `fn make_strict_read_only_view(runtime: &Runtime, table: &Table) -> Result<Table>` | The same; a missing key raises `Key not found` |
 | `fn make_strict_read_only(runtime: &Runtime, table: &Table) -> Result<()>` | Freezes in place with the shared strict metatable. The table must not already be frozen or have a metatable |
 | `fn set_read_only_field<T: Push + ?Sized>(runtime: &Runtime, table: &Table, key: &str, value: &T) -> Result<()>` | Sets `key` on a frozen table (or a view's backing table), restoring the frozen state afterwards. For tables the host owns; a table the seal froze is an error |
-| `fn make_frozen_package(runtime: &Runtime, package: &Table, to_string: &Function) -> Result<()>` | Freezes a package table after giving it a metatable with only `__tostring` |
+| `fn make_frozen_package(runtime: &Runtime, package: &Table, to_string: &Function) -> Result<()>` | Freezes a package table after giving it a metatable with only `__tostring`; the table must be neither frozen nor have a metatable |
 
 A table from another VM is `Error::Logic`.
 
