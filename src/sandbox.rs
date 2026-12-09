@@ -20,7 +20,7 @@
 //! Hosts supply the log sink, the loader function behind `require`, and the packages; nothing
 //! here knows about scripts, files, or OpenMW.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::{CString, c_int};
 
 use crate::error::{Error, Result};
@@ -120,6 +120,11 @@ pub struct Sandbox {
 pub struct Template {
     closure: Function,
     chunk_name: String,
+    /// The chunk, for an environment whose imports would resolve differently ([`Template::names`]).
+    bytecode: Box<[u8]>,
+    /// Every string in the chunk's string table: a superset of the names its imports read.
+    /// `None` when the table could not be read, and then any environment but the base loads anew.
+    names: Option<HashSet<Box<[u8]>>>,
     #[cfg(feature = "jit")]
     native: Option<crate::native_code::NativeCodeResult>,
 }
@@ -127,6 +132,83 @@ pub struct Template {
 impl Template {
     pub fn chunk_name(&self) -> &str {
         &self.chunk_name
+    }
+
+    /// Whether a clone of the template, whose imports Luau resolved against the base environment
+    /// at `base`, reads in the environment at `dest` what a chunk loaded there would. Both are
+    /// sealed, so the answer holds for good. A name the destination does not bind before it
+    /// reaches the base reads the same; one it binds must read what the base binds, or the base
+    /// must bind nothing there (an import resolved to `nil` is looked up at run time).
+    ///
+    /// # Safety
+    /// `state` is live, `base` and `dest` are absolute indexes of sealed environments, and the
+    /// call is protected or inside a Lua call (it may raise on out of memory).
+    unsafe fn imports_agree(&self, state: *mut ffi::lua_State, base: c_int, dest: c_int) -> bool {
+        unsafe {
+            if ffi::lua_rawequal(state, base, dest) != 0 {
+                return true;
+            }
+            let Some(names) = &self.names else {
+                return false;
+            };
+            ffi::luaL_checkstack(state, 16, c"comparing a template's imports".as_ptr());
+            let top = ffi::lua_gettop(state);
+            let differs = |key: c_int| {
+                crate::seal::push_lookup(state, base, key);
+                if ffi::lua_isnil(state, -1) {
+                    ffi::lua_pop(state, 1);
+                    return false;
+                }
+                crate::seal::push_lookup(state, dest, key);
+                let differs = ffi::lua_rawequal(state, -1, -2) == 0;
+                ffi::lua_pop(state, 2);
+                differs
+            };
+            // The destination's chain, up to the base: only what it binds on the way can differ.
+            ffi::lua_pushvalue(state, dest);
+            let mut reached = false;
+            for _ in 0..=16 {
+                if ffi::lua_rawequal(state, -1, base) != 0 {
+                    reached = true;
+                    break;
+                }
+                let table = ffi::lua_gettop(state);
+                ffi::lua_pushnil(state);
+                while ffi::lua_next(state, table) != 0 {
+                    if ffi::lua_type(state, -2) == ffi::LUA_TSTRING {
+                        let mut len = 0;
+                        let text = ffi::lua_tolstring(state, -2, &raw mut len);
+                        let key = std::slice::from_raw_parts(text.cast::<u8>(), len);
+                        if names.contains(key) && differs(ffi::lua_gettop(state) - 1) {
+                            ffi::lua_settop(state, top);
+                            return false;
+                        }
+                    }
+                    ffi::lua_pop(state, 1);
+                }
+                if ffi::lua_getmetatable(state, table) == 0
+                    || ffi::lua_rawgetfield(state, -1, c"__index".as_ptr()) != ffi::LUA_TTABLE
+                {
+                    break;
+                }
+                ffi::lua_replace(state, table);
+                ffi::lua_settop(state, table);
+            }
+            ffi::lua_settop(state, top);
+            if reached {
+                return true;
+            }
+            // A chain that never reaches the base: every name.
+            for name in names {
+                ffi::lua_pushlstring(state, name.as_ptr().cast(), name.len());
+                let differs = differs(ffi::lua_gettop(state));
+                ffi::lua_pop(state, 1);
+                if differs {
+                    return false;
+                }
+            }
+            true
+        }
     }
 
     /// How native compilation of this template went, when the runtime has a generator.
@@ -455,6 +537,8 @@ impl Sandbox {
             Ok(Template {
                 closure: Function::from_value(Value::store(frame.top_value())?)?,
                 chunk_name: chunk_name.to_owned(),
+                names: bytecode_strings(&bytecode),
+                bytecode: bytecode.into(),
                 #[cfg(feature = "jit")]
                 native,
             })
@@ -462,7 +546,9 @@ impl Sandbox {
     }
 
     /// A fresh closure sharing the template's prototype, running in `env` (or in the real
-    /// globals when `None`) (`instantiateScriptTemplate`). Takes the root stack; from inside a
+    /// globals when `None`) (`instantiateScriptTemplate`), sealing it first. Where it would
+    /// resolve one of the chunk's imports differently from the base environment, the chunk is
+    /// loaded anew there instead ([`Template`] keeps it). Takes the root stack; from inside a
     /// bound function use [`Sandbox::instantiate_in`].
     pub fn instantiate(&self, runtime: &Runtime, template: &Template, env: Option<&Table>) -> Result<Function> {
         self.instantiate_in(&runtime.stack(), template, env)
@@ -480,12 +566,38 @@ impl Sandbox {
             return Err(Error::logic("Script environment belongs to a different Lua state"));
         }
         scope.with_frame(|frame| {
-            match env {
+            // One protected call seals the destination and compares its imports: the template's
+            // were resolved against the base environment, and a clone keeps them, so where the
+            // destination would resolve one differently the chunk is loaded anew there instead.
+            let mut agree = false;
+            self.base_env.push_to(frame)?;
+            let operands = match env {
                 Some(env) => {
                     env.push_to(frame)?;
-                    crate::seal::seal_top(frame)?;
+                    2
                 }
-                None => crate::seal::seal_globals(frame)?,
+                None => 1,
+            };
+            // SAFETY: the operands are on top: the base, then the destination unless it is the
+            // thread's globals. The body seals the destination, reads both and pops them; it
+            // raises where the destination cannot be sealed and on out of memory.
+            unsafe {
+                frame.raising(operands, 0, |state| {
+                    let top = ffi::lua_gettop(state);
+                    if operands == 1 {
+                        ffi::lua_pushvalue(state, ffi::LUA_GLOBALSINDEX);
+                    } else if !ffi::lua_istable(state, -1) {
+                        ffi::luaL_errorL(state, c"an environment must be a table".as_ptr());
+                    }
+                    let dest = ffi::lua_gettop(state);
+                    crate::seal::seal(state, dest);
+                    agree = template.imports_agree(state, top + 1 - operands, dest);
+                    ffi::lua_settop(state, top - operands);
+                    0
+                })?;
+            }
+            if !agree {
+                return Self::load_anew(frame, template, env);
             }
             template.closure.push_to(frame)?;
             let state = frame.state();
@@ -503,6 +615,57 @@ impl Sandbox {
             }
             Function::from_value(Value::store(frame.top_value())?)
         })
+    }
+
+    /// The template's chunk loaded again, on a thread whose globals are `env` (or the frame's
+    /// thread's globals), so that Luau resolves its imports there; compiled natively when the
+    /// template was.
+    fn load_anew(frame: &Frame<'_>, template: &Template, env: Option<&Table>) -> Result<Function> {
+        let name =
+            CString::new(template.chunk_name.as_str()).map_err(|_| Error::logic("Chunk name cannot contain NUL"))?;
+        let operands = match env {
+            Some(env) => {
+                env.push_to(frame)?;
+                1
+            }
+            None => 0,
+        };
+        // SAFETY: the body consumes the environment, if given, and leaves a new thread whose
+        // globals are it; lua_newthread raises only on out of memory.
+        unsafe {
+            frame.raising(operands, 1, |state| {
+                ffi::lua_newthread(state);
+                if operands == 1 {
+                    let loader = ffi::lua_tothread(state, -1);
+                    ffi::lua_pushvalue(state, -2);
+                    ffi::lua_xmove(state, loader, 1);
+                    ffi::lua_replace(loader, ffi::LUA_GLOBALSINDEX);
+                    ffi::lua_remove(state, -2);
+                }
+                1
+            })?;
+        }
+        let state = frame.state();
+        // SAFETY: the thread is on top and idle; luau_load leaves one value on it, which xmove
+        // moves above the thread, which is then removed.
+        unsafe {
+            let loader = ffi::lua_tothread(state, -1);
+            let status =
+                ffi::luau_load(loader, name.as_ptr(), template.bytecode.as_ptr().cast(), template.bytecode.len(), 0);
+            ffi::lua_xmove(loader, state, 1);
+            ffi::lua_remove(state, -2);
+            if status != ffi::LUA_OK {
+                return Err(pop_error(state, status));
+            }
+        }
+        #[cfg(feature = "jit")]
+        // SAFETY: the frame's thread is live, and the runtime owning it outlives the frame.
+        if let Some(generator) = unsafe { crate::runtime::shared_for(state) }.and_then(|shared| shared.native_code())
+            && template.native.is_some()
+        {
+            generator.compile(frame, -1, &template.bytecode)?;
+        }
+        Function::from_value(Value::store(frame.top_value())?)
     }
 
     /// Instantiates `template` in `instance` and runs it inside a script call scope for
@@ -617,5 +780,67 @@ unsafe extern "C-unwind" fn compat_string_format(state: *mut ffi::lua_State) -> 
             }
             Ok(ffi::lua_gettop(state))
         })
+    }
+}
+
+/// The strings of a Luau bytecode chunk's string table (`lvmload.cpp`, `loadsafe`: a version
+/// byte, a types version byte from version 4 on, then a count and length-prefixed strings, each a
+/// varint), or `None` where the chunk does not read as one.
+fn bytecode_strings(bytecode: &[u8]) -> Option<HashSet<Box<[u8]>>> {
+    struct Cursor<'b>(&'b [u8]);
+    impl<'b> Cursor<'b> {
+        fn take(&mut self, len: usize) -> Option<&'b [u8]> {
+            let (head, tail) = self.0.split_at_checked(len)?;
+            self.0 = tail;
+            Some(head)
+        }
+        fn byte(&mut self) -> Option<u8> {
+            self.take(1).map(|b| b[0])
+        }
+        fn varint(&mut self) -> Option<usize> {
+            let mut value = 0usize;
+            for shift in (0..35).step_by(7) {
+                let next = self.byte()?;
+                value |= usize::from(next & 0x7f) << shift;
+                if next & 0x80 == 0 {
+                    return Some(value);
+                }
+            }
+            None
+        }
+    }
+    let mut cursor = Cursor(bytecode);
+    let version = cursor.byte()?;
+    if version == 0 {
+        return None;
+    }
+    if version >= 4 {
+        cursor.byte()?;
+    }
+    let count = cursor.varint()?;
+    let mut strings = HashSet::with_capacity(count.min(bytecode.len()));
+    for _ in 0..count {
+        let len = cursor.varint()?;
+        strings.insert(Box::from(cursor.take(len)?));
+    }
+    Some(strings)
+}
+
+#[cfg(test)]
+mod tests {
+    /// The string table of a chunk this crate compiles holds every global it reads.
+    #[test]
+    fn the_string_table_holds_the_names_a_chunk_imports() {
+        let bytecode = crate::source::compile_raw(
+            "local x = math.sqrt(scale) return print, x, 'text'",
+            &crate::source::CompileOptions::default(),
+        )
+        .unwrap();
+        let strings = super::bytecode_strings(&bytecode).unwrap();
+        for name in ["math", "sqrt", "scale", "print", "text"] {
+            assert!(strings.contains(name.as_bytes()), "{name}");
+        }
+        assert!(super::bytecode_strings(b"\0syntax error").is_none());
+        assert!(super::bytecode_strings(&bytecode[..3]).is_none());
     }
 }

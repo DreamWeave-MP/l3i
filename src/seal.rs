@@ -284,6 +284,35 @@ unsafe fn lookup(state: *mut ffi::lua_State, name: &CStr) {
     }
 }
 
+/// Pushes what the key at `key` reads through the table at `table` (absolute indexes), raw along
+/// a sealed environment's `__index` chain, so without running code: what Luau's import
+/// resolution reads there.
+///
+/// # Safety
+/// `state` is live with room for four values.
+pub(crate) unsafe fn push_lookup(state: *mut ffi::lua_State, table: c_int, key: c_int) {
+    unsafe {
+        ffi::lua_pushvalue(state, table);
+        for _ in 0..CHAIN_LIMIT {
+            ffi::lua_pushvalue(state, key);
+            if ffi::lua_rawget(state, -2) != ffi::LUA_TNIL || ffi::lua_getmetatable(state, -2) == 0 {
+                ffi::lua_remove(state, -2);
+                return;
+            }
+            // Stack: table, nil, metatable.
+            if ffi::lua_rawgetfield(state, -1, c"__index".as_ptr()) != ffi::LUA_TTABLE {
+                ffi::lua_pop(state, 3);
+                ffi::lua_pushnil(state);
+                return;
+            }
+            ffi::lua_replace(state, -4);
+            ffi::lua_pop(state, 2);
+        }
+        ffi::lua_pop(state, 1);
+        ffi::lua_pushnil(state);
+    }
+}
+
 /// Raises unless every lookup through the table at `at` and its metatable chain reads a value
 /// that stays put: no `__index` function, no `__newindex`, no weak table (`__mode`, whose
 /// entries the collector clears whether the table is frozen or not), at most [`CHAIN_LIMIT`]

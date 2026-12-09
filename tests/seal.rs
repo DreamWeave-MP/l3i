@@ -185,3 +185,33 @@ fn frozen_globals_are_not_sealed_until_a_chunk_loads() {
     runtime.exec("return 1").unwrap();
     assert!(runtime.is_sealed());
 }
+
+#[test]
+fn a_template_reads_its_imports_where_it_runs() {
+    let runtime = Runtime::new().unwrap();
+    let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
+    runtime.sandbox_globals().unwrap();
+    let template = sandbox.load_template(&runtime, "t", "return math == getfenv().math, math.pi").unwrap();
+    let f = sandbox.instantiate(&runtime, &template, None).unwrap();
+    let (same, _): (bool, f64) = f.invoke(&runtime.stack(), ()).unwrap();
+    assert!(same, "a template run in the real globals reads the base environment's math");
+}
+
+/// An environment of the host's own that binds a name the base environment binds differently
+/// reads its own binding, whether its chain reaches the base or not.
+#[test]
+fn a_template_reads_the_bindings_of_a_host_environment() {
+    let runtime = Runtime::new().unwrap();
+    runtime.initialize("scale = 2").unwrap();
+    let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
+    runtime.sandbox_globals().unwrap();
+    let template = sandbox.load_template(&runtime, "t", "return scale, math.floor(2.5)").unwrap();
+    let env = runtime.load_function("return function() return { scale = 3, math = math } end").unwrap();
+    let env = l3i::value::Table::from_value(env.invoke::<l3i::value::Value, _>(&runtime.stack(), ()).unwrap()).unwrap();
+    let f = sandbox.instantiate(&runtime, &template, Some(&env)).unwrap();
+    let (scale, floor): (f64, f64) = f.invoke(&runtime.stack(), ()).unwrap();
+    assert_eq!((scale, floor), (3.0, 2.0));
+    let f = sandbox.instantiate(&runtime, &template, None).unwrap();
+    let (scale, _): (f64, f64) = f.invoke(&runtime.stack(), ()).unwrap();
+    assert_eq!(scale, 2.0);
+}

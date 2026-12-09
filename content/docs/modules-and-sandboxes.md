@@ -145,11 +145,14 @@ receives each `print` line, already tab-joined and prefixed with the instance's 
   Because the base environment is marked safe, Luau resolves the chunk's builtin imports
   (`math.sqrt`, a module placed as a global, ...) against it when the template loads, and every
   instance, whose environment is marked safe too, takes the fast import path from its first run.
-  The trade is Luau's own: a global the base environment holds cannot be shadowed by a write
-  from another chunk into the instance; a chunk that assigns the name itself compiles its reads
-  as lookups, and `print` and `require`, which the base environment leaves out, resolve per
-  instance. OpenMW loads templates on a thread with empty, unsafe globals and looks every import
-  up at run time.
+  A clone keeps the imports resolved against the base environment, so instantiation checks
+  that the destination agrees with them: every name a table on the destination's chain binds
+  before the base environment (an instance's `_G`, `print` and `require`) must read there what
+  the base environment binds, or the base environment must bind nothing under it. Both are
+  sealed, so the answer holds for good. An environment that disagrees, or never reaches the base
+  environment (the real globals, whose libraries are not the base environment's views), gets the
+  chunk loaded anew against it, natively compiled again when the template was. OpenMW loads
+  templates on a thread with empty, unsafe globals and looks every import up at run time.
 
 `SandboxOptions` holds the compile options for templates and three compatibility switches:
 `compat_iterators` (on by default: `pairs` and `ipairs` honouring `__pairs` and `__ipairs`, which
