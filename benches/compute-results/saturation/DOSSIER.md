@@ -1,10 +1,15 @@
 # CPU compute saturation dossier (RFC #10)
 
-Branch `perf/compute-saturation`, code at `48504bc`. Not pushed or merged. The narrative and every
-measurement table are in `README.md` in this directory; this file is the summary a reader can
-reproduce from.
+Branch `perf/compute-saturation`, pushed as `feat/jsl-compute-rd` (PR 1); sections 1 to 7a describe the
+code at `48504bc`, sections 6d to 6h and 7b the code at `39509e6`. The narrative and every measurement
+table are in `README.md` in this directory; this file is the summary a reader can reproduce from.
 
-Status: **goal not met; a limit is declared in §7a.** Two hand-written kernels (§6b, §6c) put six of
+Status at `39509e6`: **single-thread small products are ahead of LIBXSMM on 1,010 of 1,040 surveyed
+shapes, level on 26 and behind on 4 (§7b). Eight threads are parked by decision, not closed.** Shallow
+wide figures in sections 1 to 7a were measured before the bench gave both sides the same buffer
+layout (§6e), and are not to be trusted to better than the difference that makes.
+
+Status at `48504bc`: **goal not met; a limit is declared in §7a.** Two hand-written kernels (§6b, §6c) put six of
 the seven small products this dossier listed ahead of LIBXSMM or level with it. 8×16×2000, tall
 products of several blocks and the eight-thread gaps are still open, and saturation is not claimed.
 Sections 1 to 3 and 7 are from before §6b; where they disagree, §6b, §6c and §7a are newer.
@@ -462,6 +467,154 @@ work, not saturation.
 5. **Elementwise and CubeCL**: residual gaps of up to 17% on two memory layouts; cause not found.
 6. **Code size**: the three-step loops (about 1,800) could be trimmed to the combinations real graphs use.
 
+## 6d. A lone product keeps its route and its kernels' calls (commits 37899cf, 17d5928, 71de434)
+
+Small products are bound by instruction count, not by arithmetic: this CPU renames four instructions
+a cycle, and of the 700 instructions a 2×2×32 product ran, 600 chose its route. A program that is one
+product of its inputs now works that route out when it is compiled (`Lone` in `program.rs`), and a
+fused one whose asm kernels compute all of it keeps their calls and steps too (`Planned`, `Call` in
+`kernels.rs`), so a run checks the operands' shapes and calls. After and LIBXSMM are one session, lowest of five;
+before is §6c's and §7a's, except 2×2×32, measured with them:
+
+| shape | before | after | LIBXSMM |
+|---|---:|---:|---:|
+| 2×2×32 | 198 | 92 | 199 |
+| 16×16×16 | 457 | 346 | 527 |
+| 24×24×24 | 1,112 | 1,045 | 1,086 |
+| 32×32×32 | 2,291 | 2,144 | 2,296 |
+
+The counting was done by single-stepping one call under gdb and tallying instructions by function;
+`perf` is not installed on this machine.
+
+## 6e. The bench gives every side the same buffer layout (commit 734c8b7)
+
+Each side's output lay wherever the allocator put it, and ours read its own copies of the operands. A
+32-byte store that crosses a cache line costs about twice one that does not, so a product two deep
+read 3,394 cycles against 6,261 in one process and 6,160 against 3,193 in another, by which side drew
+an output 16 bytes off a line. Every side's operands and output now start a page (ours as host
+storage read in place), `L3I_BENCH_SKEW` moves all of them by the same bytes, and `L3I_BENCH_RAW`
+counts this CPU's raw events for a row (store-buffer stalls, line fills and the like).
+
+Two hypotheses for the two-valued timings were tried first and dropped on the counters: 4 KiB address
+aliasing (the alias count fell with a skew and the cycles stayed), and address-space randomization
+or the choice of core (still two-valued with both fixed).
+
+## 6f. Any width from eight columns in a plan (commit d2a3bd9)
+
+A plan covered blocks of 32 columns and one of 16. It now covers any width from eight with blocks of
+32, 24, 16 and 8 columns, the last moved back over the one before where the width is no whole number
+of vectors: those sums are computed twice, to the same bits. Two new kernels walk down a block of 24
+columns in groups of up to four rows and one of 8 in groups of up to eight; the kernel for 16 gained
+groups of two. Rows go in as few groups as the kernel's largest allows, sizes one apart at most, and
+blocks that are not side-by-side blocks of 32 take 48 rows at a time across the blocks.
+
+Which products a plan is sooner for is measured: 3,067 shapes with planning off and on in a build
+made for the sweep (`planner-sweep.txt`). On the first grid of 2,210 the plan was sooner by 2% or more
+on 1,928, level on 117 and later on 165. The 165 are of three kinds, and `sooner_unplanned` leaves
+exactly those to the general path:
+
+- many rows up to three deep in 8, 16 or 24 columns (from 17, 13 and 9 rows; four deep from 21 rows
+  in 24 columns), where the kernel that holds every factor in registers is 2 to 25% sooner;
+- widths of 9 to 15 columns past a depth that depends on the rows (6 up to six rows, 48 for seven and
+  eight, 16 from nine): the plan's two blocks of one vector are two passes with a sum a row each,
+  where the general path makes one pass with two;
+- widths of 17 to 23 columns at three rows from 16 deep and at nine rows from 32 deep.
+
+A sum waits four cycles for the one before it, so a pass over fewer than eight sums leaves the
+multipliers idle, and a plan makes one pass for each block. That is why the deep, few-row, ragged
+shapes are its worst: the passes are bound by the wait, and each block adds a whole one. With the
+better of the two paths chosen per shape, the first grid was ahead of LIBXSMM on 2,197 shapes and
+behind on 8: six two-row products 64 deep in ragged widths (9 to 24%), and 100×2×48 and 100×3×48 (3
+to 4%). Ten rows in 9 to 15 columns are the one row count the rule misjudges: planned up to 16 deep,
+where the general path is 2% sooner at 12 deep and 8% at 16.
+
+## 6g. The broad kernel and its order for shallow products (commit 39509e6)
+
+Three changes to the blocks of 32 columns, and a measured rule for choosing among them
+(`broad-selection.txt`, 520 shapes in four combinations):
+
+- **A kernel for each depth from one to three.** They ran the kernel for any depth, whose loop over
+  the products costs a shallow one 5 to 15%.
+- **Every group's blocks in one call.** Going across took a call a group; the kernel now moves on to
+  the next group itself (`steps[12]` to `steps[15]`).
+- **Sums asked for a group ahead.** Sums that have left the first-level cache each wait on their line
+  coming back, and a shallow product stores faster than the lines come: the store buffer fills and
+  the multipliers stop. At 100×2×128 (51 KiB of sums) that was 4,391 cycles to LIBXSMM's 3,426, with
+  the store-buffer-full stall count high and the alias and fill-buffer counts low. Kernels for depths
+  one to four that `prefetchw` the next group's six lines take 3,277 down the blocks and 2,951 across
+  them. Where the sums stay in the cache the asking costs 4 to 10%, so it is chosen only where they
+  are more than 32 KiB and the product is at most four deep (`asks_ahead`).
+
+`goes_across` is the order: across where the sums are asked for ahead, and for products four deep or
+more over four blocks or more; otherwise across while there are at most two groups of three rows to a
+block (one to a block for products up to three deep over more than four blocks), and down past that.
+Chosen by the rule, the 520 shapes are ahead of LIBXSMM on 435, level on 84 and 3% behind on one
+(200×5×192, level in the four forced runs), sooner than the rule before on 139 and 2 to 3% later on 7.
+Thirteen shapes are more than 3% off their best forced combination, most of them one deep with sums
+of 24 to 32 KiB, where asking ahead already pays at one deep and does not yet at two.
+
+Every choice gives the same bits, so no result shows it: a test pins the kernel and the number of
+calls a plan makes for 35 shapes.
+
+## 6h. Tried and dropped in this round
+
+- **Across by one call a group for products up to eight deep**: 24 to 37% later at 48×2×64 and
+  100×2×64. The loop inside the kernel (§6g) replaced it.
+- **A prefetch of the output in the driver**, between calls: 12 to 32% later on tall shapes. Inside
+  the kernel a group ahead it pays, but only past the cache (§6g).
+- **A far kernel for any depth**: past four deep it lost 2 to 5% everywhere it was measured, so the
+  rule never chose it and it was removed.
+- **`#[inline]` on the asm drivers**: LLVM does not inline them.
+- **Not built: a kernel whose last vector lies at any offset**, so that one pass covers a ragged
+  width. It is what the six deep two-row shapes of §7b need: 2×64×20 is two passes of 256 cycles'
+  wait where three vectors in one pass would be one. It needs a register the 16- and 24-column
+  kernels do not have free.
+
+## 7b. Status at `39509e6`
+
+Single thread, Fast, LIBXSMM 2.1.0 in the same session, lowest of three, both sides page-aligned:
+`survey-39509e6.txt`, 1,040 shapes (rows 2 to 100, depths 2 to 64, widths 8 to 128).
+
+| | shapes |
+|---|---:|
+| ahead by 2% or more | 1,010 |
+| within 2% | 26 |
+| behind by 2% or more | 4 |
+
+The geometric mean of ours over LIBXSMM's cycles is 0.74. Against the two-port bound of 16
+multiply-adds a cycle, by the product's multiply-adds:
+
+| multiply-adds | shapes | ours | LIBXSMM |
+|---|---:|---:|---:|
+| under 512 | 140 | 13% | 7% |
+| 512 to 4,095 | 428 | 41% | 29% |
+| 4,096 to 32,767 | 352 | 75% | 62% |
+| 32,768 and more | 120 | 92% | 84% |
+
+Under 4,096 multiply-adds a call's fixed cost is most of it for both, which is what the tiny-call
+work after this is for.
+
+The four behind, with this CPU's counters for one call:
+
+| shape | ours | LIBXSMM | behind | what the counters show |
+|---|---:|---:|---:|---|
+| 2×64×20 | 577 | 464 | 24% | no stalls on either side: two passes bound by the four-cycle wait (§6h) |
+| 2×64×29 | 578 | 530 | 9% | the same |
+| 100×2×72 | 1,890 | 1,785 | 6% | 3 mispredicted branches a call to LIBXSMM's none; store-buffer stalls 61 to its 126 |
+| 100×2×48 | 1,250 | 1,208 | 3% | 2 mispredicted branches a call to none; no stalls |
+
+The two shallow ones are a block of 32 columns and narrower blocks in stretches of 48 rows, three
+calls or more whose loops each end on a mispredicted branch; that those branches are the whole
+difference is an inference from about 20 cycles each, not a measurement.
+
+Validation at this head: the commit gate (format, pedantic clippy, the workspace's tests); the compute
+tests for AArch64 under QEMU (104 pass; they prove the portable paths, not speed: no ARM machine was
+available); the minimum-Rust check (1.95, with `DREAM_NET_NATIVE_LTO=off` on this machine, whose
+clang and rustc disagree on LLVM's version); a packaging dry run.
+
+Not in this status: eight threads against OpenBLAS and BLIS (§3, §7a), parked on 2026-12-09 in
+favour of small shapes; 8×16×2000 and products that pack `b`, untouched since §7a.
+
 ## 8. Reproduce
 
 ```sh
@@ -474,6 +627,10 @@ L3I_BENCH_ONLY==graph_Fast L3I_BENCH_SHAPES=16x16x16 ./compute_matrix --bench
 # LIBXSMM for comparison (one shape per process: LIBXSMM aborts on some one-row shapes otherwise)
 L3I_BENCH_ONLY==graph_Fast,libxsmm L3I_BENCH_BLAS=libxsmm=<path>/libshim.so \
   L3I_BENCH_SHAPES=16x16x16 ./compute_matrix --bench
+
+# the same layout for every side is the default; move all buffers by the same bytes, or count raw events
+L3I_BENCH_SKEW=16 L3I_BENCH_RAW=sbstall=0x08a2,brmisp=0x00c5 L3I_BENCH_ONLY==graph_Fast \
+  L3I_BENCH_SHAPES=100x2x128 ./compute_matrix --bench
 
 # eight threads, quiet rounds only
 L3I_BENCH_EXECUTOR=rayon L3I_BENCH_THREADS=8 taskset -c 0-7 ./compute_matrix --bench

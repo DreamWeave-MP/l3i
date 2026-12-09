@@ -615,7 +615,23 @@ The same idea at 16 columns: six rows by two vectors, every group of a block in 
 
 After both, LIBXSMM is still ahead at 8x16x2000 by 6 to 10% (a noisy shape), at tall products of two blocks or more by about 3%, and at 24x24x24 by 2%.
 
+## Routes kept, a fair bench, any width and the shallow rule: `37899cf` to `39509e6`
+
+`DOSSIER.md` sections 6d to 6h and 7b. In short: a program that is one product keeps its route and its
+asm kernels' calls from compile time, because a small product spent six instructions in seven choosing
+them; the bench gives every side page-aligned operands and output, because 16 bytes of the
+allocator's luck doubled a shallow product's cycles; a plan tiles any width from eight columns with
+blocks of 32, 24, 16 and 8; and blocks of 32 columns have a kernel for each depth up to three, one
+call across every group's blocks, and kernels that ask for their sums a group ahead where the sums
+are more than the first-level cache holds. Which of these a product gets is measured over 3,067 and
+520 shapes (`planner-sweep.txt`, `broad-selection.txt`). The survey at `39509e6`
+(`survey-39509e6.txt`): ahead of LIBXSMM on 1,010 of 1,040 shapes, level on 26, behind on 4.
+
 ## What's left, most promising first
+
+Written at `48504bc`; where `DOSSIER.md` section 7b disagrees, it is newer. Its item 1 is mostly closed
+(four shapes behind), and tiny calls, item 2, are next.
+
 
 1. **Small products**: after the two asm kernels, LIBXSMM is still ahead at 8x16x2000 (6 to 10%), tall products of several blocks (3%) and 24³ (2%); see `DOSSIER.md` section 7a. Next candidates: the 16-column kernel for the 16-column blocks of wider passes, and the order of blocks and groups in wide and tall passes. Short depths and tall shapes are 7 to 51% behind LIBXSMM, 24 and 32 square 10%, 64 square 4%. A kernel with chosen registers (`asm!`) is the likely next step: four rows by three vectors needs all 16 registers, which the compiler won't give it.
 2. **Tiny elementwise calls**: 455 to 810 cycles at 16 numbers, where a handwritten loop takes 23 to 31. Setup, budget charging and choosing the loop take most of it.
