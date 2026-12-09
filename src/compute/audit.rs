@@ -521,34 +521,46 @@ fn the_full_size_kernels_at_their_smallest_stay_inside_what_they_were_given() {
     }
 }
 
-/// Products either side of what keeps a route, and whether each does: the fixed sizes, the textbook
-/// loop, one row and one column, each kind of block with and without columns left over, and products
-/// too deep, too wide or too large to read `b` in one pass where it lies.
-const LONE: [((usize, usize, usize), bool); 24] = [
-    ((2, 2, 2), false),
-    ((4, 4, 4), false),
-    ((2, 1, 8), false),
-    ((1, 8, 8), false),
-    ((8, 8, 1), false),
-    ((64, 64, 300), false),
-    ((2, 300, 8), false),
-    ((8, 200, 250), false),
-    ((1, 32, 32), false),
-    ((32, 32, 1), false),
-    ((100, 64, 256), false),
-    ((64, 64, 200), true),
-    ((2, 2, 8), true),
-    ((2, 2, 32), true),
-    ((3, 5, 17), true),
-    ((6, 3, 16), true),
-    ((7, 4, 16), true),
-    ((9, 8, 32), true),
-    ((5, 16, 40), true),
-    ((8, 8, 64), true),
-    ((12, 4, 56), true),
-    ((24, 24, 24), true),
-    ((13, 2, 33), true),
-    ((4, 200, 40), true),
+/// Products of every kind, and how a strict and a fused program of each computes it by a kept route, on
+/// a host with the explicit kernels and the fused instruction: the loops compiled for a size, one pass of
+/// the block kernels over `b` where it lies, their planned calls, and [`kernels::matmul`] with nothing to
+/// pack into, for the textbook loop, one row, one column and products too deep or too wide for one pass.
+/// A product that has to pack `b` keeps none.
+type Kept = Option<&'static str>;
+const LONE: [((usize, usize, usize), Kept, Kept); 33] = [
+    ((2, 2, 2), Some("fixed"), Some("fixed")),
+    ((4, 4, 4), Some("fixed"), Some("fixed")),
+    ((8, 8, 8), Some("in place"), Some("fixed")),
+    ((4, 5, 4), Some("in place"), Some("in place")),
+    ((8, 12, 4), Some("in place"), Some("in place")),
+    ((17, 2, 8), Some("in place"), Some("in place")),
+    ((1, 1, 1), Some("unpacked"), Some("unpacked")),
+    ((2, 1, 8), Some("unpacked"), Some("unpacked")),
+    ((8, 12, 1), Some("unpacked"), Some("unpacked")),
+    ((8, 8, 1), Some("unpacked"), Some("unpacked")),
+    ((32, 32, 1), Some("unpacked"), Some("unpacked")),
+    ((1, 12, 8), Some("unpacked"), Some("unpacked")),
+    ((1, 8, 8), Some("unpacked"), Some("unpacked")),
+    ((1, 32, 32), Some("unpacked"), Some("unpacked")),
+    ((2, 300, 8), Some("unpacked"), Some("unpacked")),
+    ((64, 300, 64), Some("unpacked"), Some("unpacked")),
+    ((64, 64, 300), Some("unpacked"), Some("unpacked")),
+    ((8, 200, 250), None, None),
+    ((100, 64, 256), None, None),
+    ((300, 64, 300), None, None),
+    ((64, 64, 200), Some("in place"), Some("planned")),
+    ((2, 2, 8), Some("in place"), Some("planned")),
+    ((2, 2, 32), Some("in place"), Some("planned")),
+    ((3, 5, 17), Some("in place"), Some("planned")),
+    ((6, 3, 16), Some("in place"), Some("planned")),
+    ((7, 4, 16), Some("in place"), Some("planned")),
+    ((9, 8, 32), Some("in place"), Some("planned")),
+    ((5, 16, 40), Some("in place"), Some("planned")),
+    ((8, 8, 64), Some("in place"), Some("planned")),
+    ((12, 4, 56), Some("in place"), Some("planned")),
+    ((24, 24, 24), Some("in place"), Some("planned")),
+    ((13, 2, 33), Some("in place"), Some("planned")),
+    ((4, 200, 40), Some("in place"), Some("planned")),
 ];
 /// A program that is one product keeps its route, and takes it only for operands lying whole and in
 /// order: the general path's bits either way, its refusals unchanged, nothing written outside the output
@@ -567,19 +579,20 @@ fn a_lone_product_takes_its_kept_route_only_for_what_it_was_made_for() {
     };
     let slot = |id, rows, cols| Expr::slot(id, Shape::Matrix(rows, cols), domain.clone()).unwrap();
     let bits = |bytes: &[u8]| floats(bytes).iter().map(|v| v.to_bits()).collect::<Vec<_>>();
-    for ((m, k, n), kept) in LONE {
+    for ((m, k, n), strict, fused) in LONE {
         let (a, b) = (values(m * k, 1), values(k * n, 5));
         let (ta, tb) = (shifted(&a, m, k, 1), shifted(&b, k, n, 3));
         let product = slot(0, m, k).matmul(&slot(1, k, n)).unwrap();
-        for numeric in [Numeric::Strict, Numeric::Fast] {
+        for (numeric, how) in [(Numeric::Strict, strict), (Numeric::Fast, fused)] {
             let program = product.compile_with(numeric).unwrap();
             let isa = if numeric == Numeric::Fast { Isa::detect_fast() } else { Isa::detect() };
             let label = format!("{m}x{k}x{n} {numeric:?}");
-            assert_eq!(
-                program.keeps_a_route(),
-                kept && cfg!(target_arch = "x86_64") && isa != Isa::Baseline,
-                "{label}"
-            );
+            // On any host a product keeps a route exactly where nothing has to be packed for it.
+            let kept = program.keeps_a_route().is_some();
+            assert_eq!(kept, kernels::matmul_scratch(m, k, n, isa) == 0, "{label}");
+            if cfg!(target_arch = "x86_64") && Isa::detect_fast() == Isa::Fma {
+                assert_eq!(program.keeps_a_route(), how, "{label}");
+            }
             // The general path, which an instantiation named by the caller always takes.
             let general = |views: &[View<'_>]| {
                 let mut want = vec![0u8; m * n * 4];
@@ -592,6 +605,10 @@ fn a_lone_product_takes_its_kept_route_only_for_what_it_was_made_for() {
             program.run_into(&views, out.out(), &budget).unwrap();
             out.assert_guards(&label);
             assert_eq!(bits(out.out()), want, "{label}");
+            let mut routed = Guarded::new(m * n * 4, 3);
+            assert_eq!(program.runs_by_its_route(&views, routed.out()), kept, "{label}");
+            routed.assert_guards(&label);
+            assert!(!kept || bits(routed.out()) == want, "{label} by its route");
             let made = program.run(&[&ta, &tb], &budget).unwrap();
             let made = made.borrow();
             assert_eq!(bits(&made.bytes[made.offset..made.offset + m * n * 4]), want, "{label} into a new tensor");
@@ -604,6 +621,9 @@ fn a_lone_product_takes_its_kept_route_only_for_what_it_was_made_for() {
                 program.run_into(&views, out.out(), &budget).unwrap();
                 out.assert_guards(&label);
                 assert_eq!(bits(out.out()), general(&views), "{label} with other operands");
+                let mut untouched = vec![0xa5u8; m * n * 4];
+                assert!(!program.runs_by_its_route(&views, &mut untouched), "{label} with other operands");
+                assert!(untouched.iter().all(|byte| *byte == 0xa5), "{label}: a route not taken wrote");
             }
             // What every run refuses, without a byte written.
             let taller = shifted(&values((m + 1) * k, 2), m + 1, k, 0);
@@ -623,6 +643,13 @@ fn a_lone_product_takes_its_kept_route_only_for_what_it_was_made_for() {
             assert!(program.run_into(&views, &mut untouched[..size - 4], &budget).is_err(), "{label}");
             assert!(program.run_into(&views, &mut untouched, &budget).is_err(), "{label}");
             assert!(untouched.iter().all(|byte| *byte == 0xa5), "{label}: a refused run wrote");
+        }
+    }
+    // A product that reads nothing keeps no route: every run of it gives zeros, or nothing at all.
+    for (m, k, n) in [(0, 3, 4), (3, 0, 4), (3, 4, 0)] {
+        let product = slot(0, m, k).matmul(&slot(1, k, n)).unwrap();
+        for numeric in [Numeric::Strict, Numeric::Fast] {
+            assert_eq!(product.compile_with(numeric).unwrap().keeps_a_route(), None, "{m}x{k}x{n} {numeric:?}");
         }
     }
     // An input multiplied by itself is one input, and a second is refused.

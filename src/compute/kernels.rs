@@ -4144,6 +4144,57 @@ pub(crate) fn matmul_fixed(
     // A range first: every other product pays only for these comparisons, and keeps its code where it was.
     fixed_size(m, k, n, isa) && fixed_sizes(a, b, (m, k, n), out, isa)
 }
+/// A loop compiled for one size of product: `a`, `b` and the output's elements.
+pub(crate) type FixedLoop = fn(&[Element], &[Element], &mut [Element]);
+/// The loop [`matmul_fixed`] computes a product of this size by with `isa`, if it has one: chosen once,
+/// where it chooses again on every call. A fused loop for a size exists only where the fused instruction
+/// is a target feature.
+pub(crate) fn fixed_loop(m: usize, k: usize, n: usize, isa: Isa) -> Option<FixedLoop> {
+    fn of<const M: usize, const K: usize, const N: usize>(fused: bool) -> FixedLoop {
+        #[cfg(target_arch = "x86_64")]
+        if fused {
+            return fixed_fused::<M, K, N>;
+        }
+        let _ = fused;
+        fixed_strict::<M, K, N>
+    }
+    fn wide<const M: usize, const K: usize>(n: usize, fused: bool) -> Option<FixedLoop> {
+        Some(match n {
+            2 => of::<M, K, 2>(fused),
+            3 => of::<M, K, 3>(fused),
+            4 => of::<M, K, 4>(fused),
+            _ => return None,
+        })
+    }
+    fn deep<const M: usize>(k: usize, n: usize, fused: bool) -> Option<FixedLoop> {
+        match k {
+            1 => wide::<M, 1>(n, fused),
+            2 => wide::<M, 2>(n, fused),
+            3 => wide::<M, 3>(n, fused),
+            4 => wide::<M, 4>(n, fused),
+            _ => None,
+        }
+    }
+    let fused = isa == Isa::Fma;
+    if !fixed_size(m, k, n, isa) || fused && !cfg!(target_arch = "x86_64") {
+        return None;
+    }
+    assert!(isa.available(), "{isa:?} is not available on this host");
+    match m {
+        2 => deep::<2>(k, n, fused),
+        3 => deep::<3>(k, n, fused),
+        4 => deep::<4>(k, n, fused),
+        // Fused only, as `fixed_size` said.
+        _ => Some(of::<8, 8, 8>(true)),
+    }
+}
+/// [`fixed_fma`] as [`fixed_loop`] hands it out.
+#[cfg(target_arch = "x86_64")]
+fn fixed_fused<const M: usize, const K: usize, const N: usize>(a: &[Element], b: &[Element], out: &mut [Element]) {
+    // SAFETY: only `fixed_loop` names this, after `Isa::Fma` was found available on a host whose
+    // features do not change.
+    unsafe { fixed_fma::<M, K, N>(a, b, out) }
+}
 /// Whether a product is of a size [`matmul_fixed`] has a loop for.
 #[inline(always)]
 fn fixed_size(m: usize, k: usize, n: usize, isa: Isa) -> bool {

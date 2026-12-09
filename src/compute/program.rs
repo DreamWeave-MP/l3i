@@ -185,10 +185,24 @@ struct Stage {
     live: bool,
 }
 
-/// A program that is one product of its inputs, computed in one pass over `b` where it lies: what
-/// [`Program::lone_product`] works out from the shapes on every run, worked out once. A small product's
-/// arithmetic costs less than that working out does.
-#[cfg(target_arch = "x86_64")]
+/// How a lone product is computed, chosen when its program is compiled.
+#[derive(Debug)]
+enum How {
+    /// By the loop compiled for its size.
+    Fixed(kernels::FixedLoop),
+    /// By its kernels' calls, planned.
+    #[cfg(target_arch = "x86_64")]
+    Planned(kernels::Planned),
+    /// By one pass of the block kernels over `b` where it lies.
+    #[cfg(target_arch = "x86_64")]
+    InPlace,
+    /// By [`kernels::matmul`] with nothing to pack into: one row, one column, the textbook loop, or
+    /// passes over a `b` small enough to read where it lies.
+    Unpacked,
+}
+/// A program that is one product of its inputs, with nothing to pack: what [`Program::lone_product`]
+/// works out from the shapes on every run, worked out once. A small product's arithmetic costs less than
+/// that working out does.
 #[derive(Debug)]
 struct Lone {
     a: u16,
@@ -196,13 +210,11 @@ struct Lone {
     m: usize,
     k: usize,
     n: usize,
-    fused: bool,
-    /// Its kernels' calls, where they were planned.
-    planned: Option<kernels::Planned>,
+    isa: Isa,
+    how: How,
     /// How many inputs the program has: one, if the product is of an input with itself.
     slots: usize,
 }
-#[cfg(target_arch = "x86_64")]
 impl Lone {
     #[allow(clippy::many_single_char_names)] // The matmul names are the mathematics'.
     fn of(slots: &[Shape], stages: &[Stage], numeric: Numeric) -> Option<Self> {
@@ -210,7 +222,8 @@ impl Lone {
         let Work::MatMul { a: Value::Slot(a), b: Value::Slot(b), .. } = work else { return None };
         // Every input is an operand, so the operands' shapes are all the shapes a run has to check.
         let read = |slot: usize| slot == *a as usize || slot == *b as usize;
-        if !(0..slots.len()).all(read) {
+        // A product that reads nothing is all zeros or nothing at all, which `execute` answers.
+        if !(0..slots.len()).all(read) || !work.reads_inputs() {
             return None;
         }
         let (Shape::Matrix(m, k), Shape::Matrix(_, n)) = (slots[*a as usize], slots[*b as usize]) else { return None };
@@ -219,18 +232,22 @@ impl Lone {
             Numeric::Strict => Isa::detect(),
             Numeric::Fast => Isa::detect_fast(),
         };
-        let fused = isa == Isa::Fma;
-        let planned = if fused { kernels::Planned::new(m, k, n) } else { None };
-        kernels::lone_in_place(m, k, n, isa).then_some(Self {
-            a: *a,
-            b: *b,
-            m,
-            k,
-            n,
-            fused,
-            planned,
-            slots: slots.len(),
-        })
+        let how = Self::how(m, k, n, isa)?;
+        Some(Self { a: *a, b: *b, m, k, n, isa, how, slots: slots.len() })
+    }
+
+    /// How [`Program::lone_product`] would compute this product, in its order, if it packs nothing.
+    #[allow(clippy::many_single_char_names)] // The matmul names are the mathematics'.
+    fn how(m: usize, k: usize, n: usize, isa: Isa) -> Option<How> {
+        if let Some(fixed) = kernels::fixed_loop(m, k, n, isa) {
+            return Some(How::Fixed(fixed));
+        }
+        #[cfg(target_arch = "x86_64")]
+        if kernels::lone_in_place(m, k, n, isa) {
+            let planned = if isa == Isa::Fma { kernels::Planned::new(m, k, n) } else { None };
+            return Some(planned.map_or(How::InPlace, How::Planned));
+        }
+        (kernels::matmul_scratch(m, k, n, isa) == 0).then_some(How::Unpacked)
     }
 
     /// Runs the product if `inputs` and `out` are what it reads and writes, each lying whole and in
@@ -238,7 +255,7 @@ impl Lone {
     #[inline(always)]
     #[allow(clippy::many_single_char_names)] // The matmul names are the mathematics'.
     fn run(&self, inputs: &[View<'_>], out: &mut [u8]) -> bool {
-        let &Self { m, k, n, fused, ref planned, .. } = self;
+        let &Self { m, k, n, isa, ref how, .. } = self;
         let (Some(a), Some(b)) = (inputs.get(self.a as usize), inputs.get(self.b as usize)) else { return false };
         if inputs.len() != self.slots
             || a.shape != Shape::Matrix(m, k)
@@ -253,14 +270,20 @@ impl Lone {
         }
         let a = a.bytes[a.offset..a.offset + m * k * 4].as_chunks::<4>().0;
         let b = b.bytes[b.offset..b.offset + k * n * 4].as_chunks::<4>().0;
-        match planned {
-            Some(planned) => planned.run(a, b, out),
-            None => kernels::run_lone_in_place(a, b, (m, k, n), out, fused),
+        match how {
+            How::Fixed(product) => product(a, b, out.as_chunks_mut::<4>().0),
+            #[cfg(target_arch = "x86_64")]
+            How::Planned(planned) => planned.run(a, b, out),
+            #[cfg(target_arch = "x86_64")]
+            How::InPlace => kernels::run_lone_in_place(a, b, (m, k, n), out, isa == Isa::Fma),
+            How::Unpacked => {
+                let operands = kernels::Operands { a, b, k, n, stride: n, left: None, right: None };
+                kernels::matmul(&operands, out, &mut [], isa);
+            }
         }
         true
     }
 }
-
 /// A program that is one elementwise loop over its inputs, each of the output's shape: what
 /// [`lone_elementwise`] works out from the views on every run, worked out once. Binding sources that
 /// might broadcast or need walking, sizing scratch and charging for it cost a small call ten times
@@ -340,13 +363,11 @@ impl Direct {
 enum Route {
     /// Nothing: [`Program::execute`] works it out on every run.
     General,
-    #[cfg(target_arch = "x86_64")]
     Product(Lone),
     Loop(Direct),
 }
 impl Route {
     fn of(slots: &[Shape], stages: &[Stage], numeric: Numeric) -> Self {
-        #[cfg(target_arch = "x86_64")]
         if let Some(lone) = Lone::of(slots, stages, numeric) {
             return Self::Product(lone);
         }
@@ -359,7 +380,6 @@ impl Route {
     fn run(&self, inputs: &[View<'_>], out: &mut [u8]) -> bool {
         match self {
             Self::General => false,
-            #[cfg(target_arch = "x86_64")]
             Self::Product(lone) => lone.run(inputs, out),
             Self::Loop(direct) => direct.run(inputs, out),
         }
@@ -911,13 +931,18 @@ impl Program {
         Ok(Self { _lease: lease, steps, slots, stages, numeric, route })
     }
 
-    /// Whether this program is one product that keeps its route: tests only.
+    /// How this program computes the one product it is, if it keeps a route for it: tests only.
     #[cfg(test)]
-    pub(crate) fn keeps_a_route(&self) -> bool {
-        #[cfg(target_arch = "x86_64")]
-        return matches!(self.route, Route::Product(_));
-        #[cfg(not(target_arch = "x86_64"))]
-        false
+    pub(crate) fn keeps_a_route(&self) -> Option<&'static str> {
+        let Route::Product(lone) = &self.route else { return None };
+        Some(match lone.how {
+            How::Fixed(_) => "fixed",
+            #[cfg(target_arch = "x86_64")]
+            How::Planned(_) => "planned",
+            #[cfg(target_arch = "x86_64")]
+            How::InPlace => "in place",
+            How::Unpacked => "unpacked",
+        })
     }
 
     /// Whether this program is one elementwise loop that keeps its tile: tests only.
@@ -936,7 +961,7 @@ impl Program {
     #[cfg(test)]
     pub(crate) fn plans_its_calls(&self) -> bool {
         #[cfg(target_arch = "x86_64")]
-        return matches!(&self.route, Route::Product(lone) if lone.planned.is_some());
+        return matches!(&self.route, Route::Product(Lone { how: How::Planned(_), .. }));
         #[cfg(not(target_arch = "x86_64"))]
         false
     }
