@@ -79,8 +79,10 @@ Bytecode of one chunk with eight calls of `vertexAt`, all inlined, by how many c
 
 The body has no type annotations and the calls have constant arguments. Each copy after the first
 costs 215 bytes and is never run; under `--!native` it is compiled as well, which was not measured. Luau does not merge equal functions, so
-stage B should keep one copy per digest of a summary and member, in a file. Two names for one module
-then share it. Between files there is nothing to share: each importer needs its own function for
+stage B should keep one copy per exporter instance and member, in a file. Two names that resolve to
+one loaded instance then share it. Two instances of the same source do not, even with one summary:
+each copy binds its own instance's cells (section 3a). Only a copy proven stateless (no captured
+module cell, no reference to an original function) may be shared per summary and member. Between files there is nothing to share: each importer needs its own function for
 Luau to inline. The inlined bodies are 1,075 of the 1,319 bytes that the first copy adds, so
 sharing copies does not change how large a file with many calls gets.
 
@@ -129,13 +131,26 @@ The `require` stays, so a module still loads once and its load-time effects stil
   and to 3. So the check belongs to each concrete pairing of an importer instance with an exporter
   instance, made once when that importer instance is created, never once per template or summary.
   It compares each listed global as each environment reads it: through its validated, table-valued
-  `__index` chain, raw and by identity (`seal::push_lookup`), not only the environment table's own
-  entries, since a binding is usually inherited. It requires the libraries as instantiating a
-  template does. Instantiating a template already makes this check for the imports Luau resolved
-  against the base environment (`Template::imports_agree`), and stage B extends it to a copy's free
-  globals. A mismatch drops the summary for that pairing: the importer instance runs the original
-  calls. No global can be rebound afterwards, and no library member replaced, so the result holds
-  for the pairing's lifetime and nothing is checked while the importer runs.
+  `__index` chain, without running code, not only the environment table's own entries, since a
+  binding is usually inherited. Numbers and vectors compare by representation (`0` and `-0` are
+  different divisors), anything else by identity. Identity of a global fixes only the global: a
+  copy that reads `cfg.a.b` depends on the tables on that path too, which the host may change, so
+  the summary lists whole paths, as Luau's imports do, and each is compared to its end. It requires
+  the libraries as instantiating a template does. Instantiating a template already makes this
+  check for every import Luau resolved when the template loaded (`Template::imports_agree`, over
+  the paths and values `l3i_push_resolved_imports` reads from the loaded prototypes), and stage B
+  extends it to a copy's free paths. A mismatch drops the summary for that pairing: the importer
+  instance runs the original calls. No global can be rebound afterwards, and no library member
+  replaced, so the result holds for the pairing's lifetime and nothing is checked while the
+  importer runs. A path through a host table the host may still change is the exception: copying
+  is refused for it unless the table is frozen, as a template refuses to clone over one that
+  changed since it loaded.
+- The check never loads a module early. The exporter instance a pairing names exists only once
+  the importer's own `require` of it has succeeded, at its original position (section 3, loading
+  order). Until then the importer instance runs with nothing bound: a copied call before that
+  point cannot exist, because a copy is only reached through `M`, which the `require` assigns.
+  The binding and the check happen at that `require`'s return, once per pairing, with the
+  instance the loader returned; if they fail, that importer instance keeps the original calls.
 - Carry the exporter's effective optimization and native intent in the summary. An out-of-line
   copy can carry `@native` on its own prototype even in an interpreted importer. Inlining its
   body places those operations in the caller's execution mode. Caller promotion is an explicit
@@ -171,7 +186,7 @@ anchors. The private spike exercises a subset of these operations on its benchma
 | Loading order | Keep each `require` at its original position, including requires whose uses were all rewritten. Do not execute a module to build a summary, insert a dependency load, or run a copied body before the original require succeeds. Preserve loader effects, errors, one-time initialization and cycle behavior. |
 | 200 locals | A copy is one local. Stop adding copies at a budget, and leave the rest as calls. |
 | Recursion | Keep recursive calls directed to the original binding when further expansion exceeds the budget. Keep module initialization and cycles under the original loader. |
-| Two names for one module | A summary belongs to a digest, not to a name. They share one copy. |
+| Two names for one module | A summary belongs to a digest, not to a name. Names that resolve to one loaded instance share one copy; separate instances of one source get one each, since a copy binds its instance's cells. Compiled bodies may be shared by summary; bound copies by instance (section 3a). |
 | A host that replaces a module | The copy would be stale. Section 3a says when a summary may be given, and what replacing a module must do. |
 
 ## 3a. Provenance
