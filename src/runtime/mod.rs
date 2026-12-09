@@ -563,21 +563,9 @@ impl Runtime {
     /// Whether the first chunk loaded has sealed the main globals. Globals frozen some other way,
     /// by [`Runtime::sandbox_globals`] say, are not sealed until a chunk loads.
     pub fn is_sealed(&self) -> bool {
-        // SAFETY: the main thread is live; the globals pseudo-index always names a table.
-        if unsafe { ffi::lua_getreadonly(self.state, ffi::LUA_GLOBALSINDEX) } == 0 {
-            return false;
-        }
-        let mut sealed = true;
-        // SAFETY: the body reads the registry and the globals, pushes two values and pops them;
-        // `raising` gives it a protected call with room for them. A failure (no memory for the
-        // call) leaves the answer at sealed, the side that refuses a late binding.
-        let _ = self.stack().with_frame(|frame| unsafe {
-            frame.raising(0, 0, |state| {
-                sealed = crate::seal::is_sealed_table(state, ffi::LUA_GLOBALSINDEX);
-                0
-            })
-        });
-        sealed
+        // SAFETY: the main thread is live; the globals pseudo-index always names a table, and the
+        // check reads raw, with no stack.
+        unsafe { crate::seal::is_committed(self.state, ffi::LUA_GLOBALSINDEX) }
     }
 
     /// [`Runtime::load`], sealing the globals first or, for host initialization, not.

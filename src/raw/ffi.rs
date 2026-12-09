@@ -659,6 +659,9 @@ unsafe extern "C" {
     pub fn l3i_weakref_unmarked(L: *mut lua_State, r#ref: c_int) -> c_int;
     /// Pushes the imports `luau_load` resolved for the Luau closure at `idx` (`csrc/extra.cpp`).
     pub fn l3i_push_resolved_imports(L: *mut lua_State, idx: c_int);
+    /// What the seal recorded for the table at `idx` under the registry key `key` (`csrc/extra.cpp`):
+    /// 0 nothing, 1 prepared, 2 committed.
+    pub fn l3i_seal_state(L: *mut lua_State, idx: c_int, key: *mut c_void) -> c_int;
     pub fn l3i_direct_enter(
         L: *mut lua_State,
         threaddata: *mut *mut c_void,

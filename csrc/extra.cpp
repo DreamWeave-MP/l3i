@@ -390,4 +390,23 @@ void l3i_push_resolved_imports(lua_State* L, int idx)
     lua_pop(L, 1);
 }
 
+// What the seal recorded for the value at `idx`, in the weak set the registry holds under the light
+// userdata `key` (src/seal.rs): 0 nothing (or not a table), 1 prepared, 2 committed. Reads raw,
+// uses no stack and allocates nothing, so it is safe anywhere, protected or not.
+int l3i_seal_state(lua_State* L, int idx, void* key)
+{
+    const TValue* o = luaA_toobject(L, idx);
+    if (!ttistable(o))
+        return 0;
+    TValue k;
+    setpvalue(&k, key, 0);
+    const TValue* set = luaH_get(hvalue(registry(L)), &k);
+    if (!ttistable(set))
+        return 0;
+    const TValue* recorded = luaH_get(hvalue(set), o);
+    if (ttisnil(recorded))
+        return 0;
+    return ttisboolean(recorded) && bvalue(recorded) ? 2 : 1;
+}
+
 } // extern "C"

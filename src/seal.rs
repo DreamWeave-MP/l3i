@@ -92,13 +92,13 @@ static SEALED_KEY: u8 = 0;
 ///
 /// 1. **Check** reads the environment's chain, each library's and each view backing's, and
 ///    raises where one cannot be sealed. Nothing changes.
-/// 2. **Prepare** allocates what the commit needs: the replacement `getfenv`, and an entry for
-///    every table it will freeze in the registry's sealed set. Out of memory here freezes
-///    nothing; a table already entered stays entered, and [`is_sealed_table`] reports it sealed
-///    before the next load seals it.
-/// 3. **Commit** freezes the tables and replaces `getfenv` and `setfenv` in place. It allocates
-///    nothing and cannot raise: every key it writes is present, and every string it uses is held
-///    on the stack or fixed by Luau.
+/// 2. **Prepare** allocates what the commit needs: the replacement `getfenv`, and an entry, marked
+///    prepared, for every table it will freeze in the registry's sealed set. Out of memory here
+///    freezes nothing; a table already entered stays entered, [`is_sealed_table`] refuses host
+///    writes to it until the next load seals it, and [`is_committed`] still says it is not sealed.
+/// 3. **Commit** freezes the tables, marks each committed, and replaces `getfenv` and `setfenv` in
+///    place. It allocates nothing and cannot raise: every key it writes is present, and every
+///    string it uses is held on the stack or fixed by Luau.
 ///
 /// # Safety
 /// `state` is live, inside a protected call or a Lua call: the first two passes raise
@@ -128,7 +128,10 @@ pub(crate) unsafe fn seal(state: *mut ffi::lua_State, env: c_int) {
         let sealed = ffi::lua_gettop(state);
         held.each_table(state, env, |table| mark(state, sealed, table));
         // Commit: nothing below allocates or raises.
-        held.each_table(state, env, |table| ffi::lua_setreadonly(state, table, 1));
+        held.each_table(state, env, |table| {
+            ffi::lua_setreadonly(state, table, 1);
+            commit_mark(state, sealed, table);
+        });
         walk_chain(state, env, |table, metatable| {
             if !metatable {
                 replace_environment_functions(state, table, getfenv, getfenv_key, setfenv_key);
@@ -153,24 +156,22 @@ pub(crate) unsafe fn check(state: *mut ffi::lua_State, env: c_int) {
     }
 }
 
-/// Whether a seal froze the table at `index`: such a table stays frozen, for the host too.
+/// Whether a seal froze, or is about to freeze, the table at `index`: such a table stays frozen,
+/// for the host too. A table a seal prepared but did not commit (it ran out of memory) counts, so
+/// a host write is refused until the next load seals it. Uses no stack and allocates nothing.
 ///
 /// # Safety
-/// `state` is live with room for two values.
+/// `state` is live and `index` a valid index on it.
 pub(crate) unsafe fn is_sealed_table(state: *mut ffi::lua_State, index: c_int) -> bool {
-    unsafe {
-        let index = ffi::lua_absindex(state, index);
-        if ffi::lua_rawgetp(state, ffi::LUA_REGISTRYINDEX, std::ptr::from_ref(&SEALED_KEY).cast_mut().cast())
-            != ffi::LUA_TTABLE
-        {
-            ffi::lua_pop(state, 1);
-            return false;
-        }
-        ffi::lua_pushvalue(state, index);
-        let sealed = ffi::lua_rawget(state, -2) != ffi::LUA_TNIL;
-        ffi::lua_pop(state, 2);
-        sealed
-    }
+    unsafe { ffi::l3i_seal_state(state, index, std::ptr::from_ref(&SEALED_KEY).cast_mut().cast()) != 0 }
+}
+
+/// Whether a seal committed the table at `index`: it is frozen, and its chain with it.
+///
+/// # Safety
+/// As [`is_sealed_table`].
+pub(crate) unsafe fn is_committed(state: *mut ffi::lua_State, index: c_int) -> bool {
+    unsafe { ffi::l3i_seal_state(state, index, std::ptr::from_ref(&SEALED_KEY).cast_mut().cast()) == 2 }
 }
 
 /// What the check reads and the commit freezes besides the environment's own chain, held on the
@@ -357,16 +358,27 @@ unsafe fn push_string(state: *mut ffi::lua_State, text: &CStr) -> c_int {
     }
 }
 
-/// Enters the table at `table` in the sealed set at `sealed`, unless it is there already.
+/// Enters the table at `table` in the sealed set at `sealed` as prepared (`false`), unless it is
+/// there already.
 unsafe fn mark(state: *mut ffi::lua_State, sealed: c_int, table: c_int) {
     unsafe {
         ffi::lua_pushvalue(state, table);
         if ffi::lua_rawget(state, sealed) == ffi::LUA_TNIL {
             ffi::lua_pushvalue(state, table);
-            ffi::lua_pushboolean(state, 1);
+            ffi::lua_pushboolean(state, 0);
             ffi::lua_rawset(state, sealed);
         }
         ffi::lua_pop(state, 1);
+    }
+}
+
+/// Records the table at `table`, which [`mark`] entered, as committed (`true`). The key is in the
+/// set, so the write allocates nothing.
+unsafe fn commit_mark(state: *mut ffi::lua_State, sealed: c_int, table: c_int) {
+    unsafe {
+        ffi::lua_pushvalue(state, table);
+        ffi::lua_pushboolean(state, 1);
+        ffi::lua_rawset(state, sealed);
     }
 }
 
