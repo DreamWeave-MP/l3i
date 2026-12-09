@@ -945,7 +945,6 @@ public:
     void assigned(Luau::AstExpr* target)
     {
         assigning.insert(target);
-        errorAssigned = errorAssigned || isError(target);
         if (auto* index = target->as<Luau::AstExprIndexName>())
             if (auto* global = index->expr->as<Luau::AstExprGlobal>(); global && layoutNamed(global->name.value))
                 error(map.range(target->location), "layout '" + std::string(global->name.value) + "' is not a table to assign to");
@@ -2185,8 +2184,6 @@ public:
             if (opened.count(slice.range.begin)) slice.statement = false;
         for (Comprehension& sink : document.comprehensions)
             if (sink.sinkStatement && opened.count(sink.sinkPrefix.begin)) sink.sinkStatement = false;
-        if (errorAssigned)
-            document.rewrites.insert(document.rewrites.end(), errorRaises.begin(), errorRaises.end());
     }
 
     void unfound()
@@ -2210,8 +2207,6 @@ private:
     Document& document;
     std::vector<bool> found;
     bool inTypeFunction = false;
-    bool errorAssigned = false;        // The source assigns the global `error`.
-    std::vector<Rewrite> errorRaises; // Of handlers ending in a call of the global `error`.
 
     static bool isError(const Luau::AstExpr* expression)
     {
@@ -2440,9 +2435,10 @@ private:
             Rewrite raise{{it->end.begin, it->end.begin}, Rewrite::Split, it->end,
                 {inTypeFunction ? literal("error") : operation("_error"), literal("(\"JSL local-else handler must leave the scope\") ")}, {},
                 Rewrite::Compile};
-            // The global `error` leaves by itself, unless this source replaces it.
+            // A call of the global `error` leaves by itself: globals are sealed (`src/seal.rs`), so no
+            // source replaces it.
             const auto* call = statementCall->expr->as<Luau::AstExprCall>();
-            (call && isError(call->func) ? errorRaises : document.rewrites).push_back(std::move(raise));
+            if (!(call && isError(call->func))) document.rewrites.push_back(std::move(raise));
         }
 
         else if (clean)
