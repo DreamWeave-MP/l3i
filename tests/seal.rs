@@ -305,3 +305,27 @@ fn a_template_loaded_anew_is_initialization() {
     let value: f64 = f.invoke(&runtime.stack(), ()).unwrap();
     assert_eq!(value, 4.0);
 }
+
+/// The host can freeze and thaw its own tables, but not thaw one the seal froze, nor turn a sealed
+/// table into a frozen package.
+#[test]
+fn the_host_cannot_thaw_a_sealed_table() {
+    let runtime = Runtime::new().unwrap();
+    runtime.initialize("own = {}").unwrap();
+    runtime.exec("return 1").unwrap();
+    let set = |name: &str, read_only: bool| -> l3i::Result<()> {
+        let table = l3i::value::Table::from_value(runtime.global(name).unwrap()).unwrap();
+        runtime.stack().with_frame(|frame| table.push_to(frame)?.set_read_only(read_only))
+    };
+    set("own", true).unwrap();
+    set("own", false).unwrap();
+    for name in ["math", "_G"] {
+        let error = set(name, false).unwrap_err().to_string();
+        assert!(error.contains("sealed table"), "{name}: {error}");
+    }
+    runtime.exec("assert(not pcall(function() math.sqrt = nil end))").unwrap();
+    let math = l3i::value::Table::from_value(runtime.global("math").unwrap()).unwrap();
+    let to_string = runtime.load_function("return function() return 'p' end").unwrap();
+    let error = l3i::readonly::make_frozen_package(&runtime, &math, &to_string).unwrap_err().to_string();
+    assert!(error.contains("already frozen"), "{error}");
+}
