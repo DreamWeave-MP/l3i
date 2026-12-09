@@ -3912,6 +3912,178 @@ fn column_rows<const FUSED: bool>(a: &[Element], b: &[Element], k: usize, out: &
     }
 }
 
+/// Fewest rows for [`column_eights_avx2`] and [`column_eights_fma`], a vector of sums, and fewest
+/// products a row: one block of columns.
+#[cfg(target_arch = "x86_64")]
+const COLUMN_ROWS: usize = 8;
+#[cfg(target_arch = "x86_64")]
+const COLUMN_BLOCK: usize = 4;
+/// Whether one output column of `m` rows, each of `k` products, is computed eight rows at once. A fused
+/// row long enough for [`relaxed_dot`] keeps its bits, which are another order's.
+#[cfg(target_arch = "x86_64")]
+const fn column_by_eights(m: usize, k: usize, fused: bool) -> bool {
+    m >= COLUMN_ROWS && k >= COLUMN_BLOCK && !(fused && k >= RELAXED_FROM)
+}
+/// One output column, eight rows at once: [`column_rows`]' sums, each still adding its products in
+/// increasing `k` from +0, so the same bits. `a` lies by rows and a vector of sums wants a column of it,
+/// which four columns of eight rows give when turned in registers: eight shuffles for thirty-two
+/// products, against a load, a product and a sum for each one, a row at a time. The last columns of a
+/// row and the last rows of the column are computed by a block moved back to end with them, over
+/// elements already read, which changes no sum.
+#[cfg(target_arch = "x86_64")]
+macro_rules! column_kernel {
+    ($name:ident, $features:literal, $fused:literal) => {
+        #[inline(never)]
+        #[target_feature(enable = $features)]
+        #[allow(clippy::cast_ptr_alignment)] // Every access below tolerates any alignment.
+        fn $name(a: &[Element], b: &[Element], k: usize, out: &mut [Element]) {
+            use std::arch::x86_64::{
+                __m256, _mm_loadu_ps, _mm256_castps128_ps256, _mm256_insertf128_ps, _mm256_set1_ps, _mm256_setzero_ps,
+                _mm256_shuffle_ps, _mm256_storeu_ps, _mm256_unpackhi_ps, _mm256_unpacklo_ps,
+            };
+            const ROWS: usize = COLUMN_ROWS;
+            const BLOCK: usize = COLUMN_BLOCK;
+            let m = out.len();
+            assert!(m >= ROWS && k >= BLOCK && b.len() >= k);
+            assert!(m.checked_mul(k).is_some_and(|elements| elements <= a.len()));
+            let rows = a.as_ptr().cast::<f32>();
+            let weights = b.as_ptr().cast::<f32>();
+            let target = out.as_mut_ptr().cast::<f32>();
+            let mut group = 0;
+            loop {
+                // The last eight rows, where fewer are left.
+                let first = group.min(m - ROWS);
+                // SAFETY: the assertions put `m` rows of `k` elements inside `a`, `k` weights inside `b`
+                // and `m` sums inside `out`. `first + 8 <= m` and every `at + 4 <= k`, so every row read
+                // is one of the `m`, every element read of it and every weight one of its `k`, and the
+                // eight sums stored are inside `out`. Every access tolerates any alignment, and x86 is
+                // little-endian, so these are the f32s `read` would give.
+                unsafe {
+                    // The first row of each half of the eight, and from each its rows by the same four steps,
+                    // which leaves the addresses to the instructions: eight pointers would live on the stack.
+                    let (upper, lower) = (rows.add(first * k), rows.add((first + 4) * k));
+                    let steps = [0, k, 2 * k, 3 * k];
+                    // Four columns from `at` on, each of the eight rows: row `r` goes in the low half of a
+                    // vector and row `r + 4` in the high, and four such vectors turn inside their halves.
+                    let turned = |at: usize| -> [__m256; BLOCK] {
+                        let (upper, lower) = (upper.add(at), lower.add(at));
+                        let lines: [__m256; 4] = std::array::from_fn(|r| {
+                            let (low, high) = (_mm_loadu_ps(upper.add(steps[r])), _mm_loadu_ps(lower.add(steps[r])));
+                            _mm256_insertf128_ps::<1>(_mm256_castps128_ps256(low), high)
+                        });
+                        let even = _mm256_unpacklo_ps(lines[0], lines[1]);
+                        let odd = _mm256_unpackhi_ps(lines[0], lines[1]);
+                        let more = _mm256_unpacklo_ps(lines[2], lines[3]);
+                        let last = _mm256_unpackhi_ps(lines[2], lines[3]);
+                        [
+                            _mm256_shuffle_ps::<0x44>(even, more),
+                            _mm256_shuffle_ps::<0xee>(even, more),
+                            _mm256_shuffle_ps::<0x44>(odd, last),
+                            _mm256_shuffle_ps::<0xee>(odd, last),
+                        ]
+                    };
+                    let weight = |index: usize| _mm256_set1_ps(weights.add(index).read_unaligned());
+                    let mut sums = _mm256_setzero_ps();
+                    let mut done = 0;
+                    while done + BLOCK <= k {
+                        for (lane, column) in turned(done).into_iter().enumerate() {
+                            sums = column_step::<$fused>(sums, column, weight(done + lane));
+                        }
+                        done += BLOCK;
+                    }
+                    if done < k {
+                        // The last four columns: those before `done` are added already.
+                        let at = k - BLOCK;
+                        for (lane, column) in turned(at).into_iter().enumerate() {
+                            if at + lane >= done {
+                                sums = column_step::<$fused>(sums, column, weight(at + lane));
+                            }
+                        }
+                    }
+                    _mm256_storeu_ps(target.add(first), sums);
+                }
+                if first + ROWS >= m {
+                    break;
+                }
+                group += ROWS;
+            }
+        }
+    };
+}
+/// `sum + left * right`, rounded once if `FUSED` and twice if not, as [`column_rows`] rounds it.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn column_step<const FUSED: bool>(
+    sum: std::arch::x86_64::__m256,
+    left: std::arch::x86_64::__m256,
+    right: std::arch::x86_64::__m256,
+) -> std::arch::x86_64::__m256 {
+    use std::arch::x86_64::{_mm256_add_ps, _mm256_fmadd_ps, _mm256_mul_ps};
+    // SAFETY: only the kernels above call this, each with the features its `FUSED` needs.
+    unsafe { if FUSED { _mm256_fmadd_ps(left, right, sum) } else { _mm256_add_ps(sum, _mm256_mul_ps(left, right)) } }
+}
+column_kernel!(column_eights_avx2, "avx2", false);
+column_kernel!(column_eights_fma, "avx2,fma", true);
+
+/// One row or one column of a product by a kernel chosen ahead of time: `a`, `b`, `k`, `n` and the
+/// output's elements.
+pub(crate) type VectorLoop = fn(&[Element], &[Element], (usize, usize), &mut [Element]);
+/// The kernel [`matmul`] computes a product of one row or one column by with `isa`, if this is one:
+/// chosen once, where it chooses again on every call.
+pub(crate) fn vector_loop(m: usize, k: usize, n: usize, isa: Isa) -> Option<VectorLoop> {
+    fn whole<'a>(a: &'a [Element], b: &'a [Element], (k, n): (usize, usize)) -> Operands<'a> {
+        Operands { a, b, k, n, stride: n, left: None, right: None }
+    }
+    fn plain(a: &[Element], b: &[Element], sizes: (usize, usize), out: &mut [Element]) {
+        vector_body::<false>(&whole(a, b, sizes), out);
+    }
+    #[cfg(target_arch = "aarch64")]
+    fn fused(a: &[Element], b: &[Element], sizes: (usize, usize), out: &mut [Element]) {
+        vector_body::<true>(&whole(a, b, sizes), out);
+    }
+    // Only this function names the four below, each after its instantiation was found available on a host
+    // whose features do not change.
+    #[cfg(target_arch = "x86_64")]
+    fn strict(a: &[Element], b: &[Element], sizes: (usize, usize), out: &mut [Element]) {
+        // SAFETY: the instantiation is available, as said above.
+        unsafe { vector_avx2(&whole(a, b, sizes), out) }
+    }
+    #[cfg(target_arch = "x86_64")]
+    fn fused(a: &[Element], b: &[Element], sizes: (usize, usize), out: &mut [Element]) {
+        // SAFETY: the instantiation is available, as said above.
+        unsafe { vector_fma(&whole(a, b, sizes), out) }
+    }
+    #[cfg(target_arch = "x86_64")]
+    fn strict_eights(a: &[Element], b: &[Element], (k, _): (usize, usize), out: &mut [Element]) {
+        // SAFETY: the instantiation is available, as said above.
+        unsafe { column_eights_avx2(a, b, k, out) }
+    }
+    #[cfg(target_arch = "x86_64")]
+    fn fused_eights(a: &[Element], b: &[Element], (k, _): (usize, usize), out: &mut [Element]) {
+        // SAFETY: the instantiation is available, as said above.
+        unsafe { column_eights_fma(a, b, k, out) }
+    }
+    if m == 0 || k == 0 || n == 0 || (m != 1 && n != 1) {
+        return None;
+    }
+    assert!(isa.available(), "{isa:?} is not available on this host");
+    #[cfg(target_arch = "x86_64")]
+    {
+        // Eight rows or more are a column: one row or one column is all that came this far.
+        let eights = column_by_eights(m, k, isa == Isa::Fma);
+        match isa {
+            Isa::Avx2 => return Some(if eights { strict_eights } else { strict }),
+            Isa::Fma => return Some(if eights { fused_eights } else { fused }),
+            Isa::Baseline => {}
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    if isa == Isa::Fma {
+        return Some(fused);
+    }
+    Some(plain)
+}
+
 /// One packing pass per block of rows of `b` and per block of its columns, in the order `matmul_body`
 /// reads them.
 fn passes(k: usize, n: usize) -> impl Iterator<Item = (usize, usize, usize, usize)> {
@@ -4361,12 +4533,18 @@ impl Operands<'_> {
 #[inline(never)]
 #[target_feature(enable = "avx2")]
 fn vector_avx2(operands: &Operands<'_>, out: &mut [Element]) {
+    if operands.n == 1 && operands.left.is_none() && column_by_eights(out.len(), operands.k, false) {
+        return column_eights_avx2(operands.a, operands.b, operands.k, out);
+    }
     vector_body::<false>(operands, out);
 }
 #[cfg(target_arch = "x86_64")]
 #[inline(never)]
 #[target_feature(enable = "avx2,fma")]
 fn vector_fma(operands: &Operands<'_>, out: &mut [Element]) {
+    if operands.n == 1 && operands.left.is_none() && column_by_eights(out.len(), operands.k, true) {
+        return column_eights_fma(operands.a, operands.b, operands.k, out);
+    }
     vector_body::<true>(operands, out);
 }
 #[cfg(target_arch = "x86_64")]

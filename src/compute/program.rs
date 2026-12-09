@@ -196,8 +196,10 @@ enum How {
     /// By one pass of the block kernels over `b` where it lies.
     #[cfg(target_arch = "x86_64")]
     InPlace,
-    /// By [`kernels::matmul`] with nothing to pack into: one row, one column, the textbook loop, or
-    /// passes over a `b` small enough to read where it lies.
+    /// By the kernel for one row or one column.
+    Vector(kernels::VectorLoop),
+    /// By [`kernels::matmul`] with nothing to pack into: the textbook loop, or passes over a `b` small
+    /// enough to read where it lies.
     Unpacked,
 }
 /// A program that is one product of its inputs, with nothing to pack: what [`Program::lone_product`]
@@ -247,7 +249,10 @@ impl Lone {
             let planned = if isa == Isa::Fma { kernels::Planned::new(m, k, n) } else { None };
             return Some(planned.map_or(How::InPlace, How::Planned));
         }
-        (kernels::matmul_scratch(m, k, n, isa) == 0).then_some(How::Unpacked)
+        if kernels::matmul_scratch(m, k, n, isa) != 0 {
+            return None;
+        }
+        Some(kernels::vector_loop(m, k, n, isa).map_or(How::Unpacked, How::Vector))
     }
 
     /// Runs the product if `inputs` and `out` are what it reads and writes, each lying whole and in
@@ -276,6 +281,7 @@ impl Lone {
             How::Planned(planned) => planned.run(a, b, out),
             #[cfg(target_arch = "x86_64")]
             How::InPlace => kernels::run_lone_in_place(a, b, (m, k, n), out, isa == Isa::Fma),
+            How::Vector(product) => product(a, b, (k, n), out.as_chunks_mut::<4>().0),
             How::Unpacked => {
                 let operands = kernels::Operands { a, b, k, n, stride: n, left: None, right: None };
                 kernels::matmul(&operands, out, &mut [], isa);
@@ -941,6 +947,7 @@ impl Program {
             How::Planned(_) => "planned",
             #[cfg(target_arch = "x86_64")]
             How::InPlace => "in place",
+            How::Vector(_) => "vector",
             How::Unpacked => "unpacked",
         })
     }

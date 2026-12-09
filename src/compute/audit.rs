@@ -534,14 +534,14 @@ const LONE: [((usize, usize, usize), Kept, Kept); 33] = [
     ((4, 5, 4), Some("in place"), Some("in place")),
     ((8, 12, 4), Some("in place"), Some("in place")),
     ((17, 2, 8), Some("in place"), Some("in place")),
-    ((1, 1, 1), Some("unpacked"), Some("unpacked")),
+    ((1, 1, 1), Some("vector"), Some("vector")),
     ((2, 1, 8), Some("unpacked"), Some("unpacked")),
-    ((8, 12, 1), Some("unpacked"), Some("unpacked")),
-    ((8, 8, 1), Some("unpacked"), Some("unpacked")),
-    ((32, 32, 1), Some("unpacked"), Some("unpacked")),
-    ((1, 12, 8), Some("unpacked"), Some("unpacked")),
-    ((1, 8, 8), Some("unpacked"), Some("unpacked")),
-    ((1, 32, 32), Some("unpacked"), Some("unpacked")),
+    ((8, 12, 1), Some("vector"), Some("vector")),
+    ((8, 8, 1), Some("vector"), Some("vector")),
+    ((32, 32, 1), Some("vector"), Some("vector")),
+    ((1, 12, 8), Some("vector"), Some("vector")),
+    ((1, 8, 8), Some("vector"), Some("vector")),
+    ((1, 32, 32), Some("vector"), Some("vector")),
     ((2, 300, 8), Some("unpacked"), Some("unpacked")),
     ((64, 300, 64), Some("unpacked"), Some("unpacked")),
     ((64, 64, 300), Some("unpacked"), Some("unpacked")),
@@ -830,6 +830,72 @@ fn a_lone_loop_takes_its_kept_route_only_for_inputs_lying_whole_and_in_order() {
         }
     }
     assert_eq!(kept_once, 7 * 2 * 9 + 2 + 2 * 4, "every kind of loop was kept at every length");
+}
+
+/// One output column is each row's products added in increasing `k` from +0, however many rows are
+/// computed at once and however the last of them and of their columns are reached: the textbook's bits
+/// at every row count and depth around the kernels' blocks, by the kept route and by the general path,
+/// strict and fused, with nothing written past the column. A fused row long enough to be summed in lanes
+/// keeps the bits it has as a product of its own.
+#[test]
+fn one_column_matches_the_ordered_sums_at_every_row_count_and_depth() {
+    let domain = Domain::new(1 << 12, 1 << 12);
+    let budget = Budget::new(1 << 24);
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = move || {
+        state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        (state >> 40) as u32
+    };
+    // Mostly ordinary values of either sign, with zeros of either sign, and now and then an infinity.
+    let mut value = |special: bool| match next() % 29 {
+        0 => 0.0,
+        1 => -0.0,
+        2 if special => f32::INFINITY,
+        3 if special => f32::NEG_INFINITY,
+        bits => (bits as f32 - 14.0) * 0.173 + (next() % 1000) as f32 * 1e-4,
+    };
+    let slot = |id, rows, cols| Expr::slot(id, Shape::Matrix(rows, cols), domain.clone()).unwrap();
+    let column = |program: &Program, a: &[f32], b: &[f32], m: usize, k: usize, isa: Option<Isa>| {
+        let (ta, tb) = (laid_out(a, m, k, 1, false), laid_out(b, k, 1, 1, false));
+        let mut out = Guarded::new(m * 4, 1 + m % 3);
+        match isa {
+            Some(isa) => program.run_with(&[ta.borrow(), tb.borrow()], out.out(), &budget, isa, CHUNK).unwrap(),
+            None => program.run_into(&[ta.borrow(), tb.borrow()], out.out(), &budget).unwrap(),
+        }
+        out.assert_guards(&format!("{m}x{k}x1"));
+        floats(out.out()).iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+    };
+    let rows = (1..=20).chain([31, 32, 33]);
+    for (m, k) in rows.flat_map(|m| (1..=13).chain([16, 17, 63, 64, 65, 96]).map(move |k| (m, k))) {
+        for special in [false, true] {
+            let a: Vec<f32> = (0..m * k).map(|_| value(special)).collect();
+            let b: Vec<f32> = (0..k).map(|_| value(special)).collect();
+            let product = slot(0, m, k).matmul(&slot(1, k, 1)).unwrap();
+            for numeric in [Numeric::Strict, Numeric::Fast] {
+                let program = product.compile_with(numeric).unwrap();
+                let isa = if numeric == Numeric::Fast { Isa::detect_fast() } else { Isa::detect() };
+                let fused = isa == Isa::Fma;
+                let label = format!("{m}x{k}x1 {numeric:?} special {special}");
+                let lanes = fused && k >= 64;
+                let want: Vec<u32> = if lanes {
+                    // Each row as a product of its own, which no kernel of several rows computes.
+                    let alone = slot(0, 1, k).matmul(&slot(1, k, 1)).unwrap().compile_with(numeric).unwrap();
+                    a.chunks_exact(k).map(|row| column(&alone, row, &b, 1, k, Some(isa))[0]).collect()
+                } else {
+                    let term = |sum: f32, (x, y): (&f32, &f32)| if fused { x.mul_add(*y, sum) } else { sum + x * y };
+                    a.chunks_exact(k).map(|row| row.iter().zip(&b).fold(0.0f32, term).to_bits()).collect()
+                };
+                // A sum that is not a number is one by either path, whichever of its terms it took after.
+                let same = |got: &[u32]| {
+                    got.iter()
+                        .zip(&want)
+                        .all(|(g, w)| g == w || f32::from_bits(*g).is_nan() && f32::from_bits(*w).is_nan())
+                };
+                assert!(same(&column(&program, &a, &b, m, k, None)), "{label} by its route");
+                assert!(same(&column(&program, &a, &b, m, k, Some(isa))), "{label} by the general path");
+            }
+        }
+    }
 }
 
 /// A fused program that is one product plans its kernels' calls where they compute all of it in few
