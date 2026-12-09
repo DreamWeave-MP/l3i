@@ -95,8 +95,8 @@ host; see [Sealed environments](@/docs/modules-and-sandboxes.md#sealed-environme
 {{ api_signature(value="fn is_sealed(&self) -> bool") }}
 
 Runs `source` in the main globals without sealing them, as host setup that may define globals
-and change libraries; it fails once they are sealed. Whether the main globals are sealed (or
-frozen by `sandbox_globals`).
+and change libraries; it fails once they are sealed. Whether the first chunk loaded has sealed the main globals (not when
+frozen by `sandbox_globals` alone: those are not sealed until a chunk loads).
 
 ```rust
 use l3i::Runtime;

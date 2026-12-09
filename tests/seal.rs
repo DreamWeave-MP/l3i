@@ -173,3 +173,15 @@ fn the_host_cannot_set_a_field_of_a_sealed_library_view() {
     let error = l3i::readonly::set_read_only_field(&runtime, &view, "pi", &3i32).unwrap_err().to_string();
     assert!(error.contains("sealed table"), "{error}");
 }
+
+/// Luau's own sandbox freezes the globals without sealing them: the host may still set up, and
+/// the first chunk seals.
+#[test]
+fn frozen_globals_are_not_sealed_until_a_chunk_loads() {
+    let runtime = Runtime::new().unwrap();
+    runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
+    runtime.sandbox_globals().unwrap();
+    assert!(!runtime.is_sealed());
+    runtime.exec("return 1").unwrap();
+    assert!(runtime.is_sealed());
+}
