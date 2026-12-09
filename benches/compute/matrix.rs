@@ -5,15 +5,25 @@
 //! libraries by name, for example `openblas=/usr/lib64/libopenblaso.so.0,blis=/path/libblis.so.4`.
 //! They load in the same process with their symbols kept apart, so every side runs under the same
 //! conditions. Libraries differ in what they promise: the labels say which rows are which contract.
+//! Every side's operands and output start a page, L3i's as host storage it reads in place: where an
+//! allocator happens to put an output decides whether half of its 32-byte stores cross a cache line,
+//! and where it puts the operands decides which loads wait on stores 4096 bytes apart, which between
+//! them doubled the time of a shallow product for whichever side drew the worse addresses.
+//! `L3I_BENCH_SKEW=16` starts them that many bytes (a multiple of four) past the page instead, and
+//! `L3I_BENCH_SKEW=0,1024,2048` the left operand, the right one and the output each by its own, the
+//! same for every side. `L3I_BENCH_RAW=alias=0x0107,stores=0x08a2` adds a line of this CPU's raw
+//! events per run under the names given, here loads blocked by a store 4096 bytes away and cycles
+//! stalled on a full store buffer on Skylake: what the cycles of a row can't say about themselves.
 #![allow(clippy::cast_precision_loss, clippy::cast_possible_wrap, clippy::too_many_lines)]
 use crate::counter::{
     CACHE_READ_MISS, Counter, PERF_COUNT_HW_CACHE_L1D, PERF_COUNT_HW_CACHE_LL, PERF_COUNT_HW_CPU_CYCLES,
-    PERF_COUNT_HW_INSTRUCTIONS, PERF_TYPE_HARDWARE, PERF_TYPE_HW_CACHE,
+    PERF_COUNT_HW_INSTRUCTIONS, PERF_TYPE_HARDWARE, PERF_TYPE_HW_CACHE, PERF_TYPE_RAW,
 };
 use crate::counting_alloc::ALLOCATIONS;
-use l3i::compute::{Budget, Domain, Executor, Expr, Limits, Numeric, Shape, Tensor};
+use l3i::compute::{Budget, Domain, Executor, Expr, Limits, Numeric, Shape, Storage, Tensor};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::{hint::black_box, time::Instant};
+use std::{fmt::Write, hint::black_box, time::Instant};
 
 /// A host's persistent workers, the same on every side's terms: threads stay alive between calls.
 /// With `joins`, the calling thread is one of the workers and runs the first task itself, so a call
@@ -150,6 +160,63 @@ fn wanted(label: &str) -> bool {
     })
 }
 
+/// Which of a product's buffers one is, for its skew.
+#[derive(Clone, Copy)]
+enum Buffer {
+    Left,
+    Right,
+    Output,
+}
+/// Elements that start a page, plus their buffer's `L3I_BENCH_SKEW` bytes, wherever the allocator put
+/// their storage.
+#[derive(Debug)]
+struct Paged<T> {
+    storage: Vec<T>,
+    start: usize,
+    len: usize,
+}
+impl<T: Copy + Default> Paged<T> {
+    const PAGE: usize = 4096;
+    fn new(len: usize, buffer: Buffer) -> Self {
+        let skew = std::env::var("L3I_BENCH_SKEW").map_or(0, |skews| {
+            let skews: Vec<usize> = skews.split(',').map(|skew| skew.parse().expect("bytes")).collect();
+            assert!(matches!(skews.len(), 1 | 3), "one skew, or one for each buffer");
+            skews[buffer as usize % skews.len()]
+        });
+        assert!(skew < Self::PAGE && skew.is_multiple_of(4), "a skew is a multiple of four below a page");
+        let size = size_of::<T>();
+        let storage = vec![T::default(); len + 2 * Self::PAGE / size];
+        let start = storage.as_ptr().align_offset(Self::PAGE);
+        assert!(start <= Self::PAGE / size, "a page starts within a page of anywhere");
+        Self { storage, start: start + skew / size, len }
+    }
+    fn of(values: &[T], buffer: Buffer) -> Self {
+        let mut paged = Self::new(values.len(), buffer);
+        paged.copy_from_slice(values);
+        paged
+    }
+}
+impl<T> std::ops::Deref for Paged<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        &self.storage[self.start..self.start + self.len]
+    }
+}
+impl<T> std::ops::DerefMut for Paged<T> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        &mut self.storage[self.start..self.start + self.len]
+    }
+}
+
+/// A host's own bytes, which L3i reads where they are.
+#[derive(Debug)]
+struct Host(Paged<u8>);
+impl Storage for Host {
+    fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
 /// Reports `run` under `label`, unless `L3I_BENCH_ONLY` leaves it out: then it says it didn't run.
 fn timing(label: &str, mut run: impl FnMut()) -> bool {
     if !wanted(label) {
@@ -208,6 +275,17 @@ fn timing(label: &str, mut run: impl FnMut()) -> bool {
         elapsed[0],
         elapsed[samples * 9 / 10],
     );
+    if let Ok(raw) = std::env::var("L3I_BENCH_RAW") {
+        // Each event is counted over its own runs, so the cycles are counted again last: a row whose
+        // two cycle counts differ changed speed while its events were read.
+        let mut line = format!("raw {label} cycles={cycles:.0}");
+        for event in raw.split(',') {
+            let (name, config) = event.split_once('=').expect("name=0xconfig");
+            let config = u64::from_str_radix(config.trim_start_matches("0x"), 16).expect("a hexadecimal config");
+            write!(line, " {name}={:.1}", counted(PERF_TYPE_RAW, config)).unwrap();
+        }
+        println!("{line} cycles={:.0}", counted(PERF_TYPE_HARDWARE, PERF_COUNT_HW_CPU_CYCLES));
+    }
     true
 }
 
@@ -298,26 +376,29 @@ pub fn main() {
     let pool = pool.as_deref();
     for (m, k, n) in shapes {
         println!("shape m={m} k={k} n={n}");
-        let a: Vec<f32> = (0..m * k).map(|i| (i % 29) as f32 * 0.013 - 0.17).collect();
-        let b: Vec<f32> = (0..k * n).map(|i| (i % 31) as f32 * 0.017 - 0.21).collect();
+        let a = Paged::of(&(0..m * k).map(|i| (i % 29) as f32 * 0.013 - 0.17).collect::<Vec<f32>>(), Buffer::Left);
+        let b = Paged::of(&(0..k * n).map(|i| (i % 31) as f32 * 0.017 - 0.21).collect::<Vec<f32>>(), Buffer::Right);
         let validation = Validation::new(&a, &b, m, k, n);
         // Limits a trusted host would raise; these shapes are this bench's own.
         let limits = Limits { elements: 1 << 28, work: 1 << 40 };
         let budget = Budget::with_elements(8 << 30, limits.elements);
         let domain = Domain::with_limits(1024, 1024, limits);
-        let bytes = |values: &[f32]| values.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
-        let ta = Tensor::import(&bytes(&a), Shape::Matrix(m, k), &budget).unwrap();
-        let tb = Tensor::import(&bytes(&b), Shape::Matrix(k, n), &budget).unwrap();
+        let host = |values: &[f32], rows: usize, cols: usize, buffer| {
+            let bytes = values.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+            let owner: Arc<dyn Storage> = Arc::new(Host(Paged::of(&bytes, buffer)));
+            Tensor::from_storage(owner, Shape::Matrix(rows, cols), 0, [cols * 4, 4]).unwrap()
+        };
+        let (ta, tb) = (host(&a, m, k, Buffer::Left), host(&b, k, n, Buffer::Right));
         let graph = Expr::slot(0, ta.shape(), domain.clone())
             .unwrap()
             .matmul(&Expr::slot(1, tb.shape(), domain).unwrap())
             .unwrap();
-        let mut output = vec![0u8; m * n * 4];
+        let mut output = Paged::<u8>::new(m * n * 4, Buffer::Output);
         let read = |bytes: &[u8]| bytes.as_chunks::<4>().0.iter().map(|v| f32::from_le_bytes(*v)).collect::<Vec<_>>();
         for mode in [Numeric::Strict, Numeric::Fast] {
             let plan = graph.compile_with(mode).unwrap();
             if timing(&format!("graph_{mode:?}"), || {
-                plan.run_into(black_box(&[ta.borrow(), tb.borrow()]), black_box(&mut output), &budget).unwrap();
+                plan.run_into(black_box(&[ta.borrow(), tb.borrow()]), black_box(&mut output[..]), &budget).unwrap();
             }) {
                 validation.check(&read(&output));
             }
@@ -325,7 +406,7 @@ pub fn main() {
                 && timing(&format!("graph_{mode:?}_threads{threads}"), || {
                     plan.run_into_parallel(
                         black_box(&[ta.borrow(), tb.borrow()]),
-                        black_box(&mut output),
+                        black_box(&mut output[..]),
                         &budget,
                         pool,
                     )
@@ -349,7 +430,7 @@ pub fn main() {
                     black_box(prepared);
                 });
                 if timing(&format!("graph_{mode:?}_prepared"), || {
-                    plan.run_into(black_box(&[left.borrow(), right.borrow()]), black_box(&mut output), &budget)
+                    plan.run_into(black_box(&[left.borrow(), right.borrow()]), black_box(&mut output[..]), &budget)
                         .unwrap();
                 }) {
                     validation.check(&read(&output));
@@ -358,7 +439,7 @@ pub fn main() {
                     && timing(&format!("graph_{mode:?}_prepared_threads{threads}"), || {
                         plan.run_into_parallel(
                             black_box(&[left.borrow(), right.borrow()]),
-                            black_box(&mut output),
+                            black_box(&mut output[..]),
                             &budget,
                             pool,
                         )
@@ -369,7 +450,7 @@ pub fn main() {
                 }
             }
         }
-        let mut output = vec![0.0f32; m * n];
+        let mut output = Paged::<f32>::new(m * n, Buffer::Output);
         let ran = timing("matrixmultiply", || {
             // SAFETY: nonoverlapping live arrays have exactly the row-major extents and strides supplied.
             unsafe {
