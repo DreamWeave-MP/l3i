@@ -51,12 +51,15 @@ native selection. Each reported value is the median of nine release-build sample
 Linux. The regression checks the loop disassembly for a surviving call and checks executed
 native blocks independently, with counters switched off in the timed run.
 
-| Loop and callee | ns/iteration |
-|---|---:|
-| Interpreted caller, original native export through its module | 27.05 |
-| Interpreted caller, out-of-line local copy carrying `@native` | 22.85 |
-| Body fully inlined into the interpreted caller | 6.52 |
-| Body fully inlined into the individually annotated native caller | 2.37 |
+| Loop and callee | ns/iteration | Sealed environments |
+|---|---:|---:|
+| Interpreted caller, original native export through its module | 27.05 | 26.61 |
+| Interpreted caller, out-of-line local copy carrying `@native` | 22.85 | 22.72 |
+| Body fully inlined into the interpreted caller | 6.52 | 6.56 |
+| Body fully inlined into the individually annotated native caller | 2.37 | 2.23 |
+
+The last column is the same run after every environment is sealed at its first load
+(`src/seal.rs`): sealing costs no read or call, and the ranking does not move.
 
 For this arithmetic loop, removing the call saves 76% against the original even when the
 caller stays interpreted. Keeping a native copy out of line saves 16%. Prefer direct-call
@@ -118,6 +121,13 @@ The `require` stays, so a module still loads once and its load-time effects stil
   shadowing in the importer must never capture a free name in a copy. Sealing a binding only
   fixes its identity. Read mutable object fields at the original point of use. A library used
   for builtin folding must have the compiler's expected meaning in both environments.
+- Every environment is sealed at its first load (`src/seal.rs`), so what two environments agree on
+  is fixed from then on and is checked once. The summary lists the free globals a copy reads, and
+  the Luau libraries its lowering takes as stable (the bitmask a runtime compiles with). Loading the
+  importer compares each listed global in the importer's environment with the exporter's, raw and
+  by identity, and requires the libraries, as instantiating a template does. A mismatch drops the
+  summary for that importer. No global can be rebound afterwards, and no library member replaced,
+  so nothing is checked again while the importer runs.
 - Carry the exporter's effective optimization and native intent in the summary. An out-of-line
   copy can carry `@native` on its own prototype even in an interpreted importer. Inlining its
   body places those operations in the caller's execution mode. Caller promotion is an explicit
@@ -164,11 +174,11 @@ it was replaced or reloaded since, or whether someone changed it before it was f
 an importer a summary only when the host can show all four of these:
 
 1. **Loader identity.** The `require` the importer calls is the host's loader, the same function
-   that resolved the module when the summary was made. The importer never assigns or shadows
-   `require` at any depth (an eligibility rule, beside not assigning `M`). Its environment cannot
-   give `require` another value later: the name is the host's function, compared by identity when
-   the importer is loaded, in an environment that is frozen or has no writable table in front of
-   it. Any other `require` can return any table.
+   that resolved the module when the summary was made. The importer never shadows `require` at
+   any depth (an eligibility rule, beside not assigning `M`); it cannot assign it, because its
+   environment is sealed. The name is the host's function, compared by identity when the importer
+   is loaded, and the seal keeps it so for as long as the importer runs. Any other `require` can
+   return any table.
 2. **Resolved revision.** The host resolves the path as that loader would from the importer
    (relative paths, aliases, search order) to a module identity, and the module's **revision**: a
    digest of the exact source bytes it compiles. The summary is built from those bytes and nothing
@@ -218,9 +228,9 @@ against the modules there are now.
 **What the bytecode is.** An importer's bytecode depends on its own source, the compile options, and
 the summaries it was given, in the order it requires them: which of them it used is known only
 afterwards. Its cache key is a hash of: its source; the compile options; the Luau and L3i versions
-and the flag policy; the summary format's version; what the environments agree on (section 2); and,
-for each summary, the module identity and the summary's own hash. Not the module's revision: a copy
-depends on the summary alone (section 3a), so two revisions with one summary make the same bytecode.
+and the flag policy; the summary format's version; the libraries the importer compiles for (a sealed
+environment's bitmask, section 2); and, for each summary, the module identity and the summary's own
+hash. Not the module's revision: a copy depends on the summary alone (section 3a), so two revisions with one summary make the same bytecode.
 Editing or moving a private function preserves the key when the resolved summary and all its dependencies stay equal. A change in one module reaches another only through a changed
 summary.
 
