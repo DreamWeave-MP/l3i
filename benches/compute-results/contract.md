@@ -1,7 +1,7 @@
 # Reusable f32 computations over chunked native kernels
 
-The `@dream/compute` extension (`src/compute`, feature `compute`). Focused native x86-64 and AArch64 CI tests it. The decision and its evidence are in
-[`../compute-results.md`](../compute-results.md); this page is the contract. From the repository root, so the
+The `@dream/compute` extension (`src/compute`, feature `compute`). Focused native x86-64 and AArch64 CI tests it. The current figures are in
+[`../compute-results.md`](../compute-results.md) and the decision and its evidence in [`history.md`](history.md); this page is the contract. From the repository root, so the
 verified Clang/LTO configuration applies:
 
 ```sh
@@ -120,8 +120,8 @@ guards require a safe environment. The first version of this host did not, which
 
 ## Operations and limits
 
-Scalar/rank-two f32 graphs support add, multiply, ReLU, matmul, transpose, ordered row sums, accurate softmax, RMS normalization and layer normalization. See [row contracts](ROW-KERNELS.md) for statistics and approximation semantics; not every row operation is strict-f32 arithmetic. GPU/generated-Luau lowering rejects unsupported stages.
+Scalar/rank-two f32 graphs support add, multiply, ReLU, matmul, transpose, ordered row sums, accurate softmax, RMS normalization and layer normalization. See [row contracts](row-kernels.md) for statistics and approximation semantics; not every row operation is strict-f32 arithmetic. The generated-Luau and shader lowerings take elementwise programs only, and refuse every other stage by name.
 
-There is no executor-owned thread pool. Concurrent immutable programs are supported, and a host can lend workers through the `Executor` trait (`Program::run_into_parallel`, `ComputeExtension::with_executor`): matrix products split by rows and elementwise stages by chunks, with the same bits, each share's scratch charged and held before any writes. An executor that breaks its contract by skipping a task gets an error with the output partly written, the one exception to `runInto`'s failure atomicity; guarding against it would mean copying every output. Row stages stay on the calling thread. A standalone [int8 research primitive](INT8.md) investigates exact quantized matrix-vector arithmetic; it is not a graph or JSL API. Ranks above two are not implemented.
+There is no executor-owned thread pool. Concurrent immutable programs are supported, and a host can lend workers through the `Executor` trait (`Program::run_into_parallel`, `ComputeExtension::with_executor`): matrix products split by rows and elementwise stages by chunks, with the same bits, each share's scratch charged and held before any writes. An executor that breaks its contract by skipping a task gets an error with the output partly written, the one exception to `runInto`'s failure atomicity; guarding against it would mean copying every output. Row stages stay on the calling thread. A standalone [int8 research primitive](int8.md) investigates exact quantized matrix-vector arithmetic; it is not a graph or JSL API: `l3i::compute::quantized` is reachable from Rust only. Ranks above two are not implemented.
 
 Native x86-64 and AArch64 correctness and benchmark jobs passed at `1f0e952`; [the evidence](native-1f0e952.md) records exact runs and raw artifacts. AArch64 uses compiler-vectorized baseline kernels and its architectural FMA support in fast mode, and the dot-product extension for int8 where present; x86 selects AVX2/FMA at runtime, with explicit 6x16 kernels for both numerical modes. Hosted-runner timing is not controlled hardware benchmarking. AVX-512 remains untested.
