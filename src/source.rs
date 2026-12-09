@@ -474,16 +474,22 @@ pub trait LoadScope: Scope + Sized {
         // Sealed first, so the compile knows which of Luau's libraries the chunk will find.
         let libraries = self.with_frame(crate::seal::seal_globals)?;
         let bytecode = compile_raw(source, options, Environment::Sealed(libraries))?;
-        // This build just wrote it: there is nothing older to refuse.
-        load_checked(self, chunk_name, &bytecode)
+        // This build just wrote it: there is nothing older to refuse. The globals were sealed
+        // above, and nothing unseals them.
+        load_into_sealed(self, chunk_name, &bytecode)
     }
 }
 
 /// [`LoadScope::load_bytecode`] past the walk over its constants.
 fn load_checked(scope: &impl Scope, chunk_name: &str, bytecode: &[u8]) -> Result<Function> {
+    scope.with_frame(crate::seal::seal_globals)?;
+    load_into_sealed(scope, chunk_name, bytecode)
+}
+
+/// Loads `bytecode` into the scope's globals, which a seal has already sealed.
+fn load_into_sealed(scope: &impl Scope, chunk_name: &str, bytecode: &[u8]) -> Result<Function> {
     let name = CString::new(chunk_name).map_err(|_| Error::logic("Chunk name cannot contain NUL"))?;
     scope.with_frame(|frame| {
-        crate::seal::seal_globals(frame)?;
         let state = frame.state();
         // SAFETY: the frame's thread is live; the bytecode and name outlive the call.
         // luau_load reports failure by status and leaves the message on top of the frame.
