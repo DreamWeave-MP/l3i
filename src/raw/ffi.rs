@@ -657,6 +657,8 @@ unsafe extern "C" {
     pub fn l3i_thread_resettable(L: *mut lua_State) -> c_int;
     pub fn l3i_luau_assertions() -> c_int;
     pub fn l3i_weakref_unmarked(L: *mut lua_State, r#ref: c_int) -> c_int;
+    /// Pushes the imports `luau_load` resolved for the Luau closure at `idx` (`csrc/extra.cpp`).
+    pub fn l3i_push_resolved_imports(L: *mut lua_State, idx: c_int);
     pub fn l3i_direct_enter(
         L: *mut lua_State,
         threaddata: *mut *mut c_void,

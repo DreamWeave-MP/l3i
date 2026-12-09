@@ -215,3 +215,73 @@ fn a_template_reads_the_bindings_of_a_host_environment() {
     let (scale, _): (f64, f64) = f.invoke(&runtime.stack(), ()).unwrap();
     assert_eq!(scale, 2.0);
 }
+
+fn instance_of(runtime: &Runtime, sandbox: &l3i::sandbox::Sandbox) -> l3i::sandbox::Instance {
+    let loader = runtime.load_function("return function(name) error('module ' .. name .. ' not found') end").unwrap();
+    sandbox
+        .new_instance(
+            runtime,
+            &l3i::sandbox::InstanceSpec { name: "n", packages: &[], hidden_data: None, loader: &loader },
+        )
+        .unwrap()
+}
+
+fn run_once(
+    runtime: &Runtime,
+    sandbox: &l3i::sandbox::Sandbox,
+    template: &l3i::sandbox::Template,
+    instance: &l3i::sandbox::Instance,
+) -> f64 {
+    let context = l3i::runtime::CallContext { id: 1, category: l3i::runtime::MemoryCategory(0) };
+    let value = sandbox.run(runtime, template, instance, context).unwrap().into_iter().next().unwrap();
+    value.with_value(&runtime.stack(), |_, view| view.read::<f64>()).unwrap()
+}
+
+/// Luau resolves a three-part import through its tables when the template loads and keeps the
+/// value: an instance made after the host changed a table on the path reads the change, as the
+/// chunk loaded then would. The import sits in a nested function, in a prototype of its own.
+#[test]
+fn a_template_reads_a_nested_import_as_it_is_when_instantiated() {
+    let runtime = Runtime::new().unwrap();
+    runtime.initialize("cfg = { physics = { gravity = 1 } }").unwrap();
+    let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
+    let template = sandbox
+        .load_template(&runtime, "t", "local function gravity() return cfg.physics.gravity end return gravity()")
+        .unwrap();
+    let instance = instance_of(&runtime, &sandbox);
+    assert_eq!(run_once(&runtime, &sandbox, &template, &instance), 1.0);
+    let cfg = l3i::value::Table::from_value(runtime.global("cfg").unwrap()).unwrap();
+    let physics: l3i::value::Table = cfg.get(&runtime.stack(), "physics").unwrap();
+    l3i::readonly::set_read_only_field(&runtime, &physics, "gravity", &2i32).unwrap();
+    assert_eq!(run_once(&runtime, &sandbox, &template, &instance), 2.0);
+}
+
+/// `0` and `-0` are equal numbers but not the same divisor: an import compares by representation.
+#[test]
+fn a_template_tells_zero_from_negative_zero() {
+    let runtime = Runtime::new().unwrap();
+    runtime.initialize("scale = 0.0").unwrap();
+    let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
+    runtime.set_global("scale", &-0.0f64).unwrap();
+    runtime.sandbox_globals().unwrap();
+    let template = sandbox.load_template(&runtime, "t", "return 1 / scale").unwrap();
+    let f = sandbox.instantiate(&runtime, &template, None).unwrap();
+    let value: f64 = f.invoke(&runtime.stack(), ()).unwrap();
+    assert_eq!(value, f64::NEG_INFINITY);
+}
+
+/// A template carries its own imports: instantiated through another sandbox, it reads that one's
+/// bindings.
+#[test]
+fn a_template_reads_the_bindings_of_the_sandbox_that_runs_it() {
+    let runtime = Runtime::new().unwrap();
+    runtime.initialize("scale = 2").unwrap();
+    let first = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
+    runtime.initialize("scale = 3").unwrap();
+    let second = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
+    let template = first.load_template(&runtime, "t", "return scale").unwrap();
+    let instance = instance_of(&runtime, &second);
+    assert_eq!(run_once(&runtime, &second, &template, &instance), 3.0);
+    let instance = instance_of(&runtime, &first);
+    assert_eq!(run_once(&runtime, &first, &template, &instance), 2.0);
+}

@@ -145,13 +145,14 @@ receives each `print` line, already tab-joined and prefixed with the instance's 
   Because the base environment is marked safe, Luau resolves the chunk's builtin imports
   (`math.sqrt`, a module placed as a global, ...) against it when the template loads, and every
   instance, whose environment is marked safe too, takes the fast import path from its first run.
-  A clone keeps the imports resolved against the base environment, so instantiation checks
-  that the destination agrees with them: every name a table on the destination's chain binds
-  before the base environment (an instance's `_G`, `print` and `require`) must read there what
-  the base environment binds, or the base environment must bind nothing under it. Both are
-  sealed, so the answer holds for good. An environment that disagrees, or never reaches the base
-  environment (the real globals, whose libraries are not the base environment's views), gets the
-  chunk loaded anew against it, natively compiled again when the template was. OpenMW loads
+  A clone keeps the values Luau resolved the imports to when the template loaded, paths of up to
+  three parts (`cfg.physics.gravity`) included, so instantiation checks them: the template
+  records every import its prototypes resolved, with its value, and each path must read the same
+  value in the destination now, followed through tables and table-valued `__index` chains.
+  Numbers and vectors compare by representation (`0` is not `-0`), anything else by identity. A
+  path whose value differs, whose table the host changed since the load, or that cannot be read
+  without running code gets the chunk loaded anew against the destination, natively compiled
+  again when the template was, as initialization. OpenMW loads
   templates on a thread with empty, unsafe globals and looks every import up at run time.
 
 `SandboxOptions` holds the compile options for templates and three compatibility switches:
