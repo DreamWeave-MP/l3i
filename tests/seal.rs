@@ -329,3 +329,13 @@ fn the_host_cannot_thaw_a_sealed_table() {
     let error = l3i::readonly::make_frozen_package(&runtime, &math, &to_string).unwrap_err().to_string();
     assert!(error.contains("already frozen"), "{error}");
 }
+
+/// A weak metatable could lose `__index` at a collection: the seal refuses it.
+#[test]
+fn a_weak_metatable_on_the_chain_is_refused() {
+    let runtime = Runtime::new().unwrap();
+    runtime.initialize("setmetatable(_G, setmetatable({ __index = { x = 1 } }, { __mode = 'k' }))").unwrap();
+    let error = runtime.exec("return x").unwrap_err().to_string();
+    assert!(error.contains("weak metatable"), "{error}");
+    assert!(!runtime.is_sealed());
+}

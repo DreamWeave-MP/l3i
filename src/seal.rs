@@ -287,8 +287,8 @@ unsafe fn lookup(state: *mut ffi::lua_State, name: &CStr) {
 
 /// Raises unless every lookup through the table at `at` and its metatable chain reads a value
 /// that stays put: no `__index` function, no `__newindex`, no weak table (`__mode`, whose
-/// entries the collector clears whether the table is frozen or not), at most [`CHAIN_LIMIT`]
-/// deep. Reads only.
+/// entries the collector clears whether the table is frozen or not) and no weak metatable (which
+/// could lose `__index` itself), at most [`CHAIN_LIMIT`] levels deep. Reads only.
 unsafe fn check_chain(state: *mut ffi::lua_State, at: c_int) {
     unsafe {
         let top = ffi::lua_gettop(state);
@@ -308,6 +308,16 @@ unsafe fn check_chain(state: *mut ffi::lua_State, at: c_int) {
                 );
             }
             ffi::lua_pop(state, 2);
+            // Stack: table, metatable. A weak metatable could lose `__index` itself.
+            if ffi::lua_getmetatable(state, -1) != 0 {
+                if ffi::lua_rawgetfield(state, -1, c"__mode".as_ptr()) != ffi::LUA_TNIL {
+                    ffi::luaL_errorL(
+                        state,
+                        c"cannot seal an environment whose metatable chain holds a weak metatable".as_ptr(),
+                    );
+                }
+                ffi::lua_pop(state, 2);
+            }
             match ffi::lua_rawgetfield(state, -1, c"__index".as_ptr()) {
                 ffi::LUA_TNIL => {
                     ffi::lua_settop(state, top);
