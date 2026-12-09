@@ -774,6 +774,9 @@ pub struct Program {
     stages: Vec<Stage>,
     numeric: Numeric,
     route: Route,
+    /// Whether a stage is large enough for [`Self::execute`] to share among workers, were enough lent.
+    /// A program with none runs one thread's way whatever is lent, which is where its route is.
+    shares: bool,
 }
 
 /// What a program promises numerically. Chosen at compile time, never implied.
@@ -1307,7 +1310,14 @@ impl Program {
             }
         }
         let route = Route::of(&slots, &stages, numeric);
-        Ok(Self { _lease: lease, steps, slots, stages, numeric, route })
+        let shares = stages.iter().any(|stage| match &stage.work {
+            Work::Elementwise(e) => e.shape.elements().map_or(true, |elements| elements / PARALLEL_ELEMENTS > 1),
+            Work::MatMul { shape, inner, .. } => {
+                shape.dims().0.saturating_mul(*inner).saturating_mul(shape.dims().1) >= PARALLEL_FROM
+            }
+            _ => false,
+        });
+        Ok(Self { _lease: lease, steps, slots, stages, numeric, route, shares })
     }
 
     /// How this program computes the one product it is, if it keeps a route for it: tests only.
@@ -1437,6 +1447,7 @@ impl Program {
         self.check(&views)?;
         let shape = self.output_shape();
         let mut output = budget.allocate(shape.elements()? * 4)?;
+        let executor = executor.filter(|_| self.shares);
         if executor.is_none()
             && let Some(ran) = self.route.run(&views, &mut output.bytes, budget)
         {
@@ -1475,6 +1486,9 @@ impl Program {
         budget: &Arc<Budget>,
         executor: &dyn Executor,
     ) -> Result<()> {
+        if !self.shares {
+            return self.run_into(inputs, out, budget);
+        }
         self.check(inputs)?;
         if out.len() != self.output_shape().elements()? * 4 {
             return Err(error("output byte size mismatch"));

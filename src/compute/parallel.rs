@@ -389,3 +389,64 @@ fn shares_of_a_packing_make_up_the_whole_packing() {
         }
     }
 }
+
+/// A program with no stage large enough to share runs as it does with no workers lent, by the route it
+/// keeps where it keeps one, and asks the executor for nothing. From the first size that is shared, it
+/// is: the same bits either way.
+#[test]
+fn a_lent_executor_is_asked_nothing_by_a_program_too_small_to_share() {
+    let domain = Domain::with_limits(64, 64, limits());
+    let slot = |id, rows, cols| Expr::slot(id, Shape::Matrix(rows, cols), domain.clone()).unwrap();
+    let sum = |rows, cols| slot(0, rows, cols).add(&slot(1, rows, cols)).unwrap();
+    let product = |m, k, n| slot(0, m, k).matmul(&slot(1, k, n)).unwrap();
+    let layer = product(8, 12, 12).add(&slot(2, 1, 12)).unwrap().relu().unwrap();
+    // Each program, its inputs' shapes and whether any of it is shared.
+    let cases = [
+        ("a layer", layer, vec![(8, 12), (12, 12), (1, 12)], false),
+        ("a sum", sum(1, 4), vec![(1, 4), (1, 4)], false),
+        ("a column", product(8, 12, 1), vec![(8, 12), (12, 1)], false),
+        ("a softmax", slot(0, 4, 4).softmax().unwrap(), vec![(4, 4)], false),
+        ("the most elements not shared", sum(1, (1 << 18) - 1), vec![(1, (1 << 18) - 1); 2], false),
+        ("the fewest elements shared", sum(512, 512), vec![(512, 512); 2], true),
+        ("the most multiply-adds not shared", product(63, 128, 128), vec![(63, 128), (128, 128)], false),
+        ("the fewest multiply-adds shared", product(64, 128, 128), vec![(64, 128), (128, 128)], true),
+    ];
+    let storage = Budget::with_elements(1 << 30, 1 << 24);
+    for (name, graph, shapes, shared) in cases {
+        let inputs: Vec<Tensor> = shapes
+            .iter()
+            .zip([1.0, 0.7, 0.3])
+            .map(|((rows, cols), seed)| {
+                Tensor::import(&bytes_of(&values(rows * cols, seed)), Shape::Matrix(*rows, *cols), &storage).unwrap()
+            })
+            .collect();
+        let views: Vec<View<'_>> = inputs.iter().map(Tensor::borrow).collect();
+        for numeric in [Numeric::Strict, Numeric::Fast] {
+            let program = graph.compile_with(numeric).unwrap();
+            let label = format!("{name} {numeric:?}");
+            let size = program.output_shape().elements().unwrap() * 4;
+            let alone = Budget::with_elements(1 << 30, 1 << 24);
+            let mut want = vec![0u8; size];
+            program.run_into(&views, &mut want, &alone).unwrap();
+            let (lent, executor) = (Budget::with_elements(1 << 30, 1 << 24), Counting(AtomicUsize::new(0), 8));
+            let mut out = vec![0xa5u8; size];
+            program.run_into_parallel(&views, &mut out, &lent, &executor).unwrap();
+            assert!(out == want, "{label}");
+            let tasks = executor.0.swap(0, Ordering::Relaxed);
+            assert_eq!(tasks > 0, shared, "{label}: {tasks} tasks");
+            if !shared {
+                // One thread's way to the allocation: the general path makes a layer's temporaries.
+                assert_eq!((lent.allocations(), lent.peak()), (alone.allocations(), alone.peak()), "{label}");
+            }
+            let refs: Vec<&Tensor> = inputs.iter().collect();
+            let (before, by_one) = (lent.allocations(), alone.allocations());
+            let made = program.run_parallel(&refs, &lent, &executor).unwrap();
+            assert_eq!(made.readback().unwrap(), want, "{label} into a new tensor");
+            assert_eq!(executor.0.load(Ordering::Relaxed) > 0, shared, "{label} into a new tensor");
+            if !shared {
+                drop(program.run(&refs, &alone).unwrap());
+                assert_eq!(lent.allocations() - before, alone.allocations() - by_one, "{label} into a new tensor");
+            }
+        }
+    }
+}
