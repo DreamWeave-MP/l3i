@@ -60,6 +60,8 @@ pub(crate) struct Kernel {
 }
 /// Steps one compiled loop can hold.
 pub(crate) const TILE_STEPS: usize = 3;
+/// Most sources a tile has: where it starts, and two operands for each of its steps.
+pub(crate) const TILE_SOURCES: usize = 1 + 2 * TILE_STEPS;
 /// A `Numeric::Fast` tile's limit. Fused loops are compiled for three steps, a multiply-add counting
 /// as one, which keeps the number of compiled combinations in proportion.
 const FAST_TILE_STEPS: usize = 3;
@@ -259,6 +261,111 @@ impl Lone {
     }
 }
 
+/// A program that is one elementwise loop over its inputs, each of the output's shape: what
+/// [`lone_elementwise`] works out from the views on every run, worked out once. Binding sources that
+/// might broadcast or need walking, sizing scratch and charging for it cost a small call ten times
+/// its arithmetic, and a program like this needs none of them when its inputs lie whole and in order.
+#[derive(Debug)]
+struct Direct {
+    looped: kernels::DirectLoop,
+    shape: Shape,
+    strides: [usize; 2],
+    bytes: usize,
+    /// The slot each of the loop's slice operands reads, in the order it asks for them.
+    reads: [u16; TILE_SOURCES],
+    /// How many inputs the program has: the loop reads every one.
+    slots: usize,
+}
+impl Direct {
+    fn of(slots: &[Shape], stages: &[Stage], numeric: Numeric) -> Option<Self> {
+        let [Stage { work: Work::Elementwise(e), .. }] = stages else { return None };
+        // What `run_into` executes with, on this host for as long as the program lasts.
+        let isa = match numeric {
+            Numeric::Strict => Isa::detect(),
+            Numeric::Fast => Isa::detect_fast(),
+        };
+        let fused = isa == Isa::Fma && !e.fast.is_empty();
+        let [tile] = (if fused { &e.fast } else { &e.tiles }).as_slice() else { return None };
+        let bytes = e.shape.elements().ok()? * 4;
+        if tile.dst != Dst::Output || e.sources.len() > TILE_SOURCES || bytes == 0 {
+            return None;
+        }
+        let mut of_source = [0; TILE_SOURCES];
+        for (slot, value) in of_source.iter_mut().zip(&e.sources) {
+            let Value::Slot(source) = *value else { return None };
+            // A source of another shape broadcasts, which the general path binds.
+            if slots[source as usize] != e.shape {
+                return None;
+            }
+            *slot = source;
+        }
+        let looped = kernels::DirectLoop::new(tile, fused, isa);
+        let mut reads = [0; TILE_SOURCES];
+        for (read, source) in reads.iter_mut().zip(looped.reads()) {
+            *read = of_source[source];
+        }
+        // A run checks the views the loop reads and no others, so the loop has to read every input.
+        let read = |slot: usize| looped.reads().any(|source| of_source[source] as usize == slot);
+        (0..slots.len()).all(read).then_some(Self {
+            looped,
+            shape: e.shape,
+            strides: [e.shape.dims().1 * 4, 4],
+            bytes,
+            reads,
+            slots: slots.len(),
+        })
+    }
+
+    /// Runs the loop if `inputs` and `out` are what it reads and writes, each lying whole and in order,
+    /// and says whether it did. Anything else is for [`Program::execute`] to run or to refuse.
+    #[inline(always)]
+    fn run(&self, inputs: &[View<'_>], out: &mut [u8]) -> bool {
+        if inputs.len() != self.slots || out.len() != self.bytes {
+            return false;
+        }
+        let source = |read: usize| {
+            let view = &inputs[self.reads[read] as usize];
+            if view.shape != self.shape || view.strides != self.strides {
+                return None;
+            }
+            let bytes = view.bytes.get(view.offset..view.offset.checked_add(self.bytes)?)?;
+            Some(bytes.as_chunks::<4>().0)
+        };
+        self.looped.run(source, out, CHUNK)
+    }
+}
+/// What a program keeps of how its runs go, where one kind of work is all it is.
+#[derive(Debug)]
+#[allow(clippy::large_enum_variant)] // One to a program and read on every run, which a box would add a load to.
+enum Route {
+    /// Nothing: [`Program::execute`] works it out on every run.
+    General,
+    #[cfg(target_arch = "x86_64")]
+    Product(Lone),
+    Loop(Direct),
+}
+impl Route {
+    fn of(slots: &[Shape], stages: &[Stage], numeric: Numeric) -> Self {
+        #[cfg(target_arch = "x86_64")]
+        if let Some(lone) = Lone::of(slots, stages, numeric) {
+            return Self::Product(lone);
+        }
+        Direct::of(slots, stages, numeric).map_or(Self::General, Self::Loop)
+    }
+
+    /// Runs the program by what it kept, if `inputs` and `out` are what that reads and writes, and says
+    /// whether it did.
+    #[inline(always)]
+    fn run(&self, inputs: &[View<'_>], out: &mut [u8]) -> bool {
+        match self {
+            Self::General => false,
+            #[cfg(target_arch = "x86_64")]
+            Self::Product(lone) => lone.run(inputs, out),
+            Self::Loop(direct) => direct.run(inputs, out),
+        }
+    }
+}
+
 /// The validated, reusable computation.
 #[derive(Debug)]
 pub struct Program {
@@ -267,8 +374,7 @@ pub struct Program {
     pub(crate) slots: Vec<Shape>,
     stages: Vec<Stage>,
     numeric: Numeric,
-    #[cfg(target_arch = "x86_64")]
-    lone: Option<Lone>,
+    route: Route,
 }
 
 /// What a program promises numerically. Chosen at compile time, never implied.
@@ -801,33 +907,36 @@ impl Program {
                 stages[reader].release.push(u16::try_from(temp).expect("bounded by MAX_NODES"));
             }
         }
-        #[cfg(target_arch = "x86_64")]
-        let lone = Lone::of(&slots, &stages, numeric);
-        Ok(Self {
-            _lease: lease,
-            steps,
-            slots,
-            stages,
-            numeric,
-            #[cfg(target_arch = "x86_64")]
-            lone,
-        })
+        let route = Route::of(&slots, &stages, numeric);
+        Ok(Self { _lease: lease, steps, slots, stages, numeric, route })
     }
 
     /// Whether this program is one product that keeps its route: tests only.
     #[cfg(test)]
     pub(crate) fn keeps_a_route(&self) -> bool {
         #[cfg(target_arch = "x86_64")]
-        return self.lone.is_some();
+        return matches!(self.route, Route::Product(_));
         #[cfg(not(target_arch = "x86_64"))]
         false
+    }
+
+    /// Whether this program is one elementwise loop that keeps its tile: tests only.
+    #[cfg(test)]
+    pub(crate) fn keeps_its_loop(&self) -> bool {
+        matches!(self.route, Route::Loop(_))
+    }
+
+    /// Runs by the kept route alone, and says whether it did: tests only.
+    #[cfg(test)]
+    pub(crate) fn runs_by_its_route(&self, inputs: &[View<'_>], out: &mut [u8]) -> bool {
+        self.route.run(inputs, out)
     }
 
     /// Whether this program is one product whose kernels' calls it planned: tests only.
     #[cfg(test)]
     pub(crate) fn plans_its_calls(&self) -> bool {
         #[cfg(target_arch = "x86_64")]
-        return self.lone.as_ref().is_some_and(|lone| lone.planned.is_some());
+        return matches!(&self.route, Route::Product(lone) if lone.planned.is_some());
         #[cfg(not(target_arch = "x86_64"))]
         false
     }
@@ -915,10 +1024,7 @@ impl Program {
         self.check(&views)?;
         let shape = self.output_shape();
         let mut output = budget.allocate(shape.elements()? * 4)?;
-        #[cfg(target_arch = "x86_64")]
-        if let (None, Some(lone)) = (executor, &self.lone)
-            && lone.run(&views, &mut output.bytes)
-        {
+        if executor.is_none() && self.route.run(&views, &mut output.bytes) {
             return Tensor::contiguous(output, shape);
         }
         self.execute(&views, &mut output.bytes, budget, self.isa(), CHUNK, executor)?;
@@ -931,10 +1037,7 @@ impl Program {
     /// An `Err` leaves `out` as it was: only the last stage writes to it, and that stage has its
     /// operands, its charge and its scratch before its kernel starts, which cannot fail.
     pub fn run_into(&self, inputs: &[View<'_>], out: &mut [u8], budget: &Arc<Budget>) -> Result<()> {
-        #[cfg(target_arch = "x86_64")]
-        if let Some(lone) = &self.lone
-            && lone.run(inputs, out)
-        {
+        if self.route.run(inputs, out) {
             return Ok(());
         }
         self.check(inputs)?;

@@ -16,7 +16,7 @@
 // `inline(always)` is the mechanism: it is how a body gets compiled under each instantiation's
 // target features. The matmul names (a, b, m, k, n, p) are the mathematics'.
 #![allow(clippy::inline_always, clippy::many_single_char_names, clippy::items_after_statements)]
-use crate::compute::program::{Dst, Elementwise, MOST_DEGREE, Op, Operand, TILE_STEPS, Tile, TileStep};
+use crate::compute::program::{Dst, Elementwise, MOST_DEGREE, Op, Operand, TILE_SOURCES, TILE_STEPS, Tile, TileStep};
 use crate::compute::{Shape, View};
 
 /// Elements per dispatch. `benches/compute-results` holds the sweep behind this value.
@@ -534,7 +534,8 @@ mod x86 {
     impl Arch for Avx2 {
         #[inline]
         fn run<'c, S: Start, A: Step, B: Step, C: Step>(frame: &Frame<'c>, bind: &Binding<'c>, out: &mut [Element]) {
-            // SAFETY: `Avx2` is only selected by `elementwise` after `Isa::available` confirms it.
+            // SAFETY: `Avx2` is only selected by `elementwise` and `DirectLoop::new` after `Isa::available`
+            // confirms it, on a host whose features do not change.
             unsafe { run_avx2::<S, A, B, C>(frame, bind, out) }
         }
         #[inline]
@@ -852,17 +853,21 @@ fn is_slice(bound: Bound<'_>) -> bool {
 }
 /// [`bind_tile`] for a sum of two products. Apart, so binding other tiles doesn't pay for it.
 #[inline(never)]
-fn bind_products<'a>(tile: &Tile, sources: &[Source<'a>], select: SelectProducts) -> (KernelFn, Binding<'a>) {
+fn bind_products<'a>(
+    tile: &Tile,
+    bound: impl Fn(Operand) -> Bound<'a>,
+    select: SelectProducts,
+) -> (KernelFn, Binding<'a>) {
     let [one, two, third] = tile.steps;
     // Each product's lone slice goes first.
     let pair = |a: Operand, b: Operand| {
-        let (a, b) = (bound(a, sources), bound(b, sources));
+        let (a, b) = (bound(a), bound(b));
         if is_slice(a) { (a, b) } else { (b, a) }
     };
     let ((start, x), (c, d)) = (pair(tile.start, one.x), pair(two.x, two.y));
     let unused = Bound::Value(0.0);
-    let tx = if third.op == Op::None { unused } else { bound(third.x, sources) };
-    let ty = if third.op == Op::MulAdd { bound(third.y, sources) } else { unused };
+    let tx = if third.op == Op::None { unused } else { bound(third.x) };
+    let ty = if third.op == Op::MulAdd { bound(third.y) } else { unused };
     let form = Form {
         op: third.op,
         x: is_slice(tx),
@@ -873,15 +878,14 @@ fn bind_products<'a>(tile: &Tile, sources: &[Source<'a>], select: SelectProducts
     (kernel, Binding { start, x: [x, c, tx], y: [unused, d, ty], coefficients: tile.coefficients })
 }
 
-/// The compiled loop for `tile` and its operands. Always inlined: a small call would pay for handing the
-/// result back through memory.
+/// The compiled loop for `tile` and its operands, as `bound` binds them. Always inlined: a small call
+/// would pay for handing the result back through memory.
 #[inline(always)]
 fn bind_tile<'a, R: Arch, const FUSED: bool>(
     tile: &Tile,
-    sources: &[Source<'a>],
+    bound: impl Fn(Operand) -> Bound<'a>,
     select: impl Fn(bool, [Form; TILE_STEPS]) -> KernelFn,
 ) -> (KernelFn, Binding<'a>) {
-    let bound = |operand: Operand| bound(operand, sources);
     // Most tiles leave steps unused, and most steps leave `y` unused: those bind nothing at all.
     let step = |step: TileStep| {
         let unused = Bound::Value(0.0);
@@ -922,7 +926,8 @@ fn elementwise_loop<R: Arch, const FUSED: bool>(
     (first, chunk): (usize, usize),
     (select, select_products): (impl Fn(bool, [Form; TILE_STEPS]) -> KernelFn, SelectProducts),
 ) {
-    let bind = |tile: &Tile| bind_tile::<R, FUSED>(tile, sources, &select);
+    let bound = |operand: Operand| bound(operand, sources);
+    let bind = |tile: &Tile| bind_tile::<R, FUSED>(tile, bound, &select);
     let any_walk = sources.iter().any(|source| matches!(source, Source::Walk(_)));
     let width = out.len().min(chunk);
     let (registers, walked) = scratch.split_at_mut(registers_used * width);
@@ -938,7 +943,7 @@ fn elementwise_loop<R: Arch, const FUSED: bool>(
         }
         for tile in tiles {
             if tile.sums_products() {
-                let (kernel, binding) = bind_products(tile, sources, select_products);
+                let (kernel, binding) = bind_products(tile, bound, select_products);
                 run_tile(kernel, tile.dst, &binding, (registers, registers_used, width), walked, first, out);
                 continue;
             }
@@ -951,7 +956,7 @@ fn elementwise_loop<R: Arch, const FUSED: bool>(
         .iter()
         .map(|tile| {
             let (kernel, binding) =
-                if tile.sums_products() { bind_products(tile, sources, select_products) } else { bind(tile) };
+                if tile.sums_products() { bind_products(tile, bound, select_products) } else { bind(tile) };
             (kernel, tile.dst, binding)
         })
         .collect();
@@ -1177,6 +1182,111 @@ pub(crate) fn elementwise(
             (first, chunk),
             (select_strict::<Base>, select_products_plain::<Base>),
         ),
+    }
+}
+
+/// One tile from sources that lie in the output's order into the whole output, bound when its program
+/// is compiled: what [`elementwise`] does for a stage that is one such tile, without the registers, the
+/// walks and the scratch such a stage has none of, and without choosing the loop again on every run.
+#[derive(Clone, Copy)]
+pub(crate) struct DirectLoop {
+    kernel: KernelFn,
+    /// The tile's operands, with a mark where each source's elements go.
+    binding: Binding<'static>,
+    /// Which operand is which source, `count` of them: the start is operand 0, the steps' `x` are 1 to
+    /// 3 and their `y` 4 to 6.
+    places: [(u8, u8); TILE_SOURCES],
+    count: usize,
+}
+impl std::fmt::Debug for DirectLoop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DirectLoop").field("places", &&self.places[..self.count]).finish_non_exhaustive()
+    }
+}
+impl DirectLoop {
+    /// The loop for `tile`, whose operands are constants and at most [`TILE_SOURCES`] sources, on this
+    /// host for as long as the program lasts. `fused` says the tile is a `Numeric::Fast` one, which
+    /// `Isa::Fma` alone runs.
+    pub(crate) fn new(tile: &Tile, fused: bool, isa: Isa) -> Self {
+        // Each source stands in as a slice whose length says which it is, so that whatever order the
+        // binding puts its operands in can be read back from it.
+        static MARKS: [Element; TILE_SOURCES] = [[0; 4]; TILE_SOURCES];
+        fn bind<R: Arch, const FUSED: bool>(
+            tile: &Tile,
+            (select, select_products): (impl Fn(bool, [Form; TILE_STEPS]) -> KernelFn, SelectProducts),
+        ) -> (KernelFn, Binding<'static>) {
+            let bound = |operand: Operand| match operand {
+                Operand::Constant(value) => Bound::Value(value),
+                Operand::Source(source) => Bound::Direct(&MARKS[..source as usize]),
+                Operand::Register(_) => unreachable!("a lone tile into the output reads no register"),
+            };
+            if tile.sums_products() {
+                bind_products(tile, bound, select_products)
+            } else {
+                bind_tile::<R, FUSED>(tile, bound, &select)
+            }
+        }
+        assert!(isa.available(), "{isa:?} is not available on this host");
+        let (kernel, binding) = match (isa, fused) {
+            #[cfg(target_arch = "x86_64")]
+            (Isa::Fma, true) => {
+                bind::<x86::Fma, true>(tile, (select_fast::<x86::Fma>, select_products_fused::<x86::Fma>))
+            }
+            #[cfg(target_arch = "aarch64")]
+            (Isa::Fma, true) => bind::<Base, true>(tile, (select_fast::<Base>, select_products_fused::<Base>)),
+            #[cfg(target_arch = "x86_64")]
+            (Isa::Avx2 | Isa::Fma, _) => {
+                bind::<x86::Avx2, false>(tile, (select_strict::<x86::Avx2>, select_products_plain::<x86::Avx2>))
+            }
+            _ => bind::<Base, false>(tile, (select_strict::<Base>, select_products_plain::<Base>)),
+        };
+        let operands = [binding.start].into_iter().chain(binding.x).chain(binding.y);
+        let mut places = [(0, 0); TILE_SOURCES];
+        let mut count = 0;
+        for (place, operand) in operands.enumerate() {
+            if let Bound::Direct(mark) = operand {
+                places[count] = (place as u8, mark.len() as u8);
+                count += 1;
+            }
+        }
+        Self { kernel, binding, places, count }
+    }
+
+    /// Which source each of the tile's slice operands reads, in the order [`DirectLoop::run`] asks.
+    pub(crate) fn reads(&self) -> impl Iterator<Item = usize> {
+        self.places[..self.count].iter().map(|&(_, source)| source as usize)
+    }
+
+    /// The tile into `out`, `chunk` elements at a time, over what `source` gives for each of
+    /// [`DirectLoop::reads`]: exactly the output's elements each. Runs nothing and says so if `source`
+    /// gives nothing for one of them.
+    #[inline(always)]
+    pub(crate) fn run<'a>(
+        &self,
+        source: impl Fn(usize) -> Option<&'a [Element]>,
+        out: &mut [u8],
+        chunk: usize,
+    ) -> bool {
+        let (out, _) = out.as_chunks_mut::<4>();
+        let mut binding: Binding<'a> = self.binding;
+        for (read, &(place, _)) in self.places[..self.count].iter().enumerate() {
+            let Some(elements) = source(read) else { return false };
+            assert_eq!(elements.len(), out.len(), "a source is the output's elements long");
+            let bound = Bound::Direct(elements);
+            match place {
+                0 => binding.start = bound,
+                1..=3 => binding.x[place as usize - 1] = bound,
+                _ => binding.y[place as usize - 4] = bound,
+            }
+        }
+        let mut start = 0;
+        for piece in out.chunks_mut(chunk) {
+            let len = piece.len();
+            let frame = Frame { boundary: 0, before: &[], after: &[], walked: &[], width: len, start, len };
+            (self.kernel)(&frame, &binding, piece);
+            start += len;
+        }
+        true
     }
 }
 

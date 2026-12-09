@@ -693,6 +693,118 @@ const PLANNED: [((usize, usize, usize), bool); 48] = [
     ((10, 64, 17), true),
     ((3, 64, 25), true),
 ];
+/// A program that is one loop over inputs of its output's shape keeps that loop, and takes it only for
+/// inputs lying whole and in order: the general path's bits either way, at every length around a chunk,
+/// its refusals unchanged, nothing written outside the output and nothing written at all when a run is
+/// refused.
+#[test]
+fn a_lone_loop_takes_its_kept_route_only_for_inputs_lying_whole_and_in_order() {
+    let budget = Budget::new(1 << 24);
+    let values = |count: usize, seed: usize| -> Vec<f32> {
+        (0..count).map(|i| ((i * 7 + seed * 5) % 23) as f32 * 0.37 - 2.3).collect()
+    };
+    let shifted = |values: &[f32], shape: Shape, shift: usize| {
+        let mut bytes = vec![0u8; shift];
+        bytes.extend_from_slice(&bytes_of(values));
+        bytes.extend_from_slice(&[0u8; 5]);
+        Tensor::from_storage(Arc::new(Vector(bytes)), shape, shift, [shape.dims().1 * 4, 4]).unwrap()
+    };
+    let bits = |bytes: &[u8]| floats(bytes).iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    let mut kept_once = 0;
+    for (rows, cols) in [(1, 1), (1, 4), (3, 7), (1, 1023), (4, 256), (5, 205), (1, 2500)] {
+        let domain = Domain::new(1 << 10, 1 << 10);
+        let whole = Shape::Matrix(rows, cols);
+        let slot = |id, shape| Expr::slot(id, shape, domain.clone()).unwrap();
+        let number = |value| Expr::constant(value, domain.clone()).unwrap();
+        let (x, y, z, w) = (slot(0, whole), slot(1, whole), slot(2, whole), slot(3, whole));
+        let (single, row) = (slot(1, Shape::Matrix(1, 1)), slot(1, Shape::Matrix(1, cols)));
+        let polynomial =
+            [0.25, -0.5, 0.125, 0.75].iter().fold(x.clone(), |v, c| v.mul(&x).unwrap().add(&number(*c)).unwrap());
+        let long = [&y, &z, &w, &y, &z, &w, &y].iter().fold(x.clone(), |v, o| v.add(o).unwrap().relu().unwrap());
+        // Each graph, the shapes of its inputs and whether it is one loop over inputs of the output's shape.
+        let cases: Vec<(&str, Expr, Vec<Shape>, bool)> = vec![
+            ("a sum", x.add(&y).unwrap(), vec![whole; 2], true),
+            ("a product and a sum", x.mul(&y).unwrap().add(&z).unwrap(), vec![whole; 3], true),
+            ("a rectifier", x.relu().unwrap(), vec![whole], true),
+            ("a constant", x.add(&number(0.5)).unwrap(), vec![whole], true),
+            ("a square", x.mul(&x).unwrap(), vec![whole], true),
+            ("three steps", x.add(&y).unwrap().relu().unwrap().mul(&x).unwrap(), vec![whole; 2], true),
+            ("two products", x.mul(&y).unwrap().add(&z.mul(&w).unwrap()).unwrap(), vec![whole; 4], true),
+            ("a polynomial", polynomial, vec![whole], true),
+            ("inputs read out of order", z.mul(&y).unwrap().add(&x).unwrap().relu().unwrap(), vec![whole; 3], true),
+            ("one value for all", x.add(&single).unwrap(), vec![whole, Shape::Matrix(1, 1)], rows * cols == 1),
+            ("one row for all", x.add(&row).unwrap(), vec![whole, Shape::Matrix(1, cols)], rows == 1),
+            ("more than one loop", long, vec![whole; 4], false),
+        ];
+        for (name, graph, shapes, kept) in cases {
+            for numeric in [Numeric::Strict, Numeric::Fast] {
+                let program = graph.compile_with(numeric).unwrap();
+                let isa = if numeric == Numeric::Fast { Isa::detect_fast() } else { Isa::detect() };
+                let label = format!("{name} {rows}x{cols} {numeric:?}");
+                assert_eq!(program.keeps_its_loop(), kept, "{label}");
+                kept_once += usize::from(kept);
+                let size = rows * cols * 4;
+                let data: Vec<Vec<f32>> =
+                    shapes.iter().enumerate().map(|(i, shape)| values(shape.elements().unwrap(), i + 1)).collect();
+                let tensors: Vec<Tensor> =
+                    data.iter().zip(&shapes).enumerate().map(|(i, (v, shape))| shifted(v, *shape, i + 1)).collect();
+                // The general path, which an instantiation named by the caller always takes.
+                let general = |views: &[View<'_>]| {
+                    let mut want = vec![0u8; size];
+                    program.run_with(views, &mut want, &budget, isa, CHUNK).unwrap();
+                    bits(&want)
+                };
+                let views: Vec<View<'_>> = tensors.iter().map(Tensor::borrow).collect();
+                let want = general(&views);
+                let mut out = Guarded::new(size, 1);
+                program.run_into(&views, out.out(), &budget).unwrap();
+                out.assert_guards(&label);
+                assert_eq!(bits(out.out()), want, "{label}");
+                let mut routed = Guarded::new(size, 3);
+                assert_eq!(program.runs_by_its_route(&views, routed.out()), kept, "{label}");
+                routed.assert_guards(&label);
+                assert!(!kept || bits(routed.out()) == want, "{label} by its route");
+                let made = program.run(&tensors.iter().collect::<Vec<_>>(), &budget).unwrap();
+                let made = made.borrow();
+                assert_eq!(bits(&made.bytes[made.offset..made.offset + size]), want, "{label} into a new tensor");
+                // Inputs the route was not made for: each in turn spread apart, or lying by columns.
+                for other in 0..shapes.len() {
+                    let (r, c) = shapes[other].dims();
+                    for transposed in [false, true] {
+                        let moved = laid_out(&data[other], r, c, 2, transposed);
+                        let mut views = views.clone();
+                        views[other] = moved.borrow();
+                        let mut out = Guarded::new(size, 2);
+                        program.run_into(&views, out.out(), &budget).unwrap();
+                        out.assert_guards(&label);
+                        assert_eq!(bits(out.out()), want, "{label} with input {other} laid out otherwise");
+                        let mut untouched = vec![0xa5u8; size];
+                        assert!(!program.runs_by_its_route(&views, &mut untouched), "{label} with input {other}");
+                        assert!(untouched.iter().all(|byte| *byte == 0xa5), "{label}: a route not taken wrote");
+                    }
+                }
+                // What every run refuses, without a byte written.
+                let mut untouched = vec![0xa5u8; size + 4];
+                let taller = shifted(&values((rows + 1) * cols, 2), Shape::Matrix(rows + 1, cols), 0);
+                let reshaped = shifted(&data[0], Shape::Matrix(cols, rows), 0);
+                let more: Vec<View<'_>> = views.iter().copied().chain([views[0]]).collect();
+                assert!(program.run_into(&views[1..], &mut untouched[..size], &budget).is_err(), "{label}");
+                assert!(program.run_into(&more, &mut untouched[..size], &budget).is_err(), "{label}");
+                // The second has as many elements, lying whole and in order, in rows of another length.
+                for first in [Some(&taller), (rows != cols).then_some(&reshaped)].into_iter().flatten() {
+                    let mut views = views.clone();
+                    views[0] = first.borrow();
+                    assert!(program.run_into(&views, &mut untouched[..size], &budget).is_err(), "{label}");
+                }
+                assert!(program.run_into(&views, &mut untouched[..size - 4], &budget).is_err(), "{label}");
+                assert!(program.run_into(&views, &mut untouched, &budget).is_err(), "{label}");
+                assert!(untouched.iter().all(|byte| *byte == 0xa5), "{label}: a refused run wrote");
+            }
+        }
+    }
+    assert_eq!(kept_once, 7 * 2 * 9 + 2 + 2 * 4, "every kind of loop was kept at every length");
+}
+
 /// A fused program that is one product plans its kernels' calls where they compute all of it in few
 /// calls, a strict one never, and either way the product is the general path's to the bit, inside its
 /// output.
