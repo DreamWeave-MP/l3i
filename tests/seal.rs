@@ -339,3 +339,47 @@ fn a_weak_metatable_on_the_chain_is_refused() {
     assert!(error.contains("weak metatable"), "{error}");
     assert!(!runtime.is_sealed());
 }
+
+/// A sandboxed thread reads the globals through a proxy, one level more: a thread is refused,
+/// and left as it was, where the proxy would take the chain past what a seal accepts.
+#[test]
+fn a_thread_reserves_a_level_for_its_proxy() {
+    let runtime_with = |depth: usize| {
+        let runtime = Runtime::new().unwrap();
+        let source = format!(
+            "globals = _G local t = {{ x = 1 }} for _ = 2, {depth} do t = setmetatable({{}}, {{ __index = t }}) end \
+             setmetatable(_G, {{ __index = t }})"
+        );
+        runtime.initialize(&source).unwrap();
+        runtime
+    };
+    let run = |runtime: &Runtime, thread: &l3i::thread::Thread, source: &str| -> bool {
+        let chunk = thread
+            .with_stack(&runtime.stack(), |stack| {
+                stack.with_frame(|frame| {
+                    let chunk = runtime.load(frame, "=t", source, &l3i::source::CompileOptions::default())?;
+                    l3i::value::Function::from_value(l3i::value::Value::store(chunk)?)
+                })
+            })
+            .unwrap();
+        let l3i::thread::Resume::Finished(values) = thread.start(&runtime.stack(), &chunk, ()).unwrap() else {
+            panic!("the chunk yielded")
+        };
+        values[0].with_value(&runtime.stack(), |_, view| view.read::<bool>()).unwrap()
+    };
+    let deepest = (1..32).take_while(|&depth| runtime_with(depth).exec("assert(x == 1)").is_ok()).last().unwrap();
+    let runtime = runtime_with(deepest);
+    runtime.exec("assert(x == 1)").unwrap();
+    let thread = runtime.new_thread().unwrap();
+    let error = thread.sandbox(&runtime.stack()).unwrap_err().to_string();
+    assert!(error.contains("deeper than 16"), "{error}");
+    assert!(
+        run(&runtime, &thread, "return rawequal(getfenv(1), globals) and x == 1"),
+        "the thread kept the main globals"
+    );
+    let runtime = runtime_with(deepest - 1);
+    runtime.exec("assert(x == 1)").unwrap();
+    let thread = runtime.new_thread().unwrap();
+    thread.sandbox(&runtime.stack()).unwrap();
+    assert!(run(&runtime, &thread, "return not rawequal(getfenv(1), globals) and x == 1"));
+}

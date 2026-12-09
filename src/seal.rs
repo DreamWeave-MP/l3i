@@ -108,7 +108,7 @@ pub(crate) unsafe fn seal(state: *mut ffi::lua_State, env: c_int) {
         let top = ffi::lua_gettop(state);
         let env = ffi::lua_absindex(state, env);
         ffi::luaL_checkstack(state, STACK_NEEDED, c"sealing an environment".as_ptr());
-        let held = check_and_hold(state, env);
+        let held = check_and_hold(state, env, CHAIN_LIMIT);
         // Prepare. The keys the commit writes, held so that it creates no string.
         let getfenv_key = push_string(state, c"getfenv");
         let setfenv_key = push_string(state, c"setfenv");
@@ -141,17 +141,17 @@ pub(crate) unsafe fn seal(state: *mut ffi::lua_State, env: c_int) {
     }
 }
 
-/// Checks that the environment at `env` (absolute) can be sealed, raising where it cannot, and
-/// changes nothing.
+/// Checks that the environment at `env` can be sealed with `reserved` levels to spare on its
+/// chain (a thread's globals proxy takes one), raising where it cannot, and changes nothing.
 ///
 /// # Safety
 /// As [`seal`].
-pub(crate) unsafe fn check(state: *mut ffi::lua_State, env: c_int) {
+pub(crate) unsafe fn check(state: *mut ffi::lua_State, env: c_int, reserved: usize) {
     unsafe {
         let top = ffi::lua_gettop(state);
         let env = ffi::lua_absindex(state, env);
         ffi::luaL_checkstack(state, STACK_NEEDED, c"sealing an environment".as_ptr());
-        check_and_hold(state, env);
+        check_and_hold(state, env, CHAIN_LIMIT - reserved);
         ffi::lua_settop(state, top);
     }
 }
@@ -205,16 +205,16 @@ impl Held {
 
 /// The check pass: raises where the environment at `env` cannot be sealed, and pushes the
 /// [`Held`] slots.
-unsafe fn check_and_hold(state: *mut ffi::lua_State, env: c_int) -> Held {
+unsafe fn check_and_hold(state: *mut ffi::lua_State, env: c_int, limit: usize) -> Held {
     unsafe {
-        check_chain(state, env);
+        check_chain(state, env, limit);
         let first = ffi::lua_gettop(state) + 1;
         for name in LIBRARIES {
             ffi::lua_pushvalue(state, env);
             lookup(state, name);
             match ffi::lua_type(state, -1) {
                 ffi::LUA_TNIL => {}
-                ffi::LUA_TTABLE => check_chain(state, ffi::lua_gettop(state)),
+                ffi::LUA_TTABLE => check_chain(state, ffi::lua_gettop(state), CHAIN_LIMIT),
                 _ => ffi::luaL_errorL(
                     state,
                     c"cannot seal an environment whose '%s' is not a table: it names one of Luau's libraries".as_ptr(),
@@ -224,7 +224,7 @@ unsafe fn check_and_hold(state: *mut ffi::lua_State, env: c_int) -> Held {
         }
         for library in first..first + LIBRARIES.len() as c_int {
             if ffi::lua_istable(state, library) && crate::readonly::push_backing(state, library) {
-                check_chain(state, ffi::lua_gettop(state));
+                check_chain(state, ffi::lua_gettop(state), CHAIN_LIMIT);
             } else {
                 ffi::lua_pushnil(state);
             }
@@ -288,12 +288,12 @@ unsafe fn lookup(state: *mut ffi::lua_State, name: &CStr) {
 /// Raises unless every lookup through the table at `at` and its metatable chain reads a value
 /// that stays put: no `__index` function, no `__newindex`, no weak table (`__mode`, whose
 /// entries the collector clears whether the table is frozen or not) and no weak metatable (which
-/// could lose `__index` itself), at most [`CHAIN_LIMIT`] levels deep. Reads only.
-unsafe fn check_chain(state: *mut ffi::lua_State, at: c_int) {
+/// could lose `__index` itself), at most `limit` levels deep. Reads only.
+unsafe fn check_chain(state: *mut ffi::lua_State, at: c_int, limit: usize) {
     unsafe {
         let top = ffi::lua_gettop(state);
         ffi::lua_pushvalue(state, at);
-        for _ in 0..CHAIN_LIMIT {
+        for _ in 0..limit {
             if ffi::lua_getmetatable(state, -1) == 0 {
                 ffi::lua_settop(state, top);
                 return;
