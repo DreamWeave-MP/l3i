@@ -707,140 +707,78 @@ fn a_held_argument_is_evaluated_in_order() {
 }
 
 #[test]
-fn a_name_that_only_looks_like_a_builtin_is_read_before_its_arguments() {
-    // `buffer.readCustom` is no builtin of Luau's, so its callee is read first even here, where
-    // the environment's `buffer` is one the program made.
-    run(r"
-        local env = getfenv()
-        env.buffer = { readCustom = function(x) return 10 + x end }
-        local t = setmetatable({}, { __index = function()
-            env.buffer.readCustom = function(x) return 20 + x end
-            return nil
-        end })
-        local total = 0
-        for i = 1, 2 do
-            local n = buffer.readCustom(t.x ?? 0)
-            total += n
-        end
-        assert(total == 30, total)
-    ");
-}
-
-#[test]
-fn select_beside_no_varargs_is_read_before_its_arguments() {
-    // Luau compiles `select` as a fastcall only over `...`; here it reads `select` first.
-    let program = "
-        local env = getfenv()
-        env.select = function(i, x) return 10 + x end
-        local t = setmetatable({}, { __index = function()
-            env.select = function(i, x) return 20 + x end
-            return nil
-        end })
-        return select(1, (t.x ?? 0) + 0)";
-    for total in totals(program, &l3i::source::CompileOptions::default()) {
-        assert_eq!(total, "10");
-    }
-}
-
-#[test]
-fn a_disabled_builtin_is_read_before_its_arguments() {
-    use l3i::source::CompileOptions;
-    let program = "
-        local env = getfenv()
-        env.tostring = function(x) return 10 + x end
-        local t = setmetatable({}, { __index = function()
-            env.tostring = function(x) return 20 + x end
-            return nil
-        end })
-        return tostring((t.x ?? 0) + 0)";
-    let disabled_builtins = vec![std::ffi::CString::new("tostring").unwrap()];
-    let options = CompileOptions { optimization_level: 1, disabled_builtins, ..CompileOptions::default() };
-    for total in totals(program, &options) {
-        assert_eq!(total, "10");
-    }
-}
-
-#[test]
-fn a_disabled_buffer_write_alias_is_read_before_its_argument() {
-    use l3i::source::CompileOptions;
-    for width in [8, 16, 32] {
-        for (disabled, called) in [('i', 'u'), ('u', 'i')] {
-            let disabled = format!("write{disabled}{width}");
-            let called = format!("write{called}{width}");
-            let setup = format!("local spelling = {{ {disabled} = true }}");
-            let options = CompileOptions {
-                optimization_level: 1,
-                disabled_builtins: vec![std::ffi::CString::new(format!("buffer.{disabled}")).unwrap()],
-                ..CompileOptions::default()
-            };
-            assert_call_order(&format!("buffer.{called}"), "buffer", &setup, &options, "12");
+fn a_missing_library_is_read_when_luau_would() {
+    // Only a library the environment holds is a stable callee. Without `math`, the lowering reads
+    // `math.abs` where Luau reads it, whether that raises before the argument or not.
+    use l3i::Runtime;
+    use l3i::libraries::Library;
+    use l3i::source::{CompileOptions, LoadScope};
+    let program = |value: &str| {
+        format!(
+            "local reads = 0
+            local t = setmetatable({{}}, {{ __index = function() reads += 1 return nil end }})
+            local ok = pcall(function() return math.abs({value}) end)
+            return reads * 10 + (if ok then 1 else 0)"
+        )
+    };
+    let run = |value: &str, level: u8, with_math: bool| {
+        let runtime = Runtime::builder().standard_libraries(false).build().unwrap();
+        runtime.open_library(Library::Base).unwrap();
+        if with_math {
+            runtime.open_library(Library::Math).unwrap();
         }
-    }
-}
-
-#[test]
-fn builtin_hoisting_respects_effective_optimization() {
-    use l3i::source::CompileOptions;
-    for level in 0..=2 {
         let options = CompileOptions { optimization_level: level, ..CompileOptions::default() };
-        for (header, attribute, expected) in [
-            ("", "", if level == 0 { "12" } else { "21" }),
-            ("--!optimize 0\n", "", "12"),
-            ("--!optimize 1\n", "", "21"),
-            ("--!optimize 2\n--!optimize 0\n", "", "12"),
-            ("--!native\n--!optimize 0\n", "", "12"),
-            ("--!optimize 0\n--!native\n", "", "21"),
-            ("--!optimize 0\n", "@native ", "21"),
-        ] {
-            let setup = format!("{attribute}local function marked() end");
-            assert_call_order("math.abs", "math", &format!("{header}{setup}"), &options, expected);
+        let stack = runtime.stack();
+        let chunk = stack.load_source("=missing", &program(value), &options).unwrap();
+        chunk.invoke::<f64, _>(&stack, ()).unwrap()
+    };
+    for level in 0..=2 {
+        for with_math in [false, true] {
+            let (lowered, luau) = (run("t.x ?? 0", level, with_math), run("t.x or 0", level, with_math));
+            assert_eq!(lowered, luau, "O{level}, math {with_math}");
         }
     }
 }
 
 #[test]
-fn assigned_globals_in_nested_expressions_block_builtin_hoisting() {
-    use l3i::source::CompileOptions;
-    for (setup, expected) in [
-        ("local function unused() return [for _ in {} => function() math = nil end] end", "12"),
-        ("local function unused() math ??= {} end", "12"),
-        ("local function unused() t[(function() math = nil end)()] = 1 end", "12"),
-        ("local function unused(): typeof((function() math = nil end)()) end", "21"),
-    ] {
-        assert_call_order("math.abs", "math", setup, &CompileOptions::default(), expected);
+fn host_initialization_reads_its_callee_first() {
+    // `initialize` runs before the globals are sealed, so a global callee may change while its
+    // arguments run: the lowering takes no global as stable there.
+    for value in ["t.x ?? 0", "t.x or 0"] {
+        let runtime = l3i::Runtime::new().unwrap();
+        runtime
+            .initialize(&format!(
+                "f = function(a) return 10 + a end
+                local t = setmetatable({{}}, {{ __index = function() f = function(a) return 20 + a end return nil end }})
+                result = f({value})"
+            ))
+            .unwrap();
+        assert_eq!(runtime.eval::<f64>("return result").unwrap(), 10.0, "{value}");
     }
 }
 
-// The two digits record callee lookup and RHS evaluation in the order they happen.
-fn assert_call_order(callee: &str, library: &str, setup: &str, options: &l3i::source::CompileOptions, expected: &str) {
-    for operator in ["or", "??"] {
-        let program = format!(
-            "{setup}
-            local events = 0
-            getfenv().{library} = setmetatable({{}}, {{ __index = function()
-                events = events * 10 + 1
-                return function(x) return x end
-            end }})
-            local function rhs()
-                events = events * 10 + 2
-                return nil
-            end
-            local result = {callee}((rhs() {operator} 0) + 0)
-            return events + result"
-        );
-        for total in totals(&program, options) {
-            assert_eq!(total, expected, "{program}");
-        }
-    }
+#[test]
+fn a_template_runs_only_where_its_libraries_are() {
+    use l3i::sandbox::SandboxOptions;
+    use l3i::value::Table;
+    let runtime = l3i::Runtime::new().unwrap();
+    let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
+    let template = sandbox.load_template(&runtime, "t.lua", "return math.abs(-(nil ?? 2))").unwrap();
+    let bare = Table::new(&runtime.stack(), 0, 0).unwrap();
+    let error = sandbox.instantiate(&runtime, &template, Some(&bare)).unwrap_err().to_string();
+    assert!(error.contains("lacks a Luau library"), "{error}");
+    let full = sandbox.instantiate(&runtime, &template, None).unwrap();
+    assert_eq!(full.invoke::<f64, _>(&runtime.stack(), ()).unwrap(), 2.0);
 }
 
 /// What a held argument's call does, under the compile options `options`: the total of a
-/// program whose metamethod replaces the callee while the argument is evaluated, interpreted and,
-/// with `jit`, natively. Every run has a runtime of its own, as the program changes its globals.
+/// program whose metamethod may replace the callee while the argument is evaluated, interpreted
+/// and, with `jit`, natively. Every run has a runtime of its own, whose host set up `HOST`.
 fn totals(program: &str, options: &l3i::source::CompileOptions) -> Vec<String> {
     use l3i::Runtime;
     use l3i::source::LoadScope;
     let total = |runtime: &Runtime| {
+        runtime.initialize(HOST).map_err(|error| error.to_string())?;
         let stack = runtime.stack();
         let chunk = stack.load_source("=order", program, options).map_err(|error| error.to_string())?;
         chunk.invoke::<f64, _>(&stack, ()).map(|total| total.to_string()).map_err(|error| error.to_string())
@@ -858,86 +796,34 @@ fn totals(program: &str, options: &l3i::source::CompileOptions) -> Vec<String> {
     seen
 }
 
-/// The calls an argument may be held before, and whose callee the argument replaces: a name Luau
-/// has a builtin for, through `getfenv` or a field, one that only looks like one, a local and a
-/// table's field, `select` beside no `...`, and builtins whose last argument the dialect may make
-/// a call, which Luau takes for many values. The global each reads, its setup, the replacement,
-/// and the call around `{V}`.
-const CALLEES: [(&str, &str, &str, &str); 18] = [
-    (
-        "buffer",
-        "env.buffer = setmetatable({ readCustom = old }, { __index = libs.buffer })",
-        "env.buffer.readCustom = new",
-        "buffer.readCustom({V})",
-    ),
-    (
-        "math",
-        "env.math = setmetatable({ max = old }, { __index = libs.math })",
-        "env.math = setmetatable({ max = new }, { __index = libs.math })",
-        "math.max({V}, 0)",
-    ),
-    ("math", "env.math = setmetatable({ abs = old }, { __index = libs.math })", "math.abs = new", "math.abs({V})"),
-    (
-        "bit32",
-        "env.bit32 = setmetatable({ band = old }, { __index = libs.bit32 })",
-        "env.bit32.band = new",
-        "bit32.band({V}, 255)",
-    ),
-    (
-        "math",
-        "env.math = setmetatable({ clamp = old }, { __index = libs.math })",
-        "env.math.clamp = new",
-        "math.clamp({V}, 0, 9)",
-    ),
-    ("tonumber", "env.tonumber = old", "env.tonumber = new", "tonumber({V})"),
-    (
-        "math",
-        "env.math = setmetatable({ max = old }, { __index = libs.math })",
-        "env.math.max = new",
-        "math.max({V}, two())",
-    ),
-    ("", "local f = old", "f = new", "f({V})"),
-    ("", "local lib = { f = old }", "lib.f = new", "lib.f({V})"),
-    ("select", "env.select = old", "env.select = new", "select(1, {V})"),
-    ("select", "env.select = old", "env.select = new", "select(1, ({V}) + 0)"),
-    ("tostring", "env.tostring = old", "env.tostring = new", "tostring(({V}) + 0)"),
-    (
-        "vector",
-        "env.vector = setmetatable({ create = old }, { __index = libs.vector })",
-        "env.vector.create = new",
-        "vector.create({V}, 0)",
-    ),
-    (
-        "math",
-        "env.math = setmetatable({ max = old }, { __index = libs.math })",
-        "env.math.max = new",
-        "math.max({V}, u.y ?? 0)",
-    ),
-    (
-        "math",
-        "env.math = setmetatable({ max = old }, { __index = libs.math })",
-        "env.math.max = new",
-        "math.max({V}, u?.y)",
-    ),
-    (
-        "math",
-        "env.math = setmetatable({ max = old }, { __index = libs.math })",
-        "env.math.max = new",
-        "math.max({V}, sum[for k in range(1, 2) => k])",
-    ),
-    (
-        "math",
-        "env.math = setmetatable({ max = old }, { __index = libs.math })",
-        "env.math.max = new",
-        "math.max({V}, #us[1:2])",
-    ),
-    (
-        "math",
-        "layout B = { p: f32 } local b = buffer.create(8)
-env.math = setmetatable({ max = old }, { __index = libs.math })",
-        "env.math.max = new",
-        "math.max({V}, b[B.p @ 0])",
-    ),
+/// The host's globals: a function, and tables whose members a script may replace.
+const HOST: &str = "hostf = function(a) return 10 + a end
+host = { f = function(a) return 10 + a end, lib = { f = function(a) return 10 + a end } }";
+
+/// The calls an argument may be held before: callees an argument can replace (a local, a field of
+/// a script's table, a field of a host's table held in a global, one nested deeper), which are read
+/// first, and callees it cannot (a global, a member of a Luau library, builtin or not), which may
+/// be read after it. The setup, what the argument's metamethod does, and the call around `{V}`.
+const CALLEES: [(&str, &str, &str); 19] = [
+    ("local f = old", "f = new", "f({V})"),
+    ("local lib = { f = old }", "lib.f = new", "lib.f({V})"),
+    ("", "host.f = new", "host.f({V})"),
+    ("", "host.lib.f = new", "host.lib.f({V})"),
+    ("", "host.lib = { f = new }", "host.lib.f({V})"),
+    ("", "", "hostf({V})"),
+    ("", "", "buffer.len(buffer.create({V}))"),
+    ("", "", "math.max({V}, 0)"),
+    ("", "", "math.abs({V})"),
+    ("", "", "bit32.band({V}, 255)"),
+    ("", "", "math.clamp({V}, 0, 9)"),
+    ("", "", "tonumber({V})"),
+    ("", "", "math.max({V}, two())"),
+    ("", "", "select(1, {V})"),
+    ("", "", "tonumber(tostring(({V}) + 0))"),
+    ("", "", "vector.magnitude(vector.create({V}, 0, 0))"),
+    ("", "", "math.max({V}, u.y ?? 0)"),
+    ("", "", "math.max({V}, sum[for k in range(1, 2) => k])"),
+    ("layout B = { p: f32 } local b = buffer.create(8)", "", "math.max({V}, b[B.p @ 0])"),
 ];
 /// Statements that may hold what they evaluate first, around the call `{C}`.
 const STATEMENTS: [&str; 8] = [
@@ -955,13 +841,11 @@ const STATEMENTS: [&str; 8] = [
 const VALUES: [(&str, &str); 2] = [("t.x ?? 0", "t.x or 0"), ("t.x?.y ?? 0", "(t.x and t.x.y) or 0")];
 
 fn order_program(callee: usize, statement: &str, looped: bool, value: &str) -> String {
-    let (_, setup, replace, call) = CALLEES[callee];
+    let (setup, replace, call) = CALLEES[callee];
     let body = statement.replace("{C}", call).replace("{V}", value);
     let body = if looped { format!("for i = 1, 2 do {body} end") } else { format!("{body}\n{body}") };
     format!(
-        "local env = getfenv()
-local old, new = function(a) return 10 + a end, function(a) return 20 + a end
-local libs = {{ math = math, bit32 = bit32, buffer = buffer, vector = vector }}
+        "local old, new = function(a) return 10 + a end, function(a) return 20 + a end
 local box, acc, u, us = {{ n = 0 }}, {{}}, {{}}, {{ 1, 2 }}
 local function id(x) return x end
 local function two() return 0 end
@@ -973,44 +857,20 @@ return total + box.n"
     )
 }
 
-fn compile_options(callee: usize) -> Vec<(String, l3i::source::CompileOptions)> {
+/// The optimization levels: Luau's own order differs between them (a builtin it compiles as a
+/// fastcall evaluates its arguments first), and the lowering must agree with every one.
+fn compile_options() -> Vec<(String, l3i::source::CompileOptions)> {
     use l3i::source::CompileOptions;
-    let mut all: Vec<_> = (0..=2u8)
+    (0..=2u8)
         .map(|level| (format!("O{level}"), CompileOptions { optimization_level: level, ..CompileOptions::default() }))
-        .collect();
-    let global = CALLEES[callee].0;
-    let name = |name: &str| std::ffi::CString::new(name).unwrap();
-    if !global.is_empty() {
-        let mutable_globals = vec![name(global)];
-        all.push((format!("O2, {global} mutable"), CompileOptions { mutable_globals, ..CompileOptions::default() }));
-        // Disabled by the name it is called by, and, for the vector constructor, by the other
-        // name an option gives the same builtin.
-        let called = CALLEES[callee].3.split('(').next().unwrap();
-        for level in 1..=2u8 {
-            let disabled_builtins = vec![name(called)];
-            let options = CompileOptions { optimization_level: level, disabled_builtins, ..CompileOptions::default() };
-            all.push((format!("O{level}, {called} disabled"), options));
-        }
-        if called == "vector.create" {
-            for (lib, ctor, spelled) in [(None, "vec", "vec"), (Some("lib"), "make", "lib.make")] {
-                let options = CompileOptions {
-                    vector_lib: lib.map(name),
-                    vector_ctor: Some(name(ctor)),
-                    disabled_builtins: vec![name(spelled)],
-                    ..CompileOptions::default()
-                };
-                all.push((format!("O2, {spelled} disabled"), options));
-            }
-        }
-    }
-    all
+        .collect()
 }
 
 #[test]
 fn a_held_argument_reads_its_callee_when_luau_would() {
     let mut wrong = Vec::new();
     for callee in 0..CALLEES.len() {
-        for (name, options) in compile_options(callee) {
+        for (name, options) in compile_options() {
             for statement in STATEMENTS {
                 for looped in [false, true] {
                     for (value, plain) in VALUES {
@@ -1054,13 +914,13 @@ fn a_held_argument_nested_anywhere_reads_its_callee_when_luau_would() {
         let (value, plain) = VALUES[next(VALUES.len())];
         // The value inside more of its argument, as `select(1, (t.x ?? 0) + 0)` has it.
         let wrapped = ["{V}", "({V}) + 0", "-(-({V}))", "math.abs({V})"][next(4)];
-        let mut call = CALLEES[callee].3.replace("{V}", wrapped);
+        let mut call = CALLEES[callee].2.replace("{V}", wrapped);
         for _ in 0..next(4) {
             call = AROUND[next(AROUND.len())].replace("{X}", &call);
         }
         let statement = STATEMENTS[next(STATEMENTS.len())].replace("{C}", &call);
         let looped = next(2) == 1;
-        let options = compile_options(callee);
+        let options = compile_options();
         let (name, options) = &options[next(options.len())];
         let program = order_program(callee, &statement, looped, value);
         let (lowered, luau) =

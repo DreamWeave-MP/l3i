@@ -62,12 +62,12 @@ struct Parsed
 // comprehension, in which case reading it once is indistinguishable from reading it per element.
 // Where the guess was wrong the source is lowered and parsed again with what the parse said:
 // globals, and anything it cannot resolve, keep the scalar loop. Not parsed with structural errors.
-Parsed lowerForCompile(std::string_view source, bool estimated, Luau::AstNameTable& names, Luau::Allocator& allocator, const L3i::Surface::Fastcalls& fastcalls,
+Parsed lowerForCompile(std::string_view source, bool estimated, Luau::AstNameTable& names, Luau::Allocator& allocator, const L3i::Surface::Bindings& bindings,
     bool constructs = false)
 {
     Parsed parsed;
     const auto lower = [&](const std::vector<size_t>& locals) {
-        parsed.lowered = L3i::Surface::lower(source, false, true, {}, true, locals, estimated, constructs, fastcalls);
+        parsed.lowered = L3i::Surface::lower(source, false, true, {}, true, locals, estimated, constructs, bindings);
         if (constructs && !parsed.lowered.constructs) return; // There are none: nothing was lowered.
         if (parsed.lowered.document.errors.empty())
             parsed.result = Luau::Parser::parse(parsed.lowered.source.data(), parsed.lowered.source.size(), names, allocator);
@@ -134,21 +134,21 @@ void throwStructural(const L3i::Surface::LoweredSource& lowered, std::string_vie
     throw Luau::ParseError(Luau::Location(begin, end), error.message);
 }
 
-Parsed parseForCompile(std::string_view source, Luau::AstNameTable& names, Luau::Allocator& allocator, const L3i::Surface::Fastcalls& fastcalls = {})
+Parsed parseForCompile(std::string_view source, Luau::AstNameTable& names, Luau::Allocator& allocator, const L3i::Surface::Bindings& bindings = {})
 {
     if (L3i::Surface::surelyConstructs(source))
     {
-        Parsed sure = lowerForCompile(source, false, names, allocator, fastcalls, true);
+        Parsed sure = lowerForCompile(source, false, names, allocator, bindings, true);
         throwStructural(sure.lowered, source);
         return sure;
     }
     // One parse when it confirms the frontend's record pattern boundaries; otherwise the boundaries
     // are located and it is parsed again.
-    Parsed parsed = lowerForCompile(source, true, names, allocator, fastcalls);
+    Parsed parsed = lowerForCompile(source, true, names, allocator, bindings);
 
     // Not stock Luau with the older constructs: perhaps with the ones that only then exist.
     if ((!parsed.lowered.document.errors.empty() || !parsed.result.errors.empty()) && L3i::Surface::mayHaveConstructs(source))
-        if (Parsed other = lowerForCompile(source, false, names, allocator, fastcalls, true); other.lowered.constructs)
+        if (Parsed other = lowerForCompile(source, false, names, allocator, bindings, true); other.lowered.constructs)
         {
             throwStructural(other.lowered, source);
             return other;
@@ -156,7 +156,7 @@ Parsed parseForCompile(std::string_view source, Luau::AstNameTable& names, Luau:
     throwStructural(parsed.lowered, source);
     if (L3i::Surface::boundariesHold(parsed.lowered, parsed.result))
         return parsed;
-    parsed = lowerForCompile(source, false, names, allocator, fastcalls);
+    parsed = lowerForCompile(source, false, names, allocator, bindings);
     throwStructural(parsed.lowered, source);
     return parsed;
 }
@@ -498,7 +498,7 @@ std::string lintImpl(const char* source, size_t size, const lua_CompileOptions* 
     }
 }
 
-char* compileImpl(const char* source, size_t size, lua_CompileOptions* options, const char* const* erased, size_t* outsize, bool dump)
+char* compileImpl(const char* source, size_t size, lua_CompileOptions* options, const char* const* erased, size_t* outsize, bool dump, const L3i::Surface::Bindings& bindings)
 {
 
     if (!outsize)
@@ -520,40 +520,18 @@ char* compileImpl(const char* source, size_t size, lua_CompileOptions* options, 
             static_assert(sizeof(lua_CompileOptions) == sizeof(Luau::CompileOptions), "C and C++ compile options must match");
             std::memcpy(&compileOptions, options, sizeof(compileOptions));
         }
-        // The lowering moves an argument before its call only where Luau would evaluate it first:
-        // every option Luau reads to decide that goes to the lowering.
-        L3i::Surface::Fastcalls fastcalls;
-        fastcalls.optimizationLevel = compileOptions.optimizationLevel;
-        if (compileOptions.mutableGlobals)
-            for (const char* const* name = compileOptions.mutableGlobals; *name; ++name)
-                fastcalls.mutableGlobals.emplace_back(*name);
-        if (compileOptions.disabledBuiltins)
-            for (const char* const* name = compileOptions.disabledBuiltins; *name; ++name)
-                fastcalls.disabled.emplace_back(*name);
-        if (compileOptions.vectorCtor)
-            fastcalls.vectorConstructor = compileOptions.vectorLib ? std::string(compileOptions.vectorLib) + "." + compileOptions.vectorCtor
-                                                                   : std::string(compileOptions.vectorCtor);
-        for (;;)
-        {
-            Luau::Allocator allocator;
-            Luau::AstNameTable names(allocator);
-            Parsed parsed = parseForCompile(std::string_view(source, size), names, allocator, fastcalls);
-            L3i::Surface::remapLocations(parsed.result, parsed.lowered.map);
-            if (!parsed.result.errors.empty())
-                throw parsed.result.errors.front();
-            if (!L3i::Surface::fastcallHoistsHold(parsed.lowered.document, parsed.result, fastcalls.optimizationLevel))
-            {
-                fastcalls.allowHoisting = false;
-                continue;
-            }
-            if (!parsed.lowered.map.empty())
-                L3i::Surface::orderLocalReads(parsed.result);
-            ErasePackedTypes erase(names, erased);
-            if (erase.active())
-                parsed.result.root->visit(&erase);
-            Luau::compileOrThrow(bytecode, parsed.result, names, compileOptions);
-            break;
-        }
+        Luau::Allocator allocator;
+        Luau::AstNameTable names(allocator);
+        Parsed parsed = parseForCompile(std::string_view(source, size), names, allocator, bindings);
+        L3i::Surface::remapLocations(parsed.result, parsed.lowered.map);
+        if (!parsed.result.errors.empty())
+            throw parsed.result.errors.front();
+        if (!parsed.lowered.map.empty())
+            L3i::Surface::orderLocalReads(parsed.result);
+        ErasePackedTypes erase(names, erased);
+        if (erase.active())
+            parsed.result.root->visit(&erase);
+        Luau::compileOrThrow(bytecode, parsed.result, names, compileOptions);
         output = dump ? bytecode.dumpEverything() : bytecode.getBytecode();
     }
     catch (const Luau::ParseError& error)
@@ -584,14 +562,14 @@ char* compileImpl(const char* source, size_t size, lua_CompileOptions* options, 
     return result;
 }
 
-char* compile(const char* source, size_t size, lua_CompileOptions* options, const char* const* erased, size_t* outsize, bool dump) noexcept
+char* compile(const char* source, size_t size, lua_CompileOptions* options, const char* const* erased, size_t* outsize, bool dump, const L3i::Surface::Bindings& bindings = {}) noexcept
 {
     if (!outsize)
         return nullptr;
     *outsize = 0;
     try
     {
-        return compileImpl(source, size, options, erased, outsize, dump);
+        return compileImpl(source, size, options, erased, outsize, dump, bindings);
     }
     catch (...)
     {
@@ -619,6 +597,17 @@ extern "C" char* l3i_luau_compile_erasing(
 )
 {
     return compile(source, size, options, erased, outsize, false);
+}
+
+// The compile (`dump` 0) or disassembly (`dump` 1) of the entries above, for a chunk that runs in
+// a sealed environment (`sealed` 1) holding the Luau libraries `libraries` has a bit set for, as
+// L3i::Surface::libraryNames orders them, or (`sealed` 0, `libraries` ignored) in host
+// initialization's unsealed one (L3i::Surface::Bindings). The entries above assume a sealed
+// environment with Luau's standard libraries.
+extern "C" char* l3i_luau_compile_for(const char* source, size_t size, lua_CompileOptions* options, const char* const* erased,
+    size_t* outsize, int dump, int sealed, unsigned libraries)
+{
+    return compile(source, size, options, erased, outsize, dump != 0, {sealed != 0, libraries});
 }
 
 // The native annotation lint (NativeAnnotationLint) over `source` compiled with `options` and

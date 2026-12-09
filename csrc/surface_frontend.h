@@ -261,19 +261,20 @@ struct Part
     size_t offset;
 };
 
-// What Luau's compiler is told that decides which calls it compiles as fastcalls, whose
-// arguments it evaluates before it reads the callee (Builtins.cpp, analyzeBuiltins). The defaults
-// are L3i's compile defaults.
-struct Fastcalls
+// Luau's libraries, in the order of `src/seal.rs`'s LIBRARIES: bit `i` of Bindings::libraries is
+// `libraryNames[i]`.
+inline constexpr const char* libraryNames[] = {"coroutine", "table", "os", "string", "bit32", "buffer", "utf8", "math", "debug", "vector", "class"};
+
+// What the environment a chunk runs in guarantees (`src/seal.rs`). L3i loads every chunk into a
+// sealed environment: a global never changes while the chunk runs, and reading one runs no code.
+// Only host initialization runs unsealed. Of Luau's libraries, `libraries` has a bit set for each
+// the environment holds as a frozen table: reading a member of one runs no code and cannot fail.
+// The default is a sealed environment with Luau's standard libraries (all but `class`), as a
+// runtime has by default.
+struct Bindings
 {
-    bool allowHoisting = true;
-    int optimizationLevel = 1; // The requested level, before source directives.
-    std::vector<std::string> mutableGlobals;
-    // `disabledBuiltins`, as written: `name` or `library.name`. Luau disables a builtin, not a
-    // name. This includes the signed/unsigned buffer writes and the configured vector constructor.
-    std::vector<std::string> disabled;
-    // `vectorCtor`, prefixed `vectorLib.` where there is one; empty without one.
-    std::string vectorConstructor;
+    bool sealed = true;
+    unsigned libraries = (1u << 10) - 1;
 };
 
 // Generated text in place of `range` (an insertion when it is empty), attributed to `anchor`.
@@ -309,7 +310,6 @@ struct Document
     std::vector<Layout> layouts;
     std::vector<LayoutAccess> layoutAccesses;
     std::vector<Rewrite> rewrites;
-    std::vector<std::string> hoistedBuiltinGlobals; // Globals that must stay unassigned after lowering.
     // Original Comment/BlockComment/BrokenComment token ranges, in source order.
     // The no-surface fast path may leave this empty; stock parsing owns trivia
     // when no rewrite is needed. Resource truncation retains only lexed trivia.

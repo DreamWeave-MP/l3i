@@ -26,7 +26,7 @@
 //!
 //! The dialect's lowering relies on this: a global, or a member of a Luau library, reads the same
 //! value at any point of a statement and reads it without effects, so it may read it after the
-//! statement's arguments (see `csrc/surface_constructs.cpp`, `stableCallee`). Bytecode compiled by
+//! statement's arguments (see `csrc/surface_constructs.cpp`, `inert`). Bytecode compiled by
 //! L3i assumes it runs in a sealed environment.
 
 use std::ffi::{CStr, c_int};
@@ -35,45 +35,73 @@ use crate::error::Result;
 use crate::raw::ffi;
 use crate::stack::Frame;
 
-/// Seals the globals of `frame`'s thread, as a chunk loaded there without an environment uses.
+/// Seals the globals of `frame`'s thread, as a chunk loaded there without an environment uses,
+/// and returns the libraries they hold as tables.
 ///
 /// # Errors
 /// The environment cannot be sealed, or memory ran out.
-pub(crate) fn seal_globals(frame: &Frame<'_>) -> Result<()> {
+pub(crate) fn seal_globals(frame: &Frame<'_>) -> Result<Libraries> {
+    let mut held = Libraries::default();
     // SAFETY: the body pushes one value, seals it and pops it; `raising` protects it at host level
     // and inside a Lua call lets it raise to that call's `pcall`.
     unsafe {
         frame.raising(0, 0, |state| {
             ffi::lua_pushvalue(state, ffi::LUA_GLOBALSINDEX);
-            seal(state, -1);
+            held = seal(state, -1);
             ffi::lua_pop(state, 1);
             0
-        })
+        })?;
     }
+    Ok(held)
 }
 
-/// Seals the table on top of `frame` and pops it.
+/// Seals the table on top of `frame`, pops it, and returns the libraries it holds as tables.
 ///
 /// # Errors
 /// The environment cannot be sealed, or memory ran out.
-pub(crate) fn seal_top(frame: &Frame<'_>) -> Result<()> {
+pub(crate) fn seal_top(frame: &Frame<'_>) -> Result<Libraries> {
     frame.require_value("seal an environment")?;
+    let mut held = Libraries::default();
     // SAFETY: as `seal_globals`, with the operand on top: consumed by the body.
     unsafe {
         frame.raising(1, 0, |state| {
             if !ffi::lua_istable(state, -1) {
                 ffi::luaL_errorL(state, c"an environment must be a table".as_ptr());
             }
-            seal(state, -1);
+            held = seal(state, -1);
             ffi::lua_pop(state, 1);
             0
-        })
+        })?;
     }
+    Ok(held)
 }
 
 /// The globals Luau's libraries are installed as ([`crate::libraries::Library`]).
 const LIBRARIES: [&CStr; 11] =
     [c"coroutine", c"table", c"os", c"string", c"bit32", c"buffer", c"utf8", c"math", c"debug", c"vector", c"class"];
+
+/// Which of Luau's libraries ([`LIBRARIES`]) a sealed environment holds as tables, one bit each
+/// in that order. The compiler takes a member of one as stable (`csrc/surface_frontend.h`,
+/// `Bindings`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Libraries(u16);
+
+impl Libraries {
+    /// Luau's standard libraries, every one but `class`: what a runtime holds by default, and
+    /// what bytecode compiled for no runtime assumes.
+    pub(crate) const STANDARD: Libraries = Libraries((1 << (LIBRARIES.len() - 1)) - 1);
+
+    /// Whether these include every one of `other`.
+    pub(crate) fn holds(self, other: Libraries) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    /// One bit each, in [`LIBRARIES`] order, which `csrc/surface_frontend.h` (`libraryNames`)
+    /// follows.
+    pub(crate) fn bits(self) -> std::ffi::c_uint {
+        std::ffi::c_uint::from(self.0)
+    }
+}
 
 /// How deep a metatable chain may be: deeper is refused rather than walked.
 const CHAIN_LIMIT: usize = 16;
@@ -86,7 +114,8 @@ const STACK_NEEDED: c_int = 2 * LIBRARIES.len() as c_int + 2 + 4 + 2 * CHAIN_LIM
 static SEALED_KEY: u8 = 0;
 
 /// Seals the environment at `env` (an absolute index of a table) on `state`, as the module
-/// documentation describes. Idempotent, and cheap once sealed: raw reads and no allocation.
+/// documentation describes, and returns the libraries it holds as tables. Idempotent, and cheap
+/// once sealed: raw reads and no allocation.
 ///
 /// It runs in three passes, so that a refused environment is left as it was:
 ///
@@ -103,7 +132,7 @@ static SEALED_KEY: u8 = 0;
 /// # Safety
 /// `state` is live, inside a protected call or a Lua call: the first two passes raise
 /// `luaL_errorL` when the environment cannot be sealed, and on out of memory.
-pub(crate) unsafe fn seal(state: *mut ffi::lua_State, env: c_int) {
+pub(crate) unsafe fn seal(state: *mut ffi::lua_State, env: c_int) -> Libraries {
     unsafe {
         let top = ffi::lua_gettop(state);
         let env = ffi::lua_absindex(state, env);
@@ -137,7 +166,9 @@ pub(crate) unsafe fn seal(state: *mut ffi::lua_State, env: c_int) {
                 replace_environment_functions(state, table, getfenv, getfenv_key, setfenv_key);
             }
         });
+        let libraries = held.libraries(state);
         ffi::lua_settop(state, top);
+        libraries
     }
 }
 
@@ -183,6 +214,18 @@ struct Held {
 
 impl Held {
     const SLOTS: c_int = 2 * LIBRARIES.len() as c_int + 2;
+
+    /// The libraries the environment holds as tables.
+    unsafe fn libraries(&self, state: *mut ffi::lua_State) -> Libraries {
+        let mut bits = 0;
+        for (bit, slot) in (self.first..).take(LIBRARIES.len()).enumerate() {
+            // SAFETY: the caller's: the slots are on the stack.
+            if unsafe { ffi::lua_istable(state, slot) } {
+                bits |= 1 << bit;
+            }
+        }
+        Libraries(bits)
+    }
 
     /// Calls `visit` with the absolute index of every table the seal freezes: each held table's
     /// chain (the builtin metatables alone), then the environment's.

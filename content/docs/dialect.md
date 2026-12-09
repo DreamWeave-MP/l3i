@@ -408,6 +408,10 @@ if t.x == nil then t.x = v end    -- t.x ??= v
 Anything else is held in a local first, and so is the table of `t.x ??= v` when another function
 may assign `t` meanwhile. `??=` holds it in a `do` block, and so does a call that is
 a statement, or one that evaluates the operator first: `a += (t.q ?? 1) * 2`, `if t.q?.on then`.
+The operator counts as first in an argument of a call to a global or to a member of one of Luau's
+libraries, `total += f(t.q ?? 1)`, `math.max(t.q ?? 0, 1)`: the environment is sealed, so nothing
+the argument does can change what that callee reads, and reading it runs no code. A call through a
+local or a host's table, `lib.f(t.q ?? 1)`, reads its callee first, as Luau does.
 Any other expression holds it in a wrapper function that `-O2` inlines: no closure, no call.
 Eight things to know:
 

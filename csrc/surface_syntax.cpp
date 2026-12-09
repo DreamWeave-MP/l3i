@@ -1984,7 +1984,7 @@ void merge(std::vector<PatternSite>& sites, std::vector<std::pair<size_t, Patter
 }
 
 LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, const std::vector<Range>& bufferGenerators,
-    bool dynamicGenerators, const std::vector<size_t>& localFilters, bool estimated, bool constructs, const Fastcalls& fastcalls)
+    bool dynamicGenerators, const std::vector<size_t>& localFilters, bool estimated, bool constructs, const Bindings& bindings)
 {
     Candidates candidates;
     if (constructs) candidates = scanConstructs(source);
@@ -2046,7 +2046,7 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
         for (const SliceSite& site : text.sliceSites)
             calls.emplace_back(site.call, document.slices[site.slice].range);
         locateConstructs(candidates, given, text.text, text.segments, calls, dynamicGenerators ? Rewrite::Compile : Rewrite::Types,
-            document, fastcalls);
+            document, bindings);
 
         if (!fuseLength)
         {

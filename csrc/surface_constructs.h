@@ -59,7 +59,6 @@ std::vector<Range> comments(std::string_view source);
 // masked source's lowering (`text`, with its provenance). `calls` pairs each generated slice call
 // with the slice's source range.
 void locateConstructs(const Candidates& candidates, std::string_view source, const std::string& text, const std::vector<Segment>& segments,
-    const std::vector<std::pair<Range, Range>>& calls, Rewrite::Policy policy, Document& document, const Fastcalls& fastcalls = {});
+    const std::vector<std::pair<Range, Range>>& calls, Rewrite::Policy policy, Document& document, const Bindings& bindings = {});
 
-bool fastcallHoistsHold(const Document& document, const Luau::ParseResult& parsed, int optimizationLevel);
 }

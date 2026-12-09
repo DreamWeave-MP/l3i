@@ -206,7 +206,13 @@ fn a_template_reads_the_bindings_of_a_host_environment() {
     let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
     runtime.sandbox_globals().unwrap();
     let template = sandbox.load_template(&runtime, "t", "return scale, math.floor(2.5)").unwrap();
-    let env = runtime.load_function("return function() return { scale = 3, math = math } end").unwrap();
+    // It holds the libraries the template compiled for, as every environment of a template must.
+    let env = runtime
+        .load_function(
+            "return function() local env = { scale = 3 } for _, name in { 'coroutine', 'table', 'os', 'string', \
+             'bit32', 'buffer', 'utf8', 'math', 'debug', 'vector' } do env[name] = _G[name] end return env end",
+        )
+        .unwrap();
     let env = l3i::value::Table::from_value(env.invoke::<l3i::value::Value, _>(&runtime.stack(), ()).unwrap()).unwrap();
     let f = sandbox.instantiate(&runtime, &template, Some(&env)).unwrap();
     let (scale, floor): (f64, f64) = f.invoke(&runtime.stack(), ()).unwrap();
