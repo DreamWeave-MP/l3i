@@ -1268,7 +1268,17 @@ local mutations: { Mutation } = {
 	{ label = "script: a tensor may be the output", file = "script.rs", integration = true,
 	  old = "if views.iter().any(|view| overlaps(view.bytes, target)) {", new = "if false && views.iter().any(|view| overlaps(view.bytes, target)) {" },
 	{ label = "script: a buffer may be the output", file = "script.rs", integration = true,
-	  old = "            if overlaps(bytes, target) {", new = "            if false && overlaps(bytes, target) {" },
+	  old = "    if overlaps(held, target) {", new = "    if false && overlaps(held, target) {" },
+	{ label = "script: a buffer of any length is an input", file = "script.rs", integration = true,
+	  old = "    if held.len() != *bytes {", new = "    if held.len() < *bytes {" },
+	{ label = "script: an input's bytes are its elements", file = "script.rs", integration = true,
+	  old = "let sized = |shape: &Shape| Ok((*shape, shape.elements()? * 4));", new = "let sized = |shape: &Shape| Ok((*shape, shape.elements()?));" },
+	{ label = "script: the usual call leaves out its last input", file = "script.rs", integration = true,
+	  old = "return program.run_into(&views[..given], out.bytes_mut_unchecked());", new = "return program.run_into(&views[..given.saturating_sub(1)], out.bytes_mut_unchecked());" },
+	{ label = "script: the usual call reads its first input for every slot", file = "script.rs", integration = true,
+	  old = "let Some(input) = input else { break };", new = "let Some(input) = input.and(first[0]) else { break };" },
+	{ label = "script: a call with more inputs reads its first for every slot", file = "script.rs", integration = true,
+	  old = "views.push(whole(input, target, slot)?);", new = "views.push(whole(first[0].unwrap_or(input), target, slot)?);" },
 
 	-- Kernels reading rows of `b` in place, and small calls.
 	{ label = "6x16: rows in place read as if packed", file = "kernels.rs",

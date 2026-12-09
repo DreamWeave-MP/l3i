@@ -105,6 +105,8 @@ pub struct ScriptProgram {
     program: Program,
     budget: Arc<Budget>,
     executor: Option<Arc<dyn Executor>>,
+    /// Each input's shape and its bytes, which every `runInto` would otherwise work out again.
+    slots: Box<[(Shape, usize)]>,
 }
 
 // SAFETY: these own native payloads with no Lua references, and their destructors only release
@@ -148,7 +150,9 @@ impl ScriptExpression {
     }
     fn compile(&self, call: &Call<'_>, numeric: Numeric) -> Result<Owned<ScriptProgram>> {
         let program = retrying(call, || self.domain.denials(), || self.expression.compile_with(numeric))?;
-        Ok(Owned(ScriptProgram { program, budget: self.budget.clone(), executor: self.executor.clone() }))
+        let sized = |shape: &Shape| Ok((*shape, shape.elements()? * 4));
+        let slots = program.signature().iter().map(sized).collect::<Result<_>>()?;
+        Ok(Owned(ScriptProgram { program, budget: self.budget.clone(), executor: self.executor.clone(), slots }))
     }
 }
 impl ScriptProgram {
@@ -200,30 +204,53 @@ fn run_buffers_into(
     first: [Option<&BufferView<'_>>; 3],
     rest: &[BufferView<'_>],
 ) -> Result<()> {
-    let signature = program.program.signature();
+    let slots = &program.slots;
     let given = first.iter().take_while(|input| input.is_some()).count();
     let contiguous = first[given..].iter().all(Option::is_none) && (given == first.len() || rest.is_empty());
-    if !contiguous || given + rest.len() != signature.len() {
+    if !contiguous || given + rest.len() != slots.len() {
         return Err(Error::runtime("input slot set mismatch"));
     }
-    let inputs = first.iter().flatten().copied().chain(rest);
-    let mut views: Inline<View<'_>, 8> = Inline::new();
     // SAFETY: no Lua runs and no other view writes between here and the end of `run_into` below.
     // The exclusive slice is only made after every input's byte range is shown disjoint from it,
     // so this holds for any `BufferView`, including sub-ranges of one buffer. Inputs only read, so
     // they may overlap each other.
-    let out_bytes = unsafe {
+    unsafe {
         let target = out.bytes_unchecked();
-        for (input, shape) in inputs.zip(signature) {
-            let bytes = input.bytes_unchecked();
-            if overlaps(bytes, target) {
-                return Err(Error::runtime("output buffer aliases an input"));
+        if rest.is_empty() {
+            // The usual call: its few views in place, with nothing to grow.
+            let mut views = [UNFILLED; 3];
+            for ((view, input), slot) in views.iter_mut().zip(first).zip(slots.iter()) {
+                let Some(input) = input else { break };
+                *view = whole(input, target, slot)?;
             }
-            views.push(View::contiguous(bytes, *shape)?);
+            return program.run_into(&views[..given], out.bytes_mut_unchecked());
         }
-        out.bytes_mut_unchecked()
-    };
-    program.run_into(&views, out_bytes)
+        let mut views: Inline<View<'_>, 8> = Inline::new();
+        for (input, slot) in first.iter().flatten().copied().chain(rest).zip(slots.iter()) {
+            views.push(whole(input, target, slot)?);
+        }
+        program.run_into(&views, out.bytes_mut_unchecked())
+    }
+}
+/// The place of a view not made yet.
+const UNFILLED: View<'static> = View { bytes: &[], shape: Shape::Scalar, offset: 0, strides: [0, 0], prepared: None };
+/// The whole of `input` as the input of `shape` it has to be `bytes` long for, once it is shown to
+/// share no byte with `target`.
+///
+/// # Safety
+///
+/// [`BufferView::bytes_unchecked`]'s, for as long as the view is used.
+#[inline(always)]
+unsafe fn whole<'a>(input: &'a BufferView<'_>, target: &[u8], (shape, bytes): &(Shape, usize)) -> Result<View<'a>> {
+    // SAFETY: the caller's.
+    let held = unsafe { input.bytes_unchecked() };
+    if overlaps(held, target) {
+        return Err(Error::runtime("output buffer aliases an input"));
+    }
+    if held.len() != *bytes {
+        return Err(Error::runtime("input byte size mismatch"));
+    }
+    Ok(View { bytes: held, shape: *shape, offset: 0, strides: [shape.dims().1 * 4, 4], prepared: None })
 }
 
 fn describe_tensor(d: &mut ExtensionDescriptor) {
