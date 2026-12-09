@@ -31,7 +31,7 @@ fn key(marker: &'static u8) -> *mut c_void {
 ///
 /// # Safety
 /// `state` is live with room for three values.
-unsafe fn push_weak_registry_table(state: *mut ffi::lua_State, key: *mut c_void, mode: &std::ffi::CStr) {
+pub(crate) unsafe fn push_weak_registry_table(state: *mut ffi::lua_State, key: *mut c_void, mode: &std::ffi::CStr) {
     unsafe {
         if ffi::lua_rawgetp(state, ffi::LUA_REGISTRYINDEX, key) == ffi::LUA_TTABLE {
             return;
@@ -405,7 +405,8 @@ pub fn make_strict_read_only(runtime: &Runtime, table: &Table) -> Result<()> {
 }
 
 /// Sets `key` on a frozen table (or the backing table of a view), restoring the frozen state
-/// afterwards. For tables the host owns.
+/// afterwards. For tables the host owns: a table the seal froze ([`crate::seal`]) stays frozen,
+/// and setting a field of it, or of a view backed by it, is an error.
 pub fn set_read_only_field<T: crate::convert::Push + ?Sized>(
     runtime: &Runtime,
     table: &Table,
@@ -427,6 +428,11 @@ pub fn set_read_only_field<T: crate::convert::Push + ?Sized>(
                 ffi::lua_rawgetfield(state, metadata, c"backing".as_ptr());
                 ffi::lua_remove(state, metadata);
                 target = metadata;
+            }
+            if crate::seal::is_sealed_table(state, view.index()) || crate::seal::is_sealed_table(state, target) {
+                return Err(Error::logic(
+                    "Cannot set a field of a sealed table: an environment, a Luau library, or a table their lookups read",
+                ));
             }
             let was_read_only = ffi::lua_getreadonly(state, target) != 0;
             ffi::lua_setreadonly(state, target, 0);

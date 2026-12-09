@@ -96,6 +96,15 @@ before. Host setup that writes globals runs first, through `Runtime::set_global`
 environment passed to `load_with_env`, a sandbox instance's environment, and a sandboxed
 thread's proxy are sealed the same way when code first loads into them.
 
+The seal refuses an environment whose lookups could run code or lose a value: a chain with
+`__newindex`, an `__index` that is not a table, a weak table (`__mode`, whose entries the
+collector clears even when frozen), a chain deeper than 16, or a library name holding something
+other than a table. It checks everything before it changes anything, so a refused load fails
+with the runtime exactly as the host left it, unsealed, for the host to mend. The seal binds
+the host too: `set_read_only_field` refuses a table the seal froze (an environment, a library,
+a view's backing, a table on their chains) and keeps working on the host's own read-only
+packages, and `install_vector_buffer_writer` refuses once the vector metatable is sealed.
+
 ## Read-only tables
 
 `readonly` provides OpenMW's two flavours:
@@ -106,7 +115,7 @@ thread's proxy are sealed the same way when code first loads into them.
 | `make_strict_read_only(&runtime, &table)` | Freezes it with the shared strict metatable: a missing key raises `Key not found: <key>`. The table must not already be frozen or have a metatable |
 | `make_read_only_view(&runtime, &table)` | A frozen proxy whose `__index` is the backing table, with `__pairs`, `__iter`, `__ipairs` and `__len` that iterate and measure the backing table without exposing it, and `__metatable = false`. A view of a view is the same view |
 | `make_strict_read_only_view(&runtime, &table)` | The same, raising `Key not found` for a missing key |
-| `set_read_only_field(&runtime, &table, key, &value)` | Sets a key on a frozen table, or on the backing table of a view, and restores the frozen state; for tables the host owns |
+| `set_read_only_field(&runtime, &table, key, &value)` | Sets a key on a frozen table, or on the backing table of a view, and restores the frozen state; for tables the host owns, never one the seal froze |
 | `make_frozen_package(&runtime, &package, &to_string)` | A metatable with only `__tostring`, then frozen; what `ModuleBuilder::finish` does |
 
 Writes to a backing table stay visible through its view. Stock Luau's `pairs` and `ipairs`

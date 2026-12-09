@@ -78,7 +78,8 @@ impl Runtime {
     /// it only on a runtime that opened the library some other way.
     ///
     /// # Errors
-    /// The vector metatable is missing, or its `__index` is not Luau's own.
+    /// The vector metatable is missing, its `__index` is not Luau's own, or the first chunk
+    /// loaded sealed it without the writer.
     pub fn install_vector_buffer_writer(&self) -> Result<()> {
         let state = self.stack().state_ptr();
         let mut failure = None;
@@ -116,6 +117,10 @@ pub(crate) unsafe fn install(state: *mut ffi::lua_State) -> std::result::Result<
             };
             if std::ptr::fn_addr_eq(function, vector_index as ffi::lua_CFunction) {
                 return Ok(());
+            }
+            // A sealed metatable reads the same for every script from the seal on.
+            if crate::seal::is_sealed_table(state, metatable) {
+                return Err("the vector metatable is sealed: install the writer before the first chunk loads");
             }
             // Only a function without upvalues can run in another's frame.
             if !ffi::lua_getupvalue(state, original, 1).is_null() {
@@ -178,11 +183,34 @@ mod tests {
             runtime.set_limits(limits);
             failed += usize::from(installed.is_err());
             runtime
-                .exec("assert(table.isfrozen(getmetatable(vector.zero)), 'writable') assert(vector.one.x == 1)")
+                .initialize("assert(table.isfrozen(getmetatable(vector.zero)), 'writable') assert(vector.one.x == 1)")
                 .unwrap_or_else(|error| panic!("{fill} {upvalues} {installed:?}: {error}"));
             runtime.install_vector_buffer_writer().unwrap();
             runtime.exec("local b = buffer.create(12) vector.one:writef32x3(b, 0)").unwrap();
         }
         assert!(failed > 0);
+    }
+
+    /// The vector metatable is sealed with the first chunk: the writer goes in before it or not at
+    /// all, and a runtime that already has it keeps it.
+    #[test]
+    fn the_writer_is_refused_once_the_metatable_is_sealed() {
+        let runtime = Runtime::builder().standard_libraries(false).build().unwrap();
+        let state = runtime.stack().state_ptr();
+        // SAFETY: a live state at host level with a free stack.
+        unsafe {
+            crate::raw::protect::protected_call(state, 0, 0, |state| {
+                ffi::luaL_openlibs(state);
+                0
+            })
+            .unwrap();
+        }
+        runtime.exec("assert(not pcall(function() return vector.one.writef32x3 end))").unwrap();
+        let error = runtime.install_vector_buffer_writer().unwrap_err().to_string();
+        assert!(error.contains("sealed"), "{error}");
+        runtime.exec("assert(not pcall(function() return vector.one.writef32x3 end))").unwrap();
+        let installed = Runtime::new().unwrap();
+        installed.exec("return 1").unwrap();
+        installed.install_vector_buffer_writer().unwrap();
     }
 }

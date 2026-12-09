@@ -86,3 +86,90 @@ fn locals_objects_and_coroutines_are_untouched() {
     let seen: f64 = runtime.eval("state.seen += 1 return state.seen").unwrap();
     assert!((seen - 2.0).abs() < f64::EPSILON, "module state survives across chunks");
 }
+
+/// A load the seal refuses fails before anything changes: no library, environment or function
+/// is frozen or replaced, the runtime is not sealed, and the host can mend what it set up.
+#[test]
+fn a_refused_environment_is_left_as_it_was() {
+    for (setup, refusal) in [
+        ("math = 5", "names one of Luau's libraries"),
+        ("setmetatable(_G, { __index = function() end })", "__index that is not a table"),
+        ("setmetatable(_G, { __index = setmetatable({}, { __newindex = {} }) })", "__newindex"),
+        ("setmetatable(_G, { __mode = 'k' })", "weak table"),
+        ("setmetatable(string, { __mode = 'v' })", "weak table"),
+    ] {
+        let runtime = Runtime::new().unwrap();
+        runtime.initialize(setup).unwrap();
+        let error = runtime.exec("return 1").unwrap_err().to_string();
+        assert!(error.contains(refusal), "{setup}: {error}");
+        assert!(!runtime.is_sealed(), "{setup}");
+        // Every library, the globals and setfenv are as the host left them.
+        runtime
+            .initialize(
+                "table.marker = 1 coroutine.marker = 1 string.marker = 1 marker = 1 \
+                 assert(setfenv ~= nil) getmetatable('').marker = 1",
+            )
+            .unwrap();
+        runtime
+            .initialize("math = _G.math ~= 5 and math or {} setmetatable(_G, nil) setmetatable(string, nil)")
+            .unwrap();
+        runtime.exec("assert(marker == 1 and table.marker == 1 and setfenv == nil)").unwrap();
+        assert!(runtime.is_sealed(), "{setup}");
+    }
+}
+
+/// An environment whose chain is deeper than the seal walks is refused the same way.
+#[test]
+fn a_chain_too_deep_is_refused_whole() {
+    let runtime = Runtime::new().unwrap();
+    runtime
+        .initialize(
+            "local t = {} for _ = 1, 20 do t = setmetatable({}, { __index = t }) end setmetatable(_G, { __index = t })",
+        )
+        .unwrap();
+    let error = runtime.exec("return 1").unwrap_err().to_string();
+    assert!(error.contains("deeper than 16"), "{error}");
+    assert!(!runtime.is_sealed());
+    runtime.initialize("marker = 1 table.marker = 1 setmetatable(_G, nil)").unwrap();
+    runtime.exec("assert(marker == 1)").unwrap();
+}
+
+/// The host's read-only door stays open for its own packages and shut for what the seal froze.
+#[test]
+fn the_host_cannot_set_a_field_of_a_sealed_table() {
+    let runtime = Runtime::new().unwrap();
+    runtime.initialize("package_table = { version = 1 }").unwrap();
+    let table = l3i::value::Table::from_value(runtime.global("package_table").unwrap()).unwrap();
+    let package = l3i::readonly::make_read_only_view(&runtime, &table).unwrap();
+    runtime.set_global("pkg", &package).unwrap();
+    runtime.exec("assert(pkg.version == 1)").unwrap();
+    l3i::readonly::set_read_only_field(&runtime, &package, "version", &2i32).unwrap();
+    runtime.exec("assert(pkg.version == 2)").unwrap();
+    for name in ["math", "string", "_G"] {
+        let sealed = l3i::value::Table::from_value(runtime.global(name).unwrap()).unwrap();
+        let error = l3i::readonly::set_read_only_field(&runtime, &sealed, "sqrt", &1i32).unwrap_err().to_string();
+        assert!(error.contains("sealed table"), "{name}: {error}");
+    }
+    runtime.exec("assert(type(math.sqrt) == 'function' and string.sqrt == nil and sqrt == nil)").unwrap();
+}
+
+/// A sandbox's base environment holds views of the libraries: the views and their backings are
+/// sealed with it.
+#[test]
+fn the_host_cannot_set_a_field_of_a_sealed_library_view() {
+    use l3i::runtime::{CallContext, MemoryCategory};
+    use l3i::sandbox::InstanceSpec;
+
+    let runtime = Runtime::new().unwrap();
+    let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
+    let loader = runtime.load_function("return function(name) error('module ' .. name .. ' not found') end").unwrap();
+    let instance = sandbox
+        .new_instance(&runtime, &InstanceSpec { name: "n", packages: &[], hidden_data: None, loader: &loader })
+        .unwrap();
+    let template = sandbox.load_template(&runtime, "t", "return math").unwrap();
+    let results =
+        sandbox.run(&runtime, &template, &instance, CallContext { id: 1, category: MemoryCategory(0) }).unwrap();
+    let view = l3i::value::Table::from_value(results.into_iter().next().unwrap()).unwrap();
+    let error = l3i::readonly::set_read_only_field(&runtime, &view, "pi", &3i32).unwrap_err().to_string();
+    assert!(error.contains("sealed table"), "{error}");
+}

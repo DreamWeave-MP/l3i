@@ -262,6 +262,9 @@ impl Thread {
         // runs protected, on the thread itself.
         unsafe {
             crate::raw::protect::protected_call(thread, 0, 0, |_| {
+                // Refused before the thread changes: the proxy reads the globals, so they must
+                // seal.
+                crate::seal::check(thread, ffi::LUA_GLOBALSINDEX);
                 ffi::luaL_sandboxthread(thread);
                 // Its proxy is an environment like any other: sealed, it reads the globals and
                 // writes nothing.
