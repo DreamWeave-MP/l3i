@@ -132,7 +132,7 @@ pub(crate) enum Value {
     Slot(u16),
     Temp(u16),
 }
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 enum RowMap {
     Softmax,
     Normalize { epsilon: f64, center: bool },
@@ -392,8 +392,37 @@ struct Tiled {
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)] // A few to a program, read in order on every run, which a box would scatter.
 enum Does {
-    Product { a: Place, b: Place, sizes: (usize, usize, usize), how: How },
-    Loop { looped: kernels::DirectLoop, reads: [Place; TILE_SOURCES], tiled: Vec<Tiled> },
+    Product {
+        a: Place,
+        b: Place,
+        sizes: (usize, usize, usize),
+        how: How,
+    },
+    Loop {
+        looped: kernels::DirectLoop,
+        reads: [Place; TILE_SOURCES],
+        tiled: Vec<Tiled>,
+    },
+    /// Each of the source's `rows` of `cols` columns summed.
+    Sum {
+        source: Place,
+        rows: usize,
+        cols: usize,
+    },
+    /// Each row of `cols` columns through `operation`, with `scratch` bytes of the arena at `at` for a
+    /// row's own arithmetic.
+    Rows {
+        source: Place,
+        cols: usize,
+        operation: RowMap,
+        at: usize,
+        scratch: usize,
+    },
+    /// The source's rows as the columns of `shape`.
+    Turned {
+        source: Place,
+        shape: Shape,
+    },
 }
 /// One stage of a small program: what it does, into `bytes` of the arena at `to`, or of the output.
 #[derive(Debug)]
@@ -430,8 +459,9 @@ impl Layout {
         at
     }
 }
-/// A program of several stages, each a product or one elementwise loop, whose temporaries all fit a
-/// few thousand bytes: what [`Program::execute`] works out, allocates and binds for every stage of
+/// A program of stages that each read their operands whole and in order (a product nothing is packed
+/// for, one elementwise loop, rows summed, mapped or turned), whose temporaries all fit a few thousand
+/// bytes: what [`Program::execute`] works out, allocates and binds for every stage of
 /// every run, worked out once. A run charges the most its stages hold at once, as `execute` would
 /// have by the time it held it, lays the temporaries out on the stack and calls each stage's kernel.
 /// A layer of a small network is such a program, and its arithmetic costs less than three allocations.
@@ -451,7 +481,9 @@ impl Small {
     #[allow(clippy::too_many_lines)] // One pass over the stages, with what each kind needs beside it.
     #[allow(clippy::many_single_char_names)] // The matmul names are the mathematics'.
     fn of(slots: &[Shape], stages: &[Stage], numeric: Numeric) -> Option<Self> {
-        if stages.len() < 2 {
+        // A lone loop that `Direct` did not keep has an operand to copy for every element of its output,
+        // which `lone_elementwise` reads where it lies.
+        if let [Stage { work: Work::Elementwise(_), .. }] = stages {
             return None;
         }
         // What `run_into` executes with, on this host for as long as the program lasts.
@@ -459,7 +491,7 @@ impl Small {
             Numeric::Strict => Isa::detect(),
             Numeric::Fast => Isa::detect_fast(),
         };
-        let last = stages.len() - 1;
+        let last = stages.len().checked_sub(1)?;
         // The last stage each temporary is alive in: the one `execute` releases it after, or the last.
         let mut until = vec![last; stages.len()];
         for (index, stage) in stages.iter().enumerate() {
@@ -492,7 +524,7 @@ impl Small {
                 Value::Temp(temp) => held[temp as usize].map(|(at, _)| Place::Arena(at)),
             };
             // What `execute` charges for this stage beside its result.
-            let mut scratch = 0;
+            let mut room = 0;
             // The arena's ranges this stage only reads, and those it writes.
             let (mut reads, mut writes) = (Vec::new(), Vec::new());
             writes.extend(to.map(|at| (at, bytes)));
@@ -529,7 +561,7 @@ impl Small {
                             4
                         } else if shape.dims() == (1, cols) && rows > 1 {
                             // What `execute` walks into scratch a chunk at a time, and charges for.
-                            scratch += (rows * cols).min(CHUNK) * 4;
+                            room += (rows * cols).min(CHUNK) * 4;
                             cols * 4
                         } else {
                             return None;
@@ -546,7 +578,26 @@ impl Small {
                     }
                     Does::Loop { looped, reads, tiled }
                 }
-                _ => return None,
+                Work::SumRows { source, columns, .. } => {
+                    let (rows, cols) = shape_of(*source).dims();
+                    if cols != *columns {
+                        return None;
+                    }
+                    Does::Sum { source: reading(place(*source)?, rows * cols * 4), rows, cols }
+                }
+                Work::RowMap { source, shape, operation } => {
+                    let cols = shape.dims().1;
+                    // An f64 for each of a softmax row's columns, as `execute` holds and charges.
+                    let scratch =
+                        if matches!(operation, RowMap::Softmax) { reduction::softmax_scratch(cols) * 8 } else { 0 };
+                    let at = if scratch == 0 { 0 } else { layout.place(scratch, index, index) };
+                    writes.extend((scratch != 0).then_some((at, scratch)));
+                    room += scratch;
+                    Does::Rows { source: reading(place(*source)?, bytes), cols, operation: *operation, at, scratch }
+                }
+                Work::Transpose { source, shape } => {
+                    Does::Turned { source: reading(place(*source)?, bytes), shape: *shape }
+                }
             };
             // What `stages` relies on to borrow the arena: no range a stage writes shares a byte with
             // another it writes or with one it only reads. The layout gives that, and this holds it to it.
@@ -560,7 +611,7 @@ impl Small {
             }
             // Every temporary alive in this stage, its own among them, and its scratch.
             let alive = (0..=index).filter(|temp| until[*temp] >= index).filter_map(|temp| held[temp]);
-            peak = peak.max(alive.map(|(_, bytes)| bytes).sum::<usize>() + scratch);
+            peak = peak.max(alive.map(|(_, bytes)| bytes).sum::<usize>() + room);
             steps.push(Staged { does, to, bytes });
         }
         let bytes = steps.last()?.bytes;
@@ -605,9 +656,10 @@ impl Small {
         // Bytes of the arena to read. Every range `of` laid out is inside it, which is checked here.
         //
         // SAFETY: the range is inside `arena`, exclusively borrowed for this call, and initialized. `of`
-        // kept the stages only after checking, stage by stage, that no range a stage writes (its result
-        // and its tiled operands, of which `written` below makes the only exclusive borrows) shares a
-        // byte with another it writes or with a temporary it reads, and each borrow ends with its stage.
+        // kept the stages only after checking, stage by stage, that no range a stage writes (its result,
+        // its tiled operands and its scratch, of which `written` below makes the only exclusive borrows)
+        // shares a byte with another it writes or with a temporary it reads, and each borrow ends with
+        // its stage.
         let held = |at: usize, bytes: usize| -> &[u8] {
             assert!(at.checked_add(bytes).is_some_and(|end| end <= len));
             unsafe { std::slice::from_raw_parts(base.add(at), bytes) }
@@ -646,6 +698,33 @@ impl Small {
                     }
                     let ran = looped.run(|read| Some(from(reads[read], step.bytes)), target, CHUNK);
                     debug_assert!(ran);
+                }
+                Does::Sum { source, rows, cols } => {
+                    let (sums, _) = target.as_chunks_mut::<4>();
+                    reduction::sum_rows(from(*source, rows * cols * 4), *cols, *cols, sums, self.isa);
+                }
+                Does::Rows { source, cols, operation, at, scratch } => {
+                    // SAFETY: any eight bytes are an f64, and `align_to_mut` gives only whole, aligned ones.
+                    let (before, exponentials, _) = unsafe { written(*at, *scratch).align_to_mut::<f64>() };
+                    // The arena starts on a cache line and so does every range of it.
+                    assert_eq!(before, []);
+                    let (outputs, _) = target.as_chunks_mut::<4>();
+                    let rows = from(*source, step.bytes).chunks_exact(*cols);
+                    for (values, output) in rows.zip(outputs.chunks_exact_mut(*cols)) {
+                        match operation {
+                            RowMap::Softmax => reduction::softmax_row(values, output, exponentials, self.isa),
+                            RowMap::Normalize { epsilon, center } => {
+                                reduction::normalize_row(values, output, *epsilon, *center, self.isa);
+                            }
+                        }
+                    }
+                }
+                Does::Turned { source, shape } => {
+                    // The source lies by its own rows, which are this shape's columns.
+                    let bytes = from(*source, step.bytes).as_flattened();
+                    let strides = [4, shape.dims().0 * 4];
+                    let turned = View { bytes, shape: *shape, offset: 0, strides, prepared: None };
+                    Source::bind(turned, *shape).materialize(target);
                 }
             }
         }

@@ -921,14 +921,39 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
                 vec![mk, kn, Shape::Matrix(m, 1)],
                 m == 1 || n == 1,
             ),
-            ("a transposed product", product.transpose().unwrap(), vec![mk, kn], false),
-            ("a layer and a softmax", layer.softmax().unwrap(), vec![mk, kn, row], false),
-            ("a layer summed by rows", layer.sum_rows().unwrap(), vec![mk, kn, row], false),
+            ("a transposed product", product.transpose().unwrap(), vec![mk, kn], true),
+            ("a layer and a softmax", layer.softmax().unwrap(), vec![mk, kn, row], true),
+            ("a layer summed by rows", layer.sum_rows().unwrap(), vec![mk, kn, row], true),
+            ("a normalized product", product.normalize(1e-5, true).unwrap(), vec![mk, kn], true),
+            ("a product of a softmax", x.softmax().unwrap().matmul(&w).unwrap(), vec![mk, kn], true),
+            (
+                "rows summed and added to",
+                product.sum_rows().unwrap().add(&matrix(2, m, 1)).unwrap(),
+                vec![mk, kn, Shape::Matrix(m, 1)],
+                true,
+            ),
+            (
+                "a product of a transposed input",
+                matrix(0, k, m).transpose().unwrap().matmul(&w).unwrap(),
+                vec![Shape::Matrix(k, m), kn],
+                true,
+            ),
+            ("a softmax", x.softmax().unwrap(), vec![mk], true),
+            ("a normalization", x.normalize(1e-3, false).unwrap(), vec![mk], true),
+            ("rows summed", x.sum_rows().unwrap(), vec![mk], true),
+            ("a transposition", x.transpose().unwrap(), vec![mk], true),
+            // A lone loop keeps its own route or none: here an operand would be copied for every element.
+            (
+                "a loop with a row",
+                x.add(&matrix(1, 1, k)).unwrap().relu().unwrap(),
+                vec![mk, Shape::Matrix(1, k)],
+                false,
+            ),
         ]
     };
     // Where every product of these shapes keeps a route, which the expectations above take for granted.
     let every_product_kept = cfg!(target_arch = "x86_64") && Isa::detect_fast() == Isa::Fma;
-    let mut kept_once = 0;
+    let (mut kept_once, mut charged_once) = (0, 0);
     let shapes = [(1, 1, 1), (2, 2, 2), (8, 12, 12), (8, 12, 1), (1, 12, 8), (3, 5, 7), (5, 4, 9), (16, 16, 16)];
     let mut cases = Vec::new();
     for (m, k, n) in shapes.into_iter().chain([(4, 24, 24), (7, 3, 2)]) {
@@ -972,18 +997,20 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
             out.assert_guards(&label);
             assert!(same(out.out(), &want), "{label}");
             let mut routed = Guarded::new(size, 3);
-            assert_eq!(program.runs_by_its_route(&views, routed.out()), kept.is_some(), "{label}");
+            // One loop over inputs of its own shape keeps that loop, as one row of one row is.
+            let ran = program.runs_by_its_route(&views, routed.out());
+            assert_eq!(ran, kept.is_some() || program.keeps_its_loop(), "{label}");
             routed.assert_guards(&label);
-            assert!(kept.is_none() || same(routed.out(), &want), "{label} by its route");
+            assert!(!ran || same(routed.out(), &want), "{label} by its route");
             if let Some((arena, charge)) = kept {
                 kept_once += 1;
                 // The same charge as the general path's most, and not one allocation for it.
-                assert!(roomy.allocations() > 0 && needed > 0, "{label} proves nothing");
+                charged_once += usize::from(needed > 0);
                 assert_eq!((budget.peak(), budget.allocations(), budget.used()), (needed, 0, 0), "{label}");
                 assert!(charge == needed && arena <= 8192, "{label}: {charge} of {needed}, {arena}");
                 // Refused wherever the general path is, the same way: once, with nothing written.
                 let step = (needed / 40).next_multiple_of(4).max(4);
-                for limit in (0..needed).step_by(step).chain([needed - 1]) {
+                for limit in (0..needed).step_by(step).chain(needed.checked_sub(1)) {
                     let (tight, mut out) = (Budget::new(limit), vec![0xa5u8; size]);
                     assert!(program.run_into(&views, &mut out, &tight).is_err(), "{label} at {limit}");
                     assert!(untouched(&out), "{label} at {limit}: wrote before failing");
@@ -1023,8 +1050,10 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
                     out.assert_guards(&label);
                     assert!(same(out.out(), &general(&views, &roomy).unwrap()), "{label} with input {other} packed");
                     let mut refused = vec![0xa5u8; size];
-                    assert!(!program.runs_by_its_route(&views, &mut refused), "{label} with input {other} packed");
-                    assert!(untouched(&refused), "{label}: stages not taken wrote");
+                    // A lone loop reads the elements themselves, however else they are also held.
+                    let ran = program.runs_by_its_route(&views, &mut refused);
+                    assert_eq!(ran, program.keeps_its_loop(), "{label} with input {other} packed");
+                    assert!(ran || untouched(&refused), "{label}: stages not taken wrote");
                 }
             }
             // What every run refuses, without a byte written.
@@ -1050,7 +1079,7 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
         }
     }
     if every_product_kept {
-        assert_eq!(kept_once, 3 * (10 * 10 + 3 + 1 + 1));
+        assert_eq!((kept_once, charged_once), (3 * (10 * 21 + 3 + 1 + 1), 3 * (10 * 18 + 3 + 1 + 1)));
     }
 }
 
