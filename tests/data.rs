@@ -256,10 +256,15 @@ fn the_module_is_also_published_for_lowered_pipelines() {
 }
 
 /// The same JSL source run with and without the extension installed; both runtimes must agree
-/// on every value and every error, since the recognized path is the scalar loop's equal.
+/// on every value and every error, since the recognized path is the scalar loop's equal. Both bind
+/// the global `threshold` to 50.
 fn agree(source: &str) {
     let plain = Runtime::new().unwrap();
     let with_data = runtime();
+    // A global the host binds, for sources that read one.
+    for runtime in [&plain, &with_data] {
+        runtime.initialize("threshold = 50").unwrap();
+    }
     let script = format!("return function() local report = {{}} {source} return table.concat(report, '|') end");
     let run = |runtime: &Runtime| -> l3i::error::Result<String> {
         let function = runtime.load_function(&script)?;
@@ -299,7 +304,7 @@ fn recognized_buffer_pipelines_agree_with_the_scalar_loop_and_call_the_data_plan
         note(withUpvalue())
         local function withParameter(bound) return #[for x in buf[20:200] if x ~= bound => x] end
         note(withParameter(37) .. ':' .. withParameter(nil))
-        threshold = 50
+        -- `threshold` is a global the host binds (see `agree`).
         note(#[for x in buf[1:256] if x < threshold => x])
         local text = 'ten'
         local ok, message = pcall(function() return #[for x in buf[1:256] if x > text => x] end)
@@ -360,32 +365,29 @@ fn recognized_buffer_pipelines_agree_with_the_scalar_loop_and_call_the_data_plan
             "local ok, message = pcall(function() {source} end) table.insert(report, tostring(ok)) table.insert(report, tostring(message))"
         ));
     }
-    // Each chunk snapshots the alias global when it loads and takes one byte receiver from it;
-    // every recognized call runs on that receiver. A chunk loaded after the alias is wrapped
-    // shows that single access; one loaded after it is removed takes the scalar loop with the
-    // same results.
-    let runtime = runtime();
-    runtime
-        .exec(
-            r"
-            calls = 0
-            local real = __l3i_data
-            __l3i_data = setmetatable({}, {__index = function(_, name)
-                return function(...) calls += 1 return real[name](...) end
-            end})
-            buf = buffer.create(1000)
-            for i = 0, 999 do buffer.writeu8(buf, i, i % 7) end
-        ",
-        )
-        .unwrap();
+    // Each chunk takes one byte receiver from the alias global; every recognized call runs on
+    // that receiver. A host that wraps the alias sees that single access; one that removes it
+    // gets the scalar loop with the same results.
     let pipelines = "return sum[for x in buf[a:b] => x], #[for x in buf[a:b] if x > 3 => x], min[for x in buf[a:b] => x], #[for x in buf[a:b] => x]";
-    runtime
-        .exec(&format!("local a, b = 1, 1000 local total, hot, least, n = (function() {pipelines} end)() assert(total == 2997 and hot == 428 and least == 0 and n == 1000, tostring(total) .. ' ' .. tostring(hot)) assert(calls == 1, 'one receiver per chunk carries every recognized call: ' .. calls)"))
-        .unwrap();
-    runtime.exec("__l3i_data = nil").unwrap(); // A chunk snapshots the alias before its own statements run.
-    runtime
-        .exec(&format!("local a, b = 1, 1000 local total, hot, least, n = (function() {pipelines} end)() assert(total == 2997 and hot == 428 and least == 0 and n == 1000) assert(calls == 1, 'no alias, no receiver')"))
-        .unwrap();
+    for (alias, expected) in [("wrapped", 1), ("removed", 0)] {
+        let runtime = runtime();
+        runtime
+            .initialize(&format!(
+                r"
+                calls = {{ count = 0 }}
+                local real = __l3i_data
+                __l3i_data = if '{alias}' == 'wrapped' then setmetatable({{}}, {{__index = function(_, name)
+                    return function(...) calls.count += 1 return real[name](...) end
+                end}}) else nil
+                buf = buffer.create(1000)
+                for i = 0, 999 do buffer.writeu8(buf, i, i % 7) end
+                "
+            ))
+            .unwrap();
+        runtime
+            .exec(&format!("local a, b = 1, 1000 local total, hot, least, n = (function() {pipelines} end)() assert(total == 2997 and hot == 428 and least == 0 and n == 1000, tostring(total) .. ' ' .. tostring(hot)) assert(calls.count == {expected}, '{alias}: ' .. calls.count)"))
+            .unwrap();
+    }
 }
 
 #[test]
@@ -430,13 +432,15 @@ fn a_scaled_buffer_sink_agrees_with_the_scalar_loop_and_calls_the_data_plane_onc
     ",
     );
     let runtime = runtime();
+    // The host counts the data plane's calls and binds the global factor the bodies read.
     runtime
-        .exec(
+        .initialize(
             r"
-            calls = 0
+            calls = { count = 0 }
+            global = 2
             local real = __l3i_data
             __l3i_data = setmetatable({}, {__index = function(_, name)
-                return function(...) calls += 1 return real[name](...) end
+                return function(...) calls.count += 1 return real[name](...) end
             end})
             from, to = buffer.create(4000), buffer.create(4000)
         ",
@@ -458,7 +462,7 @@ fn a_scaled_buffer_sink_agrees_with_the_scalar_loop_and_calls_the_data_plane_onc
         ("into(to, 'f32')[for v in from[1:1000, 'f32'] if v > 0 => v * 2]", 0),
     ] {
         runtime
-            .exec(&format!("calls = 0 global = 2 (function() {body} end)() assert(calls == {calls}, calls)"))
+            .exec(&format!("calls.count = 0 (function() {body} end)() assert(calls.count == {calls}, calls.count)"))
             .unwrap();
     }
 }

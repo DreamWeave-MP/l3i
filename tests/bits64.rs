@@ -181,9 +181,11 @@ fn a_bits64_direct_field_reads_alike_on_every_path() {
             let chunk = stack.load_source("=native_field", source, &runtime.compile_options()).unwrap();
             chunk.invoke::<l3i::value::Function, _>(&stack, ()).unwrap()
         };
-        runtime.set_global("nativeRead", &read).unwrap();
-        runtime
-            .exec("local id = ids.new() local same, raw = nativeRead(id) assert(same and raw == bits64.fromHex('8000000000000042'), 'native path')")
+        let check = runtime
+            .load_function(
+                "return function(nativeRead) local id = ids.new() local same, raw = nativeRead(id) assert(same and raw == bits64.fromHex('8000000000000042'), 'native path') end",
+            )
             .unwrap();
+        check.invoke::<(), _>(&runtime.stack(), (&read,)).unwrap();
     }
 }

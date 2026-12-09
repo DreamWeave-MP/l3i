@@ -88,10 +88,15 @@ fn module_paths_must_live_under_the_debug_roots() {
 #[test]
 fn read_only_views_iterate_and_measure_the_backing_table_without_exposing_it() {
     let runtime = Runtime::new().unwrap();
-    runtime.exec("backing = {a = 1, b = 2, 10, 20, 30}").unwrap();
+    runtime.initialize("backing = {a = 1, b = 2, 10, 20, 30}").unwrap();
     let backing = Table::from_value(runtime.global("backing").unwrap()).unwrap();
     let view = readonly::make_read_only_view(&runtime, &backing).unwrap();
     runtime.set_global("view", &view).unwrap();
+    // A view of a view is the same view; a strict view over it raises on missing keys.
+    let again = readonly::make_read_only_view(&runtime, &view).unwrap();
+    assert_eq!(again.value(), view.value());
+    let strict = readonly::make_strict_read_only_view(&runtime, &view).unwrap();
+    runtime.set_global("strict", &strict).unwrap();
     runtime
         .exec(
             // Stock Luau's pairs/ipairs ignore __pairs/__ipairs; the generic for honours __iter,
@@ -112,11 +117,6 @@ fn read_only_views_iterate_and_measure_the_backing_table_without_exposing_it() {
     readonly::set_read_only_field(&runtime, &view, "d", &4i32).unwrap();
     runtime.exec("assert(view.d == 4 and backing.d == 4)").unwrap();
 
-    // A view of a view is the same view; a strict view over it raises on missing keys.
-    let again = readonly::make_read_only_view(&runtime, &view).unwrap();
-    assert_eq!(again.value(), view.value());
-    let strict = readonly::make_strict_read_only_view(&runtime, &view).unwrap();
-    runtime.set_global("strict", &strict).unwrap();
     runtime.exec("assert(strict.a == 1)").unwrap();
     let error = runtime.exec("return strict.nothing").unwrap_err().to_string();
     assert!(error.contains("Key not found: nothing"), "{error}");
@@ -125,7 +125,7 @@ fn read_only_views_iterate_and_measure_the_backing_table_without_exposing_it() {
 #[test]
 fn strict_freezing_and_frozen_packages() {
     let runtime = Runtime::new().unwrap();
-    runtime.exec("cfg = {speed = 1}").unwrap();
+    runtime.initialize("cfg = {speed = 1}").unwrap();
     let cfg = Table::from_value(runtime.global("cfg").unwrap()).unwrap();
     readonly::make_strict_read_only(&runtime, &cfg).unwrap();
     runtime.exec("assert(cfg.speed == 1)").unwrap();
@@ -140,8 +140,12 @@ fn strict_freezing_and_frozen_packages() {
     package.set(&runtime.stack(), "x", &1i32).unwrap();
     let to_string = runtime.load_function("return function() return 'pkg' end").unwrap();
     readonly::make_frozen_package(&runtime, &package, &to_string).unwrap();
-    runtime.set_global("pkg", &package).unwrap();
-    runtime.exec("assert(tostring(pkg) == 'pkg' and pkg.x == 1 and getmetatable(pkg) == false)").unwrap();
+    crate::run_with::<()>(
+        &runtime,
+        &[("pkg", package.value())],
+        "assert(tostring(pkg) == 'pkg' and pkg.x == 1 and getmetatable(pkg) == false)",
+    )
+    .unwrap();
     assert!(readonly::make_frozen_package(&runtime, &package, &to_string).is_err());
 
     let other = Runtime::new().unwrap();

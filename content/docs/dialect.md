@@ -565,9 +565,9 @@ under `jit` is a native loop already.
 The alias is an ordinary global, read once when the chunk starts, like the other globals the
 prelude snapshots (`buffer`, `table.create`, `error`, `rawequal`, `typeof`). Whoever can assign a
 chunk's globals can redirect its recognized pipelines, exactly as replacing `buffer` would.
-Scripts that do not trust each other must not share a writable global environment; under
-`Runtime::sandbox_globals` the globals are read-only, and a script that assigns `__l3i_data`
-shadows it in its own environment only.
+Only the host can: the first chunk loaded seals the globals, so no script assigns
+`__l3i_data`, `buffer` or any other global
+([Sealed environments](@/docs/modules-and-sandboxes.md#sealed-environments)).
 
 ## How it lowers
 

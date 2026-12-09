@@ -205,16 +205,19 @@ fn vectors_and_buffers_are_first_class() {
 #[test]
 fn buffers_written_from_rust_are_visible_to_scripts_and_vice_versa() {
     let runtime = Runtime::new().unwrap();
-    runtime.exec("shared = buffer.create(12) buffer.writef32(shared, 0, 9.5)").unwrap();
+    let shared = runtime
+        .eval::<crate::value::Value>("local shared = buffer.create(12) buffer.writef32(shared, 0, 9.5) return shared")
+        .unwrap();
+    let check = runtime
+        .load_function(
+            "return function(b) assert(buffer.readf32(b, 0) == 1 and buffer.readf32(b, 4) == 2 and buffer.readf32(b, 8) == 3) end",
+        )
+        .unwrap();
     let stack = runtime.stack();
     let frame = stack.frame();
-    let global = crate::value::Value::get_global(&frame, "shared").unwrap();
-    let buffer = global.push_to(&frame).unwrap().read::<BufferView<'_>>().unwrap();
+    let buffer = shared.push_to(&frame).unwrap().read::<BufferView<'_>>().unwrap();
     assert_eq!(buffer.read_f32(0).unwrap(), 9.5);
     buffer.write_f32x3(0, Vector3::new(1.0, 2.0, 3.0)).unwrap();
     drop(frame);
-    drop(stack);
-    runtime
-        .exec("assert(buffer.readf32(shared, 0) == 1 and buffer.readf32(shared, 4) == 2 and buffer.readf32(shared, 8) == 3)")
-        .unwrap();
+    check.invoke::<(), _>(&stack, (&shared,)).unwrap();
 }

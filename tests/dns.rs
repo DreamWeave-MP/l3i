@@ -66,27 +66,27 @@ fn until_returned(mock: &Mock, count: usize) {
 #[test]
 fn a_late_result_is_a_timeout_even_when_nobody_looked_in_time() {
     let (runtime, mock, _) = mocked(1, 4);
-    runtime.exec("late = assert(dns.resolve('slow.test', 80, { timeoutMs = 40 }))").unwrap();
+    runtime.exec("S.late = assert(dns.resolve('slow.test', 80, { timeoutMs = 40 }))").unwrap();
     std::thread::sleep(Duration::from_millis(100));
     mock.open();
     until_returned(&mock, 1);
     runtime
         .exec(
             r"
-            assert(late.status == 'timedOut', late.status)
-            local none, message, kind = late:take()
+            assert(S.late.status == 'timedOut', S.late.status)
+            local none, message, kind = S.late:take()
             assert(none == nil and kind == 'timedOut', message)
             ",
         )
         .unwrap();
-    runtime.exec("onTime = assert(dns.resolve('multi.test', 80, { timeoutMs = 50 }))").unwrap();
+    runtime.exec("S.onTime = assert(dns.resolve('multi.test', 80, { timeoutMs = 50 }))").unwrap();
     until_returned(&mock, 2);
     std::thread::sleep(Duration::from_millis(60));
     runtime
         .exec(
             r"
-            assert(onTime.status == 'ready', onTime.status)
-            assert(#assert(onTime:take()) == 3)
+            assert(S.onTime.status == 'ready', S.onTime.status)
+            assert(#assert(S.onTime:take()) == 3)
             ",
         )
         .unwrap();
@@ -98,7 +98,7 @@ fn a_late_result_is_a_timeout_even_when_nobody_looked_in_time() {
 fn a_late_result_reaches_a_poller_as_a_timeout() {
     let (runtime, mock) = with_poller();
     runtime
-        .exec("poller = tcp.poller() late = assert(dns.resolve('slow.test', 80, { timeoutMs = 40 })) assert(poller:watch(late, 1, 'read'))")
+        .exec("S.poller = tcp.poller() S.late = assert(dns.resolve('slow.test', 80, { timeoutMs = 40 })) assert(S.poller:watch(S.late, 1, 'read'))")
         .unwrap();
     std::thread::sleep(Duration::from_millis(100));
     mock.open();
@@ -106,10 +106,10 @@ fn a_late_result_reaches_a_poller_as_a_timeout() {
     runtime
         .exec(
             r"
-            assert(poller:wait(0) == 1 and poller:next() == 1)
-            local none, _, kind = late:take()
+            assert(S.poller:wait(0) == 1 and S.poller:next() == 1)
+            local none, _, kind = S.late:take()
             assert(none == nil and kind == 'timedOut', kind)
-            assert(poller:wait(0) == 0)
+            assert(S.poller:wait(0) == 0)
             ",
         )
         .unwrap();
@@ -130,6 +130,9 @@ pub fn mock() -> Arc<Mock> {
     Arc::new(Mock { table, ..Mock::default() })
 }
 
+/// A table of the host's: globals are sealed, so scripts keep state across chunks in it.
+const HOST_STATE: &str = "S = {}";
+
 fn runtime_over(resolver: Resolver, grants: &[&str], max_requests: u32, limits: Option<Limits>) -> Runtime {
     let mut policy = RuntimePolicy::new().compat_global("@dream/dns", "dns");
     for grant in grants {
@@ -140,7 +143,9 @@ fn runtime_over(resolver: Resolver, grants: &[&str], max_requests: u32, limits: 
     }
     let extension = DnsExtension::new(resolver).max_requests(max_requests).max_lookups(64);
     let plan = RuntimePlan::builder().policy(policy).extension(extension).finalize().unwrap();
-    Runtime::from_plan(&plan).unwrap()
+    let runtime = Runtime::from_plan(&plan).unwrap();
+    runtime.initialize(HOST_STATE).unwrap();
+    runtime
 }
 
 fn mocked(workers: usize, queue: usize) -> (Runtime, Arc<Mock>, Resolver) {
@@ -264,7 +269,7 @@ fn the_queue_is_bounded_and_cancellation_and_timeouts_race_a_slow_lookup_cleanly
     runtime
         .exec(
             r"
-            running = assert(dns.resolve('slow.test', 80, { timeoutMs = 60000 }))
+            S.running = assert(dns.resolve('slow.test', 80, { timeoutMs = 60000 }))
             ",
         )
         .unwrap();
@@ -277,35 +282,35 @@ fn the_queue_is_bounded_and_cancellation_and_timeouts_race_a_slow_lookup_cleanly
     runtime
         .exec(
             r"
-            queued = assert(dns.resolve('multi.test', 80))
+            S.queued = assert(dns.resolve('multi.test', 80))
             local refused, message, kind = dns.resolve('multi.test', 81)
             assert(refused == nil and kind == 'limitReached' and message:find('queued lookups'), message)
-            local n, why, k = queued:take()
+            local n, why, k = S.queued:take()
             assert(n == nil and k == 'wouldBlock', why)
             -- Cancelled before it starts: withdrawn from the queue.
-            queued:cancel()
-            assert(queued.status == 'cancelled')
-            local none, cancelledMessage, cancelled = queued:take()
+            S.queued:cancel()
+            assert(S.queued.status == 'cancelled')
+            local none, cancelledMessage, cancelled = S.queued:take()
             assert(none == nil and cancelled == 'cancelled', cancelledMessage)
             -- A deadline passes while the request still waits for a worker.
-            timed = assert(dns.resolve('slow.test', 80, { timeoutMs = 60 }))
+            S.timed = assert(dns.resolve('slow.test', 80, { timeoutMs = 60 }))
             ",
         )
         .unwrap();
     assert_eq!(resolver.load().0, 1, "only the timed request waits; the cancelled one left the queue");
     let started = Instant::now();
-    runtime.exec("assert(timed:wait(5000) == true) assert(timed.status == 'timedOut')").unwrap();
+    runtime.exec("assert(S.timed:wait(5000) == true) assert(S.timed.status == 'timedOut')").unwrap();
     let waited = started.elapsed();
     assert!(waited >= Duration::from_millis(40) && waited < Duration::from_secs(2), "{waited:?}");
     runtime
         .exec(
             r"
-            local none, message, kind = timed:take()
+            local none, message, kind = S.timed:take()
             assert(none == nil and kind == 'timedOut', message)
             assert(message:find('timed out'), message)
             -- Cancelled while its OS call runs: the late result is thrown away.
-            running:cancel()
-            assert(running.status == 'cancelled')
+            S.running:cancel()
+            assert(S.running.status == 'cancelled')
             ",
         )
         .unwrap();
@@ -314,8 +319,8 @@ fn the_queue_is_bounded_and_cancellation_and_timeouts_race_a_slow_lookup_cleanly
     runtime
         .exec(
             r"
-            assert(running.status == 'cancelled', running.status)
-            local none, _, kind = running:take()
+            assert(S.running.status == 'cancelled', S.running.status)
+            local none, _, kind = S.running:take()
             assert(none == nil and kind == 'cancelled')
             ",
         )
@@ -329,14 +334,14 @@ fn the_queue_is_bounded_and_cancellation_and_timeouts_race_a_slow_lookup_cleanly
     let (runtime, mock, _) = mocked(1, 1);
     let started = Instant::now();
     runtime
-        .exec("slow = assert(dns.resolve('slow.test', 80, { timeoutMs = 60 })) assert(slow:wait(5000)) assert(slow.status == 'timedOut')")
+        .exec("S.slow = assert(dns.resolve('slow.test', 80, { timeoutMs = 60 })) assert(S.slow:wait(5000)) assert(S.slow.status == 'timedOut')")
         .unwrap();
     assert!(started.elapsed() < Duration::from_secs(2));
     assert_eq!(mock.calls.load(Ordering::SeqCst), 1, "the lookup was running");
     mock.open();
     std::thread::sleep(Duration::from_millis(50));
     runtime
-        .exec("assert(slow.status == 'timedOut') local n, _, k = slow:take() assert(n == nil and k == 'timedOut')")
+        .exec("assert(S.slow.status == 'timedOut') local n, _, k = S.slow:take() assert(n == nil and k == 'timedOut')")
         .unwrap();
 }
 
@@ -349,25 +354,25 @@ fn requests_are_limited_per_runtime_and_released_by_take_close_and_collection() 
     runtime
         .exec(
             r"
-            a = assert(dns.resolve('multi.test', 80))
-            b = assert(dns.resolve('127.0.0.1', 80))
+            S.a = assert(dns.resolve('multi.test', 80))
+            S.b = assert(dns.resolve('127.0.0.1', 80))
             local refused, message, kind = dns.resolve('multi.test', 82)
             assert(refused == nil and kind == 'limitReached' and message:find('2 requests are open'), message)
-            assert(b:take())
-            c = assert(dns.resolve('multi.test', 83))
-            a:close() a:close()
-            assert(a.closed and a.status == 'closed')
-            local ok, err = pcall(a.take, a) assert(not ok and err:find('closed'), err)
-            d = assert(dns.resolve('multi.test', 84))
-            c, d = nil, nil
+            assert(S.b:take())
+            S.c = assert(dns.resolve('multi.test', 83))
+            S.a:close() S.a:close()
+            assert(S.a.closed and S.a.status == 'closed')
+            local ok, err = pcall(S.a.take, S.a) assert(not ok and err:find('closed'), err)
+            S.d = assert(dns.resolve('multi.test', 84))
+            S.c, S.d = nil, nil
             ",
         )
         .unwrap();
     runtime.collect_garbage();
-    runtime.exec("e = assert(dns.resolve('multi.test', 85)) f = assert(dns.resolve('multi.test', 86))").unwrap();
+    runtime.exec("S.e = assert(dns.resolve('multi.test', 85)) S.f = assert(dns.resolve('multi.test', 86))").unwrap();
     // A request collected while queued leaves the queue.
     let (gated, gated_mock, gated_resolver) = mocked(1, 4);
-    gated.exec("hold = assert(dns.resolve('slow.test', 1))").unwrap();
+    gated.exec("S.hold = assert(dns.resolve('slow.test', 1))").unwrap();
     let started = Instant::now();
     while gated_mock.calls.load(Ordering::SeqCst) == 0 {
         assert!(started.elapsed() < Duration::from_secs(5));
@@ -421,7 +426,9 @@ fn with_poller() -> (Runtime, Arc<Mock>) {
         plan.type_definitions()
             .contains("export type dream_tcp_Watchable = dream_tcp_Listener | dream_tcp_Stream | dream_dns_Request")
     );
-    (Runtime::from_plan(&plan).unwrap(), mock)
+    let runtime = Runtime::from_plan(&plan).unwrap();
+    runtime.initialize(HOST_STATE).unwrap();
+    (runtime, mock)
 }
 
 /// A completion on a worker ends a poller's wait at once, with no socket involved.
@@ -430,7 +437,7 @@ fn with_poller() -> (Runtime, Arc<Mock>) {
 fn a_completion_wakes_a_waiting_poller_promptly() {
     let (runtime, mock) = with_poller();
     runtime
-        .exec("poller = tcp.poller({ maxWaitMs = 5000 }) request = assert(dns.resolve('slow.test', 443)) assert(poller:watch(request, 7, 'read'))")
+        .exec("S.poller = tcp.poller({ maxWaitMs = 5000 }) S.request = assert(dns.resolve('slow.test', 443)) assert(S.poller:watch(S.request, 7, 'read'))")
         .unwrap();
     let opener = {
         let mock = Arc::clone(&mock);
@@ -443,17 +450,17 @@ fn a_completion_wakes_a_waiting_poller_promptly() {
     runtime
         .exec(
             r"
-            assert(poller:wait(0) == 0, 'nothing is ready before the lookup returns')
-            assert(poller:wait(4000) == 1)
-            local token, readable, writable, closed = poller:next()
+            assert(S.poller:wait(0) == 0, 'nothing is ready before the lookup returns')
+            assert(S.poller:wait(4000) == 1)
+            local token, readable, writable, closed = S.poller:next()
             assert(token == 7 and readable and not writable and not closed)
-            assert(poller:next() == nil)
+            assert(S.poller:next() == nil)
             -- Level-triggered: still ready until taken, then never again.
-            assert(poller:wait(0) == 1 and poller:next() == 7)
-            local list = assert(request:take())
+            assert(S.poller:wait(0) == 1 and S.poller:next() == 7)
+            local list = assert(S.request:take())
             assert(list[1] == '192.0.2.9:443')
-            assert(poller:wait(0) == 0)
-            poller:unwatch(7)
+            assert(S.poller:wait(0) == 0)
+            S.poller:unwatch(7)
             ",
         )
         .unwrap();
@@ -542,10 +549,10 @@ fn completions_deadlines_sockets_and_tokens_share_one_poller() {
         .unwrap();
     // Collecting a watched request releases its watch too.
     runtime
-        .exec("collected = tcp.poller() local r = assert(dns.resolve('slow.test', 82)) assert(collected:watch(r, 1, 'read'))")
+        .exec("S.collected = tcp.poller() local r = assert(dns.resolve('slow.test', 82)) assert(S.collected:watch(r, 1, 'read'))")
         .unwrap();
     runtime.collect_garbage();
-    runtime.exec("assert(collected.watching == 0, collected.watching)").unwrap();
+    runtime.exec("assert(S.collected.watching == 0, S.collected.watching)").unwrap();
     mock.open();
 }
 

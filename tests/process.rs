@@ -14,7 +14,10 @@ fn runtime_granting(capabilities: &[&str], limits: Limits) -> Runtime {
         policy = policy.capability(capability);
     }
     let plan = RuntimePlan::builder().policy(policy).extension(ProcessExtension).finalize().unwrap();
-    Runtime::from_plan(&plan).unwrap()
+    let runtime = Runtime::from_plan(&plan).unwrap();
+    // A table of the host's: globals are sealed, so a script keeps handles in it.
+    runtime.initialize("S = {}").unwrap();
+    runtime
 }
 
 fn runtime_with(granted: bool) -> Runtime {
@@ -309,14 +312,14 @@ fn stdin_child() {
     }
     if mode == "shutdown" {
         // The script keeps its handle; only the shutdown can free the claim for the next runtime.
-        runtime.exec("held = assert(process.openStdin())").unwrap();
+        runtime.exec("S.held = assert(process.openStdin())").unwrap();
         runtime.shutdown();
         let next = runtime_granting(&[STDIO_CAPABILITY], Limits::default());
         next.exec("assert(process.openStdin()):close()").unwrap();
         runtime
             .exec(
                 r"
-            local value, message, kind = held:read(1)
+            local value, message, kind = S.held:read(1)
             assert(value == nil and message:find('closed', 1, true), message)
             ",
             )
@@ -1439,7 +1442,7 @@ fn dropping_a_handle_kills_its_child() {
     let runtime = runtime_granting(&[SPAWN_CAPABILITY], Limits::default());
     runtime
         .exec(&format!(
-            r#"held = assert(process.start('sh', {{ '-c', 'echo $$ > "$1"; exec sleep 30', 'sh', '{}' }}))"#,
+            r#"S.held = assert(process.start('sh', {{ '-c', 'echo $$ > "$1"; exec sleep 30', 'sh', '{}' }}))"#,
             path.display()
         ))
         .unwrap();
@@ -1457,7 +1460,7 @@ fn shutdown_kills_a_started_child() {
     let runtime = runtime_granting(&[SPAWN_CAPABILITY], Limits::default());
     runtime
         .exec(&format!(
-            r#"held = assert(process.start('sh', {{ '-c', 'echo $$ > "$1"; exec sleep 30', 'sh', '{}' }}))"#,
+            r#"S.held = assert(process.start('sh', {{ '-c', 'echo $$ > "$1"; exec sleep 30', 'sh', '{}' }}))"#,
             path.display()
         ))
         .unwrap();

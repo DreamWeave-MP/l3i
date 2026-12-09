@@ -482,7 +482,7 @@ fn generated_holders_never_capture_or_shadow_source_names() {
 #[test]
 fn incomplete_patterns_are_rejected_before_anything_runs() {
     let runtime = Runtime::new().unwrap();
-    runtime.exec("effects = 0 function effect() effects += 1 end").unwrap();
+    runtime.initialize("effects = { count = 0 } function effect() effects.count += 1 end").unwrap();
     for prefix in [
         "local {",
         "local {x",
@@ -509,7 +509,7 @@ fn incomplete_patterns_are_rejected_before_anything_runs() {
         let error = runtime.exec(&source).expect_err(&source).to_string();
         assert!(error.contains(":2:"), "{prefix}: the error is on the pattern's line: {error}");
     }
-    runtime.exec("assert(effects == 0, 'a rejected chunk ran ' .. effects .. ' effects')").unwrap();
+    runtime.exec("assert(effects.count == 0, 'a rejected chunk ran ' .. effects.count .. ' effects')").unwrap();
 }
 
 #[test]
@@ -567,7 +567,7 @@ impl RuntimeHooks for InstructionCounter {
 fn executed_instructions(body: &str, items: u32) -> u64 {
     let runtime = Runtime::new().unwrap();
     runtime
-        .exec(&format!(
+        .initialize(&format!(
             "values = table.create({items}) for i = 1, {items} do values[i] = {{ x = i, y = i * 2, z = i * 3, pos = {{ x = i }} }} end"
         ))
         .unwrap();
@@ -724,7 +724,7 @@ fn the_exit_program_runs() {
             position: Position,
         }
 
-        function projectedIds(entities: {Entity})
+        local function projectedIds(entities: {Entity})
             return [
                 for {id, active, position: {z}} in entities
                 if active and z > 0

@@ -427,7 +427,7 @@ globals and registry.
 | `fn reset(&self) -> Result<()>` | Returns a finished, failed or suspended thread to the fresh state; a thread that is running or resuming another is refused (`Error::Logic`) |
 | `fn is_reset(&self) -> bool` | Fresh or reset, holding no function |
 | `fn with_stack<R>(&self, scope: &impl Scope, body: impl FnOnce(&Stack<'_>) -> Result<R>) -> Result<R>` | Runs `body` with the root stack of this thread, for pushing arguments or reading values between resumes. Panics if a root stack on this thread is already alive |
-| `fn sandbox(&self, scope: &impl Scope) -> Result<()>` | `luaL_sandboxthread`: a writable globals table proxying the frozen main globals. The thread must be idle (status OK); the allocation runs protected |
+| `fn sandbox(&self, scope: &impl Scope) -> Result<()>` | `luaL_sandboxthread`: a globals table proxying the frozen main globals, sealed by the first chunk loaded on the thread. The thread must be idle (status OK); the allocation runs protected |
 | `fn data(&self) -> *mut c_void` | Host data attached to the thread; null when none |
 | `unsafe fn set_data(&self, data: *mut c_void) -> Result<()>` | Attaches host data; the binder only stores the pointer |
 

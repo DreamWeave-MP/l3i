@@ -265,6 +265,8 @@ fn assembly_dumps_and_the_perf_log_describe_compiled_code() {
     l3i::native_code::set_perf_log(move |entry| sink.lock().unwrap().push(entry));
     let runtime = runtime(NativeCodeMode::Eager);
     let generator = runtime.native_code().unwrap();
+    // A sandbox is prepared before the first chunk seals the globals.
+    let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
     let function =
         runtime.load_function("return function(n) local s = 0 for i = 1, n do s += i end return s end").unwrap();
     let text = runtime
@@ -288,7 +290,6 @@ fn assembly_dumps_and_the_perf_log_describe_compiled_code() {
         .unwrap();
     assert!(!cross.is_empty(), "cross-target assembly is generated without installing it");
     // Compiling for real reports the functions to the perf log.
-    let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
     sandbox.load_template(&runtime, "perf.lua", "local s = 0 for i = 1, 100 do s += i end return s").unwrap();
     assert!(!seen.lock().unwrap().is_empty(), "perf log entries");
     assert!(seen.lock().unwrap().iter().all(|entry| entry.size > 0));

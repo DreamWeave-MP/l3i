@@ -48,7 +48,7 @@ unsafe fn push_weak_registry_table(state: *mut ffi::lua_State, key: *mut c_void,
 }
 
 /// Pushes the backing table of the view at `view`, or nothing and returns false.
-unsafe fn push_backing(state: *mut ffi::lua_State, view: c_int) -> bool {
+pub(crate) unsafe fn push_backing(state: *mut ffi::lua_State, view: c_int) -> bool {
     unsafe {
         let view = ffi::lua_absindex(state, view);
         push_weak_registry_table(state, key(&VIEW_REGISTRY_KEY), c"k");

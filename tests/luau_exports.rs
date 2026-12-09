@@ -11,8 +11,8 @@ fn with_module(module: &str, test: &str) -> Result<String, String> {
         let stack = runtime.stack();
         stack.load_source("=m", module, &CompileOptions::default()).map_err(|e| e.to_string())?
     };
-    runtime.set_global("chunk", &chunk).unwrap();
-    runtime.eval::<String>(test).map_err(|e| e.to_string())
+    let test = runtime.load_function(&format!("return function(chunk) {test} end")).map_err(|e| e.to_string())?;
+    test.invoke::<String, _>(&runtime.stack(), (&chunk,)).map_err(|e| e.to_string())
 }
 
 const LIST: &str = "local keys = {} for k, v in chunk() do table.insert(keys, `{k}={type(v)}`) end table.sort(keys) return table.concat(keys, ' ')";
@@ -190,11 +190,10 @@ fn the_tree_tells_an_export_from_a_name() {
         .finalize()
         .unwrap();
     let runtime = Runtime::from_plan(&plan).unwrap();
-    let exported = |source: &str| -> String {
-        runtime.set_global("source", &source).unwrap();
-        runtime
-            .eval(
-                r"
+    let parse = runtime
+        .load_function(
+            r"
+            return function(source)
                 local r = luau.parse(source)
                 local out = {}
                 for _, e in r.errors do table.insert(out, e.message) end
@@ -202,10 +201,11 @@ fn the_tree_tells_an_export_from_a_name() {
                     if s.kind == 'StatLocalPattern' then table.insert(out, tostring(s.isExported)) end
                 end
                 return table.concat(out, ' | ')
-                ",
-            )
-            .unwrap()
-    };
+            end
+            ",
+        )
+        .unwrap();
+    let exported = |source: &str| -> String { parse.invoke(&runtime.stack(), (source,)).unwrap() };
     for (source, _) in ORDINARY {
         assert_eq!(exported(source), "false", "{source}");
     }

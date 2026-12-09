@@ -173,7 +173,7 @@ fn runtime() -> Runtime {
     // Through the packed carrier, whichever it is.
     runtime.set_global("color", &Color::WHITE.pack()).unwrap();
     runtime.set_global("clip", &ClipRect::ALL.pack()).unwrap();
-    runtime.exec("planned = bench.new(7) hoisted = vector.create(1, 2, 3) seq = bench.nums(16)").unwrap();
+    runtime.initialize("planned = bench.new(7) hoisted = vector.create(1, 2, 3) seq = bench.nums(16)").unwrap();
     runtime
 }
 

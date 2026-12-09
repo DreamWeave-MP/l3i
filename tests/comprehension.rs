@@ -254,6 +254,7 @@ fn slice_sources_and_bounds_have_identical_checked_semantics_for_every_consumer(
             .exec(&format!(
                 r#"
             local values = {{10, 20, 30}}
+            local first, last
             local function failure(firstValue, lastValue, expected)
                 first, last = firstValue, lastValue
                 local ok, message = pcall(function() return {expression} end)
@@ -377,7 +378,7 @@ impl RuntimeHooks for InstructionCounter {
 
 fn executed_instructions(body: &str, items: u32) -> u64 {
     let runtime = Runtime::new().unwrap();
-    runtime.exec(&format!("values = table.create({items}) for i = 1, {items} do values[i] = i end")).unwrap();
+    runtime.initialize(&format!("values = table.create({items}) for i = 1, {items} do values[i] = i end")).unwrap();
     let function = runtime.load_function(&format!("return function() {body} end")).unwrap();
     let steps = Rc::new(Cell::new(0));
     runtime.set_hooks(InstructionCounter(steps.clone()), HookSet::DEBUGGER);

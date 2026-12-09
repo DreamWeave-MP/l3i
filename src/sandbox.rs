@@ -159,15 +159,19 @@ pub struct Instance {
 impl Runtime {
     /// Prepares a sandbox on this VM, installing the prelude and the chosen compatibility
     /// shims into the real globals. Call once, after every module the base env should expose is
-    /// registered. `log` receives each `print` line, already tab-joined and prefixed.
+    /// registered and before the first chunk loaded seals the globals. `log` receives
+    /// each `print` line, already tab-joined and prefixed.
     pub fn sandbox(&self, log: impl Fn(&str) + 'static, options: SandboxOptions) -> Result<Sandbox> {
         let root = self
             .debug_roots()
             .first()
             .map(std::string::ToString::to_string)
             .ok_or_else(|| Error::logic("A sandbox needs at least one debug root for its internal functions"))?;
+        if self.is_sealed() {
+            return Err(Error::logic("A sandbox is prepared before the first chunk seals the globals"));
+        }
         if options.neuter_randomseed {
-            self.exec("math.randomseed(os.time()); math.randomseed = function() end")?;
+            self.initialize("math.randomseed(os.time()); math.randomseed = function() end")?;
         }
         if options.compat_string_format {
             self.install_compat_string_format()?;
@@ -181,7 +185,7 @@ impl Runtime {
             let raw_metamethod = Function::from_value(Value::store(raw_metamethod)?)?;
             let pairs = Value::get_global(frame, "pairs")?;
             let ipairs = Value::get_global(frame, "ipairs")?;
-            let chunk = self.load(frame, "=l3i.prelude", PRELUDE, &options.compile_options)?;
+            let chunk = self.load_into_globals(frame, "=l3i.prelude", PRELUDE, &options.compile_options, false)?;
             let prelude = Function::from_value(Value::store(chunk)?)?;
             prelude.invoke_multi(frame, (&write_to_log, &raw_metamethod, &pairs, &ipairs))
         })?;
@@ -425,6 +429,9 @@ impl Sandbox {
         let context = CallContext { id: INITIALIZATION_CONTEXT, category: shared.initialization_category() };
         let _scope = crate::runtime::call_scope::open_scope(shared, main, context, CallKind::Initialization);
         scope.with_frame(|frame| {
+            // The loader thread's globals are the base environment.
+            self.base_env.push_to(frame)?;
+            crate::seal::seal_top(frame)?;
             let thread = self.loader_thread.push_to(frame)?;
             let state = frame.state();
             // SAFETY: the loader thread is pinned and belongs to this VM; luau_load leaves one
@@ -473,6 +480,13 @@ impl Sandbox {
             return Err(Error::logic("Script environment belongs to a different Lua state"));
         }
         scope.with_frame(|frame| {
+            match env {
+                Some(env) => {
+                    env.push_to(frame)?;
+                    crate::seal::seal_top(frame)?;
+                }
+                None => crate::seal::seal_globals(frame)?,
+            }
             template.closure.push_to(frame)?;
             let state = frame.state();
             // SAFETY: the template is a Lua closure (luau_load made it); clonefunction pushes the

@@ -443,6 +443,7 @@ pub trait LoadScope: Scope + Sized {
 fn load_checked(scope: &impl Scope, chunk_name: &str, bytecode: &[u8]) -> Result<Function> {
     let name = CString::new(chunk_name).map_err(|_| Error::logic("Chunk name cannot contain NUL"))?;
     scope.with_frame(|frame| {
+        crate::seal::seal_globals(frame)?;
         let state = frame.state();
         // SAFETY: the frame's thread is live; the bytecode and name outlive the call.
         // luau_load reports failure by status and leaves the message on top of the frame.

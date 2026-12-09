@@ -992,7 +992,7 @@ mod through_luau {
             "path = {} .. '/object' manifest, commitment = assert(fs.authManifest(path, {{ chunkSize = 16777216 }})) readers = {{}}",
             scratch.lua()
         );
-        vm.exec(&setup).unwrap();
+        vm.initialize(&setup).unwrap();
         vm.exec(
             "for i = 1, 7 do readers[i] = assert(fs.openAuthenticated(path, manifest, commitment, { heldBytes = 0 })) \
              assert(buffer.readu8(assert(readers[i]:readAt(1, 1)), 0) == 0) end \
@@ -1006,7 +1006,7 @@ mod through_luau {
              for i = 1, 20 do local value, _, kind = fs.openAuthenticated(path .. '.missing', manifest, commitment, { heldBytes = 0 }) \
                  assert(value == nil and kind == 'notFound') end \
              readers[2] = assert(fs.openAuthenticated(path, manifest, commitment, { heldBytes = 0 })) \
-             readers = nil"
+             table.clear(readers)"
         ).unwrap();
         vm.collect_garbage();
         vm.exec(
@@ -1014,7 +1014,7 @@ mod through_luau {
         ).unwrap();
         // A different runtime has its own independent budget.
         let other = runtime();
-        other.exec(&setup).unwrap();
+        other.initialize(&setup).unwrap();
         other.exec("assert(fs.openAuthenticated(path, manifest, commitment, { heldBytes = 0 }))").unwrap();
     }
 

@@ -14,6 +14,8 @@ use l3i::tcp::{CONNECT_CAPABILITY, LISTEN_CAPABILITY, Listener, PUBLIC_CAPABILIT
 
 /// Script helpers: each waits on its own poller, so the handle must not be watched elsewhere.
 const HELPERS: &str = r"
+-- A table of the host's: globals are sealed, so scripts keep state across chunks in it.
+S = {}
 function settle(stream)
     local poller = tcp.poller()
     assert(poller:watch(stream, 1, 'write'))
@@ -104,7 +106,7 @@ fn runtime_with(grants: &[&str], limits: Option<Limits>) -> Runtime {
     }
     let plan = RuntimePlan::builder().policy(policy).extension(TcpExtension::default()).finalize().unwrap();
     let runtime = Runtime::from_plan(&plan).unwrap();
-    runtime.exec(HELPERS).unwrap();
+    runtime.initialize(HELPERS).unwrap();
     runtime
 }
 
@@ -619,16 +621,16 @@ fn readiness_is_level_triggered_and_tokens_never_go_stale() {
 fn waits_are_bounded_and_events_are_shared_fairly() {
     let runtime = both();
     let started = Instant::now();
-    runtime.exec("idle = tcp.poller() assert(idle:wait(0) == 0)").unwrap();
+    runtime.exec("S.idle = tcp.poller() assert(S.idle:wait(0) == 0)").unwrap();
     assert!(started.elapsed() < Duration::from_millis(50), "wait(0) does not wait");
     let started = Instant::now();
-    runtime.exec("assert(idle:wait(120) == 0)").unwrap();
+    runtime.exec("assert(S.idle:wait(120) == 0)").unwrap();
     let waited = started.elapsed();
     assert!(waited >= Duration::from_millis(110) && waited < Duration::from_millis(1000), "{waited:?}");
     for (source, expected) in [
-        ("idle:wait(-1)", "timeout must be in [0, 1000]"),
-        ("idle:wait(1001)", "timeout must be in [0, 1000]"),
-        ("idle:wait(0 / 0)", "timeout must be in [0, 1000]"),
+        ("S.idle:wait(-1)", "timeout must be in [0, 1000]"),
+        ("S.idle:wait(1001)", "timeout must be in [0, 1000]"),
+        ("S.idle:wait(0 / 0)", "timeout must be in [0, 1000]"),
         ("tcp.poller({ maxWaitMs = 10 }):wait(11)", "timeout must be in [0, 10]"),
         ("tcp.poller({ maxWaitMs = 60001 })", "maxWaitMs must be in [0, 60000]"),
         ("tcp.poller({ maxEvents = 0 })", "maxEvents must be in [1, 65536]"),
@@ -694,11 +696,11 @@ fn close_and_collection_release_sockets_and_registrations() {
     runtime
         .exec(
             r"
-            client, server, listener = pair()
-            poller = tcp.poller()
-            assert(poller:watch(server, 1, 'read'))
-            assert(poller:watch(listener, 2, 'read'))
-            server = nil
+            S.client, S.server, S.listener = pair()
+            S.poller = tcp.poller()
+            assert(S.poller:watch(S.server, 1, 'read'))
+            assert(S.poller:watch(S.listener, 2, 'read'))
+            S.server = nil
             ",
         )
         .unwrap();
@@ -709,25 +711,25 @@ fn close_and_collection_release_sockets_and_registrations() {
             r"
             -- The collected stream's socket is closed: the peer reads the end of stream, and
             -- its watch is gone.
-            assert(readToEnd(client) == '')
-            assert(poller.watching == 1, poller.watching)
-            assert(listener.streams == 0)
-            client:close() client:close()
-            assert(client.closed and client.state == 'closed' and client.peerAddress ~= nil)
+            assert(readToEnd(S.client) == '')
+            assert(S.poller.watching == 1, S.poller.watching)
+            assert(S.listener.streams == 0)
+            S.client:close() S.client:close()
+            assert(S.client.closed and S.client.state == 'closed' and S.client.peerAddress ~= nil)
             for _, call in {
-                function() client:readInto(buffer.create(1)) end,
-                function() client:write('x') end,
-                function() client:finishConnect() end,
-                function() client:shutdown('both') end,
-                function() listener:close() listener:accept() end,
-                function() poller:close() poller:wait(0) end,
-                function() poller:watch(listener, 3, 'read') end,
+                function() S.client:readInto(buffer.create(1)) end,
+                function() S.client:write('x') end,
+                function() S.client:finishConnect() end,
+                function() S.client:shutdown('both') end,
+                function() S.listener:close() S.listener:accept() end,
+                function() S.poller:close() S.poller:wait(0) end,
+                function() S.poller:watch(S.listener, 3, 'read') end,
             } do
                 local ok, err = pcall(call)
                 assert(not ok and err:find('closed'), err)
             end
-            listener:close() poller:close()
-            assert(listener.closed and poller.closed)
+            S.listener:close() S.poller:close()
+            assert(S.listener.closed and S.poller.closed)
             ",
         )
         .unwrap();
@@ -735,14 +737,14 @@ fn close_and_collection_release_sockets_and_registrations() {
     runtime
         .exec(
             r"
-            listener = assert(tcp.listen('127.0.0.1:0'))
+            S.listener = assert(tcp.listen('127.0.0.1:0'))
             local p = tcp.poller()
-            assert(p:watch(listener, 1, 'read'))
+            assert(p:watch(S.listener, 1, 'read'))
             ",
         )
         .unwrap();
     runtime.collect_garbage();
-    runtime.exec("local p = tcp.poller() assert(p:watch(listener, 1, 'read')) p:close() listener:close()").unwrap();
+    runtime.exec("local p = tcp.poller() assert(p:watch(S.listener, 1, 'read')) p:close() S.listener:close()").unwrap();
 
     // maxStreams: the limit refuses without accepting, and freeing a stream makes the waiting
     // connection reportable again.
@@ -840,20 +842,20 @@ fn parse_response(response: &[u8]) -> (String, Vec<(String, String)>, Vec<u8>) {
 #[test]
 fn a_luau_http_server_answers_standard_clients() {
     let runtime = runtime(&[LISTEN_CAPABILITY]);
-    runtime.exec(&format!("HttpServer = (function()\n{HTTP_SERVER}\nend)()")).unwrap();
+    runtime.initialize(&format!("HttpServer = (function()\n{HTTP_SERVER}\nend)()")).unwrap();
     runtime
         .exec(
             r"
-            big = string.rep('0123456789abcdef', 4 * 65536)
-            server = assert(HttpServer.new('127.0.0.1:0', function(method, path)
+            S.big = string.rep('0123456789abcdef', 4 * 65536)
+            S.server = assert(HttpServer.new('127.0.0.1:0', function(method, path)
                 if path == '/' then return 200, 'text/plain', 'hello from luau\n' end
-                if path == '/big' then return 200, 'application/octet-stream', big end
+                if path == '/big' then return 200, 'application/octet-stream', S.big end
                 return 404, 'text/plain', 'not found\n'
             end))
             ",
         )
         .unwrap();
-    let address: String = runtime.eval("return server.address").unwrap();
+    let address: String = runtime.eval("return S.server.address").unwrap();
     let address: std::net::SocketAddr = address.parse().unwrap();
     let request = |pieces: Vec<&'static [u8]>, linger: Duration| {
         std::thread::spawn(move || {
@@ -881,7 +883,7 @@ fn a_luau_http_server_answers_standard_clients() {
         request(vec![simple], Duration::ZERO),
         request(vec![simple], Duration::ZERO),
     ];
-    let step = runtime.load_function("return function() server:step(20) return server.served end").unwrap();
+    let step = runtime.load_function("return function() S.server:step(20) return S.server.served end").unwrap();
     let started = Instant::now();
     while step.invoke::<f64, ()>(&runtime.stack(), ()).unwrap() < 7.0 {
         assert!(started.elapsed() < Duration::from_secs(20), "the server stopped answering");
@@ -902,7 +904,7 @@ fn a_luau_http_server_answers_standard_clients() {
     for response in &responses[4..] {
         assert_eq!(response.2, b"hello from luau\n");
     }
-    runtime.exec("assert(server.listener.streams == 0) server:close()").unwrap();
+    runtime.exec("assert(S.server.listener.streams == 0) S.server:close()").unwrap();
 }
 
 /// The descriptors this process holds open (Linux).
@@ -920,8 +922,8 @@ fn a_closed_poller_holds_no_descriptor() {
     let before = open_descriptors();
     runtime
         .exec(
-            "KEPT = {} \
-             for i = 1, 400 do local poller = tcp.poller() poller:close() KEPT[i] = poller end",
+            "S.KEPT = {} \
+             for i = 1, 400 do local poller = tcp.poller() poller:close() S.KEPT[i] = poller end",
         )
         .unwrap();
     let after = open_descriptors();
@@ -954,11 +956,11 @@ fn a_listener_out_of_descriptors_is_not_reported_ready_again() {
     let runtime = runtime(&[LISTEN_CAPABILITY, CONNECT_CAPABILITY]);
     runtime
         .exec(
-            "LISTENER = assert(tcp.listen('127.0.0.1:0')) \
-             CLIENT = assert(tcp.connect(LISTENER.localAddress)) \
-             POLLER = tcp.poller() \
-             assert(POLLER:watch(LISTENER, 1, 'read')) \
-             assert(POLLER:wait(1000) == 1, 'the connection is waiting')",
+            "S.LISTENER = assert(tcp.listen('127.0.0.1:0')) \
+             S.CLIENT = assert(tcp.connect(S.LISTENER.localAddress)) \
+             S.POLLER = tcp.poller() \
+             assert(S.POLLER:watch(S.LISTENER, 1, 'read')) \
+             assert(S.POLLER:wait(1000) == 1, 'the connection is waiting')",
         )
         .unwrap();
     // Every descriptor below a lowered limit taken, so the accept has none left.
@@ -972,9 +974,9 @@ fn a_listener_out_of_descriptors_is_not_reported_ready_again() {
         held.push(file);
     }
     let result = runtime.exec(
-        "local stream, message, kind = LISTENER:accept() \
+        "local stream, message, kind = S.LISTENER:accept() \
          assert(stream == nil and kind ~= 'wouldBlock', 'the accept is refused: ' .. tostring(message)) \
-         assert(POLLER:wait(100) == 0, 'the refused listener is not reported ready again at once')",
+         assert(S.POLLER:wait(100) == 0, 'the refused listener is not reported ready again at once')",
     );
     drop(held);
     // SAFETY: as above, restoring the limit read before.
@@ -982,9 +984,9 @@ fn a_listener_out_of_descriptors_is_not_reported_ready_again() {
     result.unwrap();
     runtime
         .exec(
-            "local stream = LISTENER:accept() \
+            "local stream = S.LISTENER:accept() \
              assert(stream, 'with descriptors back, the waiting connection is taken') \
-             stream:close() CLIENT:close() POLLER:close() LISTENER:close()",
+             stream:close() S.CLIENT:close() S.POLLER:close() S.LISTENER:close()",
         )
         .unwrap();
 }
@@ -1000,11 +1002,11 @@ fn pollers_are_capped_per_runtime() {
     Runtime::from_plan(&plan)
         .unwrap()
         .exec(
-            "local a = tcp.poller() B, C = tcp.poller(), tcp.poller() \
+            "local a = tcp.poller() local B, C = tcp.poller(), tcp.poller() \
              local ok, message = pcall(tcp.poller) \
              assert(not ok and string.find(message, '3 pollers are open', 1, true), message) \
              a:close() a:close() \
-             D = tcp.poller() \
+             local D = tcp.poller() \
              assert(not pcall(tcp.poller), 'closing twice frees one place') \
              B = nil \
              local e = tcp.poller() \
@@ -1072,7 +1074,7 @@ fn streams_disable_nagle_unless_asked_not_to() {
                 local toQuiet = assert(tcp.connect(quietListener.localAddress))
                 local fromQuiet = acceptOne(quietListener)
                 assert(settle(toQuiet) == true)
-                keep = { client, server, listener, quiet, quietServer, quietListener, toQuiet, fromQuiet }
+                S.keep = { client, server, listener, quiet, quietServer, quietListener, toQuiet, fromQuiet }
                 local function port(address) return tonumber(string.match(address, ':(%d+)$')) end
                 return `{port(client.localAddress)} {port(listener.localAddress)} {port(quiet.localAddress)} {port(toQuiet.localAddress)} {port(quietListener.localAddress)}`
             end",
@@ -1088,7 +1090,7 @@ fn streams_disable_nagle_unless_asked_not_to() {
     assert!(nodelay_of(listener, quiet), "accepted from a connect with noDelay = false");
     assert!(nodelay_of(to_quiet, quiet_listener), "a connected stream to a listener with noDelay = false");
     assert!(!nodelay_of(quiet_listener, to_quiet), "accepted by a listener with noDelay = false");
-    runtime.exec("for _, handle in keep do handle:close() end").unwrap();
+    runtime.exec("for _, handle in S.keep do handle:close() end").unwrap();
 }
 
 /// A wait the deadline cuts short is the time limit even with nothing after it: a script that

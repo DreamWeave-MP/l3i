@@ -127,11 +127,9 @@ fn an_error_handler_is_inlined_like_the_if() {
     let with = format!("local function g(t) local v = t.x else error('no') end return v{terms} end {call}");
     let plain = format!("local function g(t) local v = t.x if not v then error('no') end return v{terms} end {call}");
     assert_eq!(instructions("x = { x = 1, y = 2 }", &with), instructions("x = { x = 1, y = 2 }", &plain));
-    // A source that replaces the global cannot rely on it to leave.
-    run(
-        "local old = error function error() end\nlocal ok, e = pcall(function() local v = nil else error() end return v end)\n\
-         error = old assert(not ok and string.find(e, 'must leave the scope', 1, true), e)",
-    );
+    // A source cannot replace `error` to keep a handler from leaving: the globals are sealed.
+    let replaced = l3i::Runtime::new().unwrap().exec("function error() end").unwrap_err().to_string();
+    assert!(replaced.contains("attempt to modify a readonly table"), "{replaced}");
 }
 
 #[cfg(feature = "analysis")]

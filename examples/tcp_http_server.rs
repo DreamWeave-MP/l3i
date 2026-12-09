@@ -22,9 +22,10 @@ fn main() -> l3i::Result<()> {
     let policy = RuntimePolicy::new().capability(LISTEN_CAPABILITY);
     let plan = RuntimePlan::builder().policy(policy).extension(TcpExtension::default()).finalize()?;
     let runtime = Runtime::from_plan(&plan)?;
-    runtime.exec(&format!("HttpServer = (function()\n{SERVER}\nend)()"))?;
+    runtime.initialize(&format!("HttpServer = (function()\n{SERVER}\nend)()"))?;
     runtime.set_global("address", address.as_str())?;
-    runtime.exec(
+    // Host initialization, before the first chunk seals the globals: it binds `server`.
+    runtime.initialize(
         r"
         server = assert(HttpServer.new(address, function(method, path)
             if method ~= 'GET' then return 405, 'text/plain', 'GET only\n' end

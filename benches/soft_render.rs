@@ -154,7 +154,7 @@ fn runtime() -> Runtime {
     let runtime = Runtime::from_plan(&plan).unwrap();
     // The atlas and the fan as Luau-side resources, built once.
     runtime
-        .exec(&format!(
+        .initialize(&format!(
             "renderer = soft.renderer() \
              local atlas = buffer.create({ATLAS_WIDTH} * {ATLAS_HEIGHT} * 4) \
              for y = 0, {ATLAS_HEIGHT} - 1 do for x = 0, {ATLAS_WIDTH} - 1 do \
@@ -220,7 +220,7 @@ fn through_luau(c: &mut Criterion) {
             "local frame = renderer:beginFrame(640, 480) frame:clear(background) \
              frame:mesh(fanVertices, fanIndices, nil, raster.CLIP_ALL) frame:finish()",
         ),
-        ("rgba8 call", 1000, "for i = 1, 1000 do c = raster.rgba8(i % 256, 40, 40, 255) end"),
+        ("rgba8 call", 1000, "local c for i = 1, 1000 do c = raster.rgba8(i % 256, 40, 40, 255) end"),
         // Arguments hoisted out of the loop, so the number is the bound call itself.
         (
             "offscreen rect call",
@@ -257,7 +257,7 @@ fn through_luau(c: &mut Criterion) {
         ),
     ];
     runtime
-        .exec(
+        .initialize(
             "background = raster.rgb8(17, 20, 28) solid = raster.rgb8(40, 44, 58) \
              glass = soft.premultiply(raster.rgba8(90, 140, 220, 96)) tint = raster.rgb8(220, 224, 230) \
              output = buffer.create(640 * 480 * 4) target = buffer.create(258 * soft.VERTEX_BYTES) V = soft.vertices() \

@@ -951,10 +951,9 @@ is first-class.
 
 The alias is an ordinary global, read once when the chunk starts, like the other globals the
 prelude snapshots. Whoever can assign a chunk's globals can redirect its recognized pipelines, and
-with them the buffers they read, exactly as replacing `buffer` would. Scripts that do not trust
-each other must not share a writable global environment: under `Runtime::sandbox_globals` the
-globals are read-only, and a script that assigns `__l3i_data` only shadows it in its own
-environment. The temporary memory `argsort` uses, a selection's bitset, and the copies `gather`,
+with them the buffers they read, exactly as replacing `buffer` would. Only the host can: the
+first chunk loaded seals the globals, so no script assigns `__l3i_data` or any other global
+([Sealed environments](@/docs/modules-and-sandboxes.md#sealed-environments)). The temporary memory `argsort` uses, a selection's bitset, and the copies `gather`,
 `scatter` and `partition` make when an output overlaps are host memory the VM's memory limit does
 not see. Each copy holds only the elements read, however wide their stride.
 

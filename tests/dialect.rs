@@ -87,7 +87,7 @@ impl RuntimeHooks for InstructionCounter {
 /// Executed VM instructions of the function body `body`, after `setup` ran as a chunk.
 pub fn instructions(setup: &str, body: &str) -> u64 {
     let runtime = Runtime::new().unwrap();
-    runtime.exec(setup).unwrap();
+    runtime.initialize(setup).unwrap();
     let function = runtime.load_function(&format!("return function() {body} end")).unwrap();
     let steps = Rc::new(Cell::new(0));
     runtime.set_hooks(InstructionCounter(steps.clone()), HookSet::DEBUGGER);

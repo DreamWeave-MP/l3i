@@ -163,10 +163,8 @@ fn annotated_native_functions_stay_native() {
             let chunk = stack.load_source("=annotated", source, options).unwrap();
             chunk.invoke(&stack, ()).unwrap()
         };
-        runtime.set_global("turn", &turn).unwrap();
-        runtime.set_global("shadowed", &shadowed).unwrap();
         let before = generator.execution_stats(&runtime.stack()).vm_exits_taken;
-        runtime.exec(call).unwrap();
+        crate::run_with::<()>(&runtime, &[("turn", turn.value()), ("shadowed", shadowed.value())], call).unwrap();
         generator.execution_stats(&runtime.stack()).vm_exits_taken - before
     };
     let options = runtime.compile_options();
@@ -251,10 +249,10 @@ fn every_annotation_form_the_erasure_leaves_stays_native() {
             let chunk = stack.load_source("=form", &source, options).unwrap();
             chunk.invoke(&stack, ()).unwrap()
         };
-        runtime.set_global("f", &f).unwrap();
         let value = if name == "a wide kind" { "bits64.fromNumber(7)" } else { "quat.IDENTITY" };
         let before = generator.execution_stats(&runtime.stack()).vm_exits_taken;
-        runtime.exec(&format!("local v = {value} for i = 1, 1000 do f(v) end")).unwrap();
+        crate::run_with::<()>(&runtime, &[("f", f.value())], &format!("local v = {value} for i = 1, 1000 do f(v) end"))
+            .unwrap();
         generator.execution_stats(&runtime.stack()).vm_exits_taken - before
     };
     for (name, body, guarded) in forms {

@@ -83,12 +83,29 @@ Compiles `source` and pushes the chunk function onto `frame`, which may be on an
 VM; the second form sets the chunk's environment to `env` so its globals resolve through that
 table. A frame from another VM or a chunk name containing NUL is a logic error.
 
+Every load seals the environment it loads into, first: the main globals (or the thread's
+sandbox proxy) for `exec`, `eval`, `load_function` and `load`, and `env` for `load_with_env`.
+Sealing freezes the environment and its `__index` chain, Luau's library tables, and the string
+and vector metatables, removes `setfenv`, and replaces `getfenv` with one that does not mark
+the environment unsafe. A sealed environment takes no new bindings from a script or from the
+host; see [Sealed environments](@/docs/modules-and-sandboxes.md#sealed-environments).
+
+{{ api_signature(value="fn initialize(&self, source: &str) -> Result<()>") }}
+
+{{ api_signature(value="fn is_sealed(&self) -> bool") }}
+
+Runs `source` in the main globals without sealing them, as host setup that may define globals
+and change libraries; it fails once they are sealed. Whether the main globals are sealed (or
+frozen by `sandbox_globals`).
+
 ```rust
 use l3i::Runtime;
 
 fn main() -> l3i::Result<()> {
     let runtime = Runtime::new()?;
-    runtime.exec("assert(typeof(42) == 'number')")?;
+    runtime.initialize("limit = 3")?;
+    runtime.exec("assert(typeof(42) == 'number' and limit == 3)")?;
+    assert!(runtime.exec("limit = 4").is_err(), "the first chunk sealed the globals");
     let sum: f64 = runtime.eval("return 1 + 1")?;
     assert_eq!(sum, 2.0);
     let double = runtime.load_function("return function(n) return n * 2 end")?;
@@ -108,7 +125,8 @@ returns it pinned. The shapes a callable may take are on [Binding and userdata](
 
 {{ api_signature(value="fn global(&self, name: &str) -> Result<Value>") }}
 
-Stores any pushable value as the global `name` (fails when the globals table is read-only), or
+Stores any pushable value as the global `name` (fails once the globals are sealed or read-only,
+so it belongs before the first chunk loads), or
 pins the global `name` (nil pins as a valid nil).
 
 {{ api_signature(value="fn module(&self, path: &str) -> Result<ModuleBuilder<'_>>") }}

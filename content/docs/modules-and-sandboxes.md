@@ -84,6 +84,18 @@ After `finish`, nothing can be added from scripts (`attempt to modify a readonly
 Rust except through `readonly::set_read_only_field`. `Runtime::set_global(name, &value)` and
 `Runtime::global(name)` place and fetch globals.
 
+## Sealed environments
+
+The host fills the globals, and the first chunk loaded seals them for good. Sealing freezes the
+globals and their `__index` chain, every library table, and the string and vector metatables.
+From then on a script cannot assign a global, change a library, or replace an environment:
+there is no `setfenv`, and `getfenv` returns the environment without marking it unsafe. Locals,
+module state and the tables a script creates stay mutable, and reads and calls cost the same as
+before. Host setup that writes globals runs first, through `Runtime::set_global` or
+`Runtime::initialize(source)`; once sealed, both fail, and so does `Runtime::sandbox`. An
+environment passed to `load_with_env`, a sandbox instance's environment, and a sandboxed
+thread's proxy are sealed the same way when code first loads into them.
+
 ## Read-only tables
 
 `readonly` provides OpenMW's two flavours:
@@ -104,18 +116,21 @@ below replaces `pairs` and `ipairs` with versions that honour them.
 ## Sandboxes
 
 `Runtime::sandbox(log, options)` prepares a sandbox on the VM, as OpenMW's `Lua::State` does.
-Call it once, after every module the base environment should expose is registered. `log`
+Call it once, after every module the base environment should expose is registered and before
+the first chunk loaded seals the globals. `log`
 receives each `print` line, already tab-joined and prefixed with the instance's name.
 
 - The **base environment** copies every string-keyed global except `_G` and the environment
   escape hatches (`getfenv`, `setfenv`, `newproxy`), exposes tables as read-only views, and
   replaces `getmetatable` with a tables-only version. `print` and `require` are left out
   because every instance gets its own. The base environment is frozen and marked safe so Luau's
-  import fast paths apply. The real `_G` is never frozen, and neither are the library tables the
-  views stand for, but every table they reach (nested tables and metatables, at any depth) is
-  frozen in place: a view hands those out as they are, and every instance shares them.
-- An **instance** is a writable table whose frozen metatable indexes the base environment, with
-  `_G`, a named `print`, a `loaded` table of packages, and a `require` reading from it.
+  import fast paths apply. The sandbox does not freeze the real `_G` or the library tables the
+  views stand for (the first chunk loaded seals those), but every table they reach (nested
+  tables and metatables, at any depth) is frozen in place: a view hands those out as they are,
+  and every instance shares them.
+- An **instance** is a table whose frozen metatable indexes the base environment, with `_G`, a
+  named `print`, a `loaded` table of packages, and a `require` reading from it. Its first load
+  seals it like the globals: a script keeps its state in locals and packages, not in globals.
 - A **template** is a chunk compiled once and loaded on a loader thread whose globals are the
   base environment, then instantiated per script with `lua_clonefunction` plus `lua_setfenv`.
   Because the base environment is marked safe, Luau resolves the chunk's builtin imports
@@ -224,9 +239,10 @@ fn main() -> Result<()> {
 `Runtime::sandbox_globals()` (also `sandbox_luau()`) is `luaL_sandbox`: every library table and
 the globals table become read-only, the globals table is marked safe, and the string metatable
 gets read-only protection. After it, `Thread::sandbox(&scope)` gives a coroutine its own
-writable globals table that proxies the frozen main globals, which is how a chunk loaded on that
-thread writes without touching the real globals. `Runtime::load_with_env` loads one chunk with
-its globals resolving through a table of the host's choosing instead.
+globals table that proxies the frozen main globals. The first chunk loaded on that thread seals
+the proxy like any environment, so it reads the host's globals and writes none.
+`Runtime::load_with_env` loads one chunk with its globals resolving through a table of the
+host's choosing instead; that table is sealed by the load.
 
 ### Loading on the running thread
 

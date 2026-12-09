@@ -95,29 +95,32 @@ fn thread_data_and_sandboxed_globals() {
     let mut marker = 7u32;
     unsafe { thread.set_data((&mut marker as *mut u32).cast()).unwrap() };
     assert_eq!(thread.data(), (&mut marker as *mut u32).cast());
-    runtime.exec("shared_value = 1").unwrap();
+    runtime.initialize("shared_value = 1").unwrap();
     thread.sandbox(&runtime.stack()).unwrap();
     // A chunk loaded on the sandboxed thread captures that thread's globals.
-    let writer = thread
+    let reader = thread
         .with_stack(&runtime.stack(), |stack| {
             stack.with_frame(|frame| {
-                let chunk = runtime.load(
-                    frame,
-                    "=sandboxed",
-                    "shared_value = 2 new_value = 3 return shared_value",
-                    &CompileOptions::default(),
-                )?;
+                let chunk = runtime.load(frame, "=sandboxed", "return shared_value", &CompileOptions::default())?;
                 l3i::value::Function::from_value(Value::store(chunk)?)
             })
         })
         .unwrap();
-    let Resume::Finished(values) = thread.start(&runtime.stack(), &writer, ()).unwrap() else { panic!() };
-    assert_eq!(number(&runtime, &values[0]), 2.0);
-    // The sandboxed thread wrote to its own globals proxy, not the main globals.
-    assert_eq!(
-        runtime.global("shared_value").unwrap().with_value(&runtime.stack(), |_, v| v.read::<f64>()).unwrap(),
-        1.0
-    );
+    let Resume::Finished(values) = thread.start(&runtime.stack(), &reader, ()).unwrap() else { panic!() };
+    assert_eq!(number(&runtime, &values[0]), 1.0);
+    // The sandboxed thread's globals are sealed like any: it reads the host's, and writes none.
+    let thread = runtime.new_thread().unwrap();
+    thread.sandbox(&runtime.stack()).unwrap();
+    let writer = thread
+        .with_stack(&runtime.stack(), |stack| {
+            stack.with_frame(|frame| {
+                let chunk = runtime.load(frame, "=sandboxed", "new_value = 3", &CompileOptions::default())?;
+                l3i::value::Function::from_value(Value::store(chunk)?)
+            })
+        })
+        .unwrap();
+    let error = thread.start(&runtime.stack(), &writer, ()).unwrap_err().to_string();
+    assert!(error.contains("attempt to modify a readonly table"), "{error}");
     assert!(runtime.global("new_value").unwrap().is_nil());
 }
 
@@ -171,7 +174,7 @@ fn chunks_load_on_the_thread_of_any_scope() {
     use l3i::bind::Call;
     use l3i::source::LoadScope;
     let runtime = Runtime::new().unwrap();
-    runtime.exec("shared_value = 1").unwrap();
+    runtime.initialize("shared_value = 1").unwrap();
     // From inside a bound function, on the calling thread: the module runs where it was loaded.
     let loader = runtime
         .bind_function("dreamweave.test.load", |call: &Call, source: &str| -> l3i::Result<f64> {
@@ -182,14 +185,14 @@ fn chunks_load_on_the_thread_of_any_scope() {
     runtime.set_global("load_and_run", &loader).unwrap();
     let doubled: f64 = runtime.eval("return load_and_run('return shared_value * 2')").unwrap();
     assert_eq!(doubled, 2.0);
-    // On a sandboxed thread, the chunk captures that thread's globals proxy, as `Runtime::load`
+    // On a sandboxed thread, the chunk captures that thread's sealed globals proxy, as `Runtime::load`
     // would, and runs from cached bytecode without recompiling.
     let thread = runtime.new_thread().unwrap();
     thread.sandbox(&runtime.stack()).unwrap();
-    let bytecode = l3i::source::compile("shared_value = 5 return shared_value", &CompileOptions::default()).unwrap();
+    let bytecode = l3i::source::compile("return shared_value", &CompileOptions::default()).unwrap();
     let writer = thread.with_stack(&runtime.stack(), |stack| stack.load_bytecode("=sandboxed", &bytecode)).unwrap();
     let Resume::Finished(values) = thread.start(&runtime.stack(), &writer, ()).unwrap() else { panic!() };
-    assert_eq!(number(&runtime, &values[0]), 5.0);
+    assert_eq!(number(&runtime, &values[0]), 1.0);
     assert_eq!(
         runtime.global("shared_value").unwrap().with_value(&runtime.stack(), |_, v| v.read::<f64>()).unwrap(),
         1.0

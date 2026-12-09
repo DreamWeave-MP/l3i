@@ -527,7 +527,8 @@ impl Runtime {
     }
 
     /// Compiles `source` and pushes the resulting chunk function onto `frame`, which may be on
-    /// any thread of this VM.
+    /// any thread of this VM. The thread's globals are sealed first: see
+    /// [`Runtime::initialize`].
     pub fn load<'f>(
         &self,
         frame: &'f Frame<'_>,
@@ -535,11 +536,53 @@ impl Runtime {
         source: &str,
         options: &CompileOptions,
     ) -> Result<ValueView<'f>> {
+        self.load_into_globals(frame, chunk_name, source, options, true)
+    }
+
+    /// Runs `source` as host initialization: in the main globals, before they are sealed, so it
+    /// may define globals and change Luau's libraries as the host's own Rust code may.
+    ///
+    /// The first chunk loaded any other way seals the globals, for good: from then on no script
+    /// and no host defines or assigns a global, Luau's libraries are frozen, and there is no
+    /// `setfenv`. Every environment a chunk loads into is sealed the same way. See `src/seal.rs`.
+    ///
+    /// # Errors
+    /// The globals are already sealed, or the chunk fails to compile or raises.
+    pub fn initialize(&self, source: &str) -> Result<()> {
+        if self.is_sealed() {
+            return Err(Error::logic("The globals are sealed: host initialization runs before the first chunk"));
+        }
+        let options = self.compile_options();
+        let stack = self.stack();
+        stack.with_frame(|frame| {
+            let chunk = self.load_into_globals(frame, "=initialize", source, &options, false)?;
+            chunk.as_function()?.invoke::<(), ()>(frame, ())
+        })
+    }
+
+    /// Whether the main globals are sealed (or frozen by other means).
+    pub fn is_sealed(&self) -> bool {
+        // SAFETY: the main thread is live; the globals pseudo-index always names a table.
+        unsafe { ffi::lua_getreadonly(self.state, ffi::LUA_GLOBALSINDEX) != 0 }
+    }
+
+    /// [`Runtime::load`], sealing the globals first or, for host initialization, not.
+    pub(crate) fn load_into_globals<'f>(
+        &self,
+        frame: &'f Frame<'_>,
+        chunk_name: &str,
+        source: &str,
+        options: &CompileOptions,
+        seal: bool,
+    ) -> Result<ValueView<'f>> {
         if !same_vm(frame.state(), self.state) {
             return Err(Error::logic("Frame belongs to a different Lua VM"));
         }
         let bytecode = compile_raw(source, options)?;
         let name = CString::new(chunk_name).map_err(|_| Error::logic("Chunk name cannot contain NUL"))?;
+        if seal {
+            crate::seal::seal_globals(frame)?;
+        }
         // SAFETY: the frame's thread is live and in this VM; the bytecode slice and name
         // outlive the call. luau_load reports failure by status and leaves the message on top.
         let status =
@@ -566,6 +609,8 @@ impl Runtime {
         }
         let bytecode = compile_raw(source, options)?;
         let name = CString::new(chunk_name).map_err(|_| Error::logic("Chunk name cannot contain NUL"))?;
+        env.push_to(frame)?;
+        crate::seal::seal_top(frame)?;
         let env_view = env.push_to(frame)?;
         // SAFETY: the environment table is on the frame; luau_load reads it by index and the
         // frame owns the loaded chunk (or the error message).
@@ -847,12 +892,14 @@ mod tests {
     }
 
     #[test]
-    fn standard_libraries_can_be_deferred() {
+    fn standard_libraries_can_be_deferred_until_the_first_chunk() {
         let runtime = Runtime::builder().standard_libraries(false).build().unwrap();
-        runtime.exec("return 1").unwrap();
-        assert!(runtime.exec("assert(true)").unwrap_err().to_string().contains("attempt to call a nil value"));
         runtime.open_standard_libraries().unwrap();
         runtime.exec("assert(true)").unwrap();
+        // The first chunk seals the globals: nothing is opened into them after it.
+        let late = Runtime::builder().standard_libraries(false).build().unwrap();
+        assert!(late.exec("assert(true)").unwrap_err().to_string().contains("attempt to call a nil value"));
+        assert!(late.open_standard_libraries().is_err());
     }
 
     #[test]

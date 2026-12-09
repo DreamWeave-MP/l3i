@@ -116,6 +116,7 @@ pub mod readonly;
 pub mod require;
 pub mod runtime;
 pub mod sandbox;
+mod seal;
 pub mod sequence;
 #[cfg(feature = "soft-render")]
 pub mod soft_render;

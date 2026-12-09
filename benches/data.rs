@@ -42,7 +42,7 @@ fn runtime(with_data: bool, setup: &str) -> Runtime {
     let builder = RuntimePlan::builder().policy(policy(with_data));
     let plan = if with_data { builder.extension(DataExtension) } else { builder }.finalize().unwrap();
     let runtime = Runtime::from_plan(&plan).unwrap();
-    runtime.exec(setup).unwrap();
+    runtime.initialize(setup).unwrap();
     // Native code exits to the interpreter on a global access unless the environment is
     // marked safe; the inputs are globals, so sandbox them once they exist.
     runtime.sandbox_globals().unwrap();
