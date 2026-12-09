@@ -123,11 +123,19 @@ The `require` stays, so a module still loads once and its load-time effects stil
   for builtin folding must have the compiler's expected meaning in both environments.
 - Every environment is sealed at its first load (`src/seal.rs`), so what two environments agree on
   is fixed from then on and is checked once. The summary lists the free globals a copy reads, and
-  the Luau libraries its lowering takes as stable (the bitmask a runtime compiles with). Loading the
-  importer compares each listed global in the importer's environment with the exporter's, raw and
-  by identity, and requires the libraries, as instantiating a template does. A mismatch drops the
-  summary for that importer. No global can be rebound afterwards, and no library member replaced,
-  so nothing is checked again while the importer runs.
+  the Luau libraries its lowering takes as stable (the bitmask a runtime compiles with). Sealing
+  makes each binding stable; it does not make two environments' bindings equal. One summary, or one
+  importer template, can meet many environments: two instances of an exporter can bind `scale` to 2
+  and to 3. So the check belongs to each concrete pairing of an importer instance with an exporter
+  instance, made once when that importer instance is created, never once per template or summary.
+  It compares each listed global as each environment reads it: through its validated, table-valued
+  `__index` chain, raw and by identity (`seal::push_lookup`), not only the environment table's own
+  entries, since a binding is usually inherited. It requires the libraries as instantiating a
+  template does. Instantiating a template already makes this check for the imports Luau resolved
+  against the base environment (`Template::imports_agree`), and stage B extends it to a copy's free
+  globals. A mismatch drops the summary for that pairing: the importer instance runs the original
+  calls. No global can be rebound afterwards, and no library member replaced, so the result holds
+  for the pairing's lifetime and nothing is checked while the importer runs.
 - Carry the exporter's effective optimization and native intent in the summary. An out-of-line
   copy can carry `@native` on its own prototype even in an interpreted importer. Inlining its
   body places those operations in the caller's execution mode. Caller promotion is an explicit
@@ -158,6 +166,7 @@ anchors. The private spike exercises a subset of these operations on its benchma
 |---|---|
 | Error behavior | Preserve whether evaluation succeeds, raises or yields, and its effects up to that point. Preserve explicit error payloads, including the identity of existing objects. In this opt-in mode, compiler-generated source and line text can change, including in strings returned by `pcall`. Applications that depend on exact error locations, stack depth or tracebacks must leave copying off. |
 | Function identity and stack inspection | Ordinary references, including a function stored in a table, captured or returned, keep the original identity. Frame identity, stack depth, traceback locations and the result of inspecting an executing frame are optimization-dependent. A callback may inspect the stack without making the export ineligible. |
+| Environment introspection | A copied body runs with the importer's environment. A body that reads an environment by level (`getfenv()`, `getfenv(n)`, which see the running function's) would see the importer's, so it is not eligible; the frontend refuses any call through the free name `getfenv`, whose binding the seal fixes. `getfenv(f)` on a function value is unaffected, since a value reference is the original function. |
 | Coverage and breakpoints | Disable copying when coverage, debugging or breakpoints are requested for either side. Coverage must accrue to the original chunk. A host that enables these facilities after compilation must use unmodified importer bytecode. |
 | Loading order | Keep each `require` at its original position, including requires whose uses were all rewritten. Do not execute a module to build a summary, insert a dependency load, or run a copied body before the original require succeeds. Preserve loader effects, errors, one-time initialization and cycle behavior. |
 | 200 locals | A copy is one local. Stop adding copies at a budget, and leave the rest as calls. |
@@ -195,11 +204,39 @@ an importer a summary only when the host can show all four of these:
    copied constant is a literal and each copied function is the summarized source, so the frozen
    table holds exactly what the summary says.
 4. **Cache validity.** Bytecode compiled with a summary is valid only while 1 to 3 hold. A host
-   that reloads or replaces a module, as hot reload does, gives it a new revision. Where that
-   revision's summary is the old one's, importers stay valid. Otherwise the host must reload every
+   that reloads or replaces a module, as hot reload does, gives it a new revision and a new loaded
+   instance. Where that revision's summary is the old one's, the importer's *bytecode* stays valid;
+   its existing *closures* do not move to the new instance. Otherwise the host must reload every
    importer compiled against the old summary, or keep the old module instance for them. An importer
    running with copies of the old summary while `require` returns a module without it is the stale
    case above.
+
+Three identities answer three questions, and none stands in for another:
+
+| Identity | What it decides |
+|---|---|
+| Summary hash | Whether compiled importer bytecode can be reused (section 4) |
+| Source revision | Provenance: which bytes the summary was built from (2 and 3 above) |
+| Loaded module instance | The live captured cells and the original functions a copy's free variables and value references bind to |
+
+Two instances of the same source have the same revision and summary but separate cells:
+
+```luau
+local counter = 0
+
+export function increment()
+    counter += 1
+    return counter
+end
+```
+
+An importer instance whose copy of `increment` writes instance A's `counter` cannot switch to
+instance B because B's summary is equal. Each importer instance pins the exporter instance its
+copies bind, through the private loader-supplied reference section 2 describes, for as long as it
+lives. A reload may reuse the compiled importer bytecode, but binding the new exporter instance
+takes a new importer instance (its chunk run again against the new bindings) or equivalent
+rebinding machinery; the old importer instance keeps the old exporter instance alive until it
+goes. Equal summaries license sharing code, never sharing state.
 
 An equal summary must supply all inputs that determine the meaning and eligibility of every
 copy. Hash the normalized, resolved representation of literal values and function bodies,
