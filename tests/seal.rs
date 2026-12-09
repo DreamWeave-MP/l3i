@@ -285,3 +285,23 @@ fn a_template_reads_the_bindings_of_the_sandbox_that_runs_it() {
     let instance = instance_of(&runtime, &first);
     assert_eq!(run_once(&runtime, &first, &template, &instance), 2.0);
 }
+
+/// A template loaded anew is initialization, as its first load was: what the load allocates is
+/// the initialization category's, not the instantiating code's.
+#[test]
+fn a_template_loaded_anew_is_initialization() {
+    use l3i::runtime::MemoryCategory;
+    let initialization = MemoryCategory(5);
+    let runtime = Runtime::builder().initialization_category(initialization).build().unwrap();
+    runtime.initialize("scale = 2").unwrap();
+    let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
+    runtime.set_global("scale", &3i32).unwrap();
+    let source = "local function a() return scale end local function b() return a() + 1 end return b()";
+    let template = sandbox.load_template(&runtime, "t", source).unwrap();
+    let before = runtime.total_bytes_in(initialization);
+    // The real globals bind `scale` differently from the base environment: loaded anew.
+    let f = sandbox.instantiate(&runtime, &template, None).unwrap();
+    assert!(runtime.total_bytes_in(initialization) > before, "the reload's prototypes are initialization's");
+    let value: f64 = f.invoke(&runtime.stack(), ()).unwrap();
+    assert_eq!(value, 4.0);
+}

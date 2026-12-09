@@ -658,6 +658,17 @@ impl Sandbox {
     fn load_anew(frame: &Frame<'_>, template: &Template, env: Option<&Table>) -> Result<Function> {
         let name =
             CString::new(template.chunk_name.as_str()).map_err(|_| Error::logic("Chunk name cannot contain NUL"))?;
+        // Loading is initialization, as for the template itself: no deadline, and what it
+        // allocates is the initialization category's.
+        let state = frame.state();
+        // SAFETY: the frame's thread is live, and the runtime owning it outlives the frame.
+        let shared = unsafe { crate::runtime::shared_for(state) }
+            .ok_or_else(|| Error::logic("Templates load only on a VM made by l3i::Runtime"))?;
+        // SAFETY: `state` is a live thread of the VM.
+        let main = unsafe { ffi::lua_mainthread(state) };
+        let category = shared.initialization_category();
+        let context = CallContext { id: INITIALIZATION_CONTEXT, category };
+        let _scope = crate::runtime::call_scope::open_scope(shared, main, context, CallKind::Initialization);
         let operands = match env {
             Some(env) => {
                 env.push_to(frame)?;
@@ -670,6 +681,7 @@ impl Sandbox {
         unsafe {
             frame.raising(operands, 1, |state| {
                 ffi::lua_newthread(state);
+                ffi::lua_setmemcat(ffi::lua_tothread(state, -1), c_int::from(category.0));
                 if operands == 1 {
                     let loader = ffi::lua_tothread(state, -1);
                     ffi::lua_pushvalue(state, -2);
@@ -694,8 +706,7 @@ impl Sandbox {
             }
         }
         #[cfg(feature = "jit")]
-        // SAFETY: the frame's thread is live, and the runtime owning it outlives the frame.
-        if let Some(generator) = unsafe { crate::runtime::shared_for(state) }.and_then(|shared| shared.native_code())
+        if let Some(generator) = shared.native_code()
             && template.native.is_some()
         {
             generator.compile(frame, -1, &template.bytecode)?;
