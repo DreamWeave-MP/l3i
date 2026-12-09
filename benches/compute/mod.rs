@@ -1118,13 +1118,39 @@ fn overhead() {
     let values = bytes_of_floats(&[1.0, 2.0, 3.0, 4.0]);
     let row = View::contiguous(&values, shape).unwrap();
     let square = View::contiguous(&values, Shape::Matrix(2, 2)).unwrap();
-    let cases: [(&str, Program, Vec<View<'_>>, usize); 5] = [
-        ("add_1x4", x.add(&y).unwrap().compile().unwrap(), vec![row, row], 16),
-        ("chain_1x4", x.add(&y).unwrap().relu().unwrap().compile().unwrap(), vec![row, row], 16),
-        ("sum_rows_1x4", x.sum_rows().unwrap().compile().unwrap(), vec![row], 4),
-        ("softmax_1x4", x.softmax().unwrap().compile().unwrap(), vec![row], 16),
-        ("matmul_2x2x2", m.matmul(&n).unwrap().compile().unwrap(), vec![square, square], 16),
+    let mut cases: Vec<(String, Program, Vec<View<'_>>, usize)> = vec![
+        ("add_1x4".into(), x.add(&y).unwrap().compile().unwrap(), vec![row, row], 16),
+        ("chain_1x4".into(), x.add(&y).unwrap().relu().unwrap().compile().unwrap(), vec![row, row], 16),
+        ("sum_rows_1x4".into(), x.sum_rows().unwrap().compile().unwrap(), vec![row], 4),
+        ("softmax_1x4".into(), x.softmax().unwrap().compile().unwrap(), vec![row], 16),
+        ("matmul_2x2x2".into(), m.matmul(&n).unwrap().compile().unwrap(), vec![square, square], 16),
     ];
+    // The shapes a small learned scorer runs on: eight candidates of twelve features against one
+    // weight column, one candidate against eight, a few heads at once, and a layer twelve wide with
+    // its bias and its ReLU. Strict is the reproducible mode such a scorer's checkpoints replay in.
+    let wide = bytes_of_floats(&(0..144).map(|i| i as f32 * 0.25 - 3.0).collect::<Vec<_>>());
+    let slot = |id, rows, cols| Expr::slot(id, Shape::Matrix(rows, cols), domain.clone()).unwrap();
+    let view =
+        |rows: usize, cols: usize| View::contiguous(&wide[..rows * cols * 4], Shape::Matrix(rows, cols)).unwrap();
+    cases.push((
+        "add_1x12".into(),
+        slot(0, 1, 12).add(&slot(1, 1, 12)).unwrap().compile().unwrap(),
+        vec![view(1, 12), view(1, 12)],
+        48,
+    ));
+    for (numeric, suffix) in [(Numeric::Strict, ""), (Numeric::Fast, "_fast")] {
+        for (m, k, n) in [(8, 12, 1), (1, 12, 8), (8, 12, 4)] {
+            let product = slot(0, m, k).matmul(&slot(1, k, n)).unwrap().compile_with(numeric).unwrap();
+            cases.push((format!("matmul_{m}x{k}x{n}{suffix}"), product, vec![view(m, k), view(k, n)], m * n * 4));
+        }
+        let layer = slot(0, 8, 12).matmul(&slot(1, 12, 12)).unwrap().add(&slot(2, 1, 12)).unwrap().relu().unwrap();
+        cases.push((
+            format!("dense_8x12x12{suffix}"),
+            layer.compile_with(numeric).unwrap(),
+            vec![view(8, 12), view(12, 12), view(1, 12)],
+            384,
+        ));
+    }
     println!("# per call, from Rust, program:run_into");
     for (name, program, inputs, size) in &cases {
         let mut out = vec![0u8; *size];
@@ -1139,7 +1165,7 @@ fn overhead() {
         body();
         let allocations = crate::counting_alloc::ALLOCATIONS.load(Ordering::Relaxed) - before;
         println!(
-            "{name:<16} cycles={c:<8.0} instructions={i:<8.0} allocations={:.1}",
+            "{name:<22} cycles={c:<8.0} instructions={i:<8.0} allocations={:.1}",
             allocations as f64 / CALLS as f64
         );
     }
@@ -1155,13 +1181,24 @@ fn overhead() {
              s.add, s.sum = x:add(y):compile(), x:sumRows():compile()
              s.chain, s.softmax = x:add(y):relu():compile(), x:softmax():compile()
              s.matmul = m:matmul(n):compile()
-             s.t, s.t2 = compute.f32(s.a, 1, 4), compute.f32(s.a, 2, 2)",
+             s.t, s.t2 = compute.f32(s.a, 1, 4), compute.f32(s.a, 2, 2)
+             local function ramp(count) local t = {} for i = 1, count do t[i] = i * 0.25 - 3.25 end return bytes(t) end
+             local function slot(id, rows, cols) return compute.slot(id, rows, cols) end
+             local g = { a12 = ramp(12), a48 = ramp(48), a96 = ramp(96), a144 = ramp(144),
+               o8 = buffer.create(32), o12 = buffer.create(48), o32 = buffer.create(128), o96 = buffer.create(384) }
+             g.add12 = slot(0, 1, 12):add(slot(1, 1, 12)):compile()
+             local function both(e) return e:compile(), e:compileFast() end
+             g.column, g.columnFast = both(slot(0, 8, 12):matmul(slot(1, 12, 1)))
+             g.row, g.rowFast = both(slot(0, 1, 12):matmul(slot(1, 12, 8)))
+             g.heads, g.headsFast = both(slot(0, 8, 12):matmul(slot(1, 12, 4)))
+             g.dense, g.denseFast = both(slot(0, 8, 12):matmul(slot(1, 12, 12)):add(slot(2, 1, 12)):relu())
+             s.g = g",
         )
         .unwrap();
     println!("# per call, from JSL, including the interpreter's loop");
     let loop_of = |call: &str| {
         format!(
-            "local s = shared.state local a, o, o1, t, t2 = s.a, s.o, s.o1, s.t, s.t2 local add, sum, chain, softmax, matmul = s.add, s.sum, s.chain, s.softmax, s.matmul local noop = testing.noop for _ = 1, {CALLS} do {call} end"
+            "local s = shared.state local a, o, o1, t, t2 = s.a, s.o, s.o1, s.t, s.t2 local add, sum, chain, softmax, matmul = s.add, s.sum, s.chain, s.softmax, s.matmul local noop = testing.noop local g = s.g local a12, a48, a96, a144, o8, o12, o32, o96 = g.a12, g.a48, g.a96, g.a144, g.o8, g.o12, g.o32, g.o96 local add12, column, row, heads, dense, columnFast, rowFast, headsFast, denseFast = g.add12, g.column, g.row, g.heads, g.dense, g.columnFast, g.rowFast, g.headsFast, g.denseFast for _ = 1, {CALLS} do {call} end"
         )
     };
     for (name, call) in [
@@ -1178,11 +1215,20 @@ fn overhead() {
         ("softmax runInto", "softmax:runInto(o, a)"),
         ("matmul runInto", "matmul:runInto(o, a, a)"),
         ("add run+tensor", "add:run(t, t)"),
+        ("add 1x12 runInto", "add12:runInto(o12, a12, a12)"),
+        ("8x12x1 runInto", "column:runInto(o8, a96, a12)"),
+        ("1x12x8 runInto", "row:runInto(o8, a12, a96)"),
+        ("8x12x4 runInto", "heads:runInto(o32, a96, a48)"),
+        ("dense 8x12x12", "dense:runInto(o96, a96, a144, a12)"),
+        ("8x12x1 fast", "columnFast:runInto(o8, a96, a12)"),
+        ("1x12x8 fast", "rowFast:runInto(o8, a12, a96)"),
+        ("8x12x4 fast", "headsFast:runInto(o32, a96, a48)"),
+        ("dense 8x12x12 fast", "denseFast:runInto(o96, a96, a144, a12)"),
     ] {
         let source = loop_of(call);
         let mut body = || runtime.exec(&source).unwrap();
         let (c, i) = (median(&cycles, CALLS as f64, &mut body), median(&instructions, CALLS as f64, &mut body));
-        println!("{name:<16} cycles={c:<8.0} instructions={i:<8.0}");
+        println!("{name:<22} cycles={c:<8.0} instructions={i:<8.0}");
     }
 }
 
