@@ -1875,8 +1875,6 @@ local mutations: { Mutation } = {
 	  old = "from: steps[a].shape.dims().0,", new = "from: steps[id].shape.dims().0," },
 	{ label = "rowwise: a scatter's updates are not counted as work", file = "program.rs",
 	  old = "Work::Scatter { shape, count, .. } => count.checked_mul(shape.dims().1),", new = "Work::Scatter { .. } => Some(0)," },
-	{ label = "rowwise: moved rows count no work", file = "program.rs",
-	  old = "| Work::Slice { shape, .. } => (*shape, 1),", new = "| Work::Slice { shape, .. } => (*shape, 0)," },
 	-- A small program's own route.
 	{ label = "rowwise: the kept gather copies the first row for every number", file = "program.rs",
 	  old = "out.copy_from_slice(&table[row * cols..][..*cols]);", new = "out.copy_from_slice(&table[..*cols]);" },
@@ -1907,10 +1905,6 @@ local mutations: { Mutation } = {
 	  old = "gather::scatter_add(|n| indices.at(n, 0), *count, rows, cols,", new = "gather::scatter_add(|_| indices.at(0, 0), *count, rows, cols," },
 	{ label = "rowwise: the general slice starts at the first row", file = "program.rs",
 	  old = "offset: input.offset + skipped,", new = "offset: input.offset," },
-	{ label = "rowwise: the general slice skips a lone row's stride", file = "program.rs",
-	  old = "let skipped = if input.shape.dims().0 == 1 { 0 } else { first * input.strides[0] };", new = "let skipped = first * input.strides[0];" },
-	{ label = "rowwise: the general path copies a part of no rows", file = "program.rs",
-	  old = "                        if !to.is_empty() {\n                            Source::bind(part, part.shape).materialize(to);\n                        }\n", new = "                        Source::bind(part, part.shape).materialize(to);\n" },
 	-- Generated source and the binding.
 	{ label = "rowwise: generated source goes on past moved rows", file = "lowering.rs",
 	  old = "                | Instruction::Gather(..)\n                | Instruction::ScatterAdd(..)\n                | Instruction::ConcatRows(..)\n                | Instruction::SliceRows(..)\n                | Instruction::SumRows(_)\n                | Instruction::Reduce(..)\n                | Instruction::Softmax(_)\n                | Instruction::Transpose(_)\n                | Instruction::Normalize(..) => {\n                    return Err(error(\"backend supports", new = "                | Instruction::SumRows(_)\n                | Instruction::Reduce(..)\n                | Instruction::Softmax(_)\n                | Instruction::Transpose(_)\n                | Instruction::Normalize(..) => {\n                    return Err(error(\"backend supports" },

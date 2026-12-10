@@ -113,6 +113,8 @@ fn gather_copies_the_rows_its_numbers_name_and_gives_nans_for_the_rest() {
     assert_eq!(every_way(&unasked, &[(&table(5, 3), 5, 3), (&[], 0, 1)]), []);
     let narrow = slot(0, 5, 0, &domain).gather(&slot(1, 2, 1, &domain)).unwrap().compile().unwrap();
     assert_eq!(every_way(&narrow, &[(&[], 5, 0), (&[0.0, 9.0], 2, 1)]), []);
+    // No program runs a stage whose result has no elements, so the kernel is asked here: no columns are no rows to copy.
+    crate::compute::gather::gather(|_| 0.0, 5, 0, |_, _| unreachable!("no row has an element"), &mut []);
 }
 
 #[test]
