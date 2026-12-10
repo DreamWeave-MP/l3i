@@ -2850,6 +2850,11 @@ requires `dream.tcp` in the plan. Verified TLS 1.3 and 1.2 sessions over `@dream
 streams, client and server, driven by nonblocking calls; rustls 0.23 with the ring provider.
 TLS authenticates and encrypts; HTTP and every other protocol stay in Luau.
 
+Key exchange is P-384 only, client and server, in TLS 1.3 and 1.2. X25519 and P-256 are left
+out since the December 2026 advisories on classical cryptanalysis, so a peer without P-384 cannot
+connect: a client sees `"tlsAlert"`, a server `"tlsIncompatible"`. ring has no post-quantum key
+exchange; moving to one is the next step.
+
 ```luau
 local tls = require("@dream/tls")
 -- raw: a dream.tcp.Stream whose finishConnect() returned true, not watched by any poller

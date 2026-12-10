@@ -111,7 +111,7 @@ idna = { version = "1.1", optional = true }
 # `@dream/tls` (feature `tls`): rustls 0.23 with the ring provider (C and assembly built by cc
 # with clang), the platform trust store through rustls-platform-verifier (rustls-native-certs
 # on Linux, Security.framework on Apple, CryptoAPI on Windows), and zeroize for key buffers.
-rustls = { version = "0.23.46", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "0.23.48", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
 rustls-platform-verifier = { version = "0.7", optional = true }
 zeroize = { version = "1.8", optional = true }
 # `bytes-crypto`: the OS CSPRNG, HMAC, RSA and ECDSA signing through ring, the provider `tls` already builds.

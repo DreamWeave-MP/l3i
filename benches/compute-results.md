@@ -246,6 +246,11 @@ the stack and eight lanes across the row; both were slower at twelve columns (58
 the plain loop took 477) and are not in the branch. Taking a row's exponentials a vector at a time is: it took `logSumExpRows`
 from 1,209 instructions to 823.
 
+Planted bugs for the reductions (`compute-results/mutations-rows.txt`): of 79, 77 were caught by an
+assertion as written. Two changed nothing a caller can see and were left out of the list: each let
+`logSumExpRows` go on to its arithmetic with an infinite greatest element, and the arithmetic gives that
+infinity back.
+
 ### What moving whole rows costs
 
 Rows of twelve columns from Rust, on the branch that adds these: cycles, the lowest of five pinned rounds,
@@ -270,6 +275,33 @@ checked and turned into a row, and a copy of twelve elements whose length the co
 column at a time, twelve being under the 32 columns at which the compiler makes a vector loop of it. Adding
 through two slices and not an element at a time took it from 2,010 instructions to 1,519; a block of eight
 columns added at once measured slower (521 cycles for 422) and is not in the branch.
+
+### What many products and distances cost
+
+From Rust, on the branch that adds `matmulEach` and `squaredDistances`: cycles, the lowest of five pinned
+rounds, and instructions (`compute-results/batched-calls.txt`). Each result is checked against plain loops
+in f64 before it is timed.
+
+| Program | Cycles | Instructions | Allocations |
+|---|---:|---:|---:|
+| `matmulEach` of 8 products 4x4x4 | 327 | 1,322 | 0 |
+| `squaredDistances` of 8 rows of 12 from 4 | 580 | 2,010 | 0 |
+| the same, then `argminRows` | 947 | 3,235 | 0 |
+| `squaredDistances` of 8 rows of 8 from 2,000, then `minRows` | 102,347 | 338,182 | 3 |
+
+From JSL, with the loop's 108: `matmulEach` of the eight products 677, where one 4x4x4 product by `runInto`
+is 378, and the nearest of four rows to each of eight 1,347.
+
+Eight products in one stage are about 41 cycles each, and one call from JSL where eight calls were 3,024.
+A distance of twelve columns is about 18 cycles among 32, and one of eight columns 6.4 among 16,000. The
+kernel turns each group of eight rows of the second operand on the stack once, a column at a time, and
+measures every row of the first from the turned group, eight distances to a vector: that is what the
+compiler makes vectors of. Measuring eight rows where they lie, a column gathered at a time, was about 957
+cycles for the 32 distances, a figure taken while another build ran. Rows wider than 64 columns are
+measured where they lie.
+
+The largest of these is not a small program: its 16,000 distances are 64,000 bytes, past what a program
+keeps on the stack, so it takes the general path and its three allocations.
 
 ### What applications spend
 

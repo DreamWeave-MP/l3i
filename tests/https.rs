@@ -20,7 +20,7 @@ use l3i::tls::TlsExtension;
 use rustls::pki_types::pem::PemObject;
 
 use crate::dns::Mock;
-use crate::tls::{Leaf, pki};
+use crate::tls::{Leaf, pki, ring_provider};
 
 const CLIENT: &str = include_str!("../examples/https_client.luau");
 const SERVER: &str = include_str!("../examples/https_server.luau");
@@ -215,7 +215,7 @@ fn a_luau_client_resolves_races_verifies_and_fetches_from_a_luau_server() {
 fn keep_alive_client(address: SocketAddr, count: usize, pipelined: bool) -> Vec<(String, Vec<u8>)> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add(rustls::pki_types::CertificateDer::from_pem_slice(pki().ca.as_bytes()).unwrap()).unwrap();
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    let config = rustls::ClientConfig::builder_with_provider(ring_provider())
         .with_safe_default_protocol_versions()
         .unwrap()
         .with_root_certificates(roots)
@@ -388,7 +388,7 @@ fn the_example_client_bounds_a_response_head_that_never_ends() {
         rustls::pki_types::CertificateDer::pem_slice_iter(pki.leaf.chain.as_bytes()).map(Result::unwrap).collect();
     let key = rustls::pki_types::PrivateKeyDer::from_pem_slice(pki.leaf.key.as_bytes()).unwrap();
     let config = Arc::new(
-        rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        rustls::ServerConfig::builder_with_provider(ring_provider())
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()
