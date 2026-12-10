@@ -1103,6 +1103,8 @@ fn luau_assembly(path: &str) {
 #[cfg(target_os = "linux")]
 fn overhead() {
     use crate::counter::{Counter, PERF_COUNT_HW_CPU_CYCLES, PERF_COUNT_HW_INSTRUCTIONS, PERF_TYPE_HARDWARE};
+    use l3i::compute::{Map, Pair};
+    type Oracle<'a> = Box<dyn Fn(f64, f64, f64) -> f64 + 'a>;
     const CALLS: usize = 2000;
     let open = |config| Counter::open(PERF_TYPE_HARDWARE, config).expect("hardware counters");
     let (cycles, instructions) = (open(PERF_COUNT_HW_CPU_CYCLES), open(PERF_COUNT_HW_INSTRUCTIONS));
@@ -1146,13 +1148,88 @@ fn overhead() {
             let product = slot(0, m, k).matmul(&slot(1, k, n)).unwrap().compile_with(numeric).unwrap();
             cases.push((format!("matmul_{m}x{k}x{n}{suffix}"), product, vec![view(m, k), view(k, n)], m * n * 4));
         }
-        let layer = slot(0, 8, 12).matmul(&slot(1, 12, 12)).unwrap().add(&slot(2, 1, 12)).unwrap().relu().unwrap();
+        let biased = slot(0, 8, 12).matmul(&slot(1, 12, 12)).unwrap().add(&slot(2, 1, 12)).unwrap();
         cases.push((
             format!("dense_8x12x12{suffix}"),
-            layer.compile_with(numeric).unwrap(),
+            biased.relu().unwrap().compile_with(numeric).unwrap(),
             vec![view(8, 12), view(12, 12), view(1, 12)],
             384,
         ));
+        // The same layer with an activation that is a loop of its own, after the one that adds the bias.
+        cases.push((
+            format!("dense_sigmoid_8x12x12{suffix}"),
+            biased.map(Map::Sigmoid).unwrap().compile_with(numeric).unwrap(),
+            vec![view(8, 12), view(12, 12), view(1, 12)],
+            384,
+        ));
+    }
+    // Each operation that is a loop by itself, over twelve elements: `p` positive, `q` negative and `c` of
+    // both signs. Its result is checked against the same operation in f64 before it is timed: to the
+    // bit where the contract is the IEEE result, and to one unit in the last place where it is a bound.
+    let window = |first: usize| View::contiguous(&wide[first * 4..(first + 12) * 4], Shape::Matrix(1, 12)).unwrap();
+    let (a, b, c) = (slot(0, 1, 12), slot(1, 1, 12), slot(2, 1, 12));
+    // Where each kind of window starts in `wide`: twelve positive elements, twelve negative, and twelve of both signs.
+    let (positive, negative, mixed) = (16usize, 0usize, 6usize);
+    let lesser = |x: f64, y: f64| if x.is_nan() || y.is_nan() { f64::NAN } else { x.min(y) };
+    let greater = |x: f64, y: f64| if x.is_nan() || y.is_nan() { f64::NAN } else { x.max(y) };
+    let root = (2.0 / std::f64::consts::PI).sqrt();
+    // An operation, the window each of its slots reads, whether its contract is the IEEE result, and the
+    // operation in f64 over its slots' elements.
+    let alone: Vec<(&str, Expr, Vec<usize>, bool, Oracle<'_>)> = vec![
+        ("sub", a.pair(Pair::Sub, &b).unwrap(), vec![positive, negative], true, Box::new(|x, y, _| x - y)),
+        ("div", a.pair(Pair::Div, &b).unwrap(), vec![positive, negative], true, Box::new(|x, y, _| x / y)),
+        ("min", a.pair(Pair::Min, &b).unwrap(), vec![positive, negative], true, Box::new(move |x, y, _| lesser(x, y))),
+        ("max", a.pair(Pair::Max, &b).unwrap(), vec![positive, negative], true, Box::new(move |x, y, _| greater(x, y))),
+        ("abs", a.map(Map::Abs).unwrap(), vec![negative], true, Box::new(|x, _, _| x.abs())),
+        ("sqrt", a.map(Map::Sqrt).unwrap(), vec![positive], true, Box::new(|x, _, _| x.sqrt())),
+        (
+            "rsqrt",
+            a.map(Map::Rsqrt).unwrap(),
+            vec![positive],
+            true,
+            Box::new(|x, _, _| f64::from(1.0 / (x.sqrt() as f32))),
+        ),
+        (
+            "clamp",
+            a.clamp(-0.5, 0.75).unwrap(),
+            vec![mixed],
+            true,
+            Box::new(move |x, _, _| lesser(greater(x, -0.5), 0.75)),
+        ),
+        (
+            "where",
+            a.keep(&b, &c).unwrap(),
+            vec![positive, mixed, negative],
+            true,
+            Box::new(|x, y, z| if y > 0.0 { x } else { z }),
+        ),
+        ("exp", a.map(Map::Exp).unwrap(), vec![mixed], false, Box::new(|x, _, _| x.exp())),
+        ("log", a.map(Map::Log).unwrap(), vec![positive], false, Box::new(|x, _, _| x.ln())),
+        ("sigmoid", a.map(Map::Sigmoid).unwrap(), vec![mixed], false, Box::new(|x, _, _| 1.0 / (1.0 + (-x).exp()))),
+        ("tanh", a.map(Map::Tanh).unwrap(), vec![mixed], false, Box::new(|x, _, _| x.tanh())),
+        ("silu", a.map(Map::Silu).unwrap(), vec![mixed], false, Box::new(|x, _, _| x / (1.0 + (-x).exp()))),
+        (
+            "gelu",
+            a.map(Map::Gelu).unwrap(),
+            vec![mixed],
+            false,
+            Box::new(move |x, _, _| 0.5 * x * (1.0 + (root * (x + 0.044_715 * x * x * x)).tanh())),
+        ),
+    ];
+    for (name, expression, firsts, exact, oracle) in alone {
+        let program = expression.compile().unwrap();
+        let inputs: Vec<View<'_>> = firsts.iter().map(|first| window(*first)).collect();
+        let mut out = vec![0u8; 48];
+        program.run_into(&inputs, &mut out, &budget).unwrap();
+        for (index, got) in out.as_chunks::<4>().0.iter().map(|bytes| f32::from_le_bytes(*bytes)).enumerate() {
+            let at = |slot: usize| firsts.get(slot).map_or(0.0, |first| f64::from((first + index) as f32 * 0.25 - 3.0));
+            let want = oracle(at(0), at(1), at(2));
+            let nearest = want as f32;
+            let unit = f64::from(f32::from_bits(nearest.abs().to_bits() + 1)) - f64::from(nearest.abs());
+            let near = if exact { got.to_bits() == nearest.to_bits() } else { (f64::from(got) - want).abs() <= unit };
+            assert!(near, "{name} at {index}: {got} for {want}");
+        }
+        cases.push((format!("{name}_1x12"), program, inputs, 48));
     }
     println!("# per call, from Rust, program:run_into");
     for (name, program, inputs, size) in &cases {
@@ -1195,13 +1272,17 @@ fn overhead() {
              g.row, g.rowFast = both(slot(0, 1, 12):matmul(slot(1, 12, 8)))
              g.heads, g.headsFast = both(slot(0, 8, 12):matmul(slot(1, 12, 4)))
              g.dense, g.denseFast = both(slot(0, 8, 12):matmul(slot(1, 12, 12)):add(slot(2, 1, 12)):relu())
+             g.sub12 = slot(0, 1, 12):sub(slot(1, 1, 12)):compile()
+             g.where12 = slot(0, 1, 12):where(slot(1, 1, 12), slot(2, 1, 12)):compile()
+             g.sigmoid12 = slot(0, 1, 12):sigmoid():compile()
+             g.denseSigmoid = slot(0, 8, 12):matmul(slot(1, 12, 12)):add(slot(2, 1, 12)):sigmoid():compile()
              s.g = g",
         )
         .unwrap();
     println!("# per call, from JSL, including the interpreter's loop");
     let loop_of = |call: &str| {
         format!(
-            "local s = shared.state local a, o, o1, t, t2 = s.a, s.o, s.o1, s.t, s.t2 local add, sum, chain, softmax, matmul = s.add, s.sum, s.chain, s.softmax, s.matmul local noop = testing.noop local g = s.g local a12, a48, a96, a144, o8, o12, o32, o96 = g.a12, g.a48, g.a96, g.a144, g.o8, g.o12, g.o32, g.o96 local add12, column, row, heads, dense, columnFast, rowFast, headsFast, denseFast = g.add12, g.column, g.row, g.heads, g.dense, g.columnFast, g.rowFast, g.headsFast, g.denseFast for _ = 1, {CALLS} do {call} end"
+            "local s = shared.state local a, o, o1, t, t2 = s.a, s.o, s.o1, s.t, s.t2 local add, sum, chain, softmax, matmul = s.add, s.sum, s.chain, s.softmax, s.matmul local noop = testing.noop local g = s.g local a12, a48, a96, a144, o8, o12, o32, o96 = g.a12, g.a48, g.a96, g.a144, g.o8, g.o12, g.o32, g.o96 local add12, column, row, heads, dense, columnFast, rowFast, headsFast, denseFast = g.add12, g.column, g.row, g.heads, g.dense, g.columnFast, g.rowFast, g.headsFast, g.denseFast local sub12, where12, sigmoid12, denseSigmoid = g.sub12, g.where12, g.sigmoid12, g.denseSigmoid for _ = 1, {CALLS} do {call} end"
         )
     };
     for (name, call) in [
@@ -1227,6 +1308,10 @@ fn overhead() {
         ("1x12x8 fast", "rowFast:runInto(o8, a12, a96)"),
         ("8x12x4 fast", "headsFast:runInto(o32, a96, a48)"),
         ("dense 8x12x12 fast", "denseFast:runInto(o96, a96, a144, a12)"),
+        ("sub 1x12 runInto", "sub12:runInto(o12, a12, a12)"),
+        ("where 1x12 runInto", "where12:runInto(o12, a12, a12, a12)"),
+        ("sigmoid 1x12 runInto", "sigmoid12:runInto(o12, a12)"),
+        ("dense sigmoid 8x12x12", "denseSigmoid:runInto(o96, a96, a144, a12)"),
     ] {
         let source = loop_of(call);
         let mut body = || runtime.exec(&source).unwrap();
