@@ -32,6 +32,11 @@ constexpr std::string_view kBound = "__l3i_bound_";
 // Nodes in a copied function's body, and the top-level locals an importer may reach with copies.
 constexpr size_t kBodyBudget = 160;
 constexpr size_t kLocalBudget = 160;
+// The longest global path a copy may read: the guard decodes one into a buffer this size.
+constexpr size_t kPathBytes = 255;
+// Generated names start with this, so a function whose source spells it is not copied: one of its
+// own names could capture a placeholder.
+constexpr std::string_view kReserved = "__l3i_";
 
 std::string hex(std::string_view text)
 {
@@ -293,10 +298,15 @@ std::string candidates(Luau::ParseResult& result, std::string_view lowered, cons
 
     std::unordered_map<Luau::AstLocal*, std::string> literals;
     std::unordered_set<Luau::AstLocal*> functions;
+    // How often each name is declared at the top level: summaries name functions, so a name
+    // declared twice cannot say which one a call means.
+    std::unordered_map<std::string, int> declared;
     for (Luau::AstStat* stat : result.root->body)
     {
         if (auto local = stat->as<Luau::AstStatLocal>())
         {
+            for (Luau::AstLocal* var : local->vars)
+                ++declared[var->name.value];
             for (size_t i = 0; i < local->vars.size && i < local->values.size; ++i)
             {
                 // The last value may be a call's several: only one literal per name counts.
@@ -309,7 +319,10 @@ std::string candidates(Luau::ParseResult& result, std::string_view lowered, cons
             }
         }
         else if (auto function = stat->as<Luau::AstStatLocalFunction>())
+        {
             functions.insert(function->name);
+            ++declared[function->name->name.value];
+        }
     }
 
     struct Found
@@ -329,11 +342,25 @@ std::string candidates(Luau::ParseResult& result, std::string_view lowered, cons
         for (const auto& path : body.paths)
             if (assigned.globals.count(path.substr(0, path.find('.'))))
                 body.copyable = false;
+        // A path the guard could not decode.
+        for (const auto& path : body.paths)
+            if (path.size() > kPathBytes)
+                body.copyable = false;
+        // A name declared twice at the top level: which function a summary line names is unclear.
+        if (declared[function->name->name.value] > 1)
+            body.copyable = false;
+        for (const auto& name : body.calls)
+            if (declared[name] > 1)
+                body.copyable = false;
         if (!body.copyable || body.nodes > kBodyBudget)
             continue;
         // The copy's text: from after the name to the end, with each outside reference replaced.
         const size_t from = offsets.at(function->name->location.end), to = offsets.at(function->func->location.end);
         if (from > to || to > lowered.size())
+            continue;
+        // The placeholders are spliced in as text and bound by name when the copy is parsed: a
+        // name of the function's own that spells one would capture it.
+        if (lowered.substr(from, to - from).find(kReserved) != std::string_view::npos)
             continue;
         std::sort(body.edits.begin(), body.edits.end(), [&](const auto& a, const auto& b) {
             return offsets.at(a.first.begin) > offsets.at(b.first.begin);

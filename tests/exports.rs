@@ -605,3 +605,46 @@ fn coverage_turns_copying_off() {
     assert_eq!(chunk.uses, Vec::new());
     assert_eq!(chunk.bytecode, l3i::source::compile(IMPORTER, &options).unwrap());
 }
+
+/// A function whose own names spell a placeholder is not copied: the placeholder would bind its
+/// parameter instead of the module's variable.
+#[test]
+fn a_function_spelling_a_placeholder_is_left_as_a_call() {
+    let module = "local offset = tonumber('3')
+export function add(__l3i_bound_offset) return offset + __l3i_bound_offset end
+export function plain(x) return offset + x end
+";
+    assert_eq!(summary(module).functions().collect::<Vec<_>>(), ["plain"]);
+    let (runtime, sandbox) = sandboxed(NativeCodeMode::Off);
+    let modules = Modules { runtime: &runtime, sandbox: &sandbox };
+    let instance = modules.instance(&modules.template("m", module));
+    let importer = modules.specialized(
+        "importer",
+        "local M = require('m') return M.add(10) + M.plain(100)",
+        &[("m", &summary(module))],
+    );
+    assert_eq!(modules.run::<f64>(&importer, &[("m", &instance)]), 116.0);
+}
+
+/// Summaries name functions: a function that calls a name the module declares twice is not
+/// copied, nor is a function whose own name is declared twice.
+#[test]
+fn a_name_declared_twice_is_not_copied_through() {
+    let module = "local function helper(x) return x + 1 end
+local function helper(x) return x + 2 end
+export function calculate(x) return helper(x) end
+local function twice() return 1 end
+export function twice() return 2 end
+export function fine(x) return x end
+";
+    assert_eq!(summary(module).functions().collect::<Vec<_>>(), ["fine"]);
+    let (runtime, sandbox) = sandboxed(NativeCodeMode::Off);
+    let modules = Modules { runtime: &runtime, sandbox: &sandbox };
+    let instance = modules.instance(&modules.template("m", module));
+    let importer = modules.specialized(
+        "importer",
+        "local M = require('m') return M.calculate(10) + M.twice() + M.fine(0)",
+        &[("m", &summary(module))],
+    );
+    assert_eq!(modules.run::<f64>(&importer, &[("m", &instance)]), 14.0);
+}

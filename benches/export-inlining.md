@@ -136,7 +136,10 @@ assigned and the specifier one the host gave a summary for. Then:
   chunks' functions (it has no `lua_upvaluejoin`).
 - A helper (a non-exported function) is copied only as a dependency, and binds nothing.
 - An `export const` with a literal is substituted.
-- Functions that call each other in a cycle are not copied.
+- Functions that call each other in a cycle are not copied, nor a function whose name, or a
+  callee's, is declared twice at the module's top level (summaries name functions), nor one whose
+  source spells `__l3i_` (the prefix of generated names, which its own names could capture), nor
+  one reading a global path longer than 255 bytes.
 - In the importer, a site whose copies read a global the importer assigns is left alone, and
   copies stop at a budget of 160 top-level locals.
 - `M.f` as a value, `M:f()`, and `M` passed anywhere keep the module's own functions and table.
