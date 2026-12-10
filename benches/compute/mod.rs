@@ -1247,7 +1247,7 @@ fn overhead() {
     }
     let layer = slot(0, 8, 12).matmul(&slot(1, 12, 12)).unwrap().add(&slot(2, 1, 12)).unwrap();
     let whole = vec![view(8, 12), view(12, 12), view(1, 12)];
-    let reductions: Vec<(String, Expr, Vec<View<'_>>, Vec<f64>)> = vec![
+    let mut reductions: Vec<(String, Expr, Vec<View<'_>>, Vec<f64>)> = vec![
         ("max_rows_1x12".into(), a.reduce(Reduce::Max).unwrap(), vec![window(mixed)], vec![ramp[11]]),
         ("min_rows_1x12".into(), a.reduce(Reduce::Min).unwrap(), vec![window(mixed)], vec![ramp[0]]),
         (
@@ -1273,6 +1273,55 @@ fn overhead() {
         ("argmax_rows_8x12".into(), slot(0, 8, 12).reduce(Reduce::ArgMax).unwrap(), vec![view(8, 12)], vec![11.0; 8]),
         ("dense_argmax_8x12x12".into(), layer.reduce(Reduce::ArgMax).unwrap(), whole, scored),
     ];
+    // Rows moved by number: eight rows of a table of twelve, eight rows scattered to twelve, rows
+    // joined and sliced, and a lookup before the layer above. Each is checked against plain loops in
+    // f64, as the reductions are.
+    let picks = [3.0f32, 0.0, 7.0, 7.0, 1.0, 11.0, 5.0, 2.0];
+    let numbers = bytes_of_floats(&picks);
+    let column = View::contiguous(&numbers, Shape::Matrix(8, 1)).unwrap();
+    let cell = |row: usize, col: usize| element(row * 12 + col);
+    let gathered: Vec<f64> = picks.iter().flat_map(|pick| (0..12).map(move |col| cell(*pick as usize, col))).collect();
+    let mut scattered = vec![0.0f64; 144];
+    for (n, pick) in picks.iter().enumerate() {
+        for col in 0..12 {
+            scattered[*pick as usize * 12 + col] += cell(n, col);
+        }
+    }
+    let looked: Vec<f64> = (0..96)
+        .map(|at| {
+            let (n, unit) = (at / 12, at % 12);
+            let sum = (0..12).map(|k| gathered[n * 12 + k] * cell(k, unit)).sum::<f64>() + element(unit);
+            sum.max(0.0)
+        })
+        .collect();
+    let lookup = slot(0, 12, 12).gather(&slot(1, 8, 1)).unwrap();
+    reductions.extend([
+        ("gather_8x12".into(), lookup.clone(), vec![view(12, 12), column], gathered),
+        (
+            "scatter_add_8x12".into(),
+            slot(0, 8, 12).scatter_add(&slot(1, 8, 1), 12).unwrap(),
+            vec![view(8, 12), column],
+            scattered,
+        ),
+        (
+            "concat_rows_8x12_4x12".into(),
+            slot(0, 8, 12).concat_rows(&slot(1, 4, 12)).unwrap(),
+            vec![view(8, 12), view(4, 12)],
+            (0..96).chain(0..48).map(element).collect(),
+        ),
+        (
+            "slice_rows_4_of_8x12".into(),
+            slot(0, 8, 12).slice_rows(2, 4).unwrap(),
+            vec![view(8, 12)],
+            (24..72).map(element).collect(),
+        ),
+        (
+            "gather_dense_8x12x12".into(),
+            lookup.matmul(&slot(2, 12, 12)).unwrap().add(&slot(3, 1, 12)).unwrap().relu().unwrap(),
+            vec![view(12, 12), column, view(12, 12), view(1, 12)],
+            looked,
+        ),
+    ]);
     for (name, expression, inputs, want) in reductions {
         let program = expression.compile().unwrap();
         let mut out = vec![0u8; want.len() * 4];
@@ -1333,13 +1382,17 @@ fn overhead() {
              g.logSumExp12 = slot(0, 1, 12):logSumExpRows():compile()
              g.top12 = slot(0, 1, 12):topRows(3):compile()
              g.denseArgmax = slot(0, 8, 12):matmul(slot(1, 12, 12)):add(slot(2, 1, 12)):argmaxRows():compile()
+             g.picks, g.o144 = bytes({3, 0, 7, 7, 1, 11, 5, 2}), buffer.create(576)
+             g.gather12 = slot(0, 12, 12):gather(slot(1, 8, 1)):compile()
+             g.scatter12 = slot(0, 8, 12):scatterAdd(slot(1, 8, 1), 12):compile()
+             g.gatherDense = slot(0, 12, 12):gather(slot(1, 8, 1)):matmul(slot(2, 12, 12)):add(slot(3, 1, 12)):relu():compile()
              s.g = g",
         )
         .unwrap();
     println!("# per call, from JSL, including the interpreter's loop");
     let loop_of = |call: &str| {
         format!(
-            "local s = shared.state local a, o, o1, t, t2 = s.a, s.o, s.o1, s.t, s.t2 local add, sum, chain, softmax, matmul = s.add, s.sum, s.chain, s.softmax, s.matmul local noop = testing.noop local g = s.g local a12, a48, a96, a144, o8, o12, o32, o96 = g.a12, g.a48, g.a96, g.a144, g.o8, g.o12, g.o32, g.o96 local add12, column, row, heads, dense, columnFast, rowFast, headsFast, denseFast = g.add12, g.column, g.row, g.heads, g.dense, g.columnFast, g.rowFast, g.headsFast, g.denseFast local sub12, where12, sigmoid12, denseSigmoid = g.sub12, g.where12, g.sigmoid12, g.denseSigmoid local argmax12, logSumExp12, top12, denseArgmax, o3 = g.argmax12, g.logSumExp12, g.top12, g.denseArgmax, g.o3 for _ = 1, {CALLS} do {call} end"
+            "local s = shared.state local a, o, o1, t, t2 = s.a, s.o, s.o1, s.t, s.t2 local add, sum, chain, softmax, matmul = s.add, s.sum, s.chain, s.softmax, s.matmul local noop = testing.noop local g = s.g local a12, a48, a96, a144, o8, o12, o32, o96 = g.a12, g.a48, g.a96, g.a144, g.o8, g.o12, g.o32, g.o96 local add12, column, row, heads, dense, columnFast, rowFast, headsFast, denseFast = g.add12, g.column, g.row, g.heads, g.dense, g.columnFast, g.rowFast, g.headsFast, g.denseFast local sub12, where12, sigmoid12, denseSigmoid = g.sub12, g.where12, g.sigmoid12, g.denseSigmoid local argmax12, logSumExp12, top12, denseArgmax, o3 = g.argmax12, g.logSumExp12, g.top12, g.denseArgmax, g.o3 local picks, o144, gather12, scatter12, gatherDense = g.picks, g.o144, g.gather12, g.scatter12, g.gatherDense for _ = 1, {CALLS} do {call} end"
         )
     };
     for (name, call) in [
@@ -1373,6 +1426,9 @@ fn overhead() {
         ("logSumExp 1x12 runInto", "logSumExp12:runInto(o1, a12)"),
         ("top3 1x12 runInto", "top12:runInto(o3, a12)"),
         ("dense argmax 8x12x12", "denseArgmax:runInto(o8, a96, a144, a12)"),
+        ("gather 8x12 runInto", "gather12:runInto(o96, a144, picks)"),
+        ("scatterAdd 8x12 runInto", "scatter12:runInto(o144, a96, picks)"),
+        ("gather dense 8x12x12", "gatherDense:runInto(o96, a144, picks, a144, a12)"),
     ] {
         let source = loop_of(call);
         let mut body = || runtime.exec(&source).unwrap();
