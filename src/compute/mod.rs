@@ -35,7 +35,7 @@ mod parallel;
 #[cfg(all(test, feature = "compute-testing"))]
 mod tests;
 
-pub use graph::{Domain, Expr, Instruction, Map, Pair, Step};
+pub use graph::{Domain, EXACT_COLUMNS, Expr, Instruction, Map, Pair, Reduce, Step};
 pub use kernels::{CHUNK, Isa};
 pub use program::{Numeric, Program};
 pub use storage::{Budget, Shape, Storage, Tensor, View};

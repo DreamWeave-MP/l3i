@@ -35,6 +35,69 @@ assert(near(s[3],3/math.sqrt(3+3)) and near(s[4],4/math.sqrt(16/3+3)))
 local sums=buffer.create(8)
 x:sumRows():compile():runInto(sums,input)
 assert(buffer.readf32(sums,0)==6 and buffer.readf32(sums,4)==15)
+-- Every reduction of a row by its name, through every way of running a program.
+do
+ local nan,inf=0/0,math.huge
+ local rows=buffer_of({3,-1,7,7, -0,0,-5,0, nan,2,nan,9, -inf,4,inf,4})
+ local y=compute.slot(0,4,4)
+ local function same(got,want,name)
+  assert(#got==#want,name)
+  for i,v in want do
+   local g=got[i]
+   assert((g~=g and v~=v) or (g==v and 1/g==1/v),`{name} at {i}: {g} for {v}`)
+  end
+ end
+ local cases={
+  {'maxRows',y:maxRows(),{7,0,nan,inf}},
+  {'minRows',y:minRows(),{-1,-5,nan,-inf}},
+  {'meanRows',y:meanRows(),{4,-1.25,nan,nan}},
+  {'argmaxRows',y:argmaxRows(),{2,0,0,2}},
+  {'argminRows',y:argminRows(),{1,2,0,0}},
+  {'topRows',y:topRows(3),{7,7,3, -0,0,0, nan,nan,9, inf,4,4}},
+  {'topRows of one',y:topRows(1),{7,-0,nan,inf}},
+  {'topRows of all',y:topRows(4),{7,7,3,-1, -0,0,0,-5, nan,nan,9,2, inf,4,4,-inf}},
+ }
+ local tensor=compute.f32(rows,4,4)
+ for _,case in cases do
+  local name,program,want=case[1],case[2]:compile(),case[3]
+  local into=buffer.create(#want*4)
+  program:runInto(into,rows)
+  same(floats(into),want,name..' by runInto')
+  buffer.fill(into,0,0x55)
+  program:runTensorsInto(into,tensor)
+  same(floats(into),want,name..' by runTensorsInto')
+  same(floats(program:run(tensor):read()),want,name..' by run')
+  same(floats(program:runReference(tensor):read()),want,name..' by the reference')
+  same(floats(case[2]:compileFast():run(tensor):read()),want,name..' compiled fast')
+ end
+ -- The log of a sum of exponentials is the greatest element and a correction: no overflow, and
+ -- one element alone is itself.
+ local sums=floats(compute.slot(0,3,2):logSumExpRows():compile():run(compute.f32(buffer_of({1000,1000, -1000,-1000, 0,0}),3,2)):read())
+ local ln2=math.log(2)
+ assert(near(sums[1],1000+ln2) and near(sums[2],-1000+ln2) and near(sums[3],ln2))
+ local special=floats(y:logSumExpRows():compile():run(tensor):read())
+ assert(near(special[1],7+math.log(2+math.exp(-4)+math.exp(-8))) and special[3]~=special[3] and special[4]==inf)
+ same(floats(compute.slot(0,1,1):logSumExpRows():compile():run(compute.f32(buffer_of({-3.25}),1,1)):read()),{-3.25},'one element')
+ -- Reductions compose with what is on either side of them.
+ local picked=y:relu():maxRows():add(compute.constant(1)):compile():run(tensor):read()
+ same(floats(picked),{8,1,nan,inf},'a reduction between loops')
+ -- What has no answer is refused by name when the expression is made.
+ local function refused(make,...)
+  local ok,message=pcall(make)
+  assert(not ok)
+  for _,part in {...} do assert(string.find(tostring(message),part,1,true),tostring(message)) end
+ end
+ local none=compute.slot(0,2,0)
+ for _,name in {'maxRows','minRows','meanRows','logSumExpRows','argmaxRows','argminRows'} do
+  refused(function() return (none :: any)[name](none) end,name,'at least one column')
+ end
+ refused(function() return none:topRows(1) end,'topRows','at least one column')
+ refused(function() return y:topRows(0) end,'topRows','from one to all')
+ refused(function() return y:topRows(5) end,'topRows','from one to all')
+ assert(not pcall(function() return y:topRows(1.5) end))
+ assert(not pcall(function() return y:topRows(-1) end))
+ assert(not pcall(function() return (y :: any):topRows() end))
+end
 local transposed=x:transpose():compile():run(compute.f32(input,2,3)):read()
 s=floats(transposed)
 assert(s[1]==1 and s[2]==4 and s[3]==2 and s[4]==5 and s[5]==3 and s[6]==6)

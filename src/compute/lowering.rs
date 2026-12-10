@@ -39,6 +39,7 @@ impl Program {
             match step.op {
                 Instruction::MatMul(..)
                 | Instruction::SumRows(_)
+                | Instruction::Reduce(..)
                 | Instruction::Softmax(_)
                 | Instruction::Transpose(_)
                 | Instruction::Normalize(..) => {
@@ -116,6 +117,7 @@ impl Program {
                 Instruction::Keep(a, condition, other) => format!("if v{condition} > 0 then v{a} else v{other}"),
                 Instruction::MatMul(..)
                 | Instruction::SumRows(_)
+                | Instruction::Reduce(..)
                 | Instruction::Softmax(_)
                 | Instruction::Transpose(_)
                 | Instruction::Normalize(..) => {
@@ -175,6 +177,7 @@ impl Program {
                 }
                 Instruction::MatMul(..)
                 | Instruction::SumRows(_)
+                | Instruction::Reduce(..)
                 | Instruction::Softmax(_)
                 | Instruction::Transpose(_)
                 | Instruction::Normalize(..) => {

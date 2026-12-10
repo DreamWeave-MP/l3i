@@ -67,7 +67,8 @@ pub fn exp(x: f32) -> f32 {
     (scale * (1.0 + tail)) as f32
 }
 
-/// The natural logarithm: `-inf` at either zero, NaN below zero, `+inf` at `+inf`.
+/// The natural logarithm of a positive, finite, normal `wide`, within a few f64 ulps of it. Of anything
+/// else it gives a value that means nothing.
 ///
 /// The value is `m * 2^e` with `m` between the square roots of a half and of two, so that
 /// `ln(m) = 2 atanh(s)` for `s = (m - 1) / (m + 1)`, at most 0.1716 in magnitude, by the series in odd
@@ -75,12 +76,10 @@ pub fn exp(x: f32) -> f32 {
 /// one has `e = 0`, so nothing cancels.
 #[inline(always)]
 #[must_use]
-pub fn log(x: f32) -> f32 {
+pub fn log_wide(wide: f64) -> f64 {
     /// The high word of the square root of a half, and one.
     const HALF_ROOT: u64 = 0x3fe6_a09e_0000_0000;
     const ONE: u64 = 0x3ff0_0000_0000_0000;
-    // Exact, and normal even where `x` is subnormal.
-    let wide = f64::from(x);
     // Adding the distance from the root of a half to one carries into the exponent exactly when the
     // mantissa is the root of two or more, which is when `m` is to be halved and `e` raised.
     let bits = wide.to_bits().wrapping_add(ONE - HALF_ROOT);
@@ -96,8 +95,17 @@ pub fn log(x: f32) -> f32 {
     let high = 1.0 / 19.0 + z * (1.0 / 21.0);
     let series = low + z4 * (middle + z4 * high);
     let of_mantissa = 2.0 * s + 2.0 * s * (z * series);
-    let finite = exponent * LN2_HI + (of_mantissa + exponent * LN2_LO);
-    // What the bits above made of a zero, a negative, an infinity or a NaN is not used.
+    exponent * LN2_HI + (of_mantissa + exponent * LN2_LO)
+}
+
+/// The natural logarithm: `-inf` at either zero, NaN below zero, `+inf` at `+inf`. Elsewhere it is
+/// [`log_wide`] of the value, rounded once.
+#[inline(always)]
+#[must_use]
+pub fn log(x: f32) -> f32 {
+    // Exact, and normal even where `x` is subnormal.
+    let finite = log_wide(f64::from(x));
+    // What that made of a zero, a negative, an infinity or a NaN is not used.
     if x > 0.0 {
         if x == f32::INFINITY { f32::INFINITY } else { finite as f32 }
     } else if x == 0.0 {

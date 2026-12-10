@@ -5,7 +5,7 @@
 //! constants fold with the same f32 operations the kernels perform. A `Program` is immutable,
 //! `Send + Sync`, and can run concurrently against any compatible inputs.
 use crate::Result;
-use crate::compute::graph::{Instruction, Lease, Map, Pair, Step};
+use crate::compute::graph::{Instruction, Lease, Map, Pair, Reduce, Step};
 use crate::compute::kernels::{self, CHUNK, Element, Isa, Rows, Source};
 use crate::compute::storage::{Aligned, Unwritten};
 use crate::compute::storage::{Allocation, PreparedSide};
@@ -176,6 +176,7 @@ enum RowMap {
 enum Work {
     Elementwise(Elementwise),
     SumRows { source: Value, shape: Shape, columns: usize },
+    Reduce { source: Value, shape: Shape, operation: Reduce, columns: usize },
     RowMap { source: Value, shape: Shape, operation: RowMap },
     Transpose { source: Value, shape: Shape },
     MatMul { a: Value, b: Value, shape: Shape, inner: usize },
@@ -186,6 +187,7 @@ impl Work {
             Self::Elementwise(e) => e.shape,
             Self::RowMap { shape, .. }
             | Self::SumRows { shape, .. }
+            | Self::Reduce { shape, .. }
             | Self::Transpose { shape, .. }
             | Self::MatMul { shape, .. } => *shape,
         }
@@ -200,7 +202,10 @@ impl Work {
     fn sources(&self, mut read: impl FnMut(Value)) {
         match self {
             Self::Elementwise(e) => e.sources.iter().copied().for_each(read),
-            Self::RowMap { source, .. } | Self::SumRows { source, .. } | Self::Transpose { source, .. } => {
+            Self::RowMap { source, .. }
+            | Self::SumRows { source, .. }
+            | Self::Reduce { source, .. }
+            | Self::Transpose { source, .. } => {
                 read(*source);
             }
             Self::MatMul { a, b, .. } => {
@@ -456,6 +461,13 @@ enum Does {
         rows: usize,
         cols: usize,
     },
+    /// Each of the source's `rows` of `cols` columns reduced.
+    Reduce {
+        operation: Reduce,
+        source: Place,
+        rows: usize,
+        cols: usize,
+    },
     /// Each row of `cols` columns through `operation`, with `scratch` bytes of the arena at `at` for a
     /// row's own arithmetic.
     Rows {
@@ -667,6 +679,14 @@ impl Small {
                     }
                     Does::Sum { source: reading(place(*source)?, rows * cols * 4), rows, cols }
                 }
+                Work::Reduce { source, operation, columns, .. } => {
+                    let (rows, cols) = shape_of(*source).dims();
+                    if cols != *columns {
+                        return None;
+                    }
+                    let source = reading(place(*source)?, rows * cols * 4);
+                    Does::Reduce { operation: *operation, source, rows, cols }
+                }
                 Work::RowMap { source, shape, operation } => {
                     let cols = shape.dims().1;
                     // An f64 for each of a softmax row's columns, as `execute` holds and charges.
@@ -794,6 +814,10 @@ impl Small {
                 Does::Sum { source, rows, cols } => {
                     let (sums, _) = target.as_chunks_mut::<4>();
                     reduction::sum_rows(from(*source, rows * cols * 4), *cols, *cols, sums, self.isa);
+                }
+                Does::Reduce { operation, source, rows, cols } => {
+                    let (reduced, _) = target.as_chunks_mut::<4>();
+                    reduction::reduce_rows(*operation, from(*source, rows * cols * 4), *cols, *cols, reduced, self.isa);
                 }
                 Does::Rows { source, cols, operation, at, scratch } => {
                     // SAFETY: any eight bytes are an f64, and `align_to_mut` gives only whole, aligned ones.
@@ -1358,6 +1382,13 @@ impl Program {
                     shape: steps[id].shape,
                     columns: steps[a].shape.dims().1,
                 }
+            } else if let Instruction::Reduce(operation, a) = steps[id].op {
+                Work::Reduce {
+                    source: boundary[a].expect("operand materialized"),
+                    shape: steps[id].shape,
+                    operation,
+                    columns: steps[a].shape.dims().1,
+                }
             } else if let Instruction::MatMul(a, b) = steps[id].op {
                 Work::MatMul {
                     a: boundary[a].expect("operand materialized first"),
@@ -1398,6 +1429,12 @@ impl Program {
                 Work::RowMap { shape, .. } => (*shape, 6),
                 Work::Transpose { shape, .. } => (*shape, 1),
                 Work::SumRows { shape, columns, .. } => (*shape, *columns),
+                // Each of the row's columns once for each column kept, and six times over where each
+                // is exponentiated, as a softmax counts its own.
+                Work::Reduce { shape, operation: Reduce::LogSumExp, columns, .. } => {
+                    (*shape, columns.saturating_mul(6))
+                }
+                Work::Reduce { shape, columns, .. } => (*shape, *columns),
                 Work::MatMul { shape, inner, .. } => (*shape, *inner),
             };
             total = shape
@@ -1523,6 +1560,9 @@ impl Program {
                 }
                 Work::SumRows { source, shape, .. } => {
                     writeln!(text, "stage {index}: sum_rows {shape:?} {source:?}").unwrap();
+                }
+                Work::Reduce { source, shape, operation, .. } => {
+                    writeln!(text, "stage {index}: reduce {operation:?} {shape:?} {source:?}").unwrap();
                 }
                 Work::Transpose { source, shape } => {
                     writeln!(text, "stage {index}: transpose {shape:?} {source:?}").unwrap();
@@ -1770,6 +1810,17 @@ impl Program {
                     } else {
                         for (row, output) in (0..shape.dims().0).zip(outputs) {
                             *output = (0..*columns).fold(0.0f32, |sum, col| sum + input.at(row, col)).to_le_bytes();
+                        }
+                    }
+                }
+                Work::Reduce { source, operation, columns, .. } => {
+                    let input = view_of(*source);
+                    let (outputs, _) = target.as_chunks_mut::<4>();
+                    if let Some((elements, stride)) = Rows::new(input).evenly_spaced() {
+                        reduction::reduce_rows(*operation, elements, stride, *columns, outputs, isa);
+                    } else {
+                        for (row, output) in outputs.chunks_exact_mut(operation.width()).enumerate() {
+                            reduction::reduce_row(*operation, *columns, |col| input.at(row, col), output);
                         }
                     }
                 }
@@ -2046,6 +2097,7 @@ fn materialization_boundaries(steps: &[Step]) -> Vec<bool> {
     materialized[steps.len() - 1] = true;
     for step in steps {
         if let Instruction::SumRows(a)
+        | Instruction::Reduce(_, a)
         | Instruction::Softmax(a)
         | Instruction::Normalize(a, ..)
         | Instruction::Transpose(a) = step.op
@@ -2062,6 +2114,7 @@ fn materialization_boundaries(steps: &[Step]) -> Vec<bool> {
             step.op,
             Instruction::MatMul(..)
                 | Instruction::SumRows(_)
+                | Instruction::Reduce(..)
                 | Instruction::Softmax(_)
                 | Instruction::Transpose(_)
                 | Instruction::Normalize(..)

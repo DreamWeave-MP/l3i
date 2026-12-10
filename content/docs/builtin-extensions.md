@@ -1088,8 +1088,8 @@ local bytes = r:read()              -- An explicit copy into a new buffer.
 ```
 
 An expression holds structure and shapes, never data, so one program runs on any inputs of its
-slots' shapes and retains none of them. Expressions have the elementwise operations below, and
-`matmul`, `softmax`, `sumRows`, `transpose`, `rmsNorm` and `layerNorm`. `compile` gives separately rounded f32 arithmetic
+slots' shapes and retains none of them. Expressions have the elementwise operations and the row
+reductions below, and `matmul`, `softmax`, `transpose`, `rmsNorm` and `layerNorm`. `compile` gives separately rounded f32 arithmetic
 in a defined order, the same bits on every CPU. `compileFast` may fuse multiply-add and add the terms
 of long dot products in lanes rather than in order. Its results can differ from `compile`'s, and
 between CPUs with and without FMA, by as much as any summation order can: the bound is about
@@ -1149,13 +1149,45 @@ anything but a constant each run as a loop of their own. A chain through one of 
 `relu` on either side of it into one loop, as a chain of those three does: it makes one more pass,
 over a temporary.
 
+### Row reductions
+
+Each reduces every row of a matrix by itself, and gives a matrix of as many rows and one column, or
+for `topRows` as many columns as it is asked to keep.
+
+| Method | Each row gives | Special values |
+|---|---|---|
+| `a:sumRows()` | Its sum, added in column order from `+0`, each addition rounded | `+0` for a row of no columns |
+| `a:meanRows()` | That sum, divided by the number of columns and rounded once more | NaN where the sum is, as for opposite infinities. The sum can overflow where the mean would not |
+| `a:maxRows()`, `a:minRows()` | Its greatest or its least element | NaN if the row has one. Of the two zeros `maxRows` gives `+0` and `minRows` gives `-0` |
+| `a:argmaxRows()`, `a:argminRows()` | The column, counted from 0, of its first greatest or first least element | The column of the first NaN if the row has one. The two zeros are equal, so the first of either |
+| `a:topRows(k)` | Its `k` greatest elements, the greatest first | NaNs come first. NaNs, and equal elements, the two zeros among them, stay in column order |
+| `a:logSumExpRows()` | The logarithm of the sum of `e` to each element | NaN if the row has one, `+inf` if it has one, `-inf` for a row of nothing else |
+
+All but `sumRows` need a row of at least one column, and refuse a matrix with none when the
+expression is made. `topRows` takes a `k` from one to the number of columns. A column's number is an
+f32 like every other element, so `argmaxRows`, `argminRows` and `meanRows` take rows of at most
+16,777,216 columns, every one of which an f32 counts exactly.
+
+`logSumExpRows` is the one approximation: the row's greatest element, plus the logarithm of the sum
+of `e` to each element's exact difference from it, so that neither a large element overflows nor a
+small one is lost. The sum is at least one. It is computed in f64 by one fixed sequence of IEEE
+operations, in the order `softmax` adds its own, and the result is rounded to f32 once, so it has the
+same bits on every CPU. It is within 0.500001 of an f32 ulp of the exact value, or within a few parts
+in 2^52 of the row's greatest magnitude where that is more: a row whose greatest element and whose
+logarithm nearly cancel, as two elements near `-0.6931` do, has a result near zero that keeps that
+absolute error. The others are exact: an element of the row, a column's number, or IEEE operations
+in a fixed order.
+
+Each runs as a stage of its own between the loops on either side of it, and none takes scratch
+memory or allocates.
+
 ### What is not bound
 
 - **Quantised kernels.** `l3i::compute::quantized` (int8 matrix times vector, int4 with group scales)
   is a Rust API. No tensor type or method here reaches it.
 - **Lowering.** `Program::native_source` and `Program::shader_source` give generated Luau and Jess
   shader source for elementwise programs over slots of one shape, from Rust. A program with `matmul`,
-  `sumRows`, `softmax`, `transpose` or a normalization is refused by name. The Luau source has every
+  a row reduction, `softmax`, `transpose` or a normalization is refused. The Luau source has every
   exact elementwise operation above with the kernels' bits, and refuses the six approximations by
   name: Luau's math library would give the host's bits for them. The shader's exact mode has `add`,
   `sub`, `mul` and `relu`, and refuses the others by name.

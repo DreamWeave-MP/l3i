@@ -153,6 +153,7 @@ pub fn compile(program: &Program, numeric: Numeric) -> Result<Compiled, String> 
             Instruction::Slot(_) | Instruction::Constant(_) => [None, None],
             Instruction::MatMul(..)
             | Instruction::SumRows(_)
+            | Instruction::Reduce(..)
             | Instruction::Softmax(_)
             | Instruction::Transpose(_)
             | Instruction::Normalize(..) => return Err("only elementwise programs generate a loop".to_string()),
@@ -327,6 +328,7 @@ pub fn compile(program: &Program, numeric: Numeric) -> Result<Compiled, String> 
             }
             Instruction::MatMul(..)
             | Instruction::SumRows(_)
+            | Instruction::Reduce(..)
             | Instruction::Softmax(_)
             | Instruction::Transpose(_)
             | Instruction::Normalize(..)

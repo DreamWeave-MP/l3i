@@ -1103,7 +1103,7 @@ fn luau_assembly(path: &str) {
 #[cfg(target_os = "linux")]
 fn overhead() {
     use crate::counter::{Counter, PERF_COUNT_HW_CPU_CYCLES, PERF_COUNT_HW_INSTRUCTIONS, PERF_TYPE_HARDWARE};
-    use l3i::compute::{Map, Pair};
+    use l3i::compute::{Map, Pair, Reduce};
     type Oracle<'a> = Box<dyn Fn(f64, f64, f64) -> f64 + 'a>;
     const CALLS: usize = 2000;
     let open = |config| Counter::open(PERF_TYPE_HARDWARE, config).expect("hardware counters");
@@ -1231,6 +1231,59 @@ fn overhead() {
         }
         cases.push((format!("{name}_1x12"), program, inputs, 48));
     }
+    // Each row reduction over the twelve elements of both signs, and what a scorer does with one: the
+    // layer above reduced to where each candidate's greatest output is. Each result is checked against
+    // f64 before it is timed, the log of a sum of exponentials to one unit in the last place.
+    let element = |index: usize| f64::from(index as f32 * 0.25 - 3.0);
+    let ramp: Vec<f64> = (mixed..mixed + 12).map(element).collect();
+    let mut scored = Vec::with_capacity(8);
+    for candidate in 0..8 {
+        let output = |unit: usize| {
+            (0..12).map(|k| element(candidate * 12 + k) * element(k * 12 + unit)).sum::<f64>() + element(unit)
+        };
+        let outputs: Vec<f64> = (0..12).map(output).collect();
+        let greatest = outputs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        scored.push(outputs.iter().position(|value| *value == greatest).unwrap() as f64);
+    }
+    let layer = slot(0, 8, 12).matmul(&slot(1, 12, 12)).unwrap().add(&slot(2, 1, 12)).unwrap();
+    let whole = vec![view(8, 12), view(12, 12), view(1, 12)];
+    let reductions: Vec<(String, Expr, Vec<View<'_>>, Vec<f64>)> = vec![
+        ("max_rows_1x12".into(), a.reduce(Reduce::Max).unwrap(), vec![window(mixed)], vec![ramp[11]]),
+        ("min_rows_1x12".into(), a.reduce(Reduce::Min).unwrap(), vec![window(mixed)], vec![ramp[0]]),
+        (
+            "mean_rows_1x12".into(),
+            a.reduce(Reduce::Mean).unwrap(),
+            vec![window(mixed)],
+            vec![ramp.iter().sum::<f64>() / 12.0],
+        ),
+        ("argmax_rows_1x12".into(), a.reduce(Reduce::ArgMax).unwrap(), vec![window(mixed)], vec![11.0]),
+        ("argmin_rows_1x12".into(), a.reduce(Reduce::ArgMin).unwrap(), vec![window(mixed)], vec![0.0]),
+        (
+            "top3_rows_1x12".into(),
+            a.reduce(Reduce::Top(3)).unwrap(),
+            vec![window(mixed)],
+            vec![ramp[11], ramp[10], ramp[9]],
+        ),
+        (
+            "log_sum_exp_1x12".into(),
+            a.reduce(Reduce::LogSumExp).unwrap(),
+            vec![window(mixed)],
+            vec![ramp.iter().map(|x| x.exp()).sum::<f64>().ln()],
+        ),
+        ("argmax_rows_8x12".into(), slot(0, 8, 12).reduce(Reduce::ArgMax).unwrap(), vec![view(8, 12)], vec![11.0; 8]),
+        ("dense_argmax_8x12x12".into(), layer.reduce(Reduce::ArgMax).unwrap(), whole, scored),
+    ];
+    for (name, expression, inputs, want) in reductions {
+        let program = expression.compile().unwrap();
+        let mut out = vec![0u8; want.len() * 4];
+        program.run_into(&inputs, &mut out, &budget).unwrap();
+        for (got, want) in out.as_chunks::<4>().0.iter().map(|bytes| f32::from_le_bytes(*bytes)).zip(&want) {
+            let nearest = *want as f32;
+            let unit = f64::from(f32::from_bits(nearest.abs().to_bits() + 1)) - f64::from(nearest.abs());
+            assert!((f64::from(got) - want).abs() <= unit, "{name}: {got} for {want}");
+        }
+        cases.push((name, program, inputs, want.len() * 4));
+    }
     println!("# per call, from Rust, program:run_into");
     for (name, program, inputs, size) in &cases {
         let mut out = vec![0u8; *size];
@@ -1265,7 +1318,7 @@ fn overhead() {
              local function ramp(count) local t = {} for i = 1, count do t[i] = i * 0.25 - 3.25 end return bytes(t) end
              local function slot(id, rows, cols) return compute.slot(id, rows, cols) end
              local g = { a12 = ramp(12), a48 = ramp(48), a96 = ramp(96), a144 = ramp(144),
-               o8 = buffer.create(32), o12 = buffer.create(48), o32 = buffer.create(128), o96 = buffer.create(384) }
+               o3 = buffer.create(12), o8 = buffer.create(32), o12 = buffer.create(48), o32 = buffer.create(128), o96 = buffer.create(384) }
              g.add12 = slot(0, 1, 12):add(slot(1, 1, 12)):compile()
              local function both(e) return e:compile(), e:compileFast() end
              g.column, g.columnFast = both(slot(0, 8, 12):matmul(slot(1, 12, 1)))
@@ -1276,13 +1329,17 @@ fn overhead() {
              g.where12 = slot(0, 1, 12):where(slot(1, 1, 12), slot(2, 1, 12)):compile()
              g.sigmoid12 = slot(0, 1, 12):sigmoid():compile()
              g.denseSigmoid = slot(0, 8, 12):matmul(slot(1, 12, 12)):add(slot(2, 1, 12)):sigmoid():compile()
+             g.argmax12 = slot(0, 1, 12):argmaxRows():compile()
+             g.logSumExp12 = slot(0, 1, 12):logSumExpRows():compile()
+             g.top12 = slot(0, 1, 12):topRows(3):compile()
+             g.denseArgmax = slot(0, 8, 12):matmul(slot(1, 12, 12)):add(slot(2, 1, 12)):argmaxRows():compile()
              s.g = g",
         )
         .unwrap();
     println!("# per call, from JSL, including the interpreter's loop");
     let loop_of = |call: &str| {
         format!(
-            "local s = shared.state local a, o, o1, t, t2 = s.a, s.o, s.o1, s.t, s.t2 local add, sum, chain, softmax, matmul = s.add, s.sum, s.chain, s.softmax, s.matmul local noop = testing.noop local g = s.g local a12, a48, a96, a144, o8, o12, o32, o96 = g.a12, g.a48, g.a96, g.a144, g.o8, g.o12, g.o32, g.o96 local add12, column, row, heads, dense, columnFast, rowFast, headsFast, denseFast = g.add12, g.column, g.row, g.heads, g.dense, g.columnFast, g.rowFast, g.headsFast, g.denseFast local sub12, where12, sigmoid12, denseSigmoid = g.sub12, g.where12, g.sigmoid12, g.denseSigmoid for _ = 1, {CALLS} do {call} end"
+            "local s = shared.state local a, o, o1, t, t2 = s.a, s.o, s.o1, s.t, s.t2 local add, sum, chain, softmax, matmul = s.add, s.sum, s.chain, s.softmax, s.matmul local noop = testing.noop local g = s.g local a12, a48, a96, a144, o8, o12, o32, o96 = g.a12, g.a48, g.a96, g.a144, g.o8, g.o12, g.o32, g.o96 local add12, column, row, heads, dense, columnFast, rowFast, headsFast, denseFast = g.add12, g.column, g.row, g.heads, g.dense, g.columnFast, g.rowFast, g.headsFast, g.denseFast local sub12, where12, sigmoid12, denseSigmoid = g.sub12, g.where12, g.sigmoid12, g.denseSigmoid local argmax12, logSumExp12, top12, denseArgmax, o3 = g.argmax12, g.logSumExp12, g.top12, g.denseArgmax, g.o3 for _ = 1, {CALLS} do {call} end"
         )
     };
     for (name, call) in [
@@ -1312,6 +1369,10 @@ fn overhead() {
         ("where 1x12 runInto", "where12:runInto(o12, a12, a12, a12)"),
         ("sigmoid 1x12 runInto", "sigmoid12:runInto(o12, a12)"),
         ("dense sigmoid 8x12x12", "denseSigmoid:runInto(o96, a96, a144, a12)"),
+        ("argmax 1x12 runInto", "argmax12:runInto(o1, a12)"),
+        ("logSumExp 1x12 runInto", "logSumExp12:runInto(o1, a12)"),
+        ("top3 1x12 runInto", "top12:runInto(o3, a12)"),
+        ("dense argmax 8x12x12", "denseArgmax:runInto(o8, a96, a144, a12)"),
     ] {
         let source = loop_of(call);
         let mut body = || runtime.exec(&source).unwrap();

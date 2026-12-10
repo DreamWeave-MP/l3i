@@ -2,10 +2,10 @@
 //! It dispatches every instruction for every output element through the checked `View::at`,
 //! exactly as the first prototype did. It is deliberately not an optimized path.
 use crate::Result;
-use crate::compute::graph::{Instruction, Map, Pair};
+use crate::compute::graph::{Instruction, Map, Pair, Reduce};
 use crate::compute::program::Program;
 use crate::compute::reduction::{LANES, exp_nonpositive};
-use crate::compute::{Budget, Tensor, View};
+use crate::compute::{Budget, Tensor, View, math};
 use std::sync::Arc;
 
 fn relu(value: f32) -> f32 {
@@ -72,6 +72,7 @@ fn element(op: Instruction, read: impl Fn(usize) -> f32) -> Option<f32> {
         Instruction::Slot(_)
         | Instruction::MatMul(..)
         | Instruction::SumRows(_)
+        | Instruction::Reduce(..)
         | Instruction::Softmax(_)
         | Instruction::Transpose(_)
         | Instruction::Normalize(..) => return None,
@@ -88,6 +89,7 @@ impl Program {
                 step.op,
                 Instruction::MatMul(..)
                     | Instruction::SumRows(_)
+                    | Instruction::Reduce(..)
                     | Instruction::Softmax(_)
                     | Instruction::Transpose(_)
                     | Instruction::Normalize(..)
@@ -161,6 +163,7 @@ impl Program {
                                 let input = value(a);
                                 (0..input.shape.dims().1).fold(0.0f32, |acc, c| acc + input.at(row, c))
                             }
+                            Instruction::Reduce(operation, a) => reduced(operation, value(a), row, col),
                             Instruction::MatMul(a, b) => {
                                 let (a, b) = (value(a), value(b));
                                 let mut sum = 0.0f32;
@@ -202,6 +205,59 @@ impl Program {
 }
 
 /// The row kernels' f64 accumulation contract, one element at a time.
+/// Column `col` of what `row` of `input` reduces to, worked out from the row's elements each time.
+fn reduced(operation: Reduce, input: View<'_>, row: usize, col: usize) -> f32 {
+    let width = input.shape.dims().1;
+    let at = |c: usize| input.at(row, c);
+    // Where the row's elements stand from the greatest down, or from the least up: a NaN ahead of any
+    // number, and of two NaNs or two equal numbers the one in the earlier column.
+    let ahead = |one: usize, other: usize, greatest: bool| {
+        let (a, b) = (at(one), at(other));
+        let strictly = if a.is_nan() || b.is_nan() {
+            a.is_nan() && !b.is_nan()
+        } else if greatest {
+            a > b
+        } else {
+            a < b
+        };
+        let behind = if a.is_nan() || b.is_nan() {
+            b.is_nan() && !a.is_nan()
+        } else if greatest {
+            b > a
+        } else {
+            b < a
+        };
+        strictly || (!behind && one < other)
+    };
+    // The column standing `place` from the front: exactly `place` others are ahead of it.
+    let standing = |place: usize, greatest: bool| {
+        (0..width)
+            .find(|c| (0..width).filter(|other| other != c && ahead(*other, *c, greatest)).count() == place)
+            .expect("the order is total, so every place has its column")
+    };
+    #[allow(clippy::cast_precision_loss)] // The graph takes no more columns than f32 counts exactly.
+    match operation {
+        Reduce::Max => (1..width).fold(at(0), |held, c| greater(held, at(c))),
+        Reduce::Min => (1..width).fold(at(0), |held, c| lesser(held, at(c))),
+        Reduce::Mean => (0..width).fold(0.0f32, |sum, c| sum + at(c)) / width as f32,
+        Reduce::LogSumExp => {
+            let maximum = (1..width).fold(at(0), |held, c| greater(held, at(c)));
+            if maximum.is_nan() || maximum.is_infinite() {
+                return maximum;
+            }
+            let maximum = f64::from(maximum);
+            let total = lane_sum(width, |c| exp_nonpositive(f64::from(at(c)) - maximum));
+            #[allow(clippy::cast_possible_truncation)]
+            {
+                (maximum + math::log_wide(total)) as f32
+            }
+        }
+        Reduce::ArgMax => standing(0, true) as f32,
+        Reduce::ArgMin => standing(0, false) as f32,
+        Reduce::Top(_) => at(standing(col, true)),
+    }
+}
+
 fn lane_sum(width: usize, term: impl Fn(usize) -> f64) -> f64 {
     let mut totals = [0.0f64; LANES];
     for c in 0..width {
