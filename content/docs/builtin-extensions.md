@@ -1506,10 +1506,56 @@ program can run on where it lies.
 A scalar comes back as a matrix of one element. There is no compression, no other element type, no
 partial load and no appending: a checkpoint is written whole.
 
+### Integer kernels
+
+A layer whose weights and input have been quantized to signed bytes, or to four bits a weight, is a
+matrix times a vector in whole numbers, with one rounding at the end. These four calls are over
+buffers, like the random fills: there is no integer tensor and no graph operation, and nothing is
+charged, because nothing is allocated.
+
+```luau
+-- 8 rows of 12 weights, an input of 12, a scale for each row: out is 8 f32.
+compute.matvecInt8(out, weights, input, scales, inputScale)
+-- The same with four bits a weight, six bytes a row, and one scale for every four rows.
+compute.matvecInt4(out, packed, input, groupScales, 4, inputScale)
+```
+
+| Call | Gives |
+|---|---|
+| `compute.dotInt8(left, right)` | the exact sum of the products of two buffers of signed bytes of one length |
+| `compute.dotInt4(packed, input)` | the same for four-bit weights and signed bytes |
+| `compute.matvecInt8(out, weights, input, scales, inputScale)` | each row of `weights` times `input`, scaled, into `out` |
+| `compute.matvecInt4(out, weights, input, scales, groupRows, inputScale)` | the same for four-bit weights, a scale for every `groupRows` rows |
+
+- **Weights and inputs are signed and their zero is zero.** A byte is from -128 to 127 and a four-bit
+  weight from -8 to 7. Four-bit weights lie two to a byte, the low half first, and every row begins a
+  byte: a row of `n` weights is `ceil(n / 2)` bytes, and the half byte left over by an odd row is not
+  read.
+- **Sizes come from the buffers.** `input` is as long as a row is wide, `out` holds four bytes for
+  each row, and `weights` is rows times a row's bytes. `scales` is a buffer of f64, eight bytes each,
+  as `buffer.writef64` writes them: one for each row, or for `matvecInt4` one for each group of
+  `groupRows` rows, the last group as short as the rows leave it.
+- **Each output is rounded once.** A row's sum is exact, whatever its length. It is multiplied in f64
+  by the row's scale times `inputScale` and rounded to f32, so the same buffers give the same bits on
+  every machine and from every instruction set.
+- **A call that raises has written nothing.** That is a size that does not agree, a scale or an
+  `inputScale` that is not positive and finite, a product of the two that is not finite, a
+  `groupRows` that is not a whole number of at least one, or an `out` that shares a byte with an
+  operand.
+
+How weights are quantized is the script's: which scale a row takes, whether to clip, how an input is
+scaled. Nothing here quantizes, and nothing says how well a model survives it. For weights from a
+row's greatest magnitude and an input within one either way:
+
+```luau
+local scale = greatest / 127
+buffer.writef64(scales, row * 8, scale)
+buffer.writei8(weights, row * cols + col, math.round(w / scale))
+buffer.writei8(input, col, math.round(x * 127))        -- and inputScale is 1 / 127
+```
+
 ### What is not bound
 
-- **Quantised kernels.** `l3i::compute::quantized` (int8 matrix times vector, int4 with group scales)
-  is a Rust API. No tensor type or method here reaches it.
 - **Lowering.** `Program::native_source` and `Program::shader_source` give generated Luau and Jess
   shader source for elementwise programs of one output over slots of one shape, from Rust. A program with `matmul`,
   a row reduction, an operation on whole rows, `matmulEach`, `squaredDistances`, `softmax`,

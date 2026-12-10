@@ -1,0 +1,171 @@
+-- The integer kernels through whole JSL invocations: int8 and packed int4 products against sums worked
+-- here in whole numbers, the one rounding of each output, the refusals that write nothing, and that
+-- nothing is charged.
+local function int8_of(values)
+ local bytes=buffer.create(#values)
+ for i,v in values do buffer.writei8(bytes,i-1,v) end
+ return bytes
+end
+local function f64_of(values)
+ local bytes=buffer.create(#values*8)
+ for i,v in values do buffer.writef64(bytes,(i-1)*8,v) end
+ return bytes
+end
+-- Signed nibbles, low nibble first, each row padded to a whole byte.
+local function int4_of(rows,cols,values)
+ local stride=(cols+1)//2
+ local bytes=buffer.create(rows*stride)
+ for r=0,rows-1 do
+  for c=0,cols-1 do
+   local at=r*stride+c//2
+   local nibble=bit32.band(values[r*cols+c+1],15)
+   buffer.writeu8(bytes,at,bit32.bor(buffer.readu8(bytes,at),bit32.lshift(nibble,(c%2)*4)))
+  end
+ end
+ return bytes
+end
+local function rounded(value)
+ local one=buffer.create(4)
+ buffer.writef32(one,0,value)
+ return buffer.readf32(one,0)
+end
+local function refused(make,...)
+ local ok,message=pcall(make)
+ assert(not ok)
+ for _,part in {...} do assert(string.find(tostring(message),part,1,true),tostring(message)) end
+end
+-- A generator of whole numbers that is the same everywhere.
+local state=12345
+local function draw(least,most)
+ state=(state*1103515245+12345)%2147483648
+ return least+(state//65536)%(most-least+1)
+end
+
+testing.collect()
+local base=compute.used()
+
+-- Dot products are exact, at every length that ends a vector early and at the extremes.
+for _,n in {0,1,2,3,7,8,15,16,17,31,32,33,63,64,65,127,129,1000} do
+ local a,b,want={},{},0
+ for i=1,n do a[i]=draw(-128,127) b[i]=draw(-128,127) want+=a[i]*b[i] end
+ assert(compute.dotInt8(int8_of(a),int8_of(b))==want,`dotInt8 of {n}`)
+ local w,want4={},0
+ for i=1,n do w[i]=draw(-8,7) want4+=w[i]*a[i] end
+ assert(compute.dotInt4(int4_of(1,n,w),int8_of(a))==want4,`dotInt4 of {n}`)
+end
+do
+ local low=buffer.create(4097)
+ buffer.fill(low,0,0x80)
+ assert(compute.dotInt8(low,low)==4097*16384)
+ local eights=buffer.create(2049)
+ buffer.fill(eights,0,0x88)
+ assert(compute.dotInt4(eights,low)==4097*1024)
+ -- The nibble that pads an odd row is not read as a weight.
+ local padded=int4_of(1,3,{1,2,3})
+ buffer.writeu8(padded,1,bit32.bor(buffer.readu8(padded,1),0x70))
+ assert(compute.dotInt4(padded,int8_of({10,20,30}))==140)
+end
+
+-- Products: each output is its row's whole sum times its scale times the input's, rounded once.
+for _,shape in {{1,1},{1,12},{8,12},{12,8},{3,17},{5,33},{16,64},{7,1}} do
+ local rows,cols=shape[1],shape[2]
+ local w,x,scales={},{},{}
+ for i=1,rows*cols do w[i]=draw(-128,127) end
+ for i=1,cols do x[i]=draw(-128,127) end
+ for r=1,rows do scales[r]=0.001+draw(1,1000)/7919 end
+ local inputScale=0.0137
+ local out=buffer.create(rows*4)
+ compute.matvecInt8(out,int8_of(w),int8_of(x),f64_of(scales),inputScale)
+ for r=0,rows-1 do
+  local sum=0
+  for c=1,cols do sum+=w[r*cols+c]*x[c] end
+  assert(buffer.readf32(out,r*4)==rounded(sum*(scales[r+1]*inputScale)),`int8 {rows}x{cols} row {r}`)
+ end
+ -- Packed int4, with a scale for every group of rows, the last group short when the rows do not divide.
+ for _,group in {1,2,3,rows,rows+5} do
+  local w4,grouped={},{}
+  for i=1,rows*cols do w4[i]=draw(-8,7) end
+  for g=1,(rows+group-1)//group do grouped[g]=0.002+draw(1,1000)/104729 end
+  local out4=buffer.create(rows*4)
+  compute.matvecInt4(out4,int4_of(rows,cols,w4),int8_of(x),f64_of(grouped),group,inputScale)
+  for r=0,rows-1 do
+   local sum=0
+   for c=1,cols do sum+=w4[r*cols+c]*x[c] end
+   assert(buffer.readf32(out4,r*4)==rounded(sum*(grouped[r//group+1]*inputScale)),`int4 {rows}x{cols} by {group} row {r}`)
+  end
+ end
+end
+
+-- A layer quantized here and run as integers is near the layer run in f32: within the steps taken.
+do
+ local rows,cols=8,12
+ local weights,input=buffer.create(rows*cols*4),buffer.create(cols*4)
+ compute.normal(weights,11,0,0,0.4) compute.uniform(input,11,100,-1,1)
+ local exact=compute.slot(0,rows,cols):matmul(compute.slot(1,cols,1)):compile()
+ local want=buffer.create(rows*4)
+ exact:runInto(want,weights,input)
+ local q,scales=buffer.create(rows*cols),buffer.create(rows*8)
+ for r=0,rows-1 do
+  local most=0
+  for c=0,cols-1 do most=math.max(most,math.abs(buffer.readf32(weights,(r*cols+c)*4))) end
+  local scale=most/127
+  buffer.writef64(scales,r*8,scale)
+  for c=0,cols-1 do buffer.writei8(q,r*cols+c,math.round(buffer.readf32(weights,(r*cols+c)*4)/scale)) end
+ end
+ local qx=buffer.create(cols)
+ for c=0,cols-1 do buffer.writei8(qx,c,math.round(buffer.readf32(input,c*4)*127)) end
+ local got=buffer.create(rows*4)
+ compute.matvecInt8(got,q,qx,scales,1/127)
+ for r=0,rows-1 do
+  -- Half a step of each weight against inputs of at most one, and half a step of each input against
+  -- weights of at most the row's greatest.
+  local bound=cols*(buffer.readf64(scales,r*8)/2+buffer.readf64(scales,r*8)*127/254)+1e-5
+  assert(math.abs(buffer.readf32(got,r*4)-buffer.readf32(want,r*4))<=bound,`row {r}`)
+ end
+end
+
+-- Refused, with the output as it was.
+do
+ local out=buffer.create(8)
+ buffer.writef32(out,0,3.5) buffer.writef32(out,4,-1.25)
+ local w,x,scales=int8_of({1,2,3,4,5,6}),int8_of({1,1,1}),f64_of({0.5,0.25})
+ local function untouched() assert(buffer.readf32(out,0)==3.5 and buffer.readf32(out,4)==-1.25) end
+ refused(function() compute.matvecInt8(out,w,int8_of({1,1}),scales,1) end,"int8") untouched()
+ refused(function() compute.matvecInt8(out,int8_of({1,2,3,4,5}),x,scales,1) end,"int8") untouched()
+ refused(function() compute.matvecInt8(out,w,x,f64_of({0.5}),1) end,"int8") untouched()
+ refused(function() compute.matvecInt8(out,w,x,buffer.create(15),1) end,"whole f64") untouched()
+ refused(function() compute.matvecInt8(buffer.create(7),w,x,scales,1) end,"whole f32")
+ for _,bad in {0,-1,0/0,math.huge} do
+  refused(function() compute.matvecInt8(out,w,x,scales,bad) end,"int8") untouched()
+  refused(function() compute.matvecInt8(out,w,x,f64_of({0.5,bad}),1) end,"int8") untouched()
+  refused(function() compute.matvecInt4(out,int4_of(2,3,{1,2,3,4,5,6}),x,f64_of({bad}),2,1) end,"int4") untouched()
+ end
+ refused(function() compute.matvecInt8(out,w,x,f64_of({1e300,1}),1e300) end,"int8") untouched()
+ -- The output is no operand.
+ refused(function() compute.matvecInt8(out,out,x,scales,1) end,"output") untouched()
+ refused(function() compute.matvecInt8(out,w,out,scales,1) end,"output") untouched()
+ local sixteen=buffer.create(16)
+ refused(function() compute.matvecInt8(sixteen,int8_of({1,2,3,4}),int8_of({1}),sixteen,1) end,"output")
+ local w4=int4_of(2,3,{1,2,3,4,5,6})
+ refused(function() compute.matvecInt4(out,w4,x,f64_of({1}),0,1) end,"int4") untouched()
+ refused(function() compute.matvecInt4(out,w4,x,f64_of({1}),-1,1) end) untouched()
+ refused(function() compute.matvecInt4(out,w4,x,f64_of({1}),1.5,1) end) untouched()
+ refused(function() compute.matvecInt4(out,w4,x,f64_of({1}),1,1) end,"int4") untouched()
+ refused(function() compute.matvecInt4(out,w4,x,f64_of({1,2,3}),1,1) end,"int4") untouched()
+ refused(function() compute.matvecInt4(out,int8_of({1,2,3}),x,f64_of({1}),2,1) end,"int4") untouched()
+ refused(function() compute.matvecInt4(out,out,x,f64_of({1}),2,1) end,"output") untouched()
+ refused(function() compute.dotInt8(w,x) end,"one length")
+ refused(function() compute.dotInt4(w,x) end,"every two")
+ refused(function() compute.dotInt4(int8_of({1}),int8_of({1,2,3})) end,"every two")
+ refused(function() compute.dotInt8(w) end)
+ refused(function() compute.dotInt8("abc","abc") end)
+ refused(function() compute.matvecInt8(out,w,x,{0.5,0.25},1) end) untouched()
+ -- No rows at all is no work and no error.
+ compute.matvecInt8(buffer.create(0),buffer.create(0),x,buffer.create(0),1)
+ compute.matvecInt4(buffer.create(0),buffer.create(0),x,buffer.create(0),1,1)
+end
+
+testing.collect()
+assert(compute.used()==base,`{compute.used()-base} bytes charged by integer kernels, which charge nothing`)
+
+print("quantized: exact dots, products rounded once, a layer within its steps and the refusals verified")

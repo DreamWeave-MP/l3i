@@ -104,7 +104,7 @@ Fast is level with all of them from LLVM's code alone. Strict being more than 3x
 
 ### Quantized
 
-Rust only: `l3i::compute::quantized` has no graph operation and no Luau binding, so no script reaches these kernels.
+`l3i::compute::quantized` has no graph operation. From Luau the kernels are `compute.dotInt8`, `dotInt4`, `matvecInt8` and `matvecInt4`, over buffers.
 
 Exact against an independent i128 oracle, at the extremes and past where a partial sum could overflow. There is no competing library in this table, so this compares our own contracts: `compute_int8`, elapsed, 1024x1024 on the i7.
 
