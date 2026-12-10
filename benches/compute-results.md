@@ -455,6 +455,30 @@ logarithm and a square root in f64 for the elements in the tails, about one in s
 Against a step of training these are small and not nothing: a mask of 96 is 2,140 cycles beside AdamW's
 step of about 14,000 for the layer it would mask. Weights are filled once.
 
+### What a checkpoint costs
+
+A layer's checkpoint, weights of 12x12 and a bias of twelve under the names `weights` and `bias`: 699
+bytes, 667 of them hashed (`compute-results/checkpoint-calls.txt`, the lowest of five pinned rounds; other
+sessions compiled during three of them, and the build before had the same lowest to within four parts in a
+thousand).
+
+| Call | From Rust: cycles | instructions | allocations | From JSL, less the loop |
+|---|---:|---:|---:|---:|
+| `save` | 11,909 | 37,707 | 2 | 14,266 |
+| `load` | 11,775 | 37,645 | 1 | 15,715 |
+
+Nearly all of either is the hash. 667 bytes are eleven blocks of SHA-256, so a block is about 1,070 cycles
+on 3,400 instructions, about 18 cycles a byte: this machine (an i7-10870H) has no SHA instructions, and `sha2`
+works the hash in plain code here. On a processor that has them the same crate uses them; that was not
+measured. What is left when the hash is taken out was not tallied.
+
+From JSL `save` is 2,400 cycles over the call from Rust and `load` 3,900: a table walked or built, each
+tensor's bytes read back or copied in and charged, a new buffer, and the hash as 64 digits. As first
+written `save` from JSL was 26,431 with the loop, because it read its own checkpoint back for the hash and
+so worked it twice; it takes the last 32 bytes of what it wrote and is 14,421.
+
+A checkpoint is written when a model is, not in a step, so none of this is on a path that is hot.
+
 ### What applications spend
 
 JessQL's own bench suite under `jess run --profile`, at JessQL 0.1.6: the hottest lines are row-table
