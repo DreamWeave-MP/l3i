@@ -276,6 +276,12 @@ column at a time, twelve being under the 32 columns at which the compiler makes 
 through two slices and not an element at a time took it from 2,010 instructions to 1,519; a block of eight
 columns added at once measured slower (521 cycles for 422) and is not in the branch.
 
+Planted bugs for these operations (`compute-results/mutations-rowwise.txt`): of 76, 72 were caught by an
+assertion as written. One took away the gather kernel's return for a table of no columns, which no program
+reaches, and a test now asks the kernel itself. Three changed nothing a caller can see and were left out
+of the list: a factor of 0 that the work tally takes for 1, and two that differ only for a stage with no
+rows to give, which is not run or reads nothing.
+
 ### What many products and distances cost
 
 From Rust, on the branch that adds `matmulEach` and `squaredDistances`: cycles, the lowest of five pinned

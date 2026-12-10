@@ -1,0 +1,103 @@
+# Planted bugs for the operations that move whole rows (gather, scatterAdd, concatRows, sliceRows), their
+# kept stages, their limits and the reference's, the lowerings' and the binding's rules for them
+# (scripts/compute_mutate.jsl): labels containing "rowwise: ". No test binary died on a bug without naming
+# a test.
+#
+# The run, at b58b104: of 76, 72 were caught by an assertion and four survived.
+#
+# "rowwise: gather of no columns divides its rows by none" took away the kernel's return for a table of no
+# columns. No program reaches it: a stage whose result has no elements reads nothing and is not run. The
+# test of what gather copies now calls the kernel with no columns itself. Planted by hand after that, the
+# bug fails that test at the kernel's division into rows; it was not run again through the script.
+#
+# Three changed nothing a caller can see and were left out of the list.
+#
+# "rowwise: moved rows count no work" made the factor these stages are tallied by 0. The tally takes any
+# factor below one for one.
+#
+# "rowwise: the general slice skips a lone row's stride" multiplied the first row taken by the row stride
+# of a view of one row, which may be anything. A slice of one row starts at row 0, and the product is 0,
+# or takes no rows from row 1, and a stage with no rows to give is not run.
+#
+# "rowwise: the general path copies a part of no rows" bound a part of no rows where the path passes it
+# by. Binding a view to no elements reads nothing of the view and gives nothing to copy.
+#
+1 [control: comment only, must survive] control survived, as it must
+2 [rowwise: the number of rows names a row] asserted: a_number_names_a_row_only_if_it_is_whole_and_the_table_has_it gather_copies_the_rows_its_numbers_name_and_gives_nans_for_the_rest rows_moved_alone_charge_nothing_and_count_each_element_once scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+3 [rowwise: a fraction names the row below it] asserted: a_number_names_a_row_only_if_it_is_whole_and_the_table_has_it gather_copies_the_rows_its_numbers_name_and_gives_nans_for_the_rest scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+4 [rowwise: a negative number names the first row] asserted: a_number_names_a_row_only_if_it_is_whole_and_the_table_has_it gather_copies_the_rows_its_numbers_name_and_gives_nans_for_the_rest scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+5 [rowwise: negative zero names no row] asserted: a_number_names_a_row_only_if_it_is_whole_and_the_table_has_it gather_copies_the_rows_its_numbers_name_and_gives_nans_for_the_rest scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+6 [rowwise: gather gives zeros for a number that names no row] asserted: gather_copies_the_rows_its_numbers_name_and_gives_nans_for_the_rest rows_moved_between_other_stages_keep_a_small_programs_route
+7 [rowwise: gather leaves the row of a number that names none] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order gather_copies_the_rows_its_numbers_name_and_gives_nans_for_the_rest rows_moved_between_other_stages_keep_a_small_programs_route
+8 [rowwise: gather takes every row by the first number] asserted: gather_copies_the_rows_its_numbers_name_and_gives_nans_for_the_rest loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_moved_between_other_stages_keep_a_small_programs_route scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+9 [rowwise: gather of no columns divides its rows by none] SURVIVED
+10 [rowwise: scatterAdd goes past a number that names no row] asserted: scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+11 [rowwise: scatterAdd does not check its last number] asserted: scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+12 [rowwise: scatterAdd does not check its first number] asserted: scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+13 [rowwise: scatterAdd adds onto what its output held] asserted: loops_on_either_side_of_moved_rows_are_run_apart_from_them scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero rows_moved_between_other_stages_keep_a_small_programs_route
+14 [rowwise: scatterAdd starts from negative zero] asserted: rows_moved_between_other_stages_keep_a_small_programs_route scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+15 [rowwise: a row added keeps only the update] asserted: rows_moved_between_other_stages_keep_a_small_programs_route scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+16 [rowwise: a row added is doubled] asserted: loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_moved_between_other_stages_keep_a_small_programs_route scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+17 [rowwise: the general scatter keeps only a row's last update] asserted: scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero rows_moved_between_other_stages_keep_a_small_programs_route
+18 [rowwise: the general scatter adds the first column's update to every column] asserted: loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_moved_between_other_stages_keep_a_small_programs_route scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+19 [rowwise: scatterAdd adds its updates last to first] asserted: scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+20 [rowwise: scatterAdd adds every update to the first row] asserted: loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_moved_between_other_stages_keep_a_small_programs_route scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+21 [rowwise: the reference's number names the next row up] asserted: gather_copies_the_rows_its_numbers_name_and_gives_nans_for_the_rest scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+22 [rowwise: the reference gathers zeros for a number that names no row] asserted: gather_copies_the_rows_its_numbers_name_and_gives_nans_for_the_rest rows_moved_between_other_stages_keep_a_small_programs_route
+23 [rowwise: the reference scatters past a number that names no row] asserted: scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+24 [rowwise: the reference's scatter starts from negative zero] asserted: scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero rows_moved_between_other_stages_keep_a_small_programs_route
+25 [rowwise: the reference adds a row's updates last to first] asserted: scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+26 [rowwise: the reference joins the lower part's first row again and again] asserted: loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_are_joined_end_to_end_and_taken_from_any_run_of_them
+27 [rowwise: the reference slices from the first row] asserted: loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_are_joined_end_to_end_and_taken_from_any_run_of_them rows_moved_between_other_stages_keep_a_small_programs_route
+28 [rowwise: gather takes numbers of any width] asserted: rows_are_not_moved_by_what_cannot_number_or_hold_them
+29 [rowwise: gather makes as many rows as its table has] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order gather_copies_the_rows_its_numbers_name_and_gives_nans_for_the_rest rows_are_not_moved_by_what_cannot_number_or_hold_them rows_moved_between_other_stages_keep_a_small_programs_route rows_moved_alone_charge_nothing_and_count_each_element_once scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+30 [rowwise: gather takes a table taller than f32 numbers] asserted: rows_are_not_moved_by_what_cannot_number_or_hold_them
+31 [rowwise: gather refuses the tallest table f32 numbers] asserted: rows_are_not_moved_by_what_cannot_number_or_hold_them
+32 [rowwise: scatterAdd takes numbers of any width] asserted: rows_are_not_moved_by_what_cannot_number_or_hold_them
+33 [rowwise: scatterAdd takes any count of numbers] asserted: rows_are_not_moved_by_what_cannot_number_or_hold_them
+34 [rowwise: scatterAdd makes as many rows as it has updates] asserted: rows_are_not_moved_by_what_cannot_number_or_hold_them rows_moved_alone_charge_nothing_and_count_each_element_once scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+35 [rowwise: scatterAdd makes more rows than f32 numbers] asserted: rows_are_not_moved_by_what_cannot_number_or_hold_them
+36 [rowwise: scatterAdd refuses the most rows f32 numbers] asserted: rows_are_not_moved_by_what_cannot_number_or_hold_them
+37 [rowwise: concatRows joins matrices of different widths] asserted: rows_are_not_moved_by_what_cannot_number_or_hold_them
+38 [rowwise: concatRows makes as many rows as its upper part has] asserted: loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_are_joined_end_to_end_and_taken_from_any_run_of_them rows_are_not_moved_by_what_cannot_number_or_hold_them rows_moved_alone_charge_nothing_and_count_each_element_once
+39 [rowwise: sliceRows takes a row past the last] asserted: rows_are_not_moved_by_what_cannot_number_or_hold_them
+40 [rowwise: sliceRows refuses a slice that ends at the last row] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_are_joined_end_to_end_and_taken_from_any_run_of_them rows_are_not_moved_by_what_cannot_number_or_hold_them
+41 [rowwise: sliceRows wraps a count past what is counted] asserted: rows_are_not_moved_by_what_cannot_number_or_hold_them
+42 [rowwise: sliceRows takes its rows from the first] asserted: loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_are_joined_end_to_end_and_taken_from_any_run_of_them rows_moved_between_other_stages_keep_a_small_programs_route
+43 [rowwise: a slice's operand is not made first] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order loops_on_either_side_of_moved_rows_are_run_apart_from_them
+44 [rowwise: a gather's operands are not made first] asserted: loops_on_either_side_of_moved_rows_are_run_apart_from_them
+45 [rowwise: a scatter's operands are not made first] asserted: loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_moved_between_other_stages_keep_a_small_programs_route
+46 [rowwise: joined rows' operands are not made first] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_are_joined_end_to_end_and_taken_from_any_run_of_them
+47 [rowwise: a gather is not a stage of its own] asserted: loops_on_either_side_of_moved_rows_are_run_apart_from_them
+48 [rowwise: a scatter is not a stage of its own] asserted: loops_on_either_side_of_moved_rows_are_run_apart_from_them
+49 [rowwise: joined rows are not a stage of their own] asserted: loops_on_either_side_of_moved_rows_are_run_apart_from_them
+50 [rowwise: a slice is not a stage of its own] asserted: loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_are_joined_end_to_end_and_taken_from_any_run_of_them
+51 [rowwise: the plan gathers from a table of as many rows as it gathers] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order gather_copies_the_rows_its_numbers_name_and_gives_nans_for_the_rest rows_moved_between_other_stages_keep_a_small_programs_route scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+52 [rowwise: the plan scatters as many updates as it makes rows] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order rows_moved_alone_charge_nothing_and_count_each_element_once rows_moved_between_other_stages_keep_a_small_programs_route scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+53 [rowwise: the plan splits joined rows where the lower part would end] asserted: loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_are_joined_end_to_end_and_taken_from_any_run_of_them rows_moved_between_other_stages_keep_a_small_programs_route
+54 [rowwise: the plan slices a source of as many rows as it keeps] asserted: loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_are_joined_end_to_end_and_taken_from_any_run_of_them rows_moved_alone_charge_nothing_and_count_each_element_once rows_moved_between_other_stages_keep_a_small_programs_route
+55 [rowwise: a scatter's updates are not counted as work] asserted: rows_moved_alone_charge_nothing_and_count_each_element_once
+56 [rowwise: moved rows count no work] SURVIVED
+57 [rowwise: the kept gather copies the first row for every number] asserted: loops_on_either_side_of_moved_rows_are_run_apart_from_them gather_copies_the_rows_its_numbers_name_and_gives_nans_for_the_rest rows_moved_between_other_stages_keep_a_small_programs_route rows_moved_alone_charge_nothing_and_count_each_element_once scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+58 [rowwise: the kept gather reads every number as the first] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order gather_copies_the_rows_its_numbers_name_and_gives_nans_for_the_rest loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_moved_alone_charge_nothing_and_count_each_element_once rows_moved_between_other_stages_keep_a_small_programs_route scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+59 [rowwise: the kept scatter adds the first update for every number] asserted: loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_moved_between_other_stages_keep_a_small_programs_route scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+60 [rowwise: the kept scatter reads every number as the first] asserted: loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_moved_between_other_stages_keep_a_small_programs_route scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+61 [rowwise: the kept route splits joined rows at a column for each row] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_are_joined_end_to_end_and_taken_from_any_run_of_them rows_moved_alone_charge_nothing_and_count_each_element_once rows_moved_between_other_stages_keep_a_small_programs_route
+62 [rowwise: the kept route leaves the lower rows unwritten] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_are_joined_end_to_end_and_taken_from_any_run_of_them rows_moved_alone_charge_nothing_and_count_each_element_once rows_moved_between_other_stages_keep_a_small_programs_route
+63 [rowwise: the kept route leaves the upper rows unwritten] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_are_joined_end_to_end_and_taken_from_any_run_of_them rows_moved_alone_charge_nothing_and_count_each_element_once rows_moved_between_other_stages_keep_a_small_programs_route
+64 [rowwise: the kept slice starts at the first row] asserted: rows_are_joined_end_to_end_and_taken_from_any_run_of_them loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_moved_alone_charge_nothing_and_count_each_element_once rows_moved_between_other_stages_keep_a_small_programs_route
+65 [rowwise: the kept slice skips an element for each row] asserted: loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_are_joined_end_to_end_and_taken_from_any_run_of_them rows_moved_alone_charge_nothing_and_count_each_element_once rows_moved_between_other_stages_keep_a_small_programs_route
+66 [rowwise: the general gather copies a row's first column across it] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order gather_copies_the_rows_its_numbers_name_and_gives_nans_for_the_rest loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_moved_alone_charge_nothing_and_count_each_element_once rows_moved_between_other_stages_keep_a_small_programs_route scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+67 [rowwise: the general gather reads every number as the first] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order gather_copies_the_rows_its_numbers_name_and_gives_nans_for_the_rest loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_moved_alone_charge_nothing_and_count_each_element_once rows_moved_between_other_stages_keep_a_small_programs_route scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+68 [rowwise: the general scatter adds the first update for every number] asserted: loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_moved_between_other_stages_keep_a_small_programs_route scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero
+69 [rowwise: the general scatter reads every number as the first] asserted: loops_on_either_side_of_moved_rows_are_run_apart_from_them scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero rows_moved_between_other_stages_keep_a_small_programs_route
+70 [rowwise: the general slice starts at the first row] asserted: rows_are_joined_end_to_end_and_taken_from_any_run_of_them loops_on_either_side_of_moved_rows_are_run_apart_from_them rows_moved_alone_charge_nothing_and_count_each_element_once rows_moved_between_other_stages_keep_a_small_programs_route
+71 [rowwise: the general slice skips a lone row's stride] SURVIVED
+72 [rowwise: the general path copies a part of no rows] SURVIVED
+73 [rowwise: generated source goes on past moved rows] asserted: rows_are_not_moved_by_what_cannot_number_or_hold_them
+74 [rowwise: gather by script gathers the numbers by the table] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+75 [rowwise: scatterAdd by script makes one more row than asked] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+76 [rowwise: concatRows by script puts the other's rows first] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+77 [rowwise: sliceRows by script takes its count for its first row] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+of 77: 72 asserted, 0 rejected at compilation, 0 crashed, 4 survived, 1 control
+exit 0
