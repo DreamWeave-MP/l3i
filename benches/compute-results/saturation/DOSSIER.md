@@ -1,8 +1,13 @@
 # CPU compute saturation dossier (RFC #10)
 
 Branch `perf/compute-saturation`, pushed as `feat/jsl-compute-rd` (PR 1); sections 1 to 7a describe the
-code at `48504bc`, sections 6d to 6h and 7b the code at `39509e6`. The narrative and every measurement
-table are in `README.md` in this directory; this file is the summary a reader can reproduce from.
+code at `48504bc`, sections 6d to 6h and 7b the code at `39509e6`, and sections 6i and 7c the code at
+`8860b52`. The narrative and every measurement table are in `README.md` in this directory; this file
+is the summary a reader can reproduce from.
+
+Status at `8860b52`: **a small program's call costs a third to a half of what it did, from Rust and
+from JSL (§7c). Three targets set for it were missed, and one of them cannot be met from here: a
+`runInto` of four buffers costs 181 cycles before any of it is compute's.**
 
 Status at `39509e6`: **single-thread small products are ahead of LIBXSMM on 1,010 of 1,040 surveyed
 shapes, level on 26 and behind on 4 (§7b). Eight threads are parked by decision, not closed.** Shallow
@@ -570,6 +575,30 @@ calls a plan makes for 35 shapes.
   wait where three vectors in one pass would be one. It needs a register the 16- and 24-column
   kernels do not have free.
 
+## 6i. Small programs keep how they run (commits 43509e8 to 8860b52)
+
+A small call is bound by its instruction count, as a small product is (§6d), and most of a small
+program's instructions chose how to run it. What a program is does not change between runs, so each
+of these is now worked out when the program is compiled and kept in it (`Route` in `program.rs`):
+
+- **One elementwise loop over inputs of its own shape** keeps its compiled loop and which operand is
+  which input (`Direct`, `DirectLoop`): a run checks the views and calls it. No scratch, no charge.
+- **One product** keeps its route wherever nothing is packed for it, strict as well as fused, and
+  products of one column of up to eight rows have a kernel of their own (`column_eights`).
+- **Several small stages**, or one row stage, keep how each stage runs and where each temporary lies
+  in one arena on the stack, laid out when the program is compiled (`Small`). A run charges the
+  budget once, with what the general path's peak would be, and allocates nothing. It is kept only
+  when the temporaries fit 8,192 bytes, and taken only for inputs lying whole and in order with
+  nothing packed. Anything else runs as before.
+- **A lent executor** is not asked by a program with no stage large enough to share, so such a
+  program takes the routes above under a host that lends workers.
+- **`runInto`'s binding** builds its views from sizes kept with the program, on the stack when no
+  more than three inputs are given.
+
+What each costs is in §7c. Tried here and not kept: nothing. Not done: a kernel for products narrower
+than eight columns of four to seven rows, and a loop of several tiles in one small stage, which
+still runs the general path.
+
 ## 7b. Status at `39509e6`
 
 Single thread, Fast, LIBXSMM 2.1.0 in the same session, lowest of three, both sides page-aligned:
@@ -618,6 +647,76 @@ every plan that has one, so nothing a plan computes changes; it was left out of 
 
 Not in this status: eight threads against OpenBLAS and BLIS (§3, §7a), parked on 2026-12-09 in
 favour of small shapes; 8×16×2000 and products that pack `b`, untouched since §7a.
+
+## 7c. Small calls at `8860b52`
+
+The overhead bench, cycles per call (instructions in brackets), one thread pinned. Before is `dbc682b`,
+one round; after is the lowest of three rounds with no compiler running, though other work held the
+load average near 5, so the cycles are good to a few percent and the instructions exactly
+(`tiny-calls.txt`). The shapes are a small learned scorer's: eight candidates of twelve features
+against one weight column, one candidate against eight, four heads, and a layer twelve wide with its
+bias and its ReLU.
+
+| from Rust, `run_into` | before | after |
+|---|---:|---:|
+| `add`, 1×4 | 300 (1,072) | 74 (305) |
+| `add` then `relu`, 1×4 | 306 (1,093) | 77 (314) |
+| `add`, 1×12 | 306 (1,091) | 79 (324) |
+| `sumRows`, 1×4 | 114 (443) | 85 (327) |
+| `softmax`, 1×4 | 415 (878), one allocation | 304 (638), none |
+| product 2×2×2 | 76 (322) | 39 (163) |
+| product 8×12×1 | 207 (790) | 99 (329) |
+| product 1×12×8 | 147 (525) | 93 (337) |
+| product 8×12×4 | 244 (936) | 250 (957) |
+| layer 8×12×12 | 1,721 (4,139), three allocations | 605 (1,981), none |
+| layer 8×12×12, Fast | 1,679 (4,009), three allocations | 513 (1,626), none |
+
+| from JSL, `runInto`, with the loop's 74 | before | after |
+|---|---:|---:|
+| a method taking four buffers and more, doing nothing | 176 (544) | 181 (545) |
+| `add`, 1×4 | 715 (2,086) | 377 (1,146) |
+| `sumRows`, 1×4 | 430 (1,314) | 374 (1,098) |
+| `softmax`, 1×4 | 755 (1,751) | 601 (1,415) |
+| product 2×2×2 | 441 (1,337) | 327 (1,004) |
+| product 8×12×1 | 584 (1,804) | 404 (1,169) |
+| product 1×12×8 | 508 (1,539) | 397 (1,177) |
+| product 8×12×4 | 625 (1,950) | 574 (1,797) |
+| layer 8×12×12 | 2,186 (5,300) | 997 (2,875) |
+| layer 8×12×12, Fast | 2,193 (5,171) | 885 (2,522) |
+| `add:run` into a new tensor, 1×4 | 2,023 (4,579) | 1,758 (4,015) |
+
+Three targets were set for this round and none was met:
+
+- **`add` 1×4 from Rust in 60 cycles: 74.** What is left is `run_into`'s checks of each view and the
+  call through the kept loop.
+- **A product 8×12×1 from Rust in 80 cycles: 99.**
+- **`add:runInto` in 200 cycles: 377, and 200 is out of reach from here.** A method that takes the
+  same buffers and does nothing is 181 of them, with the loop, and the call from Rust is 74 more.
+  One `add:runInto`, stepped under gdb, runs 811 instructions inside the call: L3i's trampoline 228,
+  its receiver check 72, the retry on a refused budget 31, the binding's work on its arguments 173,
+  `Program::run_into` 177, copying 30, the loop itself 94 and the thunk 6. The first two are the
+  binder's, for every method of every extension, and are not compute's to change.
+
+The 8×12×4 product did not move: it runs the general tiler's kernels, and nothing here is for it. A
+kernel for products four to seven rows tall and narrower than eight columns is the next thing for
+these shapes.
+
+Planted bugs for all of the above (`mutations-8860b52.txt`), in three runs as the code landed. Of 69
+for the column kernel and the kept routes, 66 were caught by an assertion; two did not compile as
+written and were rewritten; and one survived, which moved a bound that never decides where the
+kernel's last rows start, so it changed nothing and was left out of the list. Of 59 for a small
+program's stages, the two rewritten among them, all were caught. Of 13 for the lent executor and
+`runInto`'s binding, all were caught. No test binary died on a bug without naming a test.
+
+**The branch did not compile for AArch64 from `ad78a2d` to `8860b52`**: the column kernel's two
+definitions lacked the x86-64 condition its macro has. Nothing run on x86-64 shows that, the tests
+under QEMU were last run at `39509e6`, and `fe2c823` was pushed in between. The commit after
+`8860b52` puts the condition back.
+
+Validation at the head with that fix: the commit gate; the compute tests for AArch64 under QEMU
+(108 pass; they prove the portable paths and say nothing of speed, no ARM machine being
+available); the minimum-Rust check (1.95, with `DREAM_NET_NATIVE_LTO=off` on this machine); and a
+packaging dry run.
 
 ## 8. Reproduce
 

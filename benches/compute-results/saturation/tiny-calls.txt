@@ -1,0 +1,164 @@
+# The overhead bench (`cargo bench --features compute-testing --bench main -- compute_overhead`): cycles and
+# instructions per call, each the median of 21 batches of 2,000 calls, one thread pinned on an i7-10870H. The
+# rows from JSL include the interpreter's loop, which is the `empty_loop` row.
+#
+# Before: at dbc682b, 2026-12-09, one round. What else the machine was doing was not recorded.
+# per call, from Rust, program:run_into
+add_1x4                cycles=300      instructions=1072     allocations=0.0
+chain_1x4              cycles=306      instructions=1093     allocations=0.0
+sum_rows_1x4           cycles=114      instructions=443      allocations=0.0
+softmax_1x4            cycles=415      instructions=878      allocations=1.0
+matmul_2x2x2           cycles=76       instructions=322      allocations=0.0
+add_1x12               cycles=306      instructions=1091     allocations=0.0
+matmul_8x12x1          cycles=207      instructions=790      allocations=0.0
+matmul_1x12x8          cycles=147      instructions=525      allocations=0.0
+matmul_8x12x4          cycles=244      instructions=936      allocations=0.0
+dense_8x12x12          cycles=1721     instructions=4139     allocations=3.0
+matmul_8x12x1_fast     cycles=217      instructions=793      allocations=0.0
+matmul_1x12x8_fast     cycles=150      instructions=518      allocations=0.0
+matmul_8x12x4_fast     cycles=232      instructions=873      allocations=0.0
+dense_8x12x12_fast     cycles=1679     instructions=4009     allocations=3.0
+# per call, from JSL, including the interpreter's loop
+empty_loop             cycles=75       instructions=148     
+native_noop            cycles=115      instructions=311     
+method 0 args          cycles=157      instructions=447     
+method 1 buffer        cycles=162      instructions=473     
+method 1+call          cycles=160      instructions=474     
+method 4 opts          cycles=174      instructions=518     
+method 4+rest          cycles=176      instructions=544     
+add runInto            cycles=715      instructions=2086    
+chain runInto          cycles=728      instructions=2107    
+sum runInto            cycles=430      instructions=1314    
+softmax runInto        cycles=755      instructions=1751    
+matmul runInto         cycles=441      instructions=1337    
+add run+tensor         cycles=2023     instructions=4579    
+add 1x12 runInto       cycles=725      instructions=2105    
+8x12x1 runInto         cycles=584      instructions=1804    
+1x12x8 runInto         cycles=508      instructions=1539    
+8x12x4 runInto         cycles=625      instructions=1950    
+dense 8x12x12          cycles=2186     instructions=5300    
+8x12x1 fast            cycles=585      instructions=1809    
+1x12x8 fast            cycles=516      instructions=1534    
+8x12x4 fast            cycles=642      instructions=1889    
+dense 8x12x12 fast     cycles=2193     instructions=5171    
+#
+# After: at 8860b52, 2026-12-10, three rounds. No compiler ran in the 15 seconds before a round or during it,
+# but other sessions held the load average near 5: read cycles as the lowest of the three rounds and to a few
+# percent. Instructions do not depend on the load.
+# round 1, machine idle before it, load 5.16
+# per call, from Rust, program:run_into
+add_1x4                cycles=74       instructions=305      allocations=0.0
+chain_1x4              cycles=77       instructions=314      allocations=0.0
+sum_rows_1x4           cycles=85       instructions=327      allocations=0.0
+softmax_1x4            cycles=304      instructions=638      allocations=0.0
+matmul_2x2x2           cycles=39       instructions=163      allocations=0.0
+add_1x12               cycles=79       instructions=324      allocations=0.0
+matmul_8x12x1          cycles=99       instructions=329      allocations=0.0
+matmul_1x12x8          cycles=94       instructions=337      allocations=0.0
+matmul_8x12x4          cycles=250      instructions=957      allocations=0.0
+dense_8x12x12          cycles=605      instructions=1981     allocations=0.0
+matmul_8x12x1_fast     cycles=94       instructions=317      allocations=0.0
+matmul_1x12x8_fast     cycles=96       instructions=316      allocations=0.0
+matmul_8x12x4_fast     cycles=232      instructions=894      allocations=0.0
+dense_8x12x12_fast     cycles=513      instructions=1626     allocations=0.0
+# per call, from JSL, including the interpreter's loop
+empty_loop             cycles=74       instructions=148     
+native_noop            cycles=114      instructions=311     
+method 0 args          cycles=160      instructions=447     
+method 1 buffer        cycles=165      instructions=473     
+method 1+call          cycles=161      instructions=473     
+method 4 opts          cycles=174      instructions=518     
+method 4+rest          cycles=181      instructions=544     
+add runInto            cycles=377      instructions=1145    
+chain runInto          cycles=377      instructions=1154    
+sum runInto            cycles=374      instructions=1097    
+softmax runInto        cycles=601      instructions=1414    
+matmul runInto         cycles=327      instructions=1005    
+add run+tensor         cycles=1758     instructions=3945    
+add 1x12 runInto       cycles=383      instructions=1164    
+8x12x1 runInto         cycles=404      instructions=1169    
+1x12x8 runInto         cycles=397      instructions=1179    
+8x12x4 runInto         cycles=574      instructions=1835    
+dense 8x12x12          cycles=997      instructions=2877    
+8x12x1 fast            cycles=415      instructions=1158    
+1x12x8 fast            cycles=405      instructions=1156    
+8x12x4 fast            cycles=549      instructions=1734    
+dense 8x12x12 fast     cycles=885      instructions=2520    
+# round 2, machine idle before it, load 5.16
+# per call, from Rust, program:run_into
+add_1x4                cycles=76       instructions=305      allocations=0.0
+chain_1x4              cycles=77       instructions=314      allocations=0.0
+sum_rows_1x4           cycles=86       instructions=327      allocations=0.0
+softmax_1x4            cycles=311      instructions=638      allocations=0.0
+matmul_2x2x2           cycles=39       instructions=163      allocations=0.0
+add_1x12               cycles=79       instructions=324      allocations=0.0
+matmul_8x12x1          cycles=100      instructions=329      allocations=0.0
+matmul_1x12x8          cycles=93       instructions=337      allocations=0.0
+matmul_8x12x4          cycles=255      instructions=957      allocations=0.0
+dense_8x12x12          cycles=673      instructions=1981     allocations=0.0
+matmul_8x12x1_fast     cycles=95       instructions=317      allocations=0.0
+matmul_1x12x8_fast     cycles=96       instructions=316      allocations=0.0
+matmul_8x12x4_fast     cycles=235      instructions=894      allocations=0.0
+dense_8x12x12_fast     cycles=583      instructions=1626     allocations=0.0
+# per call, from JSL, including the interpreter's loop
+empty_loop             cycles=75       instructions=148     
+native_noop            cycles=117      instructions=311     
+method 0 args          cycles=165      instructions=447     
+method 1 buffer        cycles=166      instructions=473     
+method 1+call          cycles=163      instructions=475     
+method 4 opts          cycles=183      instructions=518     
+method 4+rest          cycles=182      instructions=545     
+add runInto            cycles=388      instructions=1145    
+chain runInto          cycles=388      instructions=1154    
+sum runInto            cycles=382      instructions=1097    
+softmax runInto        cycles=618      instructions=1414    
+matmul runInto         cycles=344      instructions=1004    
+add run+tensor         cycles=1772     instructions=3873    
+add 1x12 runInto       cycles=397      instructions=1167    
+8x12x1 runInto         cycles=449      instructions=1171    
+1x12x8 runInto         cycles=414      instructions=1179    
+8x12x4 runInto         cycles=599      instructions=1798    
+dense 8x12x12          cycles=1013     instructions=2875    
+8x12x1 fast            cycles=425      instructions=1158    
+1x12x8 fast            cycles=418      instructions=1158    
+8x12x4 fast            cycles=568      instructions=1736    
+dense 8x12x12 fast     cycles=895      instructions=2520    
+# round 3, machine idle before it, load 5.16
+# per call, from Rust, program:run_into
+add_1x4                cycles=74       instructions=305      allocations=0.0
+chain_1x4              cycles=77       instructions=314      allocations=0.0
+sum_rows_1x4           cycles=85       instructions=327      allocations=0.0
+softmax_1x4            cycles=307      instructions=638      allocations=0.0
+matmul_2x2x2           cycles=40       instructions=163      allocations=0.0
+add_1x12               cycles=81       instructions=324      allocations=0.0
+matmul_8x12x1          cycles=99       instructions=329      allocations=0.0
+matmul_1x12x8          cycles=97       instructions=337      allocations=0.0
+matmul_8x12x4          cycles=254      instructions=957      allocations=0.0
+dense_8x12x12          cycles=617      instructions=1981     allocations=0.0
+matmul_8x12x1_fast     cycles=95       instructions=317      allocations=0.0
+matmul_1x12x8_fast     cycles=96       instructions=316      allocations=0.0
+matmul_8x12x4_fast     cycles=237      instructions=894      allocations=0.0
+dense_8x12x12_fast     cycles=522      instructions=1626     allocations=0.0
+# per call, from JSL, including the interpreter's loop
+empty_loop             cycles=78       instructions=149     
+native_noop            cycles=117      instructions=312     
+method 0 args          cycles=161      instructions=448     
+method 1 buffer        cycles=167      instructions=474     
+method 1+call          cycles=171      instructions=476     
+method 4 opts          cycles=181      instructions=519     
+method 4+rest          cycles=182      instructions=545     
+add runInto            cycles=389      instructions=1146    
+chain runInto          cycles=388      instructions=1155    
+sum runInto            cycles=378      instructions=1098    
+softmax runInto        cycles=616      instructions=1415    
+matmul runInto         cycles=352      instructions=1004    
+add run+tensor         cycles=1790     instructions=4015    
+add 1x12 runInto       cycles=391      instructions=1164    
+8x12x1 runInto         cycles=421      instructions=1169    
+1x12x8 runInto         cycles=408      instructions=1177    
+8x12x4 runInto         cycles=584      instructions=1797    
+dense 8x12x12          cycles=1010     instructions=2875    
+8x12x1 fast            cycles=416      instructions=1157    
+1x12x8 fast            cycles=410      instructions=1158    
+8x12x4 fast            cycles=565      instructions=1735    
+dense 8x12x12 fast     cycles=900      instructions=2522    
