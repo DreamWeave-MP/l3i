@@ -348,6 +348,43 @@ Planted bugs for several outputs (`compute-results/mutations-outputs.txt`): of 4
 assertion as written. One let a call with a buffer left out go on to the buffers after it; the test's
 calls with a gap were refused for their number of buffers, and it now makes one whose number is right.
 
+### What a gradient costs
+
+From Rust, on the branch that gives an expression's gradients: cycles, the lowest of five pinned rounds,
+and instructions (`compute-results/gradient-calls.txt`). The step is one of gradient descent on the layer
+above: eight examples of twelve features through twelve units with a bias, the cross-entropy against a
+class for each, and the loss, the weights and the bias each moved against its gradient, three outputs of
+one program. It is checked against the same step by plain loops in f64, to one part in a hundred thousand.
+
+| Program | Cycles | Instructions | Allocations |
+|---|---:|---:|---:|
+| the layer with its ReLU, for scale | 636 | 2,049 | 0 |
+| the step: loss, next weights, next bias | 7,359 | 18,874 | 0 |
+| an 8x8 matrix about its rows' means | 422 | 1,395 | 0 |
+
+From JSL, less the loop's 136: the layer 957 and the step 8,151.
+
+The step is 17 stages: the product, the bias, the log of sums, the scores of the right classes summed, the
+loss; then a softmax of the scores, one loop for what is passed back to them, the examples turned and a
+product for the weights, a turn, a sum and a turn for the bias, and a loop for each update. What each stage
+costs was not tallied. The softmax and the log of sums each raise e to the same 96 scores, and nothing
+shares that.
+
+As the rules were first written the step was 19,462 cycles on 40,061 instructions with 38 allocations. The
+rule for a turned matrix made its adjoint whole before turning it, which left a constant spread over a row
+and turned into a column, and a loop that repeated that column over a matrix; a small program did not keep
+its stages for such a loop. An adjoint that repeats to a turned matrix, turned as it came, repeats to the
+matrix, so the rule now turns it as it came, and one element not at all.
+
+A small program now keeps its stages when a loop repeats a column, laid out in its arena an element at a
+time as a row already was a row at a time. An 8x8 matrix about its rows' means was 1,359 cycles on 3,199
+instructions with three allocations, and is the 422 above with none. A loop that repeats a row or an
+element reads which it is, five instructions: the layer was 2,044 and is 2,049, and 636 cycles both ways.
+
+The JSL rows compile their chunk inside what is measured, and the chunk names more programs than it did,
+so the loop is 136 cycles on 262 instructions where it was 114 on 238. Less the loop, `add:runInto` is 307
+cycles on 1,013 instructions, where the branch below was 314 on 1,011.
+
 ### What applications spend
 
 JessQL's own bench suite under `jess run --profile`, at JessQL 0.1.6: the hottest lines are row-table
