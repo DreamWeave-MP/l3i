@@ -213,7 +213,11 @@ impl Walk {
                 let weighed = g.mul(y)?;
                 weighed.pair(Pair::Sub, &y.mul(&weighed.sum_rows()?)?)
             })?,
-            Op::Transpose(a) => self.give(a, || spread(g, y)?.transpose())?,
+            // What repeats to y, turned, repeats to the operand, so the adjoint is turned as it came. One
+            // element turned is itself.
+            Op::Transpose(a) => {
+                self.give(a, || if g.0.shape.dims() == (1, 1) { Ok(g.clone()) } else { g.transpose() })?;
+            }
             // y = d / s, for d the row less its mean where it is centered and s the root of the mean
             // of d squared and epsilon: (g - y mean(g y) - mean(g)) / s, the last term where centered.
             Op::Normalize(a, epsilon, center) => self.give(a, || {

@@ -518,6 +518,10 @@ fn a_small_network_trains_to_the_same_bits_everywhere() {
         .collect();
     let outputs: Vec<&Expr> = std::iter::once(&loss).chain(&stepped).collect();
     let program = Expr::compile_each(&outputs, Numeric::Strict).unwrap();
+    // A step is a small program that keeps how its stages run: no rule leaves a stage that route refuses.
+    if cfg!(target_arch = "x86_64") && Isa::detect_fast() == Isa::Fma {
+        assert!(program.keeps_its_stages().is_some(), "{}", program.dump());
+    }
     let budget = Budget::new(1 << 22);
 
     let given = mixed(examples * features, 21);
