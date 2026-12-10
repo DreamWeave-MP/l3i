@@ -530,6 +530,225 @@ fn row_sums_are_ordered_across_group_boundaries_and_layouts() {
     assert_eq!(run_every_way(&program, &values, 2, 4), [0.0, 2.0]);
 }
 
+/// What a row reduces to, by rules written apart from the kernels': whole-row scans and a stable
+/// sort, with the log of a sum of exponentials from the host's `exp` and `ln_1p` in f64.
+fn reduce_oracle(operation: Reduce, row: &[f32]) -> Vec<f64> {
+    let nan = row.iter().position(|v| v.is_nan());
+    let greatest = row.iter().copied().max_by(f32::total_cmp).unwrap();
+    let least = row.iter().copied().min_by(f32::total_cmp).unwrap();
+    let first = |wanted: f32| row.iter().position(|v| *v == wanted).unwrap() as f64;
+    match operation {
+        Reduce::Max => vec![nan.map_or(f64::from(greatest), |_| f64::NAN)],
+        Reduce::Min => vec![nan.map_or(f64::from(least), |_| f64::NAN)],
+        Reduce::Mean => vec![f64::from(row.iter().fold(0.0f32, |sum, v| sum + v) / row.len() as f32)],
+        Reduce::ArgMax => vec![nan.map_or_else(|| first(greatest), |at| at as f64)],
+        Reduce::ArgMin => vec![nan.map_or_else(|| first(least), |at| at as f64)],
+        Reduce::LogSumExp => {
+            if nan.is_some() || greatest.is_infinite() {
+                return vec![nan.map_or(f64::from(greatest), |_| f64::NAN)];
+            }
+            // Everything but one greatest element, so that element's own term is exactly one.
+            let at = row.iter().position(|v| *v == greatest).unwrap();
+            let most = f64::from(greatest);
+            let rest: f64 =
+                row.iter().enumerate().filter(|(i, _)| *i != at).map(|(_, v)| (f64::from(*v) - most).exp()).sum();
+            vec![most + rest.ln_1p()]
+        }
+        Reduce::Top(count) => {
+            let mut sorted = row.to_vec();
+            // Stable, so NaNs and equal numbers keep their column order.
+            sorted.sort_by(|a, b| match (a.is_nan(), b.is_nan()) {
+                (true, true) => std::cmp::Ordering::Equal,
+                (true, false) => std::cmp::Ordering::Less,
+                (false, true) => std::cmp::Ordering::Greater,
+                (false, false) => b.partial_cmp(a).unwrap(),
+            });
+            sorted[..count].iter().map(|v| f64::from(*v)).collect()
+        }
+    }
+}
+/// Whether `actual` is what the oracle gives: to the bit but for a log of a sum of exponentials, which
+/// is within an f32 ulp of the oracle's and a few f64 ulps of the row's greatest element.
+fn reduced_as(operation: Reduce, actual: f32, expected: f64, row: &[f32]) -> bool {
+    if expected.is_nan() {
+        return actual.is_nan();
+    }
+    #[allow(clippy::cast_possible_truncation)]
+    let narrow = expected as f32;
+    if operation != Reduce::LogSumExp || narrow.is_infinite() {
+        return actual.to_bits() == narrow.to_bits();
+    }
+    let most = row.iter().fold(0.0f64, |most, v| most.max(f64::from(v.abs())));
+    let ulp = f64::from(f32::from_bits(narrow.abs().to_bits() + 1)) - f64::from(narrow.abs());
+    (f64::from(actual) - expected).abs() <= ulp * 0.500_001 + (most + 1.0) * 8.0 * f64::EPSILON
+}
+
+#[test]
+fn row_reductions_match_their_oracles_in_every_layout_and_by_every_path() {
+    let domain = Domain::new(1 << 12, 1 << 16);
+    let budget = Budget::new(1 << 20);
+    let mut rng = Rng(0x5eed_0f0f_1234_4321);
+    for rows in [1, 2, 9] {
+        for width in [1, 2, 3, 4, 5, 7, 8, 9, 17, 33, 65] {
+            // Each family alone, then with a NaN, an infinity of either sign and zeros of both set in.
+            for kind in 0..FAMILIES * 2 {
+                let mut values: Vec<f32> = (0..rows).flat_map(|_| rng.row(width, kind % FAMILIES)).collect();
+                if kind >= FAMILIES {
+                    for (nth, special) in
+                        [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.0, f32::NAN].iter().enumerate()
+                    {
+                        // A different few of them in each row, and none in the last.
+                        let (row, col) = ((rng.next() as usize) % rows, (rng.next() as usize) % width);
+                        if row + 1 < rows || rows == 1 && nth % 2 == kind % 2 {
+                            values[row * width + col] = *special;
+                        }
+                    }
+                }
+                let counts = [1, width.min(3), width];
+                let tops = counts.iter().map(|count| Reduce::Top(*count));
+                for operation in Reduce::PLAIN.into_iter().chain(tops) {
+                    let x = Expr::slot(0, Shape::Matrix(rows, width), domain.clone()).unwrap();
+                    let program = x.reduce(operation).unwrap().compile().unwrap();
+                    let kept = operation.width();
+                    assert_eq!(program.output_shape(), Shape::Matrix(rows, kept));
+                    let actual = run_every_way(&program, &values, rows, width);
+                    let label = format!("{operation:?} {rows}x{width} kind {kind}");
+                    for (row, input) in values.chunks(width).enumerate() {
+                        let expected = reduce_oracle(operation, input);
+                        for (got, want) in actual[row * kept..][..kept].iter().zip(expected) {
+                            assert!(
+                                reduced_as(operation, *got, want, input),
+                                "{label} row {row}: {got:e} for {want:e}"
+                            );
+                        }
+                    }
+                    // The kept route and the reference give the general path's bits.
+                    let same = |other: &[f32]| {
+                        other.iter().zip(&actual).all(|(a, b)| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()))
+                    };
+                    let input = laid_out(&values, rows, width, 1, false);
+                    let mut out = vec![0x55u8; rows * kept * 4];
+                    program.run_into(&[input.borrow()], &mut out, &budget).unwrap();
+                    assert!(same(&floats(&out)), "{label} by its kept stages");
+                    let reference = program.run_reference(&[input.borrow()], &budget).unwrap();
+                    assert!(same(&floats(&reference.readback().unwrap())), "{label} by the reference");
+                }
+            }
+        }
+    }
+    assert_eq!(budget.used(), 0);
+}
+
+#[test]
+fn row_reductions_keep_their_rules_for_special_values_and_refuse_what_has_no_answer() {
+    // Room for a row wider than f32 counts.
+    let domain = Domain::with_limits(1 << 12, 1 << 12, Limits { elements: 1 << 25, work: 1 << 30 });
+    let (nan, inf) = (f32::NAN, f32::INFINITY);
+    let reduce = |operation: Reduce, row: &[f32]| {
+        let x = Expr::slot(0, Shape::Matrix(1, row.len()), domain.clone()).unwrap();
+        run_every_way(&x.reduce(operation).unwrap().compile().unwrap(), row, 1, row.len())
+    };
+    let bits = |values: &[f32]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    // Of the two zeros the greatest is the positive and the least the negative, wherever they lie,
+    // and the first of them is where either is.
+    for row in [[0.0, -0.0], [-0.0, 0.0]] {
+        assert_eq!(bits(&reduce(Reduce::Max, &row)), bits(&[0.0]));
+        assert_eq!(bits(&reduce(Reduce::Min, &row)), bits(&[-0.0]));
+        assert_eq!(reduce(Reduce::ArgMax, &row), [0.0]);
+        assert_eq!(reduce(Reduce::ArgMin, &row), [0.0]);
+        assert_eq!(bits(&reduce(Reduce::Top(2), &row)), bits(&row), "equal elements stay in column order");
+    }
+    // A NaN is the greatest and the least, and where the first of them is, is where both are.
+    let row = [1.0, nan, 3.0, nan, -2.0];
+    assert!(reduce(Reduce::Max, &row)[0].is_nan() && reduce(Reduce::Min, &row)[0].is_nan());
+    assert!(reduce(Reduce::Mean, &row)[0].is_nan() && reduce(Reduce::LogSumExp, &row)[0].is_nan());
+    assert_eq!(reduce(Reduce::ArgMax, &row), [1.0]);
+    assert_eq!(reduce(Reduce::ArgMin, &row), [1.0]);
+    let top = reduce(Reduce::Top(4), &row);
+    assert!(top[0].is_nan() && top[1].is_nan() && top[2..] == [3.0, 1.0]);
+    // Infinities are elements like any other, and opposite ones have no mean.
+    let row = [-inf, 5.0, inf, 5.0, inf];
+    assert_eq!(reduce(Reduce::Max, &row), [inf]);
+    assert_eq!(reduce(Reduce::Min, &row), [-inf]);
+    assert_eq!(reduce(Reduce::ArgMax, &row), [2.0]);
+    assert_eq!(reduce(Reduce::ArgMin, &row), [0.0]);
+    assert_eq!(reduce(Reduce::Top(5), &row), [inf, inf, 5.0, 5.0, -inf]);
+    assert_eq!(reduce(Reduce::LogSumExp, &row), [inf]);
+    assert!(reduce(Reduce::Mean, &row)[0].is_nan());
+    assert_eq!(reduce(Reduce::LogSumExp, &[-inf, -inf]), [-inf]);
+    assert_eq!(reduce(Reduce::LogSumExp, &[-inf, 2.5, -inf]), [2.5]);
+    // One element is its own log of a sum, to the bit, and sums that would overflow or vanish do not.
+    for value in [0.0, -0.0, 1.0e-40, -3.25, f32::MAX, f32::MIN] {
+        assert_eq!(bits(&reduce(Reduce::LogSumExp, &[value])), bits(&[value + 0.0]));
+    }
+    let doubled = std::f64::consts::LN_2;
+    #[allow(clippy::cast_possible_truncation)]
+    for value in [1000.0f32, -1000.0, 3.0e38, -3.0e38, 0.0] {
+        assert_eq!(reduce(Reduce::LogSumExp, &[value, value]), [(f64::from(value) + doubled) as f32]);
+    }
+    // A mean divides the ordered f32 sum once: these cancel only when added left to right.
+    let big = 16_777_216.0f32;
+    assert_eq!(reduce(Reduce::Mean, &[big, 1.0, 1.0, -big]), [0.0]);
+    assert_eq!(reduce(Reduce::Mean, &[f32::MAX, f32::MAX]), [inf], "the sum overflows before it is divided");
+    assert_eq!(reduce(Reduce::Mean, &[f32::MIN_POSITIVE / 2.0; 3]), [f32::MIN_POSITIVE / 2.0]);
+    // What has no answer is refused when the graph is built, by name.
+    let slot = |rows: usize, cols: usize| Expr::slot(0, Shape::Matrix(rows, cols), domain.clone()).unwrap();
+    let refused = |graph: crate::Result<Expr>| graph.expect_err("refused").to_string();
+    for operation in Reduce::PLAIN.into_iter().chain([Reduce::Top(1)]) {
+        let message = refused(slot(3, 0).reduce(operation));
+        assert!(message.contains(operation.name()) && message.contains("at least one column"), "{message}");
+        assert!(slot(0, 3).reduce(operation).is_ok(), "no rows reduce to no rows");
+    }
+    for count in [0, 5, usize::MAX] {
+        assert!(refused(slot(2, 4).reduce(Reduce::Top(count))).contains("from one to all"));
+    }
+    assert!(slot(2, 4).reduce(Reduce::Top(4)).is_ok());
+    for operation in [Reduce::Mean, Reduce::ArgMax, Reduce::ArgMin] {
+        let message = refused(slot(1, EXACT_COLUMNS + 1).reduce(operation));
+        assert!(message.contains(operation.name()) && message.contains("16777216"), "{message}");
+        assert!(slot(1, EXACT_COLUMNS).reduce(operation).is_ok());
+    }
+    for operation in [Reduce::Max, Reduce::Min, Reduce::LogSumExp, Reduce::Top(2)] {
+        assert!(slot(1, EXACT_COLUMNS + 1).reduce(operation).is_ok(), "these count no columns");
+    }
+    // Neither generated source has a row stage: both refuse a reduction rather than lower around it,
+    // even one of a single column, whose result has its input's shape.
+    for operation in Reduce::PLAIN.into_iter().chain([Reduce::Top(1)]) {
+        let program = slot(4, 1).reduce(operation).unwrap().compile().unwrap();
+        for source in [program.native_source(), program.shader_source("integer-exact")] {
+            assert!(refused(source.map(|_| slot(1, 1))).contains("elementwise"), "{operation:?}");
+        }
+    }
+}
+
+#[test]
+fn row_reductions_charge_nothing_and_count_their_work() {
+    let values: Vec<f32> = (0..64).map(|i| (i * 37 % 64) as f32 * 0.25 - 3.0).collect();
+    let (contiguous, spread) = (laid_out(&values, 8, 8, 1, false), laid_out(&values, 8, 8, 2, false));
+    let turned = laid_out(&values, 8, 8, 1, true);
+    for operation in Reduce::PLAIN.into_iter().chain([Reduce::Top(3)]) {
+        let x = Expr::slot(0, Shape::Matrix(8, 8), Domain::new(1 << 12, 1 << 12)).unwrap();
+        let program = x.reduce(operation).unwrap().compile().unwrap();
+        let denied = Budget::new(0);
+        let mut first = None;
+        for input in [&contiguous, &spread, &turned] {
+            let mut out = vec![0x55u8; 8 * operation.width() * 4];
+            program.run_into(&[input.borrow()], &mut out, &denied).unwrap();
+            assert_eq!(first.get_or_insert_with(|| out.clone()), &out, "{operation:?}");
+        }
+        assert_eq!((denied.peak(), denied.allocations()), (0, 0), "{operation:?}");
+        // Each kept column reads the whole row once, and an exponential counts as a softmax's does.
+        let work = 8 * operation.width() * 8 * if operation == Reduce::LogSumExp { 6 } else { 1 };
+        let build = |work: usize| {
+            let domain = Domain::with_limits(8, 8, Limits { elements: 1 << 12, work });
+            Expr::slot(0, Shape::Matrix(8, 8), domain).unwrap().reduce(operation).unwrap().compile()
+        };
+        assert!(build(work).is_ok(), "{operation:?} at its work");
+        let message = build(work - 1).expect_err("refused").to_string();
+        assert!(message.contains("work budget"), "{message}");
+    }
+}
+
 #[test]
 fn zero_budget_runs_what_needs_no_scratch_and_refuses_what_does() {
     let domain = Domain::new(1 << 12, 1 << 12);

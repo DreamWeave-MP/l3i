@@ -93,11 +93,58 @@ enum Op {
     Clamp(Expr, f32, f32),
     Keep(Expr, Expr, Expr),
     SumRows(Expr),
+    Reduce(Reduce, Expr),
     Softmax(Expr),
     Transpose(Expr),
     Normalize(Expr, f64, bool),
     MatMul(Expr, Expr),
 }
+/// What each row of a matrix reduces to, other than its sum: one column, but for [`Self::Top`], which
+/// keeps as many as it names. What each computes is in [`crate::compute::reduction`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reduce {
+    /// The greatest element: NaN if any is, and `+0` of the two zeros.
+    Max,
+    /// The least element: NaN if any is, and `-0` of the two zeros.
+    Min,
+    /// The sum in column order from `+0`, divided by the number of columns.
+    Mean,
+    /// The logarithm of the sum of e to each element.
+    LogSumExp,
+    /// The column of the first NaN, or with none the column of the first greatest element.
+    ArgMax,
+    /// The column of the first NaN, or with none the column of the first least element.
+    ArgMin,
+    /// This many of the row's elements from the greatest down, NaNs first, equal ones in column order.
+    Top(usize),
+}
+impl Reduce {
+    /// Every reduction that takes no count.
+    pub const PLAIN: [Self; 6] = [Self::Max, Self::Min, Self::Mean, Self::LogSumExp, Self::ArgMax, Self::ArgMin];
+    /// The name a script calls it by.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Max => "maxRows",
+            Self::Min => "minRows",
+            Self::Mean => "meanRows",
+            Self::LogSumExp => "logSumExpRows",
+            Self::ArgMax => "argmaxRows",
+            Self::ArgMin => "argminRows",
+            Self::Top(_) => "topRows",
+        }
+    }
+    /// The columns each row reduces to.
+    #[must_use]
+    pub const fn width(self) -> usize {
+        match self {
+            Self::Top(count) => count,
+            _ => 1,
+        }
+    }
+}
+/// The most columns whose count, and each of whose numbers, an f32 holds exactly.
+pub const EXACT_COLUMNS: usize = 1 << 24;
 /// An elementwise operation of two values that is not addition or multiplication. What each computes
 /// is [`Pair::of`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,6 +281,27 @@ impl Expr {
         let (rows, _) = self.0.shape.dims();
         Self::new(Shape::Matrix(rows, 1), Op::SumRows(self.clone()), 1 + self.0.depth, self.0.lease.domain.clone())
     }
+    /// Each row reduced as `operation` says, to one column or to as many as it keeps. A row needs a
+    /// column to reduce; a mean and a column's number need no more columns than an f32 counts
+    /// exactly, [`EXACT_COLUMNS`]; and the greatest of a row are from one to all of it.
+    pub fn reduce(&self, operation: Reduce) -> Result<Self> {
+        let (rows, cols) = self.0.shape.dims();
+        let name = operation.name();
+        if cols == 0 {
+            return Err(error(&format!("{name} needs a row of at least one column")));
+        }
+        match operation {
+            Reduce::Top(count) if count == 0 || count > cols => {
+                return Err(error("topRows keeps from one to all of a row's columns"));
+            }
+            Reduce::Mean | Reduce::ArgMax | Reduce::ArgMin if cols > EXACT_COLUMNS => {
+                return Err(error(&format!("{name} takes at most {EXACT_COLUMNS} columns, which f32 counts exactly")));
+            }
+            _ => {}
+        }
+        let shape = Shape::Matrix(rows, operation.width());
+        Self::new(shape, Op::Reduce(operation, self.clone()), 1 + self.0.depth, self.0.lease.domain.clone())
+    }
     pub fn matmul(&self, rhs: &Self) -> Result<Self> {
         let (Shape::Matrix(m, k), Shape::Matrix(k2, n)) = (self.0.shape, rhs.0.shape) else {
             return Err(error("matmul requires rank two"));
@@ -271,6 +339,7 @@ impl Expr {
                 Op::Softmax(a) => Instruction::Softmax(visit(a, ids, steps)?),
                 Op::Transpose(a) => Instruction::Transpose(visit(a, ids, steps)?),
                 Op::SumRows(a) => Instruction::SumRows(visit(a, ids, steps)?),
+                Op::Reduce(operation, a) => Instruction::Reduce(*operation, visit(a, ids, steps)?),
                 Op::Relu(a) => Instruction::Relu(visit(a, ids, steps)?),
                 Op::Pair(operation, a, b) => {
                     Instruction::Pair(*operation, visit(a, ids, steps)?, visit(b, ids, steps)?)
@@ -310,6 +379,8 @@ pub enum Instruction {
     /// A value, the condition that keeps it and the value elsewhere.
     Keep(usize, usize, usize),
     SumRows(usize),
+    /// A reduction of each row of a value.
+    Reduce(Reduce, usize),
     Softmax(usize),
     Transpose(usize),
     Normalize(usize, f64, bool),
@@ -325,6 +396,7 @@ impl Instruction {
             Self::Slot(_)
             | Self::Constant(_)
             | Self::SumRows(_)
+            | Self::Reduce(..)
             | Self::Softmax(_)
             | Self::Transpose(_)
             | Self::Normalize(..)

@@ -10,7 +10,9 @@ use std::sync::Arc;
 
 use crate::bind::{Call, VarArgs};
 use crate::compute::kernels::Inline;
-use crate::compute::{Budget, Domain, Executor, Expr, Limits, Map, Numeric, Pair, Program, Shape, Tensor, View};
+use crate::compute::{
+    Budget, Domain, Executor, Expr, Limits, Map, Numeric, Pair, Program, Reduce, Shape, Tensor, View,
+};
 use crate::convert::{BufferView, Exact, NewBuffer};
 use crate::error::{Error, Result};
 use crate::extension::{Extension, ExtensionDescriptor, InstallContext, TagPolicy, UserdataBuilder};
@@ -325,6 +327,41 @@ fn describe_expression(d: &mut ExtensionDescriptor) {
     describe_elementwise(&mut expression);
     unary!("softmax", softmax, "Each row's accurate softmax.");
     unary!("sumRows", sum_rows, "Each row's sum, added in column order from +0, as a one-column matrix.");
+    for operation in Reduce::PLAIN {
+        let doc = match operation {
+            Reduce::Max => {
+                "Each row's greatest element, as a one-column matrix: NaN if the row has one, and +0 of the two zeros."
+            }
+            Reduce::Min => {
+                "Each row's least element, as a one-column matrix: NaN if the row has one, and -0 of the two zeros."
+            }
+            Reduce::Mean => {
+                "Each row's sum, added in column order from +0, over its number of columns, as a one-column matrix."
+            }
+            Reduce::LogSumExp => {
+                "Each row's log of the sum of e to each element, as a one-column matrix, without the overflow the sum itself would have."
+            }
+            Reduce::ArgMax => {
+                "The column, counted from 0, of each row's first NaN, or with none of its first greatest element, as a one-column matrix."
+            }
+            Reduce::ArgMin => {
+                "The column, counted from 0, of each row's first NaN, or with none of its first least element, as a one-column matrix."
+            }
+            Reduce::Top(_) => unreachable!("it takes a count"),
+        };
+        expression
+            .method(operation.name(), move |a: &ScriptExpression, call: &Call<'_>| {
+                a.derive(call, || a.expression.reduce(operation))
+            })
+            .signature("(self): dream_compute_Expression")
+            .doc(doc);
+    }
+    expression
+        .method("topRows", |a: &ScriptExpression, call: &Call<'_>, count: Exact<usize>| {
+            a.derive(call, || a.expression.reduce(Reduce::Top(count.0)))
+        })
+        .signature("(self, count: number): dream_compute_Expression")
+        .doc("This many of each row's elements from the greatest down, as a matrix that many columns wide: NaNs first, and equal elements in column order.");
     unary!("transpose", transpose, "Rows and columns exchanged.");
     expression
         .method("rmsNorm", |a: &ScriptExpression, call: &Call<'_>, epsilon: f64| {

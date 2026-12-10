@@ -7,7 +7,9 @@
 //! loops vectorize without reassociation, and it loses no accuracy to a single ordered sum.
 // `inline(always)` is how a body gets compiled under each instantiation's target features.
 #![allow(clippy::inline_always, clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+use crate::compute::graph::Reduce;
 use crate::compute::kernels::{Element, Isa};
+use crate::compute::math;
 
 /// Independent f64 accumulators per row.
 pub(crate) const LANES: usize = 4;
@@ -258,7 +260,11 @@ fn sum_rows_baseline(rows: &[Element], stride: usize, cols: usize, out: &mut [El
 }
 #[cfg(target_arch = "x86_64")]
 mod x86 {
-    use super::{Element, normalize_body, softmax_body, sum_rows_body};
+    use super::{Element, Reduce, normalize_body, reduce_rows_body, softmax_body, sum_rows_body};
+    #[target_feature(enable = "avx2")]
+    pub(super) fn reduce_rows(operation: Reduce, rows: &[Element], stride: usize, cols: usize, out: &mut [Element]) {
+        reduce_rows_body(operation, rows, stride, cols, out);
+    }
     #[target_feature(enable = "avx2")]
     pub(super) fn softmax(values: &[Element], out: &mut [Element], exponentials: &mut [f64]) {
         softmax_body(values, out, exponentials);
@@ -301,6 +307,106 @@ pub(crate) fn sum_rows(rows: &[Element], stride: usize, cols: usize, out: &mut [
         // SAFETY: as for `softmax_row`.
         Isa::Avx2 | Isa::Fma => unsafe { x86::sum_rows(rows, stride, cols, out) },
         _ => sum_rows_baseline(rows, stride, cols, out),
+    }
+}
+
+/// Whether `candidate` goes before `held` among a row's greatest, or its least: a NaN before anything
+/// but a NaN, and otherwise the greater, or the lesser. Equal elements, the two zeros among them, stay
+/// in the order they came in.
+#[inline(always)]
+fn before(candidate: f32, held: f32, greatest: bool) -> bool {
+    if candidate.is_nan() {
+        !held.is_nan()
+    } else if greatest {
+        candidate > held
+    } else {
+        candidate < held
+    }
+}
+
+/// The logarithm of the sum of e to each of a row's `cols` elements, as `max + ln(sum of e^(x - max))`,
+/// which neither overflows nor loses the small terms a sum of exponentials itself would. A NaN gives
+/// NaN, `+inf` gives itself, and a row of nothing but `-inf` gives that.
+///
+/// The exponentials are [`exp_nonpositive`] of exact differences, added in f64 into [`LANES`] totals
+/// by column modulo `LANES`, and those in lane order, as a softmax adds its own. The total is at least
+/// one, its logarithm is [`math::log_wide`], and the sum with the maximum is rounded to f32 once. So
+/// the result is the f32 nearest the exact value to within a few f64 ulps of the larger of `max` and
+/// the logarithm: where those two nearly cancel, that is more than half an ulp of the small result.
+#[inline(always)]
+fn log_sum_exp(cols: usize, at: impl Fn(usize) -> f32) -> f32 {
+    let most = (1..cols).fold(at(0), |held, col| math::max(held, at(col)));
+    if !most.is_finite() {
+        return most;
+    }
+    let most = f64::from(most);
+    let mut totals = [0.0f64; LANES];
+    for col in 0..cols {
+        totals[col % LANES] += exp_nonpositive(f64::from(at(col)) - most);
+    }
+    (most + math::log_wide(totals[0] + totals[1] + totals[2] + totals[3])) as f32
+}
+
+/// One row reduced: its `cols` elements, at least one, read through `at`, and `out` as wide as the
+/// reduction. See [`Reduce`] for what each gives.
+#[inline(always)]
+pub(crate) fn reduce_row<L: Lane>(operation: Reduce, cols: usize, at: impl Fn(usize) -> f32, out: &mut [L]) {
+    match operation {
+        Reduce::Max => out[0] = L::put((1..cols).fold(at(0), |held, col| math::max(held, at(col)))),
+        Reduce::Min => out[0] = L::put((1..cols).fold(at(0), |held, col| math::min(held, at(col)))),
+        // The count is exact: the graph takes no more columns than f32 counts.
+        Reduce::Mean => out[0] = L::put((0..cols).fold(0.0f32, |sum, col| sum + at(col)) / cols as f32),
+        Reduce::LogSumExp => out[0] = L::put(log_sum_exp(cols, at)),
+        Reduce::ArgMax | Reduce::ArgMin => {
+            let greatest = operation == Reduce::ArgMax;
+            let first = (1..cols).fold(0, |first, col| if before(at(col), at(first), greatest) { col } else { first });
+            out[0] = L::put(first as f32);
+        }
+        Reduce::Top(count) => {
+            // The greatest so far, in order, at the start of `out`: each element goes in before those it
+            // goes before, and the last falls off once `count` are held.
+            for col in 0..cols {
+                let (value, held) = (at(col), col.min(count));
+                let mut place = held;
+                while place > 0 && before(value, out[place - 1].get(), true) {
+                    place -= 1;
+                }
+                if place < count {
+                    out.copy_within(place..held.min(count - 1), place + 1);
+                    out[place] = L::put(value);
+                }
+            }
+        }
+    }
+}
+
+/// Each `cols`-wide row of `rows` reduced into `out`, rows `stride` elements apart.
+#[inline(always)]
+fn reduce_rows_body(operation: Reduce, rows: &[Element], stride: usize, cols: usize, out: &mut [Element]) {
+    for (index, out) in out.chunks_exact_mut(operation.width()).enumerate() {
+        let row = &rows[index * stride..][..cols];
+        reduce_row(operation, cols, |col| f32::from_le_bytes(row[col]), out);
+    }
+}
+#[inline(never)]
+fn reduce_rows_baseline(operation: Reduce, rows: &[Element], stride: usize, cols: usize, out: &mut [Element]) {
+    reduce_rows_body(operation, rows, stride, cols, out);
+}
+/// Reductions of evenly spaced contiguous rows on `isa`, each of at least one column. See [`softmax_row`].
+pub(crate) fn reduce_rows(
+    operation: Reduce,
+    rows: &[Element],
+    stride: usize,
+    cols: usize,
+    out: &mut [Element],
+    isa: Isa,
+) {
+    assert!(isa.available(), "{isa:?} is not available on this host");
+    match isa {
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: as for `softmax_row`.
+        Isa::Avx2 | Isa::Fma => unsafe { x86::reduce_rows(operation, rows, stride, cols, out) },
+        _ => reduce_rows_baseline(operation, rows, stride, cols, out),
     }
 }
 
