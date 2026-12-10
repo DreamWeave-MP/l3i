@@ -1,0 +1,374 @@
+# The overhead bench (`cargo bench --features compute-testing --bench main -- compute_overhead`) with the rows of
+# the elementwise operations: cycles and instructions per call, each the median of 21 batches of 2,000 calls, one
+# thread pinned on an i7-10870H, 2026-12-10. Every `_1x12` row's result is checked against the same operation in
+# f64 before it is timed. The rows from JSL include the interpreter's loop, which is the `empty_loop` row.
+#
+# Two binaries ran in turn, three rounds each, each round after 15 seconds with no compiler running: "before" is
+# the branch without the commit that keeps a small program's stage of several loops, "after" with it. Other
+# sessions were at work on this machine. A round they disturbed shows in rows no commit here changes: `add_1x4` is
+# 77 cycles in an undisturbed round. Read the lowest of the three, and instructions exactly.
+#
+# before
+# round 1, machine BUSY before it, load 1.45
+# per call, from Rust, program:run_into
+add_1x4                cycles=77       instructions=318      allocations=0.0
+chain_1x4              cycles=79       instructions=327      allocations=0.0
+sum_rows_1x4           cycles=90       instructions=346      allocations=0.0
+softmax_1x4            cycles=303      instructions=642      allocations=0.0
+matmul_2x2x2           cycles=38       instructions=159      allocations=0.0
+add_1x12               cycles=83       instructions=337      allocations=0.0
+matmul_8x12x1          cycles=96       instructions=325      allocations=0.0
+matmul_1x12x8          cycles=98       instructions=333      allocations=0.0
+matmul_8x12x4          cycles=245      instructions=953      allocations=0.0
+dense_8x12x12          cycles=626      instructions=1985     allocations=0.0
+dense_sigmoid_8x12x12  cycles=2823     instructions=5986     allocations=3.0
+matmul_8x12x1_fast     cycles=93       instructions=313      allocations=0.0
+matmul_1x12x8_fast     cycles=102      instructions=312      allocations=0.0
+matmul_8x12x4_fast     cycles=229      instructions=890      allocations=0.0
+dense_8x12x12_fast     cycles=522      instructions=1630     allocations=0.0
+dense_sigmoid_8x12x12_fast cycles=2784     instructions=5833     allocations=3.0
+sub_1x12               cycles=82       instructions=337      allocations=0.0
+div_1x12               cycles=81       instructions=330      allocations=0.0
+min_1x12               cycles=95       instructions=371      allocations=0.0
+max_1x12               cycles=94       instructions=367      allocations=0.0
+abs_1x12               cycles=67       instructions=274      allocations=0.0
+sqrt_1x12              cycles=67       instructions=265      allocations=0.0
+rsqrt_1x12             cycles=87       instructions=272      allocations=0.0
+clamp_1x12             cycles=97       instructions=354      allocations=0.0
+where_1x12             cycles=103      instructions=395      allocations=0.0
+exp_1x12               cycles=268      instructions=576      allocations=0.0
+log_1x12               cycles=271      instructions=620      allocations=0.0
+sigmoid_1x12           cycles=309      instructions=604      allocations=0.0
+tanh_1x12              cycles=328      instructions=620      allocations=0.0
+silu_1x12              cycles=308      instructions=600      allocations=0.0
+gelu_1x12              cycles=379      instructions=614      allocations=0.0
+# per call, from JSL, including the interpreter's loop
+empty_loop             cycles=88       instructions=161     
+native_noop            cycles=120      instructions=324     
+method 0 args          cycles=168      instructions=460     
+method 1 buffer        cycles=168      instructions=485     
+method 1+call          cycles=169      instructions=487     
+method 4 opts          cycles=181      instructions=530     
+method 4+rest          cycles=183      instructions=557     
+add runInto            cycles=386      instructions=1170    
+chain runInto          cycles=381      instructions=1179    
+sum runInto            cycles=394      instructions=1129    
+softmax runInto        cycles=600      instructions=1429    
+matmul runInto         cycles=341      instructions=1012    
+add run+tensor         cycles=1762     instructions=3931    
+add 1x12 runInto       cycles=391      instructions=1192    
+8x12x1 runInto         cycles=425      instructions=1180    
+1x12x8 runInto         cycles=414      instructions=1186    
+8x12x4 runInto         cycles=567      instructions=1806    
+dense 8x12x12          cycles=988      instructions=2892    
+8x12x1 fast            cycles=427      instructions=1168    
+1x12x8 fast            cycles=419      instructions=1166    
+8x12x4 fast            cycles=564      instructions=1743    
+dense 8x12x12 fast     cycles=885      instructions=2537    
+sub 1x12 runInto       cycles=389      instructions=1191    
+where 1x12 runInto     cycles=415      instructions=1306    
+sigmoid 1x12 runInto   cycles=608      instructions=1391    
+dense sigmoid 8x12x12  cycles=3196     instructions=6905    
+# something compiled during round 1
+# round 2, machine idle before it, load 2.04
+# per call, from Rust, program:run_into
+add_1x4                cycles=77       instructions=318      allocations=0.0
+chain_1x4              cycles=81       instructions=327      allocations=0.0
+sum_rows_1x4           cycles=90       instructions=346      allocations=0.0
+softmax_1x4            cycles=306      instructions=642      allocations=0.0
+matmul_2x2x2           cycles=38       instructions=159      allocations=0.0
+add_1x12               cycles=82       instructions=337      allocations=0.0
+matmul_8x12x1          cycles=96       instructions=325      allocations=0.0
+matmul_1x12x8          cycles=96       instructions=333      allocations=0.0
+matmul_8x12x4          cycles=245      instructions=953      allocations=0.0
+dense_8x12x12          cycles=607      instructions=1985     allocations=0.0
+dense_sigmoid_8x12x12  cycles=2824     instructions=5986     allocations=3.0
+matmul_8x12x1_fast     cycles=93       instructions=313      allocations=0.0
+matmul_1x12x8_fast     cycles=95       instructions=312      allocations=0.0
+matmul_8x12x4_fast     cycles=229      instructions=890      allocations=0.0
+dense_8x12x12_fast     cycles=522      instructions=1630     allocations=0.0
+dense_sigmoid_8x12x12_fast cycles=2777     instructions=5833     allocations=3.0
+sub_1x12               cycles=82       instructions=337      allocations=0.0
+div_1x12               cycles=81       instructions=330      allocations=0.0
+min_1x12               cycles=95       instructions=371      allocations=0.0
+max_1x12               cycles=94       instructions=367      allocations=0.0
+abs_1x12               cycles=67       instructions=274      allocations=0.0
+sqrt_1x12              cycles=68       instructions=265      allocations=0.0
+rsqrt_1x12             cycles=87       instructions=272      allocations=0.0
+clamp_1x12             cycles=96       instructions=354      allocations=0.0
+where_1x12             cycles=97       instructions=395      allocations=0.0
+exp_1x12               cycles=279      instructions=576      allocations=0.0
+log_1x12               cycles=274      instructions=620      allocations=0.0
+sigmoid_1x12           cycles=307      instructions=604      allocations=0.0
+tanh_1x12              cycles=321      instructions=620      allocations=0.0
+silu_1x12              cycles=305      instructions=600      allocations=0.0
+gelu_1x12              cycles=377      instructions=614      allocations=0.0
+# per call, from JSL, including the interpreter's loop
+empty_loop             cycles=83       instructions=162     
+native_noop            cycles=121      instructions=325     
+method 0 args          cycles=167      instructions=461     
+method 1 buffer        cycles=168      instructions=486     
+method 1+call          cycles=168      instructions=488     
+method 4 opts          cycles=180      instructions=531     
+method 4+rest          cycles=185      instructions=558     
+add runInto            cycles=389      instructions=1172    
+chain runInto          cycles=386      instructions=1181    
+sum runInto            cycles=391      instructions=1130    
+softmax runInto        cycles=607      instructions=1430    
+matmul runInto         cycles=339      instructions=1013    
+add run+tensor         cycles=1752     instructions=3925    
+add 1x12 runInto       cycles=398      instructions=1190    
+8x12x1 runInto         cycles=418      instructions=1178    
+1x12x8 runInto         cycles=411      instructions=1186    
+8x12x4 runInto         cycles=561      instructions=1806    
+dense 8x12x12          cycles=985      instructions=2892    
+8x12x1 fast            cycles=414      instructions=1166    
+1x12x8 fast            cycles=413      instructions=1167    
+8x12x4 fast            cycles=554      instructions=1745    
+dense 8x12x12 fast     cycles=870      instructions=2537    
+sub 1x12 runInto       cycles=390      instructions=1191    
+where 1x12 runInto     cycles=420      instructions=1306    
+sigmoid 1x12 runInto   cycles=627      instructions=1392    
+dense sigmoid 8x12x12  cycles=3359     instructions=6907    
+# round 3, machine idle before it, load 13.90
+# per call, from Rust, program:run_into
+add_1x4                cycles=78       instructions=318      allocations=0.0
+chain_1x4              cycles=84       instructions=327      allocations=0.0
+sum_rows_1x4           cycles=90       instructions=346      allocations=0.0
+softmax_1x4            cycles=305      instructions=642      allocations=0.0
+matmul_2x2x2           cycles=59       instructions=159      allocations=0.0
+add_1x12               cycles=83       instructions=337      allocations=0.0
+matmul_8x12x1          cycles=96       instructions=325      allocations=0.0
+matmul_1x12x8          cycles=94       instructions=333      allocations=0.0
+matmul_8x12x4          cycles=248      instructions=953      allocations=0.0
+dense_8x12x12          cycles=614      instructions=1985     allocations=0.0
+dense_sigmoid_8x12x12  cycles=2836     instructions=5986     allocations=3.0
+matmul_8x12x1_fast     cycles=94       instructions=313      allocations=0.0
+matmul_1x12x8_fast     cycles=95       instructions=312      allocations=0.0
+matmul_8x12x4_fast     cycles=230      instructions=890      allocations=0.0
+dense_8x12x12_fast     cycles=528      instructions=1630     allocations=0.0
+dense_sigmoid_8x12x12_fast cycles=2784     instructions=5833     allocations=3.0
+sub_1x12               cycles=82       instructions=337      allocations=0.0
+div_1x12               cycles=83       instructions=330      allocations=0.0
+min_1x12               cycles=100      instructions=371      allocations=0.0
+max_1x12               cycles=99       instructions=367      allocations=0.0
+abs_1x12               cycles=67       instructions=274      allocations=0.0
+sqrt_1x12              cycles=68       instructions=265      allocations=0.0
+rsqrt_1x12             cycles=88       instructions=272      allocations=0.0
+clamp_1x12             cycles=100      instructions=354      allocations=0.0
+where_1x12             cycles=97       instructions=395      allocations=0.0
+exp_1x12               cycles=269      instructions=576      allocations=0.0
+log_1x12               cycles=271      instructions=620      allocations=0.0
+sigmoid_1x12           cycles=309      instructions=604      allocations=0.0
+tanh_1x12              cycles=327      instructions=620      allocations=0.0
+silu_1x12              cycles=306      instructions=600      allocations=0.0
+gelu_1x12              cycles=379      instructions=614      allocations=0.0
+# per call, from JSL, including the interpreter's loop
+empty_loop             cycles=88       instructions=161     
+native_noop            cycles=127      instructions=325     
+method 0 args          cycles=166      instructions=460     
+method 1 buffer        cycles=172      instructions=486     
+method 1+call          cycles=172      instructions=488     
+method 4 opts          cycles=185      instructions=531     
+method 4+rest          cycles=187      instructions=558     
+add runInto            cycles=386      instructions=1171    
+chain runInto          cycles=375      instructions=1181    
+sum runInto            cycles=384      instructions=1130    
+softmax runInto        cycles=609      instructions=1430    
+matmul runInto         cycles=329      instructions=1013    
+add run+tensor         cycles=1781     instructions=3907    
+add 1x12 runInto       cycles=390      instructions=1191    
+8x12x1 runInto         cycles=413      instructions=1179    
+1x12x8 runInto         cycles=426      instructions=1186    
+8x12x4 runInto         cycles=560      instructions=1806    
+dense 8x12x12          cycles=1007     instructions=2892    
+8x12x1 fast            cycles=417      instructions=1168    
+1x12x8 fast            cycles=417      instructions=1166    
+8x12x4 fast            cycles=570      instructions=1743    
+dense 8x12x12 fast     cycles=902      instructions=2537    
+sub 1x12 runInto       cycles=494      instructions=1192    
+where 1x12 runInto     cycles=706      instructions=1306    
+sigmoid 1x12 runInto   cycles=895      instructions=1391    
+dense sigmoid 8x12x12  cycles=3265     instructions=6905    
+#
+# after
+# round 1, machine idle before it, load 2.62
+# per call, from Rust, program:run_into
+add_1x4                cycles=77       instructions=318      allocations=0.0
+chain_1x4              cycles=120      instructions=327      allocations=0.0
+sum_rows_1x4           cycles=110      instructions=345      allocations=0.0
+softmax_1x4            cycles=299      instructions=640      allocations=0.0
+matmul_2x2x2           cycles=38       instructions=159      allocations=0.0
+add_1x12               cycles=82       instructions=337      allocations=0.0
+matmul_8x12x1          cycles=95       instructions=325      allocations=0.0
+matmul_1x12x8          cycles=94       instructions=333      allocations=0.0
+matmul_8x12x4          cycles=246      instructions=953      allocations=0.0
+dense_8x12x12          cycles=631      instructions=2005     allocations=0.0
+dense_sigmoid_8x12x12  cycles=1634     instructions=3666     allocations=0.0
+matmul_8x12x1_fast     cycles=93       instructions=313      allocations=0.0
+matmul_1x12x8_fast     cycles=95       instructions=312      allocations=0.0
+matmul_8x12x4_fast     cycles=230      instructions=890      allocations=0.0
+dense_8x12x12_fast     cycles=530      instructions=1652     allocations=0.0
+dense_sigmoid_8x12x12_fast cycles=1557     instructions=3313     allocations=0.0
+sub_1x12               cycles=82       instructions=337      allocations=0.0
+div_1x12               cycles=87       instructions=330      allocations=0.0
+min_1x12               cycles=95       instructions=371      allocations=0.0
+max_1x12               cycles=102      instructions=367      allocations=0.0
+abs_1x12               cycles=73       instructions=274      allocations=0.0
+sqrt_1x12              cycles=68       instructions=265      allocations=0.0
+rsqrt_1x12             cycles=87       instructions=272      allocations=0.0
+clamp_1x12             cycles=99       instructions=354      allocations=0.0
+where_1x12             cycles=97       instructions=395      allocations=0.0
+exp_1x12               cycles=269      instructions=576      allocations=0.0
+log_1x12               cycles=270      instructions=620      allocations=0.0
+sigmoid_1x12           cycles=308      instructions=604      allocations=0.0
+tanh_1x12              cycles=322      instructions=620      allocations=0.0
+silu_1x12              cycles=303      instructions=600      allocations=0.0
+gelu_1x12              cycles=377      instructions=614      allocations=0.0
+# per call, from JSL, including the interpreter's loop
+empty_loop             cycles=86       instructions=162     
+native_noop            cycles=120      instructions=325     
+method 0 args          cycles=160      instructions=460     
+method 1 buffer        cycles=164      instructions=486     
+method 1+call          cycles=166      instructions=488     
+method 4 opts          cycles=179      instructions=531     
+method 4+rest          cycles=185      instructions=558     
+add runInto            cycles=367      instructions=1171    
+chain runInto          cycles=372      instructions=1180    
+sum runInto            cycles=371      instructions=1129    
+softmax runInto        cycles=596      instructions=1428    
+matmul runInto         cycles=323      instructions=1013    
+add run+tensor         cycles=1755     instructions=3950    
+add 1x12 runInto       cycles=379      instructions=1190    
+8x12x1 runInto         cycles=404      instructions=1178    
+1x12x8 runInto         cycles=396      instructions=1186    
+8x12x4 runInto         cycles=565      instructions=1806    
+dense 8x12x12          cycles=992      instructions=2912    
+8x12x1 fast            cycles=395      instructions=1168    
+1x12x8 fast            cycles=392      instructions=1167    
+8x12x4 fast            cycles=552      instructions=1745    
+dense 8x12x12 fast     cycles=898      instructions=2560    
+sub 1x12 runInto       cycles=381      instructions=1190    
+where 1x12 runInto     cycles=420      instructions=1306    
+sigmoid 1x12 runInto   cycles=623      instructions=1392    
+dense sigmoid 8x12x12  cycles=2001     instructions=4573    
+# round 2, machine idle before it, load 4.97
+# per call, from Rust, program:run_into
+add_1x4                cycles=135      instructions=318      allocations=0.0
+chain_1x4              cycles=149      instructions=327      allocations=0.0
+sum_rows_1x4           cycles=179      instructions=345      allocations=0.0
+softmax_1x4            cycles=429      instructions=640      allocations=0.0
+matmul_2x2x2           cycles=65       instructions=159      allocations=0.0
+add_1x12               cycles=144      instructions=337      allocations=0.0
+matmul_8x12x1          cycles=160      instructions=325      allocations=0.0
+matmul_1x12x8          cycles=167      instructions=333      allocations=0.0
+matmul_8x12x4          cycles=477      instructions=953      allocations=0.0
+dense_8x12x12          cycles=1105     instructions=2005     allocations=0.0
+dense_sigmoid_8x12x12  cycles=2540     instructions=3666     allocations=0.0
+matmul_8x12x1_fast     cycles=158      instructions=313      allocations=0.0
+matmul_1x12x8_fast     cycles=166      instructions=312      allocations=0.0
+matmul_8x12x4_fast     cycles=463      instructions=890      allocations=0.0
+dense_8x12x12_fast     cycles=943      instructions=1652     allocations=0.0
+dense_sigmoid_8x12x12_fast cycles=2327     instructions=3313     allocations=0.0
+sub_1x12               cycles=147      instructions=337      allocations=0.0
+div_1x12               cycles=151      instructions=330      allocations=0.0
+min_1x12               cycles=168      instructions=371      allocations=0.0
+max_1x12               cycles=172      instructions=367      allocations=0.0
+abs_1x12               cycles=123      instructions=274      allocations=0.0
+sqrt_1x12              cycles=126      instructions=265      allocations=0.0
+rsqrt_1x12             cycles=150      instructions=272      allocations=0.0
+clamp_1x12             cycles=173      instructions=354      allocations=0.0
+where_1x12             cycles=177      instructions=395      allocations=0.0
+exp_1x12               cycles=380      instructions=576      allocations=0.0
+log_1x12               cycles=402      instructions=620      allocations=0.0
+sigmoid_1x12           cycles=434      instructions=604      allocations=0.0
+tanh_1x12              cycles=444      instructions=620      allocations=0.0
+silu_1x12              cycles=431      instructions=600      allocations=0.0
+gelu_1x12              cycles=493      instructions=614      allocations=0.0
+# per call, from JSL, including the interpreter's loop
+empty_loop             cycles=146      instructions=162     
+native_noop            cycles=223      instructions=325     
+method 0 args          cycles=298      instructions=460     
+method 1 buffer        cycles=318      instructions=486     
+method 1+call          cycles=309      instructions=488     
+method 4 opts          cycles=331      instructions=531     
+method 4+rest          cycles=352      instructions=558     
+add runInto            cycles=755      instructions=1172    
+chain runInto          cycles=741      instructions=1180    
+sum runInto            cycles=748      instructions=1129    
+softmax runInto        cycles=1015     instructions=1429    
+matmul runInto         cycles=661      instructions=1013    
+add run+tensor         cycles=3136     instructions=4194    
+add 1x12 runInto       cycles=762      instructions=1189    
+8x12x1 runInto         cycles=704      instructions=1177    
+1x12x8 runInto         cycles=784      instructions=1185    
+8x12x4 runInto         cycles=1025     instructions=1807    
+dense 8x12x12          cycles=1700     instructions=2913    
+8x12x1 fast            cycles=752      instructions=1166    
+1x12x8 fast            cycles=711      instructions=1165    
+8x12x4 fast            cycles=1091     instructions=1743    
+dense 8x12x12 fast     cycles=1655     instructions=2561    
+sub 1x12 runInto       cycles=762      instructions=1192    
+where 1x12 runInto     cycles=846      instructions=1307    
+sigmoid 1x12 runInto   cycles=1034     instructions=1392    
+dense sigmoid 8x12x12  cycles=3365     instructions=4573    
+# round 3, machine idle before it, load 12.00
+# per call, from Rust, program:run_into
+add_1x4                cycles=77       instructions=318      allocations=0.0
+chain_1x4              cycles=80       instructions=327      allocations=0.0
+sum_rows_1x4           cycles=90       instructions=345      allocations=0.0
+softmax_1x4            cycles=301      instructions=640      allocations=0.0
+matmul_2x2x2           cycles=38       instructions=159      allocations=0.0
+add_1x12               cycles=92       instructions=337      allocations=0.0
+matmul_8x12x1          cycles=98       instructions=325      allocations=0.0
+matmul_1x12x8          cycles=94       instructions=333      allocations=0.0
+matmul_8x12x4          cycles=245      instructions=953      allocations=0.0
+dense_8x12x12          cycles=635      instructions=2005     allocations=0.0
+dense_sigmoid_8x12x12  cycles=1629     instructions=3666     allocations=0.0
+matmul_8x12x1_fast     cycles=93       instructions=313      allocations=0.0
+matmul_1x12x8_fast     cycles=95       instructions=312      allocations=0.0
+matmul_8x12x4_fast     cycles=229      instructions=890      allocations=0.0
+dense_8x12x12_fast     cycles=536      instructions=1652     allocations=0.0
+dense_sigmoid_8x12x12_fast cycles=1562     instructions=3313     allocations=0.0
+sub_1x12               cycles=84       instructions=337      allocations=0.0
+div_1x12               cycles=81       instructions=330      allocations=0.0
+min_1x12               cycles=95       instructions=371      allocations=0.0
+max_1x12               cycles=94       instructions=367      allocations=0.0
+abs_1x12               cycles=67       instructions=274      allocations=0.0
+sqrt_1x12              cycles=68       instructions=265      allocations=0.0
+rsqrt_1x12             cycles=87       instructions=272      allocations=0.0
+clamp_1x12             cycles=103      instructions=354      allocations=0.0
+where_1x12             cycles=109      instructions=395      allocations=0.0
+exp_1x12               cycles=269      instructions=576      allocations=0.0
+log_1x12               cycles=270      instructions=620      allocations=0.0
+sigmoid_1x12           cycles=306      instructions=604      allocations=0.0
+tanh_1x12              cycles=320      instructions=620      allocations=0.0
+silu_1x12              cycles=304      instructions=600      allocations=0.0
+gelu_1x12              cycles=379      instructions=614      allocations=0.0
+# per call, from JSL, including the interpreter's loop
+empty_loop             cycles=85       instructions=162     
+native_noop            cycles=119      instructions=325     
+method 0 args          cycles=162      instructions=461     
+method 1 buffer        cycles=167      instructions=487     
+method 1+call          cycles=167      instructions=488     
+method 4 opts          cycles=178      instructions=532     
+method 4+rest          cycles=180      instructions=558     
+add runInto            cycles=371      instructions=1172    
+chain runInto          cycles=375      instructions=1181    
+sum runInto            cycles=376      instructions=1129    
+softmax runInto        cycles=604      instructions=1428    
+matmul runInto         cycles=332      instructions=1013    
+add run+tensor         cycles=1736     instructions=3903    
+add 1x12 runInto       cycles=408      instructions=1192    
+8x12x1 runInto         cycles=405      instructions=1179    
+1x12x8 runInto         cycles=393      instructions=1187    
+8x12x4 runInto         cycles=559      instructions=1807    
+dense 8x12x12          cycles=999      instructions=2912    
+8x12x1 fast            cycles=406      instructions=1169    
+1x12x8 fast            cycles=394      instructions=1167    
+8x12x4 fast            cycles=557      instructions=1744    
+dense 8x12x12 fast     cycles=904      instructions=2559    
+sub 1x12 runInto       cycles=381      instructions=1193    
+where 1x12 runInto     cycles=419      instructions=1308    
+sigmoid 1x12 runInto   cycles=614      instructions=1392    
+dense sigmoid 8x12x12  cycles=2001     instructions=4573    

@@ -156,6 +156,9 @@ pub fn compile(program: &Program, numeric: Numeric) -> Result<Compiled, String> 
             | Instruction::Softmax(_)
             | Instruction::Transpose(_)
             | Instruction::Normalize(..) => return Err("only elementwise programs generate a loop".to_string()),
+            Instruction::Pair(..) | Instruction::Map(..) | Instruction::Clamp(..) | Instruction::Keep(..) => {
+                return Err("only sums, products and rectifiers generate a loop".to_string());
+            }
         };
         for operand in operands.into_iter().flatten() {
             reads[operand] += 1;
@@ -326,7 +329,11 @@ pub fn compile(program: &Program, numeric: Numeric) -> Result<Compiled, String> 
             | Instruction::SumRows(_)
             | Instruction::Softmax(_)
             | Instruction::Transpose(_)
-            | Instruction::Normalize(..) => unreachable!("rejected above"),
+            | Instruction::Normalize(..)
+            | Instruction::Pair(..)
+            | Instruction::Map(..)
+            | Instruction::Clamp(..)
+            | Instruction::Keep(..) => unreachable!("rejected above"),
         }
         // Registers whose value has had its last read here go back to the pool, once per value.
         // A register a fused product took over keeps living as the product.

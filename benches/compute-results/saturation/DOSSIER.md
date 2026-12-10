@@ -596,8 +596,9 @@ of these is now worked out when the program is compiled and kept in it (`Route` 
   more than three inputs are given.
 
 What each costs is in §7c. Tried here and not kept: nothing. Not done: a kernel for products narrower
-than eight columns of four to seven rows, and a loop of several tiles in one small stage, which
-still runs the general path.
+than eight columns of four to seven rows. A small stage of several loops ran the general path at
+`8860b52`; the branch that adds the elementwise operations keeps it (`compute-results.md`, "What the
+elementwise operations cost").
 
 ## 7b. Status at `39509e6`
 

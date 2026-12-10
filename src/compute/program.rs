@@ -5,11 +5,11 @@
 //! constants fold with the same f32 operations the kernels perform. A `Program` is immutable,
 //! `Send + Sync`, and can run concurrently against any compatible inputs.
 use crate::Result;
-use crate::compute::graph::{Instruction, Lease, Step};
+use crate::compute::graph::{Instruction, Lease, Map, Pair, Step};
 use crate::compute::kernels::{self, CHUNK, Element, Isa, Rows, Source};
 use crate::compute::storage::{Aligned, Unwritten};
 use crate::compute::storage::{Allocation, PreparedSide};
-use crate::compute::{Budget, Executor, Shape, Tensor, View, error, reduction};
+use crate::compute::{Budget, Executor, Shape, Tensor, View, error, math, reduction};
 use std::fmt::Write;
 use std::sync::{Arc, Mutex};
 
@@ -38,6 +38,32 @@ pub(crate) enum Kind {
     Mul,
     Relu,
     Copy,
+    /// `a` and `b`, in that order.
+    Pair(Pair),
+    Map(Map),
+    /// `a` between the constants `b` and `c`.
+    Clamp,
+    /// `a` where `b` is greater than zero, and `c` elsewhere.
+    Keep,
+}
+impl Kind {
+    /// Whether a kernel of this kind is a tile by itself: its loop is compiled for it alone.
+    fn alone(self) -> bool {
+        matches!(self, Self::Pair(_) | Self::Map(_) | Self::Clamp | Self::Keep)
+    }
+    /// The step a kernel of this kind is in a tile.
+    fn op(self) -> Op {
+        match self {
+            Self::Add => Op::Add,
+            Self::Mul => Op::Mul,
+            Self::Relu => Op::Relu,
+            Self::Copy => Op::None,
+            Self::Pair(operation) => Op::Pair(operation),
+            Self::Map(operation) => Op::Map(operation),
+            Self::Clamp => Op::Clamp,
+            Self::Keep => Op::Keep,
+        }
+    }
 }
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Operand {
@@ -50,13 +76,15 @@ pub(crate) enum Dst {
     Register(u16),
     Output,
 }
-/// One bulk operation: `dst = kind(a, b)` over a chunk. `dst` is never `a` or `b`.
+/// One bulk operation: `dst = kind(a, b, c)` over a chunk. `dst` is never an operand. Operands a kind
+/// does not read are the constant zero.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Kernel {
     pub(crate) kind: Kind,
     pub(crate) dst: Dst,
     pub(crate) a: Operand,
     pub(crate) b: Operand,
+    pub(crate) c: Operand,
 }
 /// Steps one compiled loop can hold.
 pub(crate) const TILE_STEPS: usize = 3;
@@ -79,6 +107,13 @@ pub(crate) enum Op {
     AddMul,
     /// `value * x + c` for each of the tile's coefficients in turn: Horner's rule. A tile's only step.
     Horner,
+    /// The value and `x`, in that order. A tile's only step, as the three below are.
+    Pair(Pair),
+    Map(Map),
+    /// The value between the constants `x` and `y`.
+    Clamp,
+    /// The value where `x` is greater than zero, and `y` elsewhere.
+    Keep,
 }
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TileStep {
@@ -391,6 +426,15 @@ struct Tiled {
     unit: usize,
     at: usize,
 }
+/// One loop of a small program's elementwise stage: what each of its operands reads, in the order
+/// [`kernels::DirectLoop::run`] asks, and the arena offset of the register it writes, or `None` for
+/// the stage's result.
+#[derive(Clone, Copy, Debug)]
+struct OneLoop {
+    looped: kernels::DirectLoop,
+    reads: [Place; TILE_SOURCES],
+    into: Option<usize>,
+}
 /// What one stage of a small program does.
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)] // A few to a program, read in order on every run, which a box would scatter.
@@ -401,9 +445,9 @@ enum Does {
         sizes: (usize, usize, usize),
         how: How,
     },
+    /// The stage's loops in order, after each of `tiled` is copied out.
     Loop {
-        looped: kernels::DirectLoop,
-        reads: [Place; TILE_SOURCES],
+        loops: Vec<OneLoop>,
         tiled: Vec<Tiled>,
     },
     /// Each of the source's `rows` of `cols` columns summed.
@@ -547,18 +591,14 @@ impl Small {
                 Work::Elementwise(e) => {
                     let fused = isa == Isa::Fma && !e.fast.is_empty();
                     let tiles = if fused { &e.fast } else { &e.tiles };
-                    let [tile] = tiles.as_slice() else { return None };
-                    if tile.dst != Dst::Output || e.registers != 0 || e.sources.len() > TILE_SOURCES {
-                        return None;
-                    }
                     let (rows, cols) = e.shape.dims();
-                    let mut sources = [Place::Arena(0); TILE_SOURCES];
+                    let mut sources = Vec::with_capacity(e.sources.len());
                     let mut tiled = Vec::new();
-                    for (source, value) in sources.iter_mut().zip(&e.sources) {
+                    for value in &e.sources {
                         let from = place(*value)?;
                         let shape = shape_of(*value);
                         let unit = if shape == e.shape {
-                            *source = reading(from, bytes);
+                            sources.push(reading(from, bytes));
                             continue;
                         } else if shape.elements().ok()? == 1 {
                             4
@@ -572,14 +612,53 @@ impl Small {
                         let at = layout.place(bytes, index, index);
                         tiled.push(Tiled { from: reading(from, unit), unit, at });
                         writes.push((at, bytes));
-                        *source = Place::Arena(at);
+                        sources.push(Place::Arena(at));
                     }
-                    let looped = kernels::DirectLoop::new(tile, fused, isa);
-                    let mut reads = [Place::Arena(0); TILE_SOURCES];
-                    for (read, source) in reads.iter_mut().zip(looped.reads()) {
-                        *read = sources[source];
+                    // A register for each value one loop leaves for a later one, the output's elements
+                    // long. `execute` holds a chunk's worth of each, and charges for that.
+                    let registers: Vec<usize> = (0..e.registers).map(|_| layout.place(bytes, index, index)).collect();
+                    writes.extend(registers.iter().map(|at| (*at, bytes)));
+                    room += e.registers * (rows * cols).min(CHUNK) * 4;
+                    let mut loops = Vec::with_capacity(tiles.len());
+                    for (nth, tile) in tiles.iter().enumerate() {
+                        // Every loop but the last leaves its value in a register, and the last is the stage's.
+                        let into = match tile.dst {
+                            Dst::Output if nth + 1 == tiles.len() => None,
+                            Dst::Register(register) if nth + 1 < tiles.len() => {
+                                Some(*registers.get(register as usize)?)
+                            }
+                            _ => return None,
+                        };
+                        // A loop is bound to what it reads by number, in the order it first reads each.
+                        let mut read: Vec<Place> = Vec::with_capacity(TILE_SOURCES);
+                        let mut bound = *tile;
+                        let operands = std::iter::once(&mut bound.start)
+                            .chain(bound.steps.iter_mut().flat_map(|step| [&mut step.x, &mut step.y]));
+                        for operand in operands {
+                            let from = match *operand {
+                                Operand::Constant(_) => continue,
+                                Operand::Source(source) => *sources.get(source as usize)?,
+                                Operand::Register(register) => Place::Arena(*registers.get(register as usize)?),
+                            };
+                            // `stages` borrows what a loop writes and what it reads at once: the planner
+                            // never makes them one register, and this holds it to that.
+                            if matches!(from, Place::Arena(at) if Some(at) == into) {
+                                return None;
+                            }
+                            let number = read.iter().position(|held| *held == from).unwrap_or_else(|| {
+                                read.push(from);
+                                read.len() - 1
+                            });
+                            *operand = Operand::Source(u16::try_from(number).ok()?);
+                        }
+                        let looped = kernels::DirectLoop::new(&bound, fused, isa);
+                        let mut places = [Place::Arena(0); TILE_SOURCES];
+                        for (place, number) in places.iter_mut().zip(looped.reads()) {
+                            *place = read[number];
+                        }
+                        loops.push(OneLoop { looped, reads: places, into });
                     }
-                    Does::Loop { looped, reads, tiled }
+                    Does::Loop { loops, tiled }
                 }
                 Work::SumRows { source, columns, .. } => {
                     let (rows, cols) = shape_of(*source).dims();
@@ -604,6 +683,8 @@ impl Small {
             };
             // What `stages` relies on to borrow the arena: no range a stage writes shares a byte with
             // another it writes or with one it only reads. The layout gives that, and this holds it to it.
+            // A register is among those written, and the loops that read it are held apart from the one
+            // that writes it where they are bound.
             let apart =
                 |one: &(usize, usize), other: &(usize, usize)| one.0 + one.1 <= other.0 || other.0 + other.1 <= one.0;
             let alone = |(nth, written): (usize, &(usize, usize))| {
@@ -660,9 +741,11 @@ impl Small {
         //
         // SAFETY: the range is inside `arena`, exclusively borrowed for this call, and initialized. `of`
         // kept the stages only after checking, stage by stage, that no range a stage writes (its result,
-        // its tiled operands and its scratch, of which `written` below makes the only exclusive borrows)
-        // shares a byte with another it writes or with a temporary it reads, and each borrow ends with
-        // its stage.
+        // its tiled operands, its registers and its scratch, of which `written` below makes the only
+        // exclusive borrows) shares a byte with another it writes or with an earlier stage's temporary it
+        // reads, and that no loop reads the register it writes. A stage reads what it wrote itself, a
+        // tiled operand or a register, only after the copy or the loop that wrote it has returned and
+        // that borrow with it; and every borrow ends with its stage.
         let held = |at: usize, bytes: usize| -> &[u8] {
             assert!(at.checked_add(bytes).is_some_and(|end| end <= len));
             unsafe { std::slice::from_raw_parts(base.add(at), bytes) }
@@ -691,7 +774,7 @@ impl Small {
                     let (left, right) = (from(*a, sizes.0 * sizes.1 * 4), from(*b, sizes.1 * sizes.2 * 4));
                     how.product(self.isa, left, right, *sizes, target);
                 }
-                Does::Loop { looped, reads, tiled } => {
+                Does::Loop { loops, tiled } => {
                     for tile in tiled {
                         let unit = from(tile.from, tile.unit);
                         let (copies, _) = written(tile.at, step.bytes).as_chunks_mut::<4>();
@@ -699,8 +782,14 @@ impl Small {
                             copy.copy_from_slice(unit);
                         }
                     }
-                    let ran = looped.run(|read| Some(from(reads[read], step.bytes)), target, CHUNK);
-                    debug_assert!(ran);
+                    for OneLoop { looped, reads, into } in loops {
+                        let result: &mut [u8] = match into {
+                            Some(at) => written(*at, step.bytes),
+                            None => &mut *target,
+                        };
+                        let ran = looped.run(|read| Some(from(reads[read], step.bytes)), result, CHUNK);
+                        debug_assert!(ran);
+                    }
                 }
                 Does::Sum { source, rows, cols } => {
                     let (sums, _) = target.as_chunks_mut::<4>();
@@ -881,7 +970,8 @@ fn products(code: &[Kernel], uses: &[usize], index: usize, numeric: Numeric) -> 
     // reads that.
     let next = |dst: Dst, at: usize| -> Option<(&Kernel, Operand)> {
         let Dst::Register(r) = dst else { return None };
-        let kernel = code.get(at).filter(|kernel| kernel.kind != Kind::Copy && uses[r as usize] == 1)?;
+        let joins = |kernel: &&Kernel| kernel.kind != Kind::Copy && !kernel.kind.alone() && uses[r as usize] == 1;
+        let kernel = code.get(at).filter(joins)?;
         let binary = kernel.kind != Kind::Relu;
         match (reads(kernel.a, r), binary && reads(kernel.b, r)) {
             (true, false) => Some((kernel, if binary { kernel.b } else { Operand::Constant(0.0) })),
@@ -927,16 +1017,12 @@ fn products(code: &[Kernel], uses: &[usize], index: usize, numeric: Numeric) -> 
 fn tile(code: &[Kernel], numeric: Numeric) -> Vec<Tile> {
     let limit = if numeric == Numeric::Fast { FAST_TILE_STEPS } else { TILE_STEPS };
     let binary = |kernel: &Kernel| matches!(kernel.kind, Kind::Add | Kind::Mul);
-    let op = |kernel: &Kernel| match kernel.kind {
-        Kind::Add => Op::Add,
-        Kind::Mul => Op::Mul,
-        Kind::Relu => Op::Relu,
-        Kind::Copy => Op::None,
-    };
-    // Each value is one virtual register here, so its reader count decides whether it can merge.
+    let op = |kernel: &Kernel| kernel.kind.op();
+    // Each value is one virtual register here, so its reader count decides whether it can merge. An
+    // operand a kind does not read is a constant.
     let mut uses = vec![0usize; code.len()];
     for kernel in code {
-        for operand in [Some(kernel.a), binary(kernel).then_some(kernel.b)].into_iter().flatten() {
+        for operand in [kernel.a, kernel.b, kernel.c] {
             if let Operand::Register(r) = operand {
                 uses[r as usize] += 1;
             }
@@ -962,6 +1048,19 @@ fn tile(code: &[Kernel], numeric: Numeric) -> Vec<Tile> {
         }
         let first = code[index];
         let mut dst = first.dst;
+        if first.kind.alone() {
+            let steps = [TileStep { op: op(&first), x: first.b, y: first.c }, NO_STEP, NO_STEP];
+            tiles.push(Tile {
+                dst,
+                start: first.a,
+                steps,
+                coefficients: [0.0; MOST_DEGREE],
+                degree: 0,
+                rectified: false,
+            });
+            index += 1;
+            continue;
+        }
         let mut steps: Vec<TileStep> = Vec::with_capacity(TILE_STEPS);
         if first.kind != Kind::Copy {
             steps.push(TileStep {
@@ -971,7 +1070,7 @@ fn tile(code: &[Kernel], numeric: Numeric) -> Vec<Tile> {
             });
         }
         while let (Dst::Register(r), Some(next)) = (dst, code.get(index + 1)) {
-            if next.kind == Kind::Copy {
+            if next.kind == Kind::Copy || next.kind.alone() {
                 break;
             }
             // The next kernel must read the running value exactly once, and nothing after it may
@@ -1066,6 +1165,27 @@ fn operands(tile: &Tile) -> impl Iterator<Item = Operand> + '_ {
     std::iter::once(tile.start).chain(tile.steps.iter().flat_map(|step| [step.x, step.y]))
 }
 
+/// What an elementwise instruction gives for constant operands, `None` unless every one it reads is
+/// given: the very f32 operation the kernel would perform.
+fn folded(op: Instruction, given: [Option<f32>; 3]) -> Option<f32> {
+    Some(match (op, given) {
+        (Instruction::Add(..), [Some(a), Some(b), _]) => a + b,
+        (Instruction::Mul(..), [Some(a), Some(b), _]) => a * b,
+        (Instruction::Relu(_), [Some(value), ..]) => {
+            if value <= 0.0 {
+                0.0
+            } else {
+                value
+            }
+        }
+        (Instruction::Pair(operation, ..), [Some(a), Some(b), _]) => operation.of(a, b),
+        (Instruction::Map(operation, _), [Some(value), ..]) => operation.of(value),
+        (Instruction::Clamp(_, least, most), [Some(value), ..]) => math::clamp(value, least, most),
+        (Instruction::Keep(..), [Some(value), Some(condition), Some(other)]) => math::keep(value, condition, other),
+        _ => return None,
+    })
+}
+
 /// Plans one materialized elementwise root over the steps it needs.
 #[allow(clippy::too_many_lines)] // One linear pass over the nodes; splitting it hides the invariants.
 fn plan_elementwise(steps: &[Step], root: usize, boundary: &[Option<Value>], numeric: Numeric) -> Elementwise {
@@ -1076,20 +1196,8 @@ fn plan_elementwise(steps: &[Step], root: usize, boundary: &[Option<Value>], num
         if !needed[id] || (id != root && boundary[id].is_some()) {
             continue;
         }
-        let mut read = |operand: usize| needed[operand] = true;
-        match steps[id].op {
-            Instruction::Add(a, b) | Instruction::Mul(a, b) => {
-                read(a);
-                read(b);
-            }
-            Instruction::Relu(a) => read(a),
-            Instruction::Slot(_)
-            | Instruction::Constant(_)
-            | Instruction::SumRows(_)
-            | Instruction::Softmax(_)
-            | Instruction::Transpose(_)
-            | Instruction::Normalize(..)
-            | Instruction::MatMul(..) => (),
+        for operand in steps[id].op.reads().into_iter().flatten() {
+            needed[operand] = true;
         }
     }
     let mut planned: Vec<Option<Planned>> = vec![None; root + 1];
@@ -1104,23 +1212,14 @@ fn plan_elementwise(steps: &[Step], root: usize, boundary: &[Option<Value>], num
             Some(Planned::Constant(v)) => Some(v),
             _ => None,
         };
-        let operands = match steps[id].op {
-            Instruction::Add(a, b) | Instruction::Mul(a, b) => (a, Some(b)),
-            Instruction::Relu(a) => (a, None),
-            Instruction::Constant(v) => {
-                planned[id] = Some(Planned::Constant(v));
-                continue;
-            }
-            Instruction::Slot(_)
-            | Instruction::SumRows(_)
-            | Instruction::Softmax(_)
-            | Instruction::Transpose(_)
-            | Instruction::Normalize(..)
-            | Instruction::MatMul(..) => {
-                let value = boundary[id].expect("slots and matmuls are materialized");
-                planned[id] = Some(Planned::Source(value));
-                continue;
-            }
+        if let Instruction::Constant(v) = steps[id].op {
+            planned[id] = Some(Planned::Constant(v));
+            continue;
+        }
+        let [Some(first), second, third] = steps[id].op.reads() else {
+            let value = boundary[id].expect("slots and matmuls are materialized");
+            planned[id] = Some(Planned::Source(value));
+            continue;
         };
         if id != root
             && let Some(value) = boundary[id]
@@ -1128,16 +1227,9 @@ fn plan_elementwise(steps: &[Step], root: usize, boundary: &[Option<Value>], num
             planned[id] = Some(Planned::Source(value));
             continue;
         }
-        let a = planned[operands.0].expect("topological");
-        let b = operands.1.map(|b| planned[b].expect("topological"));
-        // Constant folding performs the very f32 operation the kernel would.
-        let folded = match (steps[id].op, constant(Some(a)), b.and_then(|b| constant(Some(b)))) {
-            (Instruction::Add(..), Some(x), Some(y)) => Some(x + y),
-            (Instruction::Mul(..), Some(x), Some(y)) => Some(x * y),
-            (Instruction::Relu(_), Some(x), _) => Some(if x <= 0.0 { 0.0 } else { x }),
-            _ => None,
-        };
-        if let Some(value) = folded {
+        let [second, third] = [second, third].map(|read| read.map(|read| planned[read].expect("topological")));
+        let first = planned[first].expect("topological");
+        if let Some(value) = folded(steps[id].op, [Some(first), second, third].map(constant)) {
             planned[id] = Some(Planned::Constant(value));
             continue;
         }
@@ -1158,8 +1250,9 @@ fn plan_elementwise(steps: &[Step], root: usize, boundary: &[Option<Value>], num
                 )
             }
         };
-        let a_operand = operand(a);
-        let b_operand = b.map_or(Operand::Constant(0.0), &mut operand);
+        let a_operand = operand(first);
+        let mut b_operand = second.map_or(Operand::Constant(0.0), &mut operand);
+        let mut c_operand = third.map_or(Operand::Constant(0.0), &mut operand);
         let dst = if id == root {
             Dst::Output
         } else {
@@ -1169,9 +1262,21 @@ fn plan_elementwise(steps: &[Step], root: usize, boundary: &[Option<Value>], num
         let kind = match steps[id].op {
             Instruction::Add(..) => Kind::Add,
             Instruction::Mul(..) => Kind::Mul,
+            // Taking a constant away is adding its negation, bit for bit, and an addition joins a tile.
+            Instruction::Pair(Pair::Sub, ..) if let Operand::Constant(taken) = b_operand => {
+                b_operand = Operand::Constant(-taken);
+                Kind::Add
+            }
+            Instruction::Pair(operation, ..) => Kind::Pair(operation),
+            Instruction::Map(operation, _) => Kind::Map(operation),
+            Instruction::Clamp(_, least, most) => {
+                (b_operand, c_operand) = (Operand::Constant(least), Operand::Constant(most));
+                Kind::Clamp
+            }
+            Instruction::Keep(..) => Kind::Keep,
             _ => Kind::Relu,
         };
-        code.push(Kernel { kind, dst, a: a_operand, b: b_operand });
+        code.push(Kernel { kind, dst, a: a_operand, b: b_operand, c: c_operand });
         if let Dst::Register(r) = dst {
             planned[id] = Some(Planned::Register(r));
         }
@@ -1186,7 +1291,13 @@ fn plan_elementwise(steps: &[Step], root: usize, boundary: &[Option<Value>], num
             }
             Planned::Register(r) => Operand::Register(r),
         };
-        code.push(Kernel { kind: Kind::Copy, dst: Dst::Output, a, b: Operand::Constant(0.0) });
+        code.push(Kernel {
+            kind: Kind::Copy,
+            dst: Dst::Output,
+            a,
+            b: Operand::Constant(0.0),
+            c: Operand::Constant(0.0),
+        });
     }
     let mut tiles = tile(&code, Numeric::Strict);
     let mut registers = allocate(&mut tiles);
