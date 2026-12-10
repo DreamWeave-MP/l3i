@@ -395,6 +395,32 @@ fn an_operation_is_a_tile_by_itself_and_alone_it_keeps_its_loop() {
     assert_eq!(tiles(&between), 3, "{}", between.dump());
     let after = x.add(&y).unwrap().mul(&z).unwrap().map(Map::Abs).unwrap().compile().unwrap();
     assert_eq!(tiles(&after), 2, "{}", after.dump());
+    // After a sum of two products, which is a tile of a kind of its own, it is still a loop of its
+    // own and not that tile's last step.
+    let products = x.mul(&y).unwrap().add(&z.mul(&x).unwrap()).unwrap();
+    let mut following: Vec<(String, Expr)> = Vec::new();
+    for operation in Pair::ALL {
+        following.push((operation.name().into(), products.pair(operation, &y).unwrap()));
+    }
+    for operation in Map::ALL {
+        following.push((operation.name().into(), products.map(operation).unwrap()));
+    }
+    following.push(("clamp".into(), products.clamp(-1.0, 1.0).unwrap()));
+    following.push(("where".into(), products.keep(&y, &z).unwrap()));
+    for (name, root) in following {
+        for numeric in [Numeric::Strict, Numeric::Fast] {
+            let program = root.compile_with(numeric).unwrap();
+            assert_eq!(tiles(&program), 2, "{name} after two products:\n{}", program.dump());
+            // Fused, the products round differently from the reference: only the strict ones are its bits.
+            if numeric == Numeric::Strict {
+                let views = vec![held.borrow(); 3];
+                let mut out = vec![0x55u8; 48];
+                program.run_into(&views, &mut out, &budget).unwrap();
+                let reference = program.run_reference(&views, &budget).unwrap();
+                assert_same(&floats(&out), &read(&reference), &format!("{name} after two products"));
+            }
+        }
+    }
     // A constant taken away is its negation added, which joins what is around it.
     let two = Expr::constant(2.0, domain.clone()).unwrap();
     let taken = x.mul(&y).unwrap().pair(Pair::Sub, &two).unwrap().relu().unwrap().compile().unwrap();
