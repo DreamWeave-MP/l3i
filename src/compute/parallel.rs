@@ -340,7 +340,7 @@ fn a_host_that_skips_a_task_gets_an_error_and_one_that_repeats_gets_the_answer()
     program.run_into_parallel(&view, &mut out, &budget, &Backward(2)).unwrap();
     assert!(out == want, "nothing lingers from the broken attempt");
     program.run_into_parallel(&view, &mut out, &budget, &Overeager).unwrap();
-    assert!(out == want);
+    assert!(out == want, "tasks run twice and tasks past the last change nothing");
 
     // A product that needs no scratch, its weights packed ahead of time, notices as well.
     let prepared = tensors[1].prepare_right(&budget).unwrap();
@@ -361,7 +361,7 @@ fn a_host_that_skips_a_task_gets_an_error_and_one_that_repeats_gets_the_answer()
     assert_eq!(budget.used(), before, "a skipped task keeps no charge");
     assert!(out.iter().all(|byte| *byte == 0x5a), "a packing that wasn't finished was used");
     program.run_into_parallel(&view, &mut out, &budget, &Backward(8)).unwrap();
-    assert!(out == want);
+    assert!(out == want, "nothing lingers from the packing that was not finished");
 }
 
 /// The packing every worker reads is divided into shares that cover it exactly, at any number of them.

@@ -54,7 +54,7 @@ impl Executor for Pool {
     }
 }
 
-/// Workers that stay awake between calls, as OpenMP's and OpenBLAS's may, with the caller as one of
+/// Workers that stay awake between calls, as OpenMP's and `OpenBLAS`'s may, with the caller as one of
 /// them. A worker idle for about a millisecond starts napping.
 #[derive(Debug)]
 struct Awake {
@@ -89,7 +89,7 @@ impl Call {
         let mut spins = 0u32;
         while !done() {
             spins += 1;
-            if spins < 100_000 && spins % 1024 != 0 {
+            if spins < 100_000 && !spins.is_multiple_of(1024) {
                 std::hint::spin_loop();
             } else if spins < 100_000 {
                 // A worker put on the same core would otherwise wait out this one's turn, milliseconds.
@@ -140,7 +140,9 @@ impl Executor for Awake {
     }
     fn run(&self, tasks: usize, task: &(dyn Fn(usize) + Sync)) {
         let call = &self.shared;
+        // A cast may not lengthen a trait object's lifetime, so a transmute is what changes it.
         // SAFETY: only the lifetime changes, and this function returns after the last use.
+        #[allow(clippy::transmute_ptr_to_ptr)]
         let pointer = TaskPointer(unsafe {
             std::mem::transmute::<*const (dyn Fn(usize) + Sync + '_), *const (dyn Fn(usize) + Sync + 'static)>(task)
         });
