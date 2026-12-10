@@ -107,7 +107,7 @@ pub(crate) unsafe fn seal(state: *mut ffi::lua_State, env: c_int) {
     unsafe {
         let top = ffi::lua_gettop(state);
         let env = ffi::lua_absindex(state, env);
-        ffi::luaL_checkstack(state, STACK_NEEDED, c"sealing an environment".as_ptr());
+        ffi::l3i_checkstack(state, STACK_NEEDED, c"sealing an environment".as_ptr());
         let held = check_and_hold(state, env, CHAIN_LIMIT);
         // Prepare. The keys the commit writes, held so that it creates no string.
         let getfenv_key = push_string(state, c"getfenv");
@@ -150,7 +150,7 @@ pub(crate) unsafe fn check(state: *mut ffi::lua_State, env: c_int, reserved: usi
     unsafe {
         let top = ffi::lua_gettop(state);
         let env = ffi::lua_absindex(state, env);
-        ffi::luaL_checkstack(state, STACK_NEEDED, c"sealing an environment".as_ptr());
+        ffi::l3i_checkstack(state, STACK_NEEDED, c"sealing an environment".as_ptr());
         check_and_hold(state, env, CHAIN_LIMIT - reserved);
         ffi::lua_settop(state, top);
     }

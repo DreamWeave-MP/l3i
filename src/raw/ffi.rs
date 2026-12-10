@@ -865,6 +865,23 @@ pub unsafe fn lua_pushlightuserdata(L: *mut lua_State, p: *mut c_void) {
     unsafe { lua_pushlightuserdatatagged(L, p, 0) }
 }
 
+/// `luaL_checkstack`, except that running out of memory while growing the stack raises Luau's
+/// memory error. `lua_checkstack` runs the growth protected and answers 0 for either failure, so
+/// `luaL_checkstack` would call an exhausted memory limit a stack overflow.
+///
+/// # Safety
+/// `L` is a live state inside a protected call; `msg` is a NUL-terminated string.
+#[inline]
+pub unsafe fn l3i_checkstack(L: *mut lua_State, sz: c_int, msg: *const c_char) {
+    unsafe {
+        if lua_gettop(L).saturating_add(sz) > LUAI_MAXCSTACK {
+            luaL_checkstack(L, sz, msg);
+        } else {
+            lua_rawcheckstack(L, sz);
+        }
+    }
+}
+
 /// # Safety
 /// `L` is a live state and `idx` is a table index.
 #[inline]

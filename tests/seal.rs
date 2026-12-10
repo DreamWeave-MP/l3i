@@ -451,3 +451,24 @@ fn instantiating_out_of_memory_is_an_error() {
     }
     assert!(failed > 0 && made > 0, "{failed} failed, {made} made");
 }
+
+/// Sealing a fresh environment grows the stack, which a full collection has shrunk: where the
+/// limit refuses that growth, the error is the memory limit's, not a stack overflow (Luau's
+/// `lua_checkstack` answers 0 for both).
+#[test]
+fn sealing_out_of_memory_is_not_a_stack_overflow() {
+    let runtime = Runtime::new().unwrap();
+    let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
+    let template = sandbox.load_template(&runtime, "t", "return 1").unwrap();
+    let fresh = runtime.load_function("return function(base) return setmetatable({}, {__index = base}) end").unwrap();
+    let env = l3i::value::Table::from_value(fresh.invoke(&runtime.stack(), (sandbox.base_env(),)).unwrap()).unwrap();
+    runtime.collect_garbage();
+    let mut limits = runtime.limits();
+    limits.memory_bytes = 1;
+    runtime.set_limits(limits);
+    let result = sandbox.instantiate(&runtime, &template, Some(&env)).map(drop);
+    limits.memory_bytes = 0;
+    runtime.set_limits(limits);
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("memory") && !error.contains("stack overflow"), "{error}");
+}

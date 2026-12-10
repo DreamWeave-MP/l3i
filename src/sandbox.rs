@@ -149,7 +149,7 @@ impl Template {
     /// environment, and the call is protected or inside a Lua call (it may raise on out of memory).
     unsafe fn imports_agree(state: *mut ffi::lua_State, imports: c_int, dest: c_int) -> bool {
         unsafe {
-            ffi::luaL_checkstack(state, 16, c"comparing a template's imports".as_ptr());
+            ffi::l3i_checkstack(state, 16, c"comparing a template's imports".as_ptr());
             let top = ffi::lua_gettop(state);
             let count = ffi::lua_objlen(state, imports);
             for at in 1..=count {
