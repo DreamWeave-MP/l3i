@@ -3378,6 +3378,8 @@ struct Pass<'a> {
 }
 /// One `ROWS x WIDTH` block of the output, or with the explicit kernels `groups` rows of `blocks` each.
 #[inline(always)]
+// Only the explicit kernels count blocks and groups, and they are x86-64's.
+#[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
 fn group<const FUSED: bool, const ROWS: usize, const WIDTH: usize, F: Factors>(
     pass: Pass<'_>,
     factors: F,
@@ -4073,7 +4075,9 @@ fn column_step<const FUSED: bool>(
     // SAFETY: only the kernels above call this, each with the features its `FUSED` needs.
     unsafe { if FUSED { _mm256_fmadd_ps(left, right, sum) } else { _mm256_add_ps(sum, _mm256_mul_ps(left, right)) } }
 }
+#[cfg(target_arch = "x86_64")]
 column_kernel!(column_eights_avx2, "avx2", false);
+#[cfg(target_arch = "x86_64")]
 column_kernel!(column_eights_fma, "avx2,fma", true);
 
 /// One row or one column of a product by a kernel chosen ahead of time: `a`, `b`, `k`, `n` and the

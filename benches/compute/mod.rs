@@ -14,6 +14,8 @@
 )]
 #[cfg(l3i_compare)]
 mod cubecl;
+// Counts cycles with the CPU's counter, which only Linux gives this binary.
+#[cfg(target_os = "linux")]
 mod elementwise;
 #[path = "../../tests/compute/host.rs"]
 mod host;
@@ -1055,6 +1057,7 @@ pub fn main(filter: &str) {
         #[cfg(target_os = "linux")]
         "compute_overhead" => overhead(),
         "compute_int8" => quantized(),
+        #[cfg(target_os = "linux")]
         "compute_elementwise" => elementwise::main(),
         #[cfg(feature = "jit")]
         "compute_luau_assembly" => luau_assembly(&argument.expect("a path to write the assembly to")),

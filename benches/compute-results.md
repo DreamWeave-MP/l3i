@@ -132,34 +132,50 @@ The engine allocates through 64-byte aligned, budget-charged blocks, and no row 
 - **malloc's large blocks start 16 bytes into a page**, so vector accesses straddled lines and buffers shared page offsets. Aligning everything the engine owns cut chains' in-cache cycles by 35 to 45%. Caller's buffers can't be aligned for them, so a `runInto` over Luau buffers doesn't get all of this.
 - Tried and dropped, none clearly better than noise: block sizes other than 128 and 256, including 256 and 128 the other way round, and a prefetch of factors in the kernel loop. Packing all of `a` wasn't retried. L1 misses (13.8M against BLIS's 6.2M at 1024 square) are about one per kernel iteration, one line of packed `b`, and 1000 square shows the same ratio, so a 4 KiB stride aliasing isn't what explains them.
 
-### Remaining gaps, by what they could buy
+### Remaining gaps, by what they could buy (ranked again on 2026-12-10, at `8860b52`)
 
-1. **Square products past the caches**, 15 to 23% behind OpenBLAS, and matmul is 84 to 90% of a transformer-style pass. Holding a slice of `b` in the first-level cache with `a` packed, as BLIS does, and counting TLB misses on unpacked `a` and `out`.
-2. **AArch64 strict**, more than 3x Fast on Neoverse-N2. Read LLVM's code, then an explicit kernel if it is the cause.
-3. **Eight threads**, up to 2x behind OpenBLAS. Sharing packed `b` among workers, and row stages.
-4. **Short `k` and tiny products**: 8x8x8 is 3x matrixmultiply, and prepared beats the unprepared textbook path there, so the tiny threshold looks wrong; and the 10% regressions above.
-5. **Long expressions over a million elements**, 1.5 to 1.75x behind CubeCL. Worth least: elementwise is about 3% of that pass, and a mandatory JIT stays out of scope.
+The tables above this heading are `e9e6799`'s. Small products and small calls have moved since: their
+figures are in `compute-results/saturation/DOSSIER.md` (§7b for products against LIBXSMM, §7c for
+calls). The first users of this engine run small shapes many times a frame, so those come first.
+
+1. **A small call from JSL.** `add:runInto` on 1x4 is 377 cycles. The interpreter's loop and a method call taking four buffers are 181 of them and the run itself is 74 from Rust, so about 120 are the binding's work on its arguments. The binder's share is every extension's and is not this module's to change.
+2. **Small shapes that keep no route yet.** Products four to seven rows tall and narrower than eight columns run the general kernels: 8x12x4 is 250 cycles where 8x12x1 is 99. A small program's stage that is several loops runs the general path.
+3. **AArch64 strict.** More than 3x Fast on Neoverse-N2 at `e9e6799`, and not measured since: no ARM machine is available, and QEMU proves results, not speed. The planned tilings and the assembly kernels are x86-64 only, so AArch64 runs the portable kernels. Read LLVM's code, then an explicit kernel if it is the cause.
+4. **Square products past the caches**, 15 to 23% behind OpenBLAS, and matmul is 84 to 90% of a transformer-style pass. Holding a slice of `b` in the first-level cache with `a` packed, as BLIS does, and counting TLB misses on unpacked `a` and `out`.
+5. **Eight threads**, up to 2x behind OpenBLAS. Parked on 2026-12-09 in favour of small shapes. Sharing packed `b` among workers, and row stages.
+6. **Long expressions over a million elements**, 1.5 to 1.75x behind CubeCL. Worth least: elementwise is about 3% of that pass, and a mandatory JIT stays out of scope.
+
+The gap this list had as "short `k` and tiny products" is closed on x86-64: single-thread small products are ahead of LIBXSMM on 1,010 of 1,040 surveyed shapes (§7b).
 
 Not measured: tail latency beyond `p90_us` in the raw reports, memory bandwidth, cold start other than CubeCL's launch, JSL end to end for large products, Rook or JessQL workloads.
 
 ### What a small call costs
 
-`cargo bench --features compute-testing --bench main -- compute_overhead`, cycles per call over a
-loop in JSL that costs 45:
+`cargo bench --features compute-testing --bench main -- compute_overhead`, at `8860b52`: cycles per
+call, the lowest of three pinned rounds on a machine that was not idle, so good to a few percent
+(`compute-results/saturation/tiny-calls.txt`). The rows from JSL include the loop, which costs 74.
+"Was" is `e9e6799`, whose loop cost 45.
 
 | Call | Cycles | |
 |---|---:|---|
-| a native function | 47 | |
-| a method, no arguments | 89 | |
-| a method, a buffer and optional and variadic arguments | 111 | |
-| `sum:runInto`, 1x4 | 386 | was 642 |
-| `add:runInto`, 1x4 | 757 | was 1,208, and 872 at the start of this round |
-| `matmul:runInto`, 2x2x2 | 675 | was 1,159 |
+| a native function, from JSL | 114 | |
+| a method, no arguments, from JSL | 160 | |
+| a method taking four buffers and more, from JSL | 181 | |
+| `add`, 1x4, from Rust | 74 | was 385 |
+| `sumRows`, 1x4, from Rust | 85 | was 114 |
+| `softmax`, 1x4, from Rust | 304 | was 452, with an allocation |
+| a product 2x2x2, from Rust | 39 | was 333 |
+| a product 8x12x1, from Rust | 99 | |
+| a layer 8x12x12 with its bias and ReLU, from Rust | 605 | 1,721 on 2026-12-09, with three allocations |
+| `add:runInto`, 1x4 | 377 | was 757 |
+| `sum:runInto`, 1x4 | 374 | was 386 |
+| `matmul:runInto`, 2x2x2 | 327 | was 675 |
+| a layer 8x12x12 by `runInto` | 997 | 2,186 on 2026-12-09 |
 
-So L3i's binder costs about 110 cycles of these, and rewriting it would gain little. Most of the rest
-is planning work per call: a 1x4 `add` from Rust is still 385 cycles and 1,236 instructions with no
-allocations, against 114 for a row sum. Stepping one call shows it spread over binding sources and
-operands rather than in any one place, so further work here gains little per change.
+What a small program is does not change between runs, so how it runs is now worked out when it is
+compiled and kept with it: DOSSIER §6i. A run from Rust then checks its views and calls. From JSL the
+method call is half of what is left, and `add:runInto` cannot reach 200 cycles while a method that
+does nothing costs 181: §7c has the tally of one call's instructions.
 
 ### What applications spend
 
