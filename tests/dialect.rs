@@ -86,9 +86,22 @@ impl RuntimeHooks for InstructionCounter {
 
 /// Executed VM instructions of the function body `body`, after `setup` ran as a chunk.
 pub fn instructions(setup: &str, body: &str) -> u64 {
+    instructions_with(setup, body, &l3i::source::CompileOptions::default())
+}
+
+/// [`instructions`], with the body compiled under `options`.
+pub fn instructions_with(setup: &str, body: &str, options: &l3i::source::CompileOptions) -> u64 {
     let runtime = Runtime::new().unwrap();
     runtime.initialize(setup).unwrap();
-    let function = runtime.load_function(&format!("return function() {body} end")).unwrap();
+    let stack = runtime.stack();
+    let function = stack
+        .with_frame(|frame| {
+            let chunk = runtime.load(frame, "=t", &format!("return function() {body} end"), options)?;
+            let chunk = l3i::value::Function::from_value(l3i::value::Value::store(chunk)?)?;
+            chunk.invoke::<l3i::value::Function, _>(frame, ())
+        })
+        .unwrap();
+    drop(stack);
     let steps = Rc::new(Cell::new(0));
     runtime.set_hooks(InstructionCounter(steps.clone()), HookSet::DEBUGGER);
     let thread = runtime.new_thread().unwrap();

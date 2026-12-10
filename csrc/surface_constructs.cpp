@@ -2208,12 +2208,6 @@ private:
     std::vector<bool> found;
     bool inTypeFunction = false;
 
-    static bool isError(const Luau::AstExpr* expression)
-    {
-        const auto* global = expression->as<Luau::AstExprGlobal>();
-        return global && global->name == "error";
-    }
-
 
     std::vector<bool> used;
     std::vector<bool> matchFound;
@@ -2430,15 +2424,16 @@ private:
         const Luau::AstStat* last = handler->body.size ? handler->body.data[handler->body.size - 1] : nullptr;
         if (last && (last->is<Luau::AstStatReturn>() || last->is<Luau::AstStatBreak>() || last->is<Luau::AstStatContinue>()))
             return;
-        if (const auto* statementCall = last ? last->as<Luau::AstStatExpr>() : nullptr)
+        if (last && last->is<Luau::AstStatExpr>())
         {
-            Rewrite raise{{it->end.begin, it->end.begin}, Rewrite::Split, it->end,
-                {inTypeFunction ? literal("error") : operation("_error"), literal("(\"JSL local-else handler must leave the scope\") ")}, {},
-                Rewrite::Compile};
-            // A call of the global `error` leaves by itself: globals are sealed (`src/seal.rs`), so no
-            // source replaces it.
-            const auto* call = statementCall->expr->as<Luau::AstExprCall>();
-            if (!(call && isError(call->func))) document.rewrites.push_back(std::move(raise));
+            // No call is known not to return, not even of the global `error`: the host may bind
+            // one that returns, before or after the seal. So the handler ends in a raise that needs
+            // no global: indexing nil names the key in its message. Luau runs it only when the
+            // handler falls through, and it is short enough that a function holding it inlines
+            // as one with the plain `if` does.
+            document.rewrites.push_back({{it->end.begin, it->end.begin}, Rewrite::Split, it->end,
+                {literal("local _ = (nil :: any)[\"JSL local-else handler must leave the scope\"] ")}, {},
+                Rewrite::Compile});
         }
 
         else if (clean)

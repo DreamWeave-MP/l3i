@@ -16,12 +16,14 @@ return a
 ----
 local a: T = f()  if not a then
   error('no')
-end
+local _ = (nil :: any)["JSL local-else handler must leave the scope"] end
 return a
 --prelude 0
 --segment 0 17 0 17 copied
 --segment 17 31 17 21 synthetic
---segment 31 58 21 48 copied
+--segment 31 46 21 36 copied
+--segment 46 116 36 39 synthetic
+--segment 116 128 36 48 copied
 ==== local_else_if_value
 local a = if c then 1 else nil else return end
 ----

@@ -1,6 +1,6 @@
 //! `local names = values else block end`.
 
-use crate::dialect::{compiles_in_linear_time, instructions, rejected, run};
+use crate::dialect::{compiles_in_linear_time, instructions, instructions_with, rejected, run};
 
 #[test]
 fn the_handler_runs_when_the_first_binding_is_falsy() {
@@ -124,12 +124,49 @@ fn many_of_them_compile_in_linear_time() {
 fn an_error_handler_is_inlined_like_the_if() {
     let terms = " + t.y".repeat(8);
     let call = "for _ = 1, 100 do g(x) end";
-    let with = format!("local function g(t) local v = t.x else error('no') end return v{terms} end {call}");
-    let plain = format!("local function g(t) local v = t.x if not v then error('no') end return v{terms} end {call}");
-    assert_eq!(instructions("x = { x = 1, y = 2 }", &with), instructions("x = { x = 1, y = 2 }", &plain));
-    // A source cannot replace `error` to keep a handler from leaving: the globals are sealed.
-    let replaced = l3i::Runtime::new().unwrap().exec("function error() end").unwrap_err().to_string();
-    assert!(replaced.contains("attempt to modify a readonly table"), "{replaced}");
+    for handler in ["error('no')", "quiet()"] {
+        let with = format!(
+            "local function quiet() end local function g(t) local v = t.x else {handler} end return v{terms} end {call}"
+        );
+        let plain = format!(
+            "local function quiet() end local function g(t) local v = t.x if not v then {handler} end return v{terms} end {call}"
+        );
+        for level in 0..=2 {
+            let options = l3i::source::CompileOptions { optimization_level: level, ..Default::default() };
+            let setup = "x = { x = 1, y = 2 }";
+            assert_eq!(
+                instructions_with(setup, &with, &options),
+                instructions_with(setup, &plain, &options),
+                "{handler} at O{level}"
+            );
+        }
+    }
+}
+
+/// No call is trusted to leave, not even of the global `error`: setup code, or the host, may bind
+/// one that returns, and then the handler still raises.
+#[test]
+fn a_handler_leaves_even_when_error_returns() {
+    let check = "local ok, e = pcall(function() local v = nil else error('missing') end return v end)\n\
+                 assert(not ok and string.find(e, 'JSL local-else handler must leave the scope', 1, true), e)";
+    for level in 0..=2 {
+        let options = l3i::source::CompileOptions { optimization_level: level, ..Default::default() };
+        // Replaced by the setup chunk itself, which compiles before any seal.
+        let runtime = l3i::Runtime::new().unwrap();
+        runtime.initialize(&format!("error = function() end\n{check}")).unwrap();
+        // Bound by the host before the seal, and then sealed.
+        let runtime = l3i::Runtime::new().unwrap();
+        runtime.initialize("error = function() end").unwrap();
+        runtime
+            .stack()
+            .with_frame(|frame| {
+                let chunk = runtime.load(frame, "=t", check, &options)?;
+                let chunk = l3i::value::Function::from_value(l3i::value::Value::store(chunk)?)?;
+                chunk.invoke::<(), _>(frame, ())
+            })
+            .unwrap_or_else(|e| panic!("O{level}: {e}"));
+        assert!(runtime.is_sealed());
+    }
 }
 
 #[cfg(feature = "analysis")]

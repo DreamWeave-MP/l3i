@@ -357,8 +357,11 @@ local entry, why = open(path) else return nil, why end
 
 The declaration runs as written. Then, if its **first** name is `nil` or `false`, the block runs,
 with every name in scope. The block must leave: its last statement is `return`, `break`,
-`continue` or a call, and a call that returns raises
-`JSL local-else handler must leave the scope`. Any other last statement does not compile.
+`continue` or a call. Any call that returns raises
+`attempt to index nil with 'JSL local-else handler must leave the scope'`, a call of `error`
+too: setup code or the host may bind an `error` that returns, so none is trusted. The raise
+needs no global, and Luau runs it only when the call returns. Any other last statement does not
+compile.
 
 It lowers to the `if` you would have written, on your lines, so Luau narrows the name afterwards
 and it costs the same instructions:
