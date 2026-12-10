@@ -1360,6 +1360,8 @@ impl Program {
 
     /// Whether this program is one product whose kernels' calls it planned: tests only.
     #[cfg(test)]
+    // Only x86-64 has plans for a program to keep.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(clippy::unused_self))]
     pub(crate) fn plans_its_calls(&self) -> bool {
         #[cfg(target_arch = "x86_64")]
         return matches!(&self.route, Route::Product(Lone { how: How::Planned(_), .. }));
