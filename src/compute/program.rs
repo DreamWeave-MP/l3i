@@ -611,8 +611,10 @@ struct Staged {
     does: Does,
     to: Option<usize>,
     bytes: usize,
-    /// The outputs the result is: the one it is written to, or those it is copied to from the arena.
-    emits: Vec<u16>,
+    /// The output the result is written to, where it has no place in the arena.
+    out: u16,
+    /// The outputs the result is copied to from its place in the arena.
+    copies: Vec<u16>,
 }
 /// Bytes of an arena given out stage by stage, each range for the stages it is alive in: the lowest
 /// offset no range still alive holds, on a cache line.
@@ -891,11 +893,12 @@ impl Small {
             // Every temporary alive in this stage, its own among them, and its scratch.
             let alive = (0..=index).filter(|temp| until[*temp] >= index).map(|temp| charged[temp]);
             peak = peak.max(alive.sum::<usize>() + room);
-            steps.push(Staged { does, to, bytes, emits: stage.emits.clone() });
+            let (out, copies) = if direct { (stage.emits[0], Vec::new()) } else { (0, stage.emits.clone()) };
+            steps.push(Staged { does, to, bytes, out, copies });
         }
-        let mut outs = vec![0; steps.iter().map(|step| step.emits.len()).sum()];
-        for step in &steps {
-            for which in &step.emits {
+        let mut outs = vec![0; stages.iter().map(|stage| stage.emits.len()).sum()];
+        for (stage, step) in stages.iter().zip(&steps) {
+            for which in &stage.emits {
                 outs[*which as usize] = step.bytes;
             }
         }
@@ -912,8 +915,13 @@ impl Small {
     /// is the one it would give, with `outs` as they were: nothing is written before the charge.
     #[inline(always)]
     fn run(&self, inputs: &[View<'_>], outs: &mut [&mut [u8]], budget: &Budget) -> Option<Result<()>> {
-        let sized =
-            outs.len() == self.outs.len() && outs.iter().zip(&self.outs).all(|(out, bytes)| out.len() == *bytes);
+        // One output is the usual program, and its one comparison is not worth a loop.
+        let sized = match (&*outs, self.outs.as_slice()) {
+            ([out], [bytes]) => out.len() == *bytes,
+            (outs, sizes) => {
+                outs.len() == sizes.len() && outs.iter().zip(sizes).all(|(out, bytes)| out.len() == *bytes)
+            }
+        };
         if inputs.len() != self.inputs.len() || !sized {
             return None;
         }
@@ -971,7 +979,7 @@ impl Small {
         for step in &self.steps {
             let target: &mut [u8] = match step.to {
                 Some(at) => written(at, step.bytes),
-                None => &mut *outs[step.emits[0] as usize],
+                None => &mut *outs[step.out as usize],
             };
             match &step.does {
                 Does::Product { a, b, sizes, how } => {
@@ -1058,7 +1066,7 @@ impl Small {
                 }
             }
             if let Some(at) = step.to {
-                for which in &step.emits {
+                for which in &step.copies {
                     outs[*which as usize].copy_from_slice(held(at, step.bytes));
                 }
             }

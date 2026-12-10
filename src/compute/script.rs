@@ -109,6 +109,8 @@ pub struct ScriptProgram {
     executor: Option<Arc<dyn Executor>>,
     /// Each input's shape and its bytes, which every `runInto` would otherwise work out again.
     slots: Box<[(Shape, usize)]>,
+    /// Whether the program has one output, which is the call that takes one buffer for it.
+    single: bool,
 }
 
 // SAFETY: these own native payloads with no Lua references, and their destructors only release
@@ -160,7 +162,14 @@ impl ScriptExpression {
         let program = retrying(call, || first.domain.denials(), || Expr::compile_each(&expressions, numeric))?;
         let sized = |shape: &Shape| Ok((*shape, shape.elements()? * 4));
         let slots = program.signature().iter().map(sized).collect::<Result<_>>()?;
-        Ok(Owned(ScriptProgram { program, budget: first.budget.clone(), executor: first.executor.clone(), slots }))
+        let single = program.outputs().len() == 1;
+        Ok(Owned(ScriptProgram {
+            program,
+            budget: first.budget.clone(),
+            executor: first.executor.clone(),
+            slots,
+            single,
+        }))
     }
 }
 impl ScriptProgram {
@@ -239,6 +248,25 @@ fn run_buffers_into(
         }
         program.run_into(&views, out.bytes_mut_unchecked())
     }
+}
+/// `program:runInto` for a program of several outputs, from its arguments as they arrive: every buffer
+/// in one list. Kept out of the call for one output, which it would otherwise cost the moves.
+#[cold]
+#[inline(never)]
+fn run_buffers_listed<'a>(
+    program: &ScriptProgram,
+    call: &Call<'_>,
+    out: BufferView<'a>,
+    named: [Option<BufferView<'a>>; 3],
+    rest: Vec<BufferView<'a>>,
+) -> Result<()> {
+    // A buffer left out ends the list, as it does where there is one output.
+    let leading = named.iter().take_while(|buffer| buffer.is_some()).count();
+    if named[leading..].iter().any(Option::is_some) || (leading != named.len() && !rest.is_empty()) {
+        return Err(Error::runtime("output and input set mismatch"));
+    }
+    let mut given: Vec<BufferView<'_>> = std::iter::once(out).chain(named.into_iter().flatten()).chain(rest).collect();
+    collecting(call, &program.budget, || run_buffers_into_each(program, &mut given))
 }
 /// `program:runInto(out, ..., a, b, ...)` for a program of several outputs: a buffer for each output,
 /// then one for each input, all borrowed for this call and never retained.
@@ -593,19 +621,11 @@ fn describe_program(d: &mut ExtensionDescriptor) {
              second: Option<BufferView<'_>>,
              third: Option<BufferView<'_>>,
              rest: VarArgs<BufferView<'_>>| {
-                if p.program.outputs().len() == 1 {
+                if p.single {
                     let given = [first.as_ref(), second.as_ref(), third.as_ref()];
                     return collecting(call, &p.budget, || run_buffers_into(p, &mut out, given, &rest.values));
                 }
-                // A buffer left out ends the list, as it does where there is one output.
-                let named = [first, second, third];
-                let leading = named.iter().take_while(|buffer| buffer.is_some()).count();
-                if named[leading..].iter().any(Option::is_some) || (leading != named.len() && !rest.values.is_empty()) {
-                    return Err(Error::runtime("output and input set mismatch"));
-                }
-                let mut given: Vec<BufferView<'_>> =
-                    std::iter::once(out).chain(named.into_iter().flatten()).chain(rest.values).collect();
-                collecting(call, &p.budget, || run_buffers_into_each(p, &mut given))
+                run_buffers_listed(p, call, out, [first, second, third], rest.values)
             },
         )
         .signature("(self, out: buffer, ...: buffer)")
