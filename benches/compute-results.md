@@ -139,7 +139,7 @@ figures are in `compute-results/saturation/DOSSIER.md` (§7b for products agains
 calls). The first users of this engine run small shapes many times a frame, so those come first.
 
 1. **A small call from JSL.** `add:runInto` on 1x4 is 377 cycles. The interpreter's loop and a method call taking four buffers are 181 of them and the run itself is 74 from Rust, so about 120 are the binding's work on its arguments. The binder's share is every extension's and is not this module's to change.
-2. **Small shapes that keep no route yet.** Products four to seven rows tall and narrower than eight columns run the general kernels: 8x12x4 is 250 cycles where 8x12x1 is 99. A small program's stage that is several loops runs the general path.
+2. **Small shapes that keep no route yet.** Products four to seven rows tall and narrower than eight columns run the general kernels: 8x12x4 is 250 cycles where 8x12x1 is 99.
 3. **AArch64 strict.** More than 3x Fast on Neoverse-N2 at `e9e6799`, and not measured since: no ARM machine is available, and QEMU proves results, not speed. The planned tilings and the assembly kernels are x86-64 only, so AArch64 runs the portable kernels. Read LLVM's code, then an explicit kernel if it is the cause.
 4. **Square products past the caches**, 15 to 23% behind OpenBLAS, and matmul is 84 to 90% of a transformer-style pass. Holding a slice of `b` in the first-level cache with `a` packed, as BLIS does, and counting TLB misses on unpacked `a` and `out`.
 5. **Eight threads**, up to 2x behind OpenBLAS. Parked on 2026-12-09 in favour of small shapes. Sharing packed `b` among workers, and row stages.
@@ -176,6 +176,42 @@ What a small program is does not change between runs, so how it runs is now work
 compiled and kept with it: DOSSIER §6i. A run from Rust then checks its views and calls. From JSL the
 method call is half of what is left, and `add:runInto` cannot reach 200 cycles while a method that
 does nothing costs 181: §7c has the tally of one call's instructions.
+
+### What the elementwise operations cost
+
+Twelve elements a call from Rust, on the branch that adds them: cycles, the lowest of three pinned rounds, and
+instructions (`compute-results/elementwise-calls.txt`). Each row's result is checked against the same
+operation in f64 before it is timed. An `add` of the same shape is 82 cycles and 337 instructions, and the
+call itself is about 66 of those cycles.
+
+| Operation | Cycles | Instructions |
+|---|---:|---:|
+| `sub` | 82 | 337 |
+| `div` | 81 | 330 |
+| `min`, `max` | 95, 94 | 371, 367 |
+| `abs`, `sqrt` | 67, 67 | 274, 265 |
+| `rsqrt` | 87 | 272 |
+| `clamp` | 96 | 354 |
+| `where` | 97 | 395 |
+| `exp`, `log` | 268, 270 | 576, 620 |
+| `sigmoid`, `tanh`, `silu` | 306, 320, 303 | 604, 620, 600 |
+| `gelu` | 377 | 614 |
+
+So an exact operation costs what an `add` does, and an approximation 17 to 26 cycles an element: each is a
+fixed sequence in f64, long enough to be the same bits everywhere, and no kernel was written to shorten it.
+From JSL, with the loop's 83: `sub:runInto` 381, `where:runInto` 415, `sigmoid:runInto` 608.
+
+A layer 8x12x12 with its bias and a sigmoid is two loops after the product, the second reading a register
+the first wrote. Keeping that stage's route, as a stage of one loop already was:
+
+| | Before | After |
+|---|---:|---:|
+| from Rust | 2,823 (5,986), three allocations | 1,629 (3,666), none |
+| from Rust, Fast | 2,777 (5,833), three allocations | 1,557 (3,313), none |
+| by `runInto` | 3,196 (6,905) | 2,001 (4,573) |
+
+The same layer with a ReLU, one loop, went from 607 cycles and 1,985 instructions to 631 and 2,005: a stage
+now walks a list of its loops, and that is the list of one.
 
 ### What applications spend
 
