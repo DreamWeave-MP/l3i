@@ -103,6 +103,44 @@ fn each_loss_is_its_formula_and_has_its_slope() {
 }
 
 #[test]
+fn a_smaller_value_that_takes_an_exponential_is_worked_once() {
+    let domain = domain();
+    let (x, row, one) = (slot(0, 8, 12, &domain), slot(1, 1, 12, &domain), slot(1, 1, 1, &domain));
+    let last = slot(2, 1, 1, &domain);
+    let half = Expr::constant(0.5, domain.clone()).unwrap();
+    let (whole, across, single) = (mixed(96, 61), mixed(12, 63), [0.75f32]);
+    let (with_row, with_one): ([Given<'_>; 2], [Given<'_>; 2]) =
+        ([(&whole, 8, 12), (&across, 1, 12)], [(&whole, 8, 12), (&single, 1, 1)]);
+    let with_both: [Given<'_>; 3] = [(&whole, 8, 12), (&across, 1, 12), (&single, 1, 1)];
+    let tanh = |of: &Expr| of.map(Map::Tanh).unwrap();
+    let cases: [(&str, Expr, &[Given<'_>], usize); 6] = [
+        // A row's tangent, and what is made of one element's exponential, are stages before the loop
+        // that repeats them.
+        ("a row's tangent", x.add(&tanh(&row)).unwrap(), &with_row, 2),
+        (
+            "one element's exponential",
+            x.mul(&one.scale(0.5).unwrap().map(Map::Exp).unwrap().add(&half).unwrap()).unwrap(),
+            &with_one,
+            2,
+        ),
+        // What costs no more than the loop does is worked in it, as a tangent of the loop's own shape
+        // is, and the exponential of a constant is a constant.
+        ("a row doubled", x.add(&row.scale(2.0).unwrap().relu().unwrap()).unwrap(), &with_row, 1),
+        ("a tangent of the loop's shape", tanh(&x).add(&row).unwrap(), &with_row, 1),
+        ("a constant's exponential", x.add(&half.map(Map::Exp).unwrap()).unwrap().mul(&row).unwrap(), &with_row, 1),
+        // What reads a stage's result is no dearer for it: the element's tangent is a stage, and the
+        // row times it is worked in the loop.
+        ("a row times one element's tangent", x.add(&row.mul(&tanh(&last)).unwrap()).unwrap(), &with_both, 2),
+    ];
+    for (name, graph, given, stages) in cases {
+        let program = graph.compile().unwrap();
+        assert_eq!(program.dump().lines().filter(|line| line.starts_with("stage ")).count(), stages, "{name}");
+        // Where a value is worked changes no bit of it: the reference works each step whole.
+        every_way(&[&graph], given, Numeric::Strict);
+    }
+}
+
+#[test]
 fn each_optimizer_follows_its_recurrence() {
     let domain = domain();
     let (rows, cols, count) = (3, 4, 12);
