@@ -157,7 +157,7 @@ mod checker {
 }
 
 /// `IrBuilder::namecall_call` emits the call after a lowered namecall, which is now two words.
-#[cfg(feature = "jit")]
+#[cfg(all(feature = "jit", feature = "intern"))]
 #[test]
 fn a_lowered_method_calls_the_binder_through_the_counting_call() {
     use l3i::extension::{NativeCodePolicy, RuntimePlan, RuntimePolicy};
