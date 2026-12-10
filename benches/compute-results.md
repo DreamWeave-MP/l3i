@@ -393,6 +393,39 @@ whole. One refused `topRows` where nothing asked about was in it, which only a g
 reaches, and that is now asked. Run again with the rules beside them, 12 of 13 were caught and none
 survived, the thirteenth being the control.
 
+### What a step of training costs
+
+From Rust, on the branch that gives losses and optimizers' steps: cycles, the lowest of five pinned rounds
+with nothing else running, and instructions (`compute-results/training-calls.txt`). Both steps are of the
+layer above, eight examples of twelve features through twelve units with a bias, under the cross-entropy.
+The step of AdamW gives seven outputs from nine inputs: the loss, and for the weights and for the bias the
+next value and both next means. It is checked against the same step by plain loops in f64, to one part in
+a hundred thousand.
+
+| Program | Cycles | Instructions | Allocations |
+|---|---:|---:|---:|
+| the step of gradient descent, for scale | 7,381 | 18,831 | 0 |
+| the step of AdamW | 13,805 | 37,156 | 0 |
+
+From JSL, less the loop's 154: the step of descent 8,108 and the step of AdamW 16,343. A program of seven
+outputs is called with its buffers in a list, which the call allocates.
+
+AdamW's step is 26 stages: seven for the loss, six for what is passed back to the product and through it to
+the weights, three for the bias's gradient, and five each for the weights and for the bias, which are a
+loop for each mean, two stages of one element for what each mean is short of, and a loop for the update.
+What each stage costs was not tallied.
+
+As first written the step was 16,002 cycles on 39,351 instructions. What a mean is short of is a hyperbolic
+tangent of the step's number, one element, and the loop that divided by it worked that tangent again for
+every weight: 312 tangents a step, for four values. A smaller value that a loop repeats is now given a stage
+of its own when working it takes an exponential or a logarithm, and is worked in the loop as before when it
+does not, so a row doubled or a bias added costs no stage. The four values are still two worked twice: the
+weights' step and the bias's each build what a mean is short of, and nothing joins equal expressions built
+apart.
+
+The other rows did not move beyond what one build differs from the next: the layer was 621 cycles on 2,035
+instructions and is 637 on 2,044, the descent 7,348 on 18,822 and 7,381 on 18,831.
+
 ### What applications spend
 
 JessQL's own bench suite under `jess run --profile`, at JessQL 0.1.6: the hottest lines are row-table
