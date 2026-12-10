@@ -246,6 +246,31 @@ the stack and eight lanes across the row; both were slower at twelve columns (58
 the plain loop took 477) and are not in the branch. Taking a row's exponentials a vector at a time is: it took `logSumExpRows`
 from 1,209 instructions to 823.
 
+### What moving whole rows costs
+
+Rows of twelve columns from Rust, on the branch that adds these: cycles, the lowest of five pinned rounds,
+and instructions (`compute-results/whole-row-calls.txt`). Each result is checked against plain loops in f64
+before it is timed. An `add` of four elements is 76 cycles in the same run, and none of these allocates.
+
+| Program | Cycles | Instructions |
+|---|---:|---:|
+| `gather` of 8 rows from a table of 12 | 253 | 894 |
+| `scatterAdd` of 8 rows to 12 | 422 | 1,519 |
+| `concatRows` of 8 rows and 4 | 102 | 392 |
+| `sliceRows` of 4 rows from 8 | 72 | 274 |
+| a layer 8x12x12 with its bias and ReLU | 620 | 2,030 |
+| the same layer over 8 gathered rows | 867 | 2,740 |
+
+From JSL, with the loop's 97: `gather:runInto` 591, `scatterAdd:runInto` 767, and the layer over gathered
+rows 1,435.
+
+A slice and a join are copies and cost what a call does. `gather` is about 23 cycles a row: a number
+checked and turned into a row, and a copy of twelve elements whose length the compiler does not know.
+`scatterAdd` is about 44 a row: every number is checked before anything is added, then each row is added a
+column at a time, twelve being under the 32 columns at which the compiler makes a vector loop of it. Adding
+through two slices and not an element at a time took it from 2,010 instructions to 1,519; a block of eight
+columns added at once measured slower (521 cycles for 422) and is not in the branch.
+
 ### What applications spend
 
 JessQL's own bench suite under `jess run --profile`, at JessQL 0.1.6: the hottest lines are row-table
