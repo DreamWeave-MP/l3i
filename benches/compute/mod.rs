@@ -1322,6 +1322,58 @@ fn overhead() {
             looked,
         ),
     ]);
+    // Many products in one stage and the distances between two sets of rows: eight 4x4 matrices by eight
+    // more, eight points to four centers and the nearest of them, and eight new rows to an archive of two
+    // thousand for the least distance of each. Every sum here is exact in f32, so plain loops in f64 are
+    // what each must give.
+    let other: Vec<f32> = (0..16_000).map(|i| (i * 7 % 23) as f32 * 0.25 - 2.0).collect();
+    let others = bytes_of_floats(&other);
+    let second =
+        |rows: usize, cols: usize| View::contiguous(&others[..rows * cols * 4], Shape::Matrix(rows, cols)).unwrap();
+    let far = |index: usize| f64::from(other[index]);
+    let distance = |row: usize, to: usize, cols: usize| {
+        (0..cols).map(|col| (element(row * cols + col) - far(to * cols + col)).powi(2)).sum::<f64>()
+    };
+    let products: Vec<f64> = (0..128)
+        .map(|at| {
+            let (item, row, col) = (at / 16, at / 4 % 4, at % 4);
+            (0..4).map(|k| element(item * 16 + row * 4 + k) * far(item * 16 + k * 4 + col)).sum()
+        })
+        .collect();
+    let nearest: Vec<f64> = (0..8)
+        .map(|row| {
+            let to: Vec<f64> = (0..4).map(|center| distance(row, center, 12)).collect();
+            let least = to.iter().copied().fold(f64::INFINITY, f64::min);
+            to.iter().position(|d| *d == least).unwrap() as f64
+        })
+        .collect();
+    let centers = slot(0, 8, 12).squared_distances(&slot(1, 4, 12)).unwrap();
+    reductions.extend([
+        (
+            "matmul_each_8_of_4x4x4".into(),
+            slot(0, 32, 4).matmul_each(&slot(1, 32, 4), 8).unwrap(),
+            vec![view(32, 4), second(32, 4)],
+            products,
+        ),
+        (
+            "squared_distances_8x12_4x12".into(),
+            centers.clone(),
+            vec![view(8, 12), second(4, 12)],
+            (0..32).map(|at| distance(at / 4, at % 4, 12)).collect(),
+        ),
+        (
+            "nearest_of_4x12_to_8x12".into(),
+            centers.reduce(Reduce::ArgMin).unwrap(),
+            vec![view(8, 12), second(4, 12)],
+            nearest,
+        ),
+        (
+            "novelty_8x8_of_2000x8".into(),
+            slot(0, 8, 8).squared_distances(&slot(1, 2000, 8)).unwrap().reduce(Reduce::Min).unwrap(),
+            vec![view(8, 8), second(2000, 8)],
+            (0..8).map(|row| (0..2000).map(|to| distance(row, to, 8)).fold(f64::INFINITY, f64::min)).collect(),
+        ),
+    ]);
     for (name, expression, inputs, want) in reductions {
         let program = expression.compile().unwrap();
         let mut out = vec![0u8; want.len() * 4];
@@ -1386,13 +1438,18 @@ fn overhead() {
              g.gather12 = slot(0, 12, 12):gather(slot(1, 8, 1)):compile()
              g.scatter12 = slot(0, 8, 12):scatterAdd(slot(1, 8, 1), 12):compile()
              g.gatherDense = slot(0, 12, 12):gather(slot(1, 8, 1)):matmul(slot(2, 12, 12)):add(slot(3, 1, 12)):relu():compile()
+             g.a128, g.b128, g.o128 = ramp(128), ramp(128), buffer.create(512)
+             g.each8 = slot(0, 32, 4):matmulEach(slot(1, 32, 4), 8):compile()
+             g.one4 = slot(0, 4, 4):matmul(slot(1, 4, 4)):compile()
+             g.a16, g.o16 = ramp(16), buffer.create(64)
+             g.nearest = slot(0, 8, 12):squaredDistances(slot(1, 4, 12)):argminRows():compile()
              s.g = g",
         )
         .unwrap();
     println!("# per call, from JSL, including the interpreter's loop");
     let loop_of = |call: &str| {
         format!(
-            "local s = shared.state local a, o, o1, t, t2 = s.a, s.o, s.o1, s.t, s.t2 local add, sum, chain, softmax, matmul = s.add, s.sum, s.chain, s.softmax, s.matmul local noop = testing.noop local g = s.g local a12, a48, a96, a144, o8, o12, o32, o96 = g.a12, g.a48, g.a96, g.a144, g.o8, g.o12, g.o32, g.o96 local add12, column, row, heads, dense, columnFast, rowFast, headsFast, denseFast = g.add12, g.column, g.row, g.heads, g.dense, g.columnFast, g.rowFast, g.headsFast, g.denseFast local sub12, where12, sigmoid12, denseSigmoid = g.sub12, g.where12, g.sigmoid12, g.denseSigmoid local argmax12, logSumExp12, top12, denseArgmax, o3 = g.argmax12, g.logSumExp12, g.top12, g.denseArgmax, g.o3 local picks, o144, gather12, scatter12, gatherDense = g.picks, g.o144, g.gather12, g.scatter12, g.gatherDense for _ = 1, {CALLS} do {call} end"
+            "local s = shared.state local a, o, o1, t, t2 = s.a, s.o, s.o1, s.t, s.t2 local add, sum, chain, softmax, matmul = s.add, s.sum, s.chain, s.softmax, s.matmul local noop = testing.noop local g = s.g local a12, a48, a96, a144, o8, o12, o32, o96 = g.a12, g.a48, g.a96, g.a144, g.o8, g.o12, g.o32, g.o96 local add12, column, row, heads, dense, columnFast, rowFast, headsFast, denseFast = g.add12, g.column, g.row, g.heads, g.dense, g.columnFast, g.rowFast, g.headsFast, g.denseFast local sub12, where12, sigmoid12, denseSigmoid = g.sub12, g.where12, g.sigmoid12, g.denseSigmoid local argmax12, logSumExp12, top12, denseArgmax, o3 = g.argmax12, g.logSumExp12, g.top12, g.denseArgmax, g.o3 local picks, o144, gather12, scatter12, gatherDense = g.picks, g.o144, g.gather12, g.scatter12, g.gatherDense local a128, b128, o128, each8, one4, a16, o16, nearest = g.a128, g.b128, g.o128, g.each8, g.one4, g.a16, g.o16, g.nearest for _ = 1, {CALLS} do {call} end"
         )
     };
     for (name, call) in [
@@ -1429,6 +1486,9 @@ fn overhead() {
         ("gather 8x12 runInto", "gather12:runInto(o96, a144, picks)"),
         ("scatterAdd 8x12 runInto", "scatter12:runInto(o144, a96, picks)"),
         ("gather dense 8x12x12", "gatherDense:runInto(o96, a144, picks, a144, a12)"),
+        ("matmul 4x4x4 runInto", "one4:runInto(o16, a16, a16)"),
+        ("matmulEach 8 of 4x4x4", "each8:runInto(o128, a128, b128)"),
+        ("nearest of 4x12 to 8x12", "nearest:runInto(o8, a96, a48)"),
     ] {
         let source = loop_of(call);
         let mut body = || runtime.exec(&source).unwrap();
