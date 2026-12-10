@@ -270,7 +270,9 @@ fn save_tensors(call: &Call<'_>, tensors: ValueView<'_>) -> Result<StackResults>
         .map(|(name, rows, cols, bytes)| checkpoint::Entry { name, rows: *rows, cols: *cols, bytes })
         .collect();
     let bytes = checkpoint::save(&entries)?;
-    let hash = checkpoint::load(&bytes)?.hash();
+    // What was written ends with its hash. Reading the checkpoint back for it would work the hash again.
+    let hash =
+        *bytes.last_chunk::<{ checkpoint::HASH_BYTES }>().ok_or_else(|| Error::runtime("a checkpoint is cut short"))?;
     frame.push(&NewBuffer(bytes))?;
     frame.push(checkpoint::hex(&hash).as_str())?;
     frame.release();
