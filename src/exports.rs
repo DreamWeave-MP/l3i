@@ -924,7 +924,7 @@ unsafe fn read_path(state: *mut ffi::lua_State, env: c_int, path: &[u8], pin: bo
             if ffi::lua_getreadonly(state, -1) == 0 {
                 return false;
             }
-            if pin {
+            if pin && !crate::seal::is_sealed_table(state, -1) {
                 crate::seal::pin(state, -1);
             }
             true
