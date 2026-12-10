@@ -913,13 +913,14 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
                 vec![mk, kn],
                 true,
             ),
-            // A column for every column of the output is not laid out, unless it is the output's shape
-            // or one element.
+            // A column for every column of the output is laid out an element at a time, whether it is
+            // an input or a stage's result.
+            ("a column addend", product.add(&matrix(2, m, 1)).unwrap(), vec![mk, kn, Shape::Matrix(m, 1)], true),
             (
-                "a column addend",
-                product.add(&matrix(2, m, 1)).unwrap(),
-                vec![mk, kn, Shape::Matrix(m, 1)],
-                m == 1 || n == 1,
+                "a product about its rows' means",
+                product.pair(Pair::Sub, &product.reduce(Reduce::Mean).unwrap()).unwrap(),
+                vec![mk, kn],
+                true,
             ),
             ("a transposed product", product.transpose().unwrap(), vec![mk, kn], true),
             ("a layer and a softmax", layer.softmax().unwrap(), vec![mk, kn, row], true),
@@ -1028,6 +1029,9 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
     // A row for more elements than one chunk of the loop, which is what a run is charged for it.
     let chunks = graphs(40, 4, 48).swap_remove(8);
     cases.push((format!("{} over two chunks", chunks.0), chunks.1, chunks.2, true));
+    // And a column for as many.
+    let across = matrix(0, 40, 4).sum_rows().unwrap().add(&matrix(1, 40, 48)).unwrap();
+    cases.push(("a column over two chunks".into(), across, vec![Shape::Matrix(40, 4), Shape::Matrix(40, 48)], true));
     // Temporaries that fill the stack's scratch to the byte are kept, and four bytes more are not.
     for (rows, fits) in [(32, true), (33, false)] {
         let graph = matrix(0, rows, 4).matmul(&matrix(1, 4, 64)).unwrap().relu().unwrap();
@@ -1143,7 +1147,7 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
         }
     }
     if every_product_kept {
-        assert_eq!((kept_once, charged_once), (3 * (10 * 36 + 3 + 1 + 1), 3 * (10 * 32 + 3 + 1 + 1)));
+        assert_eq!((kept_once, charged_once), (3 * (10 * 38 + 1 + 1 + 1), 3 * (10 * 34 + 1 + 1 + 1)));
     }
 }
 

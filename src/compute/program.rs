@@ -500,13 +500,15 @@ enum Place {
     Slot(u16),
     Arena(usize),
 }
-/// An operand of a small program's loop that is one row or one element for every row or element of
-/// the output: copied `unit` bytes at a time from `from` over `bytes` of the arena at `at`, where the
-/// loop then reads it whole.
+/// An operand of a small program's loop that is one row, one column or one element for every row,
+/// column or element of the output: copied from the `unit` bytes at `from` over `bytes` of the arena
+/// at `at`, where the loop then reads it whole. A row or an element is copied whole, time after time;
+/// a column has each of its elements copied `each` times, once for each column of the output.
 #[derive(Clone, Copy, Debug)]
 struct Tiled {
     from: Place,
     unit: usize,
+    each: usize,
     at: usize,
 }
 /// One loop of a small program's elementwise stage: what each of its operands reads, in the order
@@ -752,20 +754,24 @@ impl Small {
                     for value in &e.sources {
                         let from = place(*value)?;
                         let shape = shape_of(*value);
-                        let unit = if shape == e.shape {
+                        let (unit, each) = if shape == e.shape {
                             sources.push(reading(from, bytes));
                             continue;
                         } else if shape.elements().ok()? == 1 {
-                            4
+                            (4, 1)
                         } else if shape.dims() == (1, cols) && rows > 1 {
                             // What `execute` walks into scratch a chunk at a time, and charges for.
                             room += (rows * cols).min(CHUNK) * 4;
-                            cols * 4
+                            (cols * 4, 1)
+                        } else if shape.dims() == (rows, 1) && cols > 1 {
+                            // Walked and charged for as a row is.
+                            room += (rows * cols).min(CHUNK) * 4;
+                            (rows * 4, cols)
                         } else {
                             return None;
                         };
                         let at = layout.place(bytes, index, index);
-                        tiled.push(Tiled { from: reading(from, unit), unit, at });
+                        tiled.push(Tiled { from: reading(from, unit), unit, each, at });
                         writes.push((at, bytes));
                         sources.push(Place::Arena(at));
                     }
@@ -990,8 +996,14 @@ impl Small {
                     for tile in tiled {
                         let unit = from(tile.from, tile.unit);
                         let (copies, _) = written(tile.at, step.bytes).as_chunks_mut::<4>();
-                        for copy in copies.chunks_exact_mut(unit.len()) {
-                            copy.copy_from_slice(unit);
+                        if tile.each == 1 {
+                            for copy in copies.chunks_exact_mut(unit.len()) {
+                                copy.copy_from_slice(unit);
+                            }
+                        } else {
+                            for (copy, element) in copies.chunks_exact_mut(tile.each).zip(unit) {
+                                copy.fill(*element);
+                            }
                         }
                     }
                     for OneLoop { looped, reads, into } in loops {

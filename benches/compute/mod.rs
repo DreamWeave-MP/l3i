@@ -1375,6 +1375,13 @@ fn overhead() {
         .collect();
     let lookup = slot(0, 12, 12).gather(&slot(1, 8, 1)).unwrap();
     reductions.extend([
+        // Rows about their means: a column that a stage made, read for every column of a loop.
+        (
+            "centered_rows_8x8".into(),
+            slot(0, 8, 8).pair(Pair::Sub, &slot(0, 8, 8).reduce(Reduce::Mean).unwrap()).unwrap(),
+            vec![view(8, 8)],
+            (0..64).map(|at| element(at) - (0..8).map(|col| element(at / 8 * 8 + col)).sum::<f64>() / 8.0).collect(),
+        ),
         ("gather_8x12".into(), lookup.clone(), vec![view(12, 12), column], gathered),
         (
             "scatter_add_8x12".into(),
