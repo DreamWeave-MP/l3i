@@ -246,6 +246,11 @@ the stack and eight lanes across the row; both were slower at twelve columns (58
 the plain loop took 477) and are not in the branch. Taking a row's exponentials a vector at a time is: it took `logSumExpRows`
 from 1,209 instructions to 823.
 
+Planted bugs for the reductions (`compute-results/mutations-rows.txt`): of 79, 77 were caught by an
+assertion as written. Two changed nothing a caller can see and were left out of the list: each let
+`logSumExpRows` go on to its arithmetic with an infinite greatest element, and the arithmetic gives that
+infinity back.
+
 ### What moving whole rows costs
 
 Rows of twelve columns from Rust, on the branch that adds these: cycles, the lowest of five pinned rounds,
