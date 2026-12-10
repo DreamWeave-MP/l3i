@@ -26,7 +26,7 @@ use crate::counting_alloc::{ALLOCATED as BYTES, ALLOCATIONS};
 use l3i::compute::forward::Model;
 use l3i::compute::reduction::exp_nonpositive;
 use l3i::compute::reference::softmax_platform_exp;
-use l3i::compute::{AdamW, Budget, CHUNK, Domain, Expr, Isa, Numeric, Program, Shape, Storage, Tensor, View};
+use l3i::compute::{Budget, CHUNK, Domain, Expr, Isa, Numeric, Program, Shape, Storage, Tensor, View};
 use std::hint::black_box;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -1103,7 +1103,7 @@ fn luau_assembly(path: &str) {
 #[cfg(target_os = "linux")]
 fn overhead() {
     use crate::counter::{Counter, PERF_COUNT_HW_CPU_CYCLES, PERF_COUNT_HW_INSTRUCTIONS, PERF_TYPE_HARDWARE};
-    use l3i::compute::{Map, Pair, Reduce};
+    use l3i::compute::{AdamW, Map, Pair, Reduce};
     type Oracle<'a> = Box<dyn Fn(f64, f64, f64) -> f64 + 'a>;
     const CALLS: usize = 2000;
     let open = |config| Counter::open(PERF_TYPE_HARDWARE, config).expect("hardware counters");
