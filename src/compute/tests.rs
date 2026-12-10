@@ -124,6 +124,8 @@ fn model_map(operation: Map, x: f32) -> f32 {
         Map::Abs => f32::from_bits(x.to_bits() << 1 >> 1),
         Map::Sqrt => x.sqrt(),
         Map::Rsqrt => x.sqrt().recip(),
+        // Their definitions are the contract. `math`'s own tests hold them to the platform's functions.
+        approximated => approximated.of(x),
     }
 }
 fn evaluate(model: &[Model], inputs: &[(Vec<f32>, (usize, usize))], row: usize, col: usize) -> f32 {

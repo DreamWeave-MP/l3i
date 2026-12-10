@@ -1106,7 +1106,7 @@ if `out` overlaps a tensor's elements, and a call that raises leaves `out` as it
 
 The operation names are shared with Jess's `@jess/tensor`, whose GPU `chain` spells its steps `add`,
 `sub`, `mul`, `scale`, `relu`, `silu`, `sigmoid`, `tanh` and `gelu`: an operation both have has one
-name and one meaning. This module has `add`, `sub`, `mul`, `scale` and `relu` of those today.
+name and one meaning. This module has all nine, and its `gelu` is the tanh approximation, as Jess's is.
 
 ### Elementwise operations
 
@@ -1124,13 +1124,28 @@ against the other's, and `where` broadcasts its three together.
 | `a:sqrt()` | The IEEE square root | NaN below zero. `-0` gives `-0` |
 | `a:rsqrt()` | `1 / sqrt(x)`, the root and the quotient each rounded | `+inf` at `+0`, `-inf` at `-0`, NaN below zero |
 | `a:where(c, b)` | `a` where `c > 0`, and `b` elsewhere | A `c` of `+0`, `-0` or NaN takes `b` |
+| `a:exp()` | `e^x` | `+0` below about -103.98, `+inf` above about 88.72 |
+| `a:log()` | The natural logarithm | `-inf` at either zero, NaN below zero |
+| `a:sigmoid()` | `1 / (1 + e^-x)` | `+0` below about -103.98, one above about 17.33 |
+| `a:tanh()` | The hyperbolic tangent | A zero gives itself. One or minus one beyond about 9.01 |
+| `a:silu()` | `x * sigmoid(x)` | `-0` at `-0`, at `-inf` and below about -108.7 |
+| `a:gelu()` | `0.5 x (1 + tanh(sqrt(2 / pi) (x + 0.044715 x^3)))`, the tanh approximation | `-0` at `-0`, at `-inf` and below about -10.8 |
 
 `a > b` as a condition is `a:sub(b)`: a difference is greater than zero exactly where `a` is greater
 than `b`. These give the same bits on every CPU, and `compileFast` changes none of them: it fuses a
 multiplication with the addition after it and nothing else.
 
-`div`, `min`, `max`, `clamp`, `abs`, `sqrt`, `rsqrt`, `where`, and `sub` of anything but a constant
-each run as a loop of their own. A chain through one of them does not fuse with the `add`, `mul` and
+The last six are approximations, and they are the only ones here. Each is computed in f64 by one fixed
+sequence of IEEE operations and rounded to f32 once, never by the platform's math library, whose
+results differ between hosts. The result is within 0.500001 of an f32 ulp of the exact value, where
+0.5 is the nearest f32 there is: it is that nearest value unless the exact one lies within a few parts
+in 2^29 of the midpoint between two. `gelu`'s bound is against the formula in the table, not against
+the error function it approximates. A NaN gives NaN in all six. Another implementation of the same
+function, `@jess/tensor`'s on a GPU among them, agrees with these to its own error bound and not to
+the bit.
+
+`div`, `min`, `max`, `clamp`, `abs`, `sqrt`, `rsqrt`, `where`, the six approximations, and `sub` of
+anything but a constant each run as a loop of their own. A chain through one of them does not fuse with the `add`, `mul` and
 `relu` on either side of it into one loop, as a chain of those three does: it makes one more pass,
 over a temporary.
 
@@ -1141,8 +1156,9 @@ over a temporary.
 - **Lowering.** `Program::native_source` and `Program::shader_source` give generated Luau and Jess
   shader source for elementwise programs over slots of one shape, from Rust. A program with `matmul`,
   `sumRows`, `softmax`, `transpose` or a normalization is refused by name. The Luau source has every
-  elementwise operation above with the kernels' bits. The shader's exact mode has `add`, `sub`, `mul`
-  and `relu`, and refuses the others by name.
+  exact elementwise operation above with the kernels' bits, and refuses the six approximations by
+  name: Luau's math library would give the host's bits for them. The shader's exact mode has `add`,
+  `sub`, `mul` and `relu`, and refuses the others by name.
 
 ### Limits
 

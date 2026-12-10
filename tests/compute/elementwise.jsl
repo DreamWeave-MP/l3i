@@ -23,14 +23,27 @@ local cases={
  {'max with a constant',x:max(compute.constant(0)),1},
  {'chain',x:sub(y):abs():sqrt():min(z):clamp(0,2):where(x,y):max(x:div(z)):rsqrt(),3},
 }
+-- The exponential, the logarithm and what is made of them have the kernels' own bits, which Luau's
+-- math library does not: the generated loop refuses them by name.
+local approximated={'exp','log','sigmoid','tanh','silu','gelu'}
+for _,name in approximated do
+ table.insert(cases,{name,(x :: any)[name](x),1,true})
+ table.insert(cases,{name..' of a sum',(x:add(y) :: any)[name](x:add(y)):mul(z),3,true})
+end
 local inputs={a,b,c}
 local out,direct=buffer.create(m*4),buffer.create(m*4)
 for _,case in cases do
- local name,expression,arity=case[1],case[2],case[3]
+ local name,expression,arity,unlowered=case[1],case[2],case[3],case[4]
  local program=expression:compile()
  local given,tensors={},{}
  for i=1,arity do given[i]=inputs[i]; tensors[i]=compute.f32(inputs[i],1,m) end
- program:native()(given,out)
+ if unlowered then
+  local ok,refusal=pcall(function() return program:native() end)
+  assert(not ok and string.find(tostring(refusal),'does not lower',1,true),name)
+  program:runInto(out,table.unpack(given))
+ else
+  program:native()(given,out)
+ end
  program:runInto(direct,table.unpack(given))
  local expected=program:runReference(table.unpack(tensors)):read()
  local fast=expression:compileFast():run(table.unpack(tensors)):read()
@@ -67,6 +80,19 @@ assert(1/one(p:max(q),0,-0)==math.huge and 1/one(p:max(q),-0,0)==math.huge)
 local nan=one(p:min(q),0/0,1); assert(nan~=nan)
 nan=one(p:max(q),1,0/0); assert(nan~=nan)
 assert(one(p:rsqrt(),0)==math.huge and one(p:rsqrt(),-0)==-math.huge)
+-- Each approximated value is the f32 nearest Luau's double, or its neighbour.
+local function near(got,want) return math.abs(got-want)<=math.abs(want)*1.2e-7 end
+for _,v in {-3,-0.5,0.25,1,2.5,7} do
+ assert(near(one(p:exp(),v),math.exp(v)) and near(one(p:tanh(),v),math.tanh(v)),v)
+ assert(near(one(p:sigmoid(),v),1/(1+math.exp(-v))) and near(one(p:silu(),v),v/(1+math.exp(-v))),v)
+ assert(near(one(p:gelu(),v),0.5*v*(1+math.tanh(math.sqrt(2/math.pi)*(v+0.044715*v^3)))),v)
+ if v>0 then assert(near(one(p:log(),v),math.log(v)) or (v==1 and one(p:log(),v)==0),v) end
+end
+assert(one(p:exp(),0)==1 and one(p:log(),1)==0 and one(p:sigmoid(),0)==0.5 and one(p:tanh(),0)==0)
+assert(one(p:log(),0)==-math.huge and one(p:exp(),-math.huge)==0 and one(p:exp(),1000)==math.huge)
+assert(one(p:tanh(),100)==1 and one(p:tanh(),-100)==-1 and one(p:sigmoid(),100)==1 and one(p:sigmoid(),-1000)==0)
+assert(1/one(p:silu(),-math.huge)==-math.huge and 1/one(p:gelu(),-math.huge)==-math.huge)
+nan=one(p:log(),-1); assert(nan~=nan)
 
 -- a > b is a difference greater than zero.
 assert(one(p:where(p:sub(q),q),5,3)==5 and one(p:where(p:sub(q),q),3,5)==5 and one(p:where(p:sub(q),q),4,4)==4)
@@ -86,7 +112,8 @@ assert(compute.used()==nodes)
 
 -- The shader's exact mode takes a difference and names what it refuses.
 assert(type((x:sub(y):compile() :: any):shader_source('integer-exact'))=='string')
-for name,expression in {min=x:min(y),div=x:div(y),sqrt=x:sqrt(),clamp=x:clamp(0,1),where=x:where(y,z)} do
+for name,expression in {min=x:min(y),div=x:div(y),sqrt=x:sqrt(),clamp=x:clamp(0,1),where=x:where(y,z),
+ exp=x:exp(),log=x:log(),sigmoid=x:sigmoid(),tanh=x:tanh(),silu=x:silu(),gelu=x:gelu()} do
  local ok,refusal=pcall(function() return (expression:compile() :: any):shader_source('integer-exact') end)
  assert(not ok and string.find(tostring(refusal),'does not lower '..name,1,true),name)
 end

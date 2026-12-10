@@ -298,6 +298,12 @@ step!(MaxV, false, false, true, false, |acc, xs, ys, vx, vy, i| math::max(acc, v
 step!(Abs, false, false, false, false, |acc, xs, ys, vx, vy, i| math::abs(acc));
 step!(Sqrt, false, false, false, false, |acc, xs, ys, vx, vy, i| acc.sqrt());
 step!(Rsqrt, false, false, false, false, |acc, xs, ys, vx, vy, i| math::rsqrt(acc));
+step!(Exp, false, false, false, false, |acc, xs, ys, vx, vy, i| math::exp(acc));
+step!(Log, false, false, false, false, |acc, xs, ys, vx, vy, i| math::log(acc));
+step!(Sigmoid, false, false, false, false, |acc, xs, ys, vx, vy, i| math::sigmoid(acc));
+step!(Tanh, false, false, false, false, |acc, xs, ys, vx, vy, i| math::tanh(acc));
+step!(Silu, false, false, false, false, |acc, xs, ys, vx, vy, i| math::silu(acc));
+step!(Gelu, false, false, false, false, |acc, xs, ys, vx, vy, i| math::gelu(acc));
 step!(Clamp, false, false, true, true, |acc, xs, ys, vx, vy, i| math::clamp(acc, vx, vy));
 // The value where `x` is greater than zero, and `y` elsewhere.
 step!(KeepSS, true, true, false, false, |acc, xs, ys, vx, vy, i| math::keep(acc, at(xs, i), at(ys, i)));
@@ -732,6 +738,12 @@ fn select_alone<R: Arch>(start: bool, form: Form) -> Option<KernelFn> {
         (Op::Map(Map::Abs), ..) => of::<R, Abs>(start),
         (Op::Map(Map::Sqrt), ..) => of::<R, Sqrt>(start),
         (Op::Map(Map::Rsqrt), ..) => of::<R, Rsqrt>(start),
+        (Op::Map(Map::Exp), ..) => of::<R, Exp>(start),
+        (Op::Map(Map::Log), ..) => of::<R, Log>(start),
+        (Op::Map(Map::Sigmoid), ..) => of::<R, Sigmoid>(start),
+        (Op::Map(Map::Tanh), ..) => of::<R, Tanh>(start),
+        (Op::Map(Map::Silu), ..) => of::<R, Silu>(start),
+        (Op::Map(Map::Gelu), ..) => of::<R, Gelu>(start),
         (Op::Clamp, ..) => of::<R, Clamp>(start),
         (Op::Keep, true, true) => of::<R, KeepSS>(start),
         (Op::Keep, true, false) => of::<R, KeepSV>(start),

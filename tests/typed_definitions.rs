@@ -181,6 +181,7 @@ const COMPUTE_SCRIPT: (&str, &str) = (
      local x = compute.slot(0, 2, 2)\n\
      local y = x:add(compute.constant(2)):mul(x):relu():softmax():rmsNorm(1):layerNorm(1)\n\
      local w = x:sub(y):div(x):min(y):max(x):abs():sqrt():rsqrt():scale(2):clamp(0, 1):where(x, y)\n\
+     w = w:exp():log():sigmoid():tanh():silu():gelu()\n\
      local z = y:transpose():matmul(w):sumRows()\n\
      local program = z:compile()\n\
      local fast = z:compileFast()\n\

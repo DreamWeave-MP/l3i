@@ -391,6 +391,18 @@ fn describe_elementwise(expression: &mut UserdataBuilder<'_, ScriptExpression>) 
         Map::Rsqrt,
         "One over each element's square root, the root and the quotient each rounded: an infinity at zero, NaN below it."
     );
+    map!(Map::Exp, "e to each element, within 0.500001 of an f32 ulp and the same bits on every CPU.");
+    map!(
+        Map::Log,
+        "Each element's natural logarithm, within 0.500001 of an f32 ulp and the same bits on every CPU: -inf at zero, NaN below it."
+    );
+    map!(Map::Sigmoid, "1 / (1 + e^-x) of each element, within 0.500001 of an f32 ulp and the same bits on every CPU.");
+    map!(Map::Tanh, "Each element's hyperbolic tangent, within 0.500001 of an f32 ulp and the same bits on every CPU.");
+    map!(Map::Silu, "x * sigmoid(x) of each element, within 0.500001 of an f32 ulp and the same bits on every CPU.");
+    map!(
+        Map::Gelu,
+        "The tanh approximation of GELU, 0.5 x (1 + tanh(sqrt(2 / pi) (x + 0.044715 x^3))), of each element, within 0.500001 of an f32 ulp of that and the same bits on every CPU."
+    );
     expression
         .method("scale", |a: &ScriptExpression, call: &Call<'_>, factor: f32| {
             a.derive(call, || a.expression.scale(factor))

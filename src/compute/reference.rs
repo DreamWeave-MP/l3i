@@ -43,11 +43,15 @@ fn pair(operation: Pair, a: f32, b: f32) -> f32 {
         Pair::Max => greater(a, b),
     }
 }
+/// The exact operations in their own words. The approximated ones are their definitions in
+/// [`crate::compute::math`], as softmax here is its kernel's exponential: the contract is those bits,
+/// which that module's tests hold to the platform's f64 functions.
 fn map(operation: Map, value: f32) -> f32 {
     match operation {
         Map::Abs => value.abs(),
         Map::Sqrt => value.sqrt(),
         Map::Rsqrt => 1.0 / value.sqrt(),
+        approximated => approximated.of(value),
     }
 }
 fn kept(value: f32, condition: f32, other: f32) -> f32 {

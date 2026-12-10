@@ -104,6 +104,10 @@ impl Program {
                     writeln!(source, "local t{id}: vector = vector.create(1/r{id}.x,0,0)").unwrap();
                     format!("t{id}.x")
                 }
+                // Luau's own math library would give the host's bits, not the kernels'.
+                Instruction::Map(operation, _) => {
+                    return Err(error(&format!("generated Luau does not lower {}", operation.name())));
+                }
                 Instruction::Clamp(a, least, most) => {
                     writeln!(source, "local m{id}: number = {}", extreme(&format!("v{a}"), &literal(least), false))
                         .unwrap();

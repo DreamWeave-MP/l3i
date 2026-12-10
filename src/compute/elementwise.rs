@@ -423,7 +423,14 @@ fn lowering_takes_these_operations_and_the_shader_names_what_it_refuses() {
     }
     for (name, root) in refused {
         let program = root.compile().unwrap();
-        assert!(program.native_source().is_ok(), "{name}");
+        // The generated Luau has every exact operation, and names the ones whose bits it cannot give.
+        let approximated = Map::ALL.iter().any(|operation| operation.approximates() && operation.name() == name);
+        match program.native_source() {
+            Ok(_) => assert!(!approximated, "{name}"),
+            Err(refusal) => {
+                assert!(approximated && refusal.to_string().contains(&format!("does not lower {name}")), "{name}");
+            }
+        }
         let refusal = program.shader_source("integer-exact").unwrap_err().to_string();
         assert!(refusal.contains(&format!("does not lower {name}")), "{name}: {refusal}");
     }
@@ -436,4 +443,189 @@ fn lowering_takes_these_operations_and_the_shader_names_what_it_refuses() {
         wide = wide.pair(Pair::Sub, &wide.clone()).unwrap();
     }
     assert!(wide.compile().unwrap().shader_source("integer-exact").is_err(), "64 * 2^19 is past 2^24");
+}
+
+/// The platform's f64 function for each approximated operation, each within an f64 ulp or so of the
+/// exact value: thirty bits finer than what is held to it.
+fn oracle(operation: Map, x: f64) -> f64 {
+    match operation {
+        Map::Exp => x.exp(),
+        Map::Log => x.ln(),
+        Map::Sigmoid => 1.0 / (1.0 + (-x).exp()),
+        Map::Tanh => x.tanh(),
+        // The limit below, which the quotient does not reach by itself.
+        Map::Silu | Map::Gelu if x == f64::NEG_INFINITY => -0.0,
+        Map::Silu => x / (1.0 + (-x).exp()),
+        Map::Gelu => {
+            let u = (2.0 / std::f64::consts::PI).sqrt() * (x + 0.044_715 * x * x * x);
+            x / (1.0 + (-2.0 * u).exp())
+        }
+        Map::Abs | Map::Sqrt | Map::Rsqrt => unreachable!("exact"),
+    }
+}
+/// The distance between neighbouring f32 values at `value`.
+fn ulp(value: f64) -> f64 {
+    let magnitude = value.abs();
+    if magnitude < f64::from(f32::MIN_POSITIVE) {
+        2f64.powi(-149)
+    } else {
+        #[allow(clippy::cast_possible_truncation)]
+        2f64.powi(magnitude.log2().floor() as i32 - 23)
+    }
+}
+fn approximated() -> impl Iterator<Item = Map> {
+    Map::ALL.into_iter().filter(|operation| operation.approximates())
+}
+
+/// Bit patterns of every kind, values across the range where each function does its work, values near
+/// zero and every f32 near one, where a logarithm cancels if it is going to.
+#[test]
+#[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+fn approximated_operations_stay_within_their_bound_of_the_platforms_f64_functions() {
+    let mut random = super::tests::Random(0x9e37_79b9_7f4a_7c15);
+    let mut samples: Vec<f32> = Vec::new();
+    let unit = |random: &mut super::tests::Random| (random.next() >> 11) as f64 / (1u64 << 53) as f64;
+    for _ in 0..150_000 {
+        samples.push(f32::from_bits(random.next() as u32));
+        samples.push(((unit(&mut random) - 0.5) * 240.0) as f32);
+        samples.push(((unit(&mut random) - 0.5) * 4.0) as f32);
+    }
+    samples.extend((0..100_000u32).map(|step| f32::from_bits(0x3f80_0000 - 50_000 + step)));
+    samples.extend([0.0, -0.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, f32::MAX, f32::MIN, f32::MIN_POSITIVE]);
+    samples.extend([1e-45, -1e-45, 88.722_84, 88.722_85, -103.972_08, -103.278_93, 104.0, -104.0, 120.0, -120.0]);
+    for operation in approximated() {
+        let mut worst = (0.0f64, 0.0f32);
+        for &x in &samples {
+            let (got, want) = (operation.of(x), oracle(operation, f64::from(x)));
+            let context = || format!("{}({x:e}) is {got:e} for {want:e}", operation.name());
+            let nearest = want as f32;
+            if want.is_nan() || nearest.is_infinite() || nearest == 0.0 {
+                // NaN for NaN, and an infinity or a zero of the same sign exactly where the exact value
+                // rounds to one.
+                assert!((got.is_nan() && want.is_nan()) || got.to_bits() == nearest.to_bits(), "{}", context());
+                continue;
+            }
+            let error = (f64::from(got) - want).abs() / ulp(want);
+            assert!(error <= math::ULPS, "{}: {error} ulps", context());
+            if error > worst.0 {
+                worst = (error, x);
+            }
+        }
+        // Nothing here is far from correctly rounded, and something comes close to the half.
+        assert!(worst.0 > 0.499, "{}: {worst:?}", operation.name());
+    }
+    // The textbook form of gelu, where its `1 + tanh` does not cancel.
+    for &x in samples.iter().filter(|x| **x > -1.0 && **x < 20.0 && **x != 0.0) {
+        let wide = f64::from(x);
+        let inner = (2.0 / std::f64::consts::PI).sqrt() * (wide + 0.044_715 * wide.powi(3));
+        let want = 0.5 * wide * (1.0 + inner.tanh());
+        let error = (f64::from(math::gelu(x)) - want).abs() / ulp(want);
+        assert!(error <= 0.5001, "gelu({x:e}): {error} ulps of 0.5 x (1 + tanh(...))");
+    }
+}
+
+#[test]
+fn approximated_operations_keep_the_contracts_words_for_special_values_in_every_form() {
+    let least = f32::from_bits(1);
+    maps(
+        Map::Exp,
+        &[
+            (0.0, 1.0),
+            (-0.0, 1.0),
+            (1.0, std::f32::consts::E),
+            (INF, INF),
+            (-INF, 0.0),
+            (NAN, NAN),
+            (1000.0, INF),
+            (89.0, INF),
+            (-200.0, 0.0),
+            (-104.0, 0.0),
+            // Under the least subnormal and over half of it.
+            (-103.5, least),
+        ],
+    );
+    maps(
+        Map::Log,
+        &[
+            (1.0, 0.0),
+            (0.0, -INF),
+            (-0.0, -INF),
+            (-1.0, NAN),
+            (-TINY, NAN),
+            (INF, INF),
+            (-INF, NAN),
+            (NAN, NAN),
+            (4.0, 2.0 * std::f32::consts::LN_2),
+            (0.5, -std::f32::consts::LN_2),
+        ],
+    );
+    maps(Map::Sigmoid, &[(0.0, 0.5), (-0.0, 0.5), (INF, 1.0), (-INF, 0.0), (NAN, NAN), (40.0, 1.0), (-200.0, 0.0)]);
+    maps(
+        Map::Tanh,
+        &[
+            (0.0, 0.0),
+            (-0.0, -0.0),
+            (INF, 1.0),
+            (-INF, -1.0),
+            (NAN, NAN),
+            (30.0, 1.0),
+            (-30.0, -1.0),
+            // A subnormal is its own tangent.
+            (TINY, TINY),
+            (-TINY, -TINY),
+        ],
+    );
+    for operation in [Map::Silu, Map::Gelu] {
+        maps(
+            operation,
+            &[
+                (0.0, 0.0),
+                (-0.0, -0.0),
+                (INF, INF),
+                (-INF, -0.0),
+                (NAN, NAN),
+                (-200.0, -0.0),
+                // Half of a subnormal, which is exact.
+                (TINY, TINY / 2.0),
+                (-TINY, -TINY / 2.0),
+            ],
+        );
+    }
+}
+
+/// A loop over many elements is the one element's definition, bit for bit, however it is compiled and
+/// however many elements it takes at a time.
+#[test]
+fn approximated_operations_give_one_elements_bits_on_every_instantiation() {
+    let budget = Budget::new(1 << 24);
+    let domain = domain();
+    let mut random = super::tests::Random(0x0123_4567_89ab_cdef);
+    let count = 3001;
+    let values: Vec<f32> = (0..count)
+        .map(|index| match index % 4 {
+            0 => random.value(),
+            1 => random.moderate(),
+            2 => random.moderate() * 16.0,
+            _ => random.moderate() * 128.0,
+        })
+        .collect();
+    let shape = Shape::Matrix(1, count);
+    let held = tensor(&values, shape, &budget);
+    let slot = Expr::slot(0, shape, domain.clone()).unwrap();
+    for operation in approximated() {
+        let expected: Vec<f32> = values.iter().map(|value| operation.of(*value)).collect();
+        for numeric in [Numeric::Strict, Numeric::Fast] {
+            let program = slot.map(operation).unwrap().compile_with(numeric).unwrap();
+            assert!(program.keeps_its_loop());
+            for isa in every_isa() {
+                for chunk in [7, 256, CHUNK] {
+                    let mut out = vec![0x55u8; count * 4];
+                    program.run_with(&[held.borrow()], &mut out, &budget, isa, chunk).unwrap();
+                    let context = format!("{}: {isa:?}, {chunk} at a time, {numeric:?}", operation.name());
+                    assert_same(&floats(&out), &expected, &context);
+                }
+            }
+            assert_same(&read(&program.run(&[&held], &budget).unwrap()), &expected, operation.name());
+        }
+    }
 }

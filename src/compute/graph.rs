@@ -116,9 +116,23 @@ pub enum Map {
     Abs,
     Sqrt,
     Rsqrt,
+    Exp,
+    Log,
+    Sigmoid,
+    Tanh,
+    Silu,
+    Gelu,
 }
 impl Map {
-    pub const ALL: [Self; 3] = [Self::Abs, Self::Sqrt, Self::Rsqrt];
+    pub const ALL: [Self; 9] =
+        [Self::Abs, Self::Sqrt, Self::Rsqrt, Self::Exp, Self::Log, Self::Sigmoid, Self::Tanh, Self::Silu, Self::Gelu];
+    /// Whether this is computed in f64 by a fixed sequence of operations and rounded to f32 once, to
+    /// within [`crate::compute::math::ULPS`] of an f32 ulp, where the others are exact or rounded as
+    /// IEEE 754 says.
+    #[must_use]
+    pub const fn approximates(self) -> bool {
+        !matches!(self, Self::Abs | Self::Sqrt | Self::Rsqrt)
+    }
 }
 #[derive(Debug)]
 struct Node {
