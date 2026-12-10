@@ -41,14 +41,22 @@ public:
             scanPatterns();
         scan();
         limitNesting();
-        // A `for {` that no comprehension claimed as a clause is a statement loop.
-        for (const Range loop : loopPatterns)
+        // A `for {` that no comprehension claimed as a clause is a statement loop. The patterns
+        // were recorded in source order, so each clause finds its own by binary search and marks
+        // it claimed by emptying its range in place: no set is built, and a source without
+        // patterns walks no clause.
+        if (!loopPatterns.empty())
         {
-            const bool clause = std::any_of(document.comprehensions.begin(), document.comprehensions.end(), [&](const Comprehension& c) {
-                return std::any_of(c.clauses.begin(), c.clauses.end(), [&](const Clause& k) { return k.keyword.begin == loop.begin; });
-            });
-            if (!clause)
-                error(loop, "record patterns are not supported in generic for loops; destructure the loop variable in the body");
+            for (const Comprehension& c : document.comprehensions)
+                for (const Clause& k : c.clauses)
+                {
+                    const auto at = std::lower_bound(loopPatterns.begin(), loopPatterns.end(), k.keyword.begin,
+                        [](const Range& loop, size_t begin) { return loop.begin < begin; });
+                    if (at != loopPatterns.end() && at->begin == k.keyword.begin) at->end = at->begin;
+                }
+            for (const Range loop : loopPatterns)
+                if (!loop.empty())
+                    error(loop, "record patterns are not supported in generic for loops; destructure the loop variable in the body");
         }
         // Each lowers to a function call, which must forward the varargs it uses.
         if (source.find("...") != std::string_view::npos)

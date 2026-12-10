@@ -832,3 +832,16 @@ fn data_plane_availability_never_changes_a_pattern_pipeline() {
     let lowered = lowering_snapshot("return sum[for {x} in buf[1:n] => x]", LoweringMode::Compile).unwrap();
     assert!(!lowered.contains("_data"), "a record slot must not reach the data plane:\n{lowered}");
 }
+
+/// Each comprehension clause finds its own `for {` among the patterns once: many independent
+/// pattern comprehensions, nested ones, and statement loops beside them compile in linear time.
+#[test]
+fn many_loop_patterns_compile_in_linear_time() {
+    for (name, line) in [
+        ("pattern comprehensions", "local a = [for {x} in t => x]\n"),
+        ("nested pattern comprehensions", "local a = [for {x} in t => [for {y} in x => y]]\n"),
+        ("pattern comprehensions beside statement loops", "local a = [for {x} in t => x]\nfor {y} in t do end\n"),
+    ] {
+        crate::dialect::compiles_in_linear_time(name, &line.repeat(500), &line.repeat(4_000));
+    }
+}
