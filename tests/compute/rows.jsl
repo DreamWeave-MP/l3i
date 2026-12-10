@@ -162,6 +162,32 @@ do
  assert(not pcall(function() return (t :: any):gather() end))
  assert(not pcall(function() return (t :: any):gather(4) end))
  assert(not pcall(function() return (t :: any):concatRows(rows[1]) end))
+ -- Many products in one stage, each the product of its pair.
+ local lefts={buffer_of({1,2, 3,4, 0,1, 1,0}),4,2}
+ every('matmulEach',t:matmulEach(compute.slot(1,4,1),2),{3,7, 3,2},lefts,{buffer_of({1,1, 2,3}),4,1})
+ every('matmulEach of one',t:matmulEach(compute.slot(1,2,1),1),{3,7,1,1},lefts,{buffer_of({1,1}),2,1})
+ every('matmulEach by itself',t:matmulEach(t,2),{7,10, 15,22, 1,0, 0,1},lefts)
+ -- The squared distance from each point to each center, the nearest center's number and its row.
+ local points={buffer_of({0,0, 3,4, 1,1}),3,2}
+ local centers={buffer_of({0,0, 3,0}),2,2}
+ local apart=compute.slot(0,3,2):squaredDistances(compute.slot(1,2,2))
+ every('squaredDistances',apart,{0,9, 25,16, 2,5},points,centers)
+ every('the nearest',apart:argminRows(),{0,1,0},points,centers)
+ every('how near',apart:minRows(),{0,16,2},points,centers)
+ every('the nearest center',compute.slot(1,2,2):gather(apart:argminRows()),{0,0, 3,0, 0,0},points,centers)
+ every('a NaN in a row',apart,{nan,nan, 25,16, 2,5},{buffer_of({nan,0, 3,4, 1,1}),3,2},centers)
+ refused(function() return t:matmulEach(t,0) end,'matmulEach','at least one product')
+ refused(function() return t:matmulEach(t,3) end,'matmulEach','divide evenly')
+ refused(function() return t:matmulEach(t,1) end,'matmulEach','inner dimensions differ')
+ refused(function() return t:matmulEach(compute.constant(1),1) end,'matmulEach','two matrices')
+ refused(function() return t:squaredDistances(compute.slot(1,2,3)) end,'squaredDistances','as many columns')
+ refused(function() return t:squaredDistances(compute.constant(1)) end,'squaredDistances','two matrices')
+ for _,bad in {-1,1.5,nan,inf} do
+  assert(not pcall(function() return t:matmulEach(t,bad) end))
+ end
+ assert(not pcall(function() return (t :: any):matmulEach(t) end))
+ assert(not pcall(function() return (t :: any):squaredDistances() end))
+ assert(not pcall(function() return (t :: any):squaredDistances(4) end))
 end
 local transposed=x:transpose():compile():run(compute.f32(input,2,3)):read()
 s=floats(transposed)

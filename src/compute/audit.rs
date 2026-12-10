@@ -1005,6 +1005,14 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
             ),
             ("a product over itself", product.concat_rows(&product.relu().unwrap()).unwrap(), vec![mk, kn], true),
             ("a layer's first row", layer.slice_rows(0, 1).unwrap(), vec![mk, kn, row], true),
+            // A batch of one product, and a product's rows measured from each other.
+            ("one product of a batch held at zero", x.matmul_each(&w, 1).unwrap().relu().unwrap(), vec![mk, kn], true),
+            (
+                "a product's rows from its rows held at zero",
+                product.squared_distances(&product.relu().unwrap()).unwrap(),
+                vec![mk, kn],
+                true,
+            ),
         ]
     };
     // Where every product of these shapes keeps a route, which the expectations above take for granted.
@@ -1135,7 +1143,7 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
         }
     }
     if every_product_kept {
-        assert_eq!((kept_once, charged_once), (3 * (10 * 34 + 3 + 1 + 1), 3 * (10 * 30 + 3 + 1 + 1)));
+        assert_eq!((kept_once, charged_once), (3 * (10 * 36 + 3 + 1 + 1), 3 * (10 * 32 + 3 + 1 + 1)));
     }
 }
 

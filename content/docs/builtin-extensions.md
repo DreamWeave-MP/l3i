@@ -1089,8 +1089,8 @@ local bytes = r:read()              -- An explicit copy into a new buffer.
 
 An expression holds structure and shapes, never data, so one program runs on any inputs of its
 slots' shapes and retains none of them. Expressions have the elementwise operations, the row
-reductions and the operations on whole rows below, and `matmul`, `softmax`, `transpose`, `rmsNorm` and
-`layerNorm`. `compile` gives separately rounded f32 arithmetic
+reductions, the operations on whole rows and the batched products and distances below, and `matmul`,
+`softmax`, `transpose`, `rmsNorm` and `layerNorm`. `compile` gives separately rounded f32 arithmetic
 in a defined order, the same bits on every CPU. `compileFast` may fuse multiply-add and add the terms
 of long dot products in lanes rather than in order. Its results can differ from `compile`'s, and
 between CPUs with and without FMA, by as much as any summation order can: the bound is about
@@ -1214,13 +1214,48 @@ Each is a stage of its own and none takes scratch memory or allocates: `gather` 
 the rows they give, and `concatRows` copies both its operands. Columns are joined and sliced by way
 of `transpose`.
 
+### Many products and distances
+
+| Method | Gives |
+|---|---|
+| `a:matmulEach(b, count)` | `count` products, one above another |
+| `x:squaredDistances(y)` | The squared distance from each row of `x` to each row of `y` |
+
+`matmulEach` is for products whose two sides both differ from one item to the next, such as each
+entity's transform applied to its own points. `a` is `count` left matrices one above another and `b`
+is `count` right matrices one above another: `count * m` rows of `k` columns and `count * k` rows of
+`n`. The result is the products one above another, `count * m` rows of `n` columns, the first left
+matrix by the first right. Each is the product `matmul` gives of its pair, to the bit under `compile`.
+The rows of each side must divide evenly among the products, and a `count` of 0 is refused. A right
+side every item shares needs none of this: `count * m` rows by one `k x n` matrix is a `matmul`.
+
+`sliceRows` takes one item's rows out of a batch, `concatRows` builds a batch, and `gather` picks an
+item's matrix rows by number.
+
+`squaredDistances` gives a row for each row of `x` and a column for each row of `y`, which has as
+many columns as `x`. A distance is the sum over the columns, in order from `+0`, of the square of the
+difference of the two rows' elements, with the difference, the square and each addition rounded to
+f32. Those are the bits `x:sub(y)`, `mul` by itself and `sumRows` give of the two rows, on every CPU
+and under `compile` and `compileFast` alike. A distance is never negative and is `+0` between equal
+rows. It is NaN if either row has a NaN, or where two infinities of one sign meet, and `+inf` where
+a square is too great for f32.
+
+It is not computed as the squared lengths less twice the product. That form rounds at the size of the
+lengths however near the rows are, so it can call two different rows the same, or give a negative
+distance, where this one gives the distance. `x:squaredDistances(y):argminRows()` is each row's
+nearest row of `y`, and `:minRows()` how far that is.
+
+Both count `rows * columns * terms` of their result against the domain's work limit, as `matmul`
+does. Each is a stage of its own and neither allocates in a small program.
+
 ### What is not bound
 
 - **Quantised kernels.** `l3i::compute::quantized` (int8 matrix times vector, int4 with group scales)
   is a Rust API. No tensor type or method here reaches it.
 - **Lowering.** `Program::native_source` and `Program::shader_source` give generated Luau and Jess
   shader source for elementwise programs over slots of one shape, from Rust. A program with `matmul`,
-  a row reduction, an operation on whole rows, `softmax`, `transpose` or a normalization is refused. The Luau source has every
+  a row reduction, an operation on whole rows, `matmulEach`, `squaredDistances`, `softmax`,
+  `transpose` or a normalization is refused. The Luau source has every
   exact elementwise operation above with the kernels' bits, and refuses the six approximations by
   name: Luau's math library would give the host's bits for them. The shader's exact mode has `add`,
   `sub`, `mul` and `relu`, and refuses the others by name.
