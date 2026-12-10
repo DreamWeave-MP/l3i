@@ -455,6 +455,9 @@ logarithm and a square root in f64 for the elements in the tails, about one in s
 Against a step of training these are small and not nothing: a mask of 96 is 2,140 cycles beside AdamW's
 step of about 14,000 for the layer it would mask. Weights are filled once.
 
+Planted bugs for the fills (`compute-results/mutations-random.txt`): of 76, 75 were caught by an assertion
+and none survived, the other being the control.
+
 ### What a checkpoint costs
 
 A layer's checkpoint, weights of 12x12 and a bias of twelve under the names `weights` and `bias`: 699
