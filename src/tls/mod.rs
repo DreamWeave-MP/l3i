@@ -60,10 +60,20 @@ pub const EXTENSION_ID: &str = "dream.tls";
 /// The module path.
 pub const MODULE: &str = "@dream/tls";
 
-/// ring's provider with rustls's default suites and key exchanges, made once.
+/// ring's provider with rustls's default suites and P-384 as its only key exchange, made once.
+///
+/// X25519 and P-256 are left out since the December 2026 advisories on classical cryptanalysis,
+/// and a peer that has no P-384 cannot connect. rustls 0.23.48 deprecates the provider because
+/// ring has no post-quantum key exchange; L3i keeps it until it moves to a provider that has one.
+#[allow(deprecated)]
 pub(crate) fn provider() -> Arc<CryptoProvider> {
     static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
-    Arc::clone(PROVIDER.get_or_init(|| Arc::new(rustls::crypto::ring::default_provider())))
+    Arc::clone(PROVIDER.get_or_init(|| {
+        Arc::new(CryptoProvider {
+            kx_groups: vec![rustls::crypto::ring::kx_group::SECP384R1],
+            ..rustls::crypto::ring::default_provider()
+        })
+    }))
 }
 
 /// The kinds a TLS call reports beyond the socket's own.
