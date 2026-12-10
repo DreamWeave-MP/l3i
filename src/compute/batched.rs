@@ -75,7 +75,7 @@ fn many_products_in_one_stage_are_each_the_product_of_its_pair() {
 #[test]
 fn squared_distances_are_ordered_sums_of_squared_differences() {
     let domain = domain();
-    for cols in [0, 1, 2, 3, 8, 12, 40] {
+    for cols in [0, 1, 2, 3, 8, 12, 40, 64, 65, 130] {
         for (rows, others) in [(1, 1), (3, 7), (8, 8), (2, 9), (5, 17), (1, 32), (9, 16), (0, 4), (4, 0), (0, 0)] {
             let (x, y) = (mixed(rows * cols, 3), mixed(others * cols, 5));
             let (a, b) = (slot(0, rows, cols, &domain), slot(1, others, cols, &domain));
@@ -245,6 +245,24 @@ fn pairs_count_their_work_and_charge_only_for_what_they_copy() {
             assert_eq!(whole.get_or_insert_with(|| out.clone()), &out, "{name} spaced {spacing}");
         }
     }
+    // Two stages count together, where each alone is under the limit.
+    let twice: [(&str, Build, usize); 2] = [
+        (
+            "matmulEach",
+            |d| slot(0, 6, 2, d).matmul_each(&slot(1, 6, 2, d), 3)?.matmul_each(&slot(1, 6, 2, d), 3),
+            2 * (6 * 2 * 2),
+        ),
+        (
+            "squaredDistances",
+            |d| slot(0, 4, 3, d).squared_distances(&slot(1, 4, 3, d))?.squared_distances(&slot(2, 2, 4, d)),
+            4 * 4 * 3 + 4 * 2 * 4,
+        ),
+    ];
+    for (name, build, work) in twice {
+        build(&limited(work)).unwrap().compile().unwrap();
+        let message = build(&limited(work - 1)).unwrap().compile().expect_err("refused").to_string();
+        assert!(message.contains("work budget"), "{name} twice: {message}");
+    }
 }
 
 #[test]
@@ -260,6 +278,7 @@ fn pairs_are_refused_where_their_shapes_do_not_pair() {
     refused(a.matmul_each(&b, 0), "at least one product");
     refused(a.matmul_each(&b, 4), "divide evenly");
     refused(a.matmul_each(&b, 5), "divide evenly");
+    refused(a.matmul_each(&slot(1, 8, 5, &domain), 3), "divide evenly");
     refused(a.matmul_each(&b, 2), "inner dimensions differ");
     refused(a.matmul_each(&b, 6), "inner dimensions differ");
     refused(a.matmul_each(&b, usize::MAX), "divide evenly");
