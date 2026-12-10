@@ -1271,6 +1271,61 @@ fn overhead() {
         }
         outputs.push((name, program, whole.clone(), outs));
     }
+    // A step of gradient descent on that layer's weights and bias for eight examples of twelve
+    // classes: the cross-entropy loss, and the weights and the bias each moved against its gradient,
+    // three outputs of one program. Checked against the same step by plain loops in f64, to one part
+    // in a hundred thousand: the loss and its gradients are not rounded as f64 rounds them.
+    let small = |count: usize, by: usize, over: f32| -> Vec<f32> {
+        (0..count).map(|i| ((i * by % 23) as f32 - 11.0) / over).collect()
+    };
+    let (examples, weights, offsets) = (small(96, 37, 16.0), small(144, 29, 32.0), small(12, 31, 32.0));
+    let mut classes = vec![0.0f32; 96];
+    for example in 0..8 {
+        classes[example * 12 + example * 5 % 12] = 1.0;
+    }
+    let held = [&examples, &classes, &weights, &offsets].map(|values| bytes_of_floats(values));
+    let given: Vec<View<'_>> = held
+        .iter()
+        .zip([(8, 12), (8, 12), (12, 12), (1, 12)])
+        .map(|(bytes, (rows, cols))| View::contiguous(bytes, Shape::Matrix(rows, cols)).unwrap())
+        .collect();
+    let step = {
+        let (x, t, w, b) = (slot(0, 8, 12), slot(1, 8, 12), slot(2, 12, 12), slot(3, 1, 12));
+        let logits = x.matmul(&w).unwrap().add(&b).unwrap();
+        let right = t.mul(&logits).unwrap().sum_rows().unwrap();
+        let each = logits.reduce(Reduce::LogSumExp).unwrap().pair(Pair::Sub, &right).unwrap();
+        let loss = each.transpose().unwrap().reduce(Reduce::Mean).unwrap();
+        let slopes = loss.gradients(&[&w, &b], None).unwrap();
+        let moved = |from: &Expr, slope: &Expr| from.pair(Pair::Sub, &slope.scale(0.1).unwrap()).unwrap();
+        Expr::compile_each(&[&loss, &moved(&w, &slopes[0]), &moved(&b, &slopes[1])], Numeric::Strict).unwrap()
+    };
+    let exact = |values: &[f32]| values.iter().map(|v| f64::from(*v)).collect::<Vec<f64>>();
+    let (x, t, mut stepped, mut shifted) = (exact(&examples), exact(&classes), exact(&weights), exact(&offsets));
+    let (w, b, mut loss) = (stepped.clone(), shifted.clone(), 0.0);
+    for example in 0..8 {
+        let logit = |unit: usize| (0..12).map(|k| x[example * 12 + k] * w[k * 12 + unit]).sum::<f64>() + b[unit];
+        let logits: Vec<f64> = (0..12).map(logit).collect();
+        let greatest = logits.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let total: f64 = logits.iter().map(|s| (s - greatest).exp()).sum();
+        let right: f64 = (0..12).map(|unit| t[example * 12 + unit] * logits[unit]).sum();
+        loss += (greatest + total.ln() - right) / 8.0;
+        for unit in 0..12 {
+            let slope = ((logits[unit] - greatest).exp() / total - t[example * 12 + unit]) / 8.0;
+            shifted[unit] -= 0.1 * slope;
+            for k in 0..12 {
+                stepped[k * 12 + unit] -= 0.1 * slope * x[example * 12 + k];
+            }
+        }
+    }
+    let wants = [vec![loss], stepped, shifted];
+    let mut outs: Vec<Vec<u8>> = wants.iter().map(|want| vec![0u8; want.len() * 4]).collect();
+    step.run_into_each(&given, &mut outs.iter_mut().map(Vec::as_mut_slice).collect::<Vec<_>>(), &budget, None).unwrap();
+    for (out, want) in outs.iter().zip(&wants) {
+        for (got, want) in out.as_chunks::<4>().0.iter().map(|bytes| f32::from_le_bytes(*bytes)).zip(want) {
+            assert!((f64::from(got) - want).abs() <= 1.0e-5 * (1.0 + want.abs()), "descent step: {got} for {want}");
+        }
+    }
+    outputs.push(("descent_step_8x12x12", step, given, outs));
     let mut reductions: Vec<(String, Expr, Vec<View<'_>>, Vec<f64>)> = vec![
         ("max_rows_1x12".into(), a.reduce(Reduce::Max).unwrap(), vec![window(mixed)], vec![ramp[11]]),
         ("min_rows_1x12".into(), a.reduce(Reduce::Min).unwrap(), vec![window(mixed)], vec![ramp[0]]),
@@ -1489,13 +1544,23 @@ fn overhead() {
              g.denseBoth = compute.compile(layer, layer:argmaxRows())
              g.denseThree = compute.compile(product, layer, layer:argmaxRows())
              g.layer, g.p96 = layer:compile(), buffer.create(384)
+             local function small(count, by, over) local t = {} for i = 0, count - 1 do t[i + 1] = ((i * by % 23) - 11) / over end return bytes(t) end
+             local classes = {} for i = 1, 96 do classes[i] = 0 end
+             for example = 0, 7 do classes[example * 12 + example * 5 % 12 + 1] = 1 end
+             g.small96, g.classes, g.small144, g.small12 = small(96, 37, 16), bytes(classes), small(144, 29, 32), small(12, 31, 32)
+             g.o4, g.n144, g.n12 = buffer.create(4), buffer.create(576), buffer.create(48)
+             local gx, gt, gw, gb = slot(0, 8, 12), slot(1, 8, 12), slot(2, 12, 12), slot(3, 1, 12)
+             local scores = gx:matmul(gw):add(gb)
+             local loss = scores:logSumExpRows():sub(gt:mul(scores):sumRows()):transpose():meanRows()
+             local sw, sb = loss:gradient(gw, gb)
+             g.descent = compute.compile(loss, gw:sub(sw:scale(0.1)), gb:sub(sb:scale(0.1)))
              s.g = g",
         )
         .unwrap();
     println!("# per call, from JSL, including the interpreter's loop");
     let loop_of = |call: &str| {
         format!(
-            "local s = shared.state local a, o, o1, t, t2 = s.a, s.o, s.o1, s.t, s.t2 local add, sum, chain, softmax, matmul = s.add, s.sum, s.chain, s.softmax, s.matmul local noop = testing.noop local g = s.g local a12, a48, a96, a144, o8, o12, o32, o96 = g.a12, g.a48, g.a96, g.a144, g.o8, g.o12, g.o32, g.o96 local add12, column, row, heads, dense, columnFast, rowFast, headsFast, denseFast = g.add12, g.column, g.row, g.heads, g.dense, g.columnFast, g.rowFast, g.headsFast, g.denseFast local sub12, where12, sigmoid12, denseSigmoid = g.sub12, g.where12, g.sigmoid12, g.denseSigmoid local argmax12, logSumExp12, top12, denseArgmax, o3 = g.argmax12, g.logSumExp12, g.top12, g.denseArgmax, g.o3 local picks, o144, gather12, scatter12, gatherDense = g.picks, g.o144, g.gather12, g.scatter12, g.gatherDense local a128, b128, o128, each8, one4, a16, o16, nearest = g.a128, g.b128, g.o128, g.each8, g.one4, g.a16, g.o16, g.nearest local denseBoth, denseThree, layer, p96 = g.denseBoth, g.denseThree, g.layer, g.p96 for _ = 1, {CALLS} do {call} end"
+            "local s = shared.state local a, o, o1, t, t2 = s.a, s.o, s.o1, s.t, s.t2 local add, sum, chain, softmax, matmul = s.add, s.sum, s.chain, s.softmax, s.matmul local noop = testing.noop local g = s.g local a12, a48, a96, a144, o8, o12, o32, o96 = g.a12, g.a48, g.a96, g.a144, g.o8, g.o12, g.o32, g.o96 local add12, column, row, heads, dense, columnFast, rowFast, headsFast, denseFast = g.add12, g.column, g.row, g.heads, g.dense, g.columnFast, g.rowFast, g.headsFast, g.denseFast local sub12, where12, sigmoid12, denseSigmoid = g.sub12, g.where12, g.sigmoid12, g.denseSigmoid local argmax12, logSumExp12, top12, denseArgmax, o3 = g.argmax12, g.logSumExp12, g.top12, g.denseArgmax, g.o3 local picks, o144, gather12, scatter12, gatherDense = g.picks, g.o144, g.gather12, g.scatter12, g.gatherDense local a128, b128, o128, each8, one4, a16, o16, nearest = g.a128, g.b128, g.o128, g.each8, g.one4, g.a16, g.o16, g.nearest local denseBoth, denseThree, layer, p96 = g.denseBoth, g.denseThree, g.layer, g.p96 local descent, o4, n144, n12, small96, classes, small144, small12 = g.descent, g.o4, g.n144, g.n12, g.small96, g.classes, g.small144, g.small12 for _ = 1, {CALLS} do {call} end"
         )
     };
     for (name, call) in [
@@ -1538,6 +1603,7 @@ fn overhead() {
         ("biased 8x12x12", "layer:runInto(o96, a96, a144, a12)"),
         ("dense and argmax 8x12x12", "denseBoth:runInto(o96, o8, a96, a144, a12)"),
         ("product dense argmax", "denseThree:runInto(p96, o96, o8, a96, a144, a12)"),
+        ("descent step 8x12x12", "descent:runInto(o4, n144, n12, small96, classes, small144, small12)"),
     ] {
         let source = loop_of(call);
         let mut body = || runtime.exec(&source).unwrap();
