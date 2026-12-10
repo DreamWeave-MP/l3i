@@ -1,0 +1,93 @@
+-- The elementwise operations beyond add, mul and relu, from a script: each bound method on values
+-- that tell it from its neighbours, and the generated Luau loop against the kernels and the
+-- reference on every pairing of the bit patterns below. NaN payloads are not promised.
+local bits={0,0x80000000,1,0x80000001,0x7f800000,0xff800000,0x7fc00001,0x3f800001,
+ 0x40490fdb,0xc0490fdb,0x3f000000,0x00800000,0x7f7fffff,0xff7fffff,0x3eaaaaab,0x41200000,0xbf800000}
+local n=#bits
+local m=n*n
+local a,b,c=buffer.create(m*4),buffer.create(m*4),buffer.create(m*4)
+for i=0,n-1 do for j=0,n-1 do
+ local at=(i*n+j)*4
+ buffer.writeu32(a,at,bits[i+1]); buffer.writeu32(b,at,bits[j+1]); buffer.writeu32(c,at,bits[(i+2*j)%n+1])
+end end
+local x,y,z=compute.slot(0,1,m),compute.slot(1,1,m),compute.slot(2,1,m)
+local cases={
+ {'sub',x:sub(y),2},{'div',x:div(y),2},{'min',x:min(y),2},{'max',x:max(y),2},
+ {'abs',x:abs(),1},{'sqrt',x:sqrt(),1},{'rsqrt',x:rsqrt(),1},
+ {'clamp',x:clamp(-1,1),1},{'clamp crossed',x:clamp(1,-1),1},{'clamp to nan',x:clamp(0/0,1),1},
+ {'clamp zeros',x:clamp(-0,0),1},{'clamp open',x:clamp(-math.huge,math.huge),1},
+ {'scale',x:scale(3),1},{'scale by a third',x:scale(1/3),1},
+ {'where',x:where(y,z),3},
+ {'sub of a constant',x:sub(compute.constant(0.1)),1},{'sub from a constant',compute.constant(0.1):sub(x),1},
+ {'div by a constant',x:div(compute.constant(3)),1},{'min with a constant',x:min(compute.constant(-0)),1},
+ {'max with a constant',x:max(compute.constant(0)),1},
+ {'chain',x:sub(y):abs():sqrt():min(z):clamp(0,2):where(x,y):max(x:div(z)):rsqrt(),3},
+}
+local inputs={a,b,c}
+local out,direct=buffer.create(m*4),buffer.create(m*4)
+for _,case in cases do
+ local name,expression,arity=case[1],case[2],case[3]
+ local program=expression:compile()
+ local given,tensors={},{}
+ for i=1,arity do given[i]=inputs[i]; tensors[i]=compute.f32(inputs[i],1,m) end
+ program:native()(given,out)
+ program:runInto(direct,table.unpack(given))
+ local expected=program:runReference(table.unpack(tensors)):read()
+ local fast=expression:compileFast():run(table.unpack(tensors)):read()
+ for i=0,m-1 do
+  local want=buffer.readf32(expected,i*4)
+  for label,got in {lowered=out,kernels=direct,fast=fast} do
+   local value=buffer.readf32(got,i*4)
+   assert((value~=value and want~=want) or buffer.readu32(got,i*4)==buffer.readu32(expected,i*4),
+    `{name}: {label} at {i}: {value} for {want}`)
+  end
+ end
+end
+
+-- What each method computes, on values a person can check.
+local function one(expression,...)
+ local given={...}
+ local buffers={}
+ for i,value in given do local held=buffer.create(4); buffer.writef32(held,0,value); buffers[i]=held end
+ local result=buffer.create(4)
+ expression:compile():runInto(result,table.unpack(buffers))
+ return buffer.readf32(result,0)
+end
+local p,q,r=compute.slot(0,1,1),compute.slot(1,1,1),compute.slot(2,1,1)
+assert(one(p:sub(q),5,3)==2 and one(p:div(q),6,4)==1.5)
+assert(one(p:min(q),5,3)==3 and one(p:max(q),5,3)==5)
+assert(one(p:abs(),-2.5)==2.5 and one(p:sqrt(),9)==3 and one(p:rsqrt(),16)==0.25)
+assert(one(p:scale(-2),4)==-8)
+assert(one(p:clamp(0,1),7)==1 and one(p:clamp(0,1),-7)==0 and one(p:clamp(0,1),0.5)==0.5)
+assert(one(p:clamp(1,0),7)==0 and one(p:clamp(1,0),-7)==0)
+assert(one(p:where(q,r),1,2,3)==1 and one(p:where(q,r),1,0,3)==3 and one(p:where(q,r),1,-2,3)==3)
+assert(one(p:where(q,r),1,0/0,3)==3)
+assert(1/one(p:min(q),0,-0)==-math.huge and 1/one(p:min(q),-0,0)==-math.huge)
+assert(1/one(p:max(q),0,-0)==math.huge and 1/one(p:max(q),-0,0)==math.huge)
+local nan=one(p:min(q),0/0,1); assert(nan~=nan)
+nan=one(p:max(q),1,0/0); assert(nan~=nan)
+assert(one(p:rsqrt(),0)==math.huge and one(p:rsqrt(),-0)==-math.huge)
+
+-- a > b is a difference greater than zero.
+assert(one(p:where(p:sub(q),q),5,3)==5 and one(p:where(p:sub(q),q),3,5)==5 and one(p:where(p:sub(q),q),4,4)==4)
+
+-- Malformed calls raise and build nothing.
+local nodes=compute.used()
+for _,bad in {
+ function() return (p :: any):sub() end,
+ function() return (p :: any):where(q) end,
+ function() return (p :: any):clamp(0) end,
+ function() return (p :: any):clamp('low',1) end,
+ function() return (p :: any):scale() end,
+ function() return (p :: any):abs():sqrt():min(3) end,
+ function() return p:sub(compute.slot(1,2,3):add(compute.slot(2,3,2))) end,
+} do assert(not pcall(bad)) end
+assert(compute.used()==nodes)
+
+-- The shader's exact mode takes a difference and names what it refuses.
+assert(type((x:sub(y):compile() :: any):shader_source('integer-exact'))=='string')
+for name,expression in {min=x:min(y),div=x:div(y),sqrt=x:sqrt(),clamp=x:clamp(0,1),where=x:where(y,z)} do
+ local ok,refusal=pcall(function() return (expression:compile() :: any):shader_source('integer-exact') end)
+ assert(not ok and string.find(tostring(refusal),'does not lower '..name,1,true),name)
+end
+print('elementwise operations verified across the reference, the kernels and the generated Luau loop')

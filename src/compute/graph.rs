@@ -88,11 +88,37 @@ enum Op {
     Add(Expr, Expr),
     Mul(Expr, Expr),
     Relu(Expr),
+    Pair(Pair, Expr, Expr),
+    Map(Map, Expr),
+    Clamp(Expr, f32, f32),
+    Keep(Expr, Expr, Expr),
     SumRows(Expr),
     Softmax(Expr),
     Transpose(Expr),
     Normalize(Expr, f64, bool),
     MatMul(Expr, Expr),
+}
+/// An elementwise operation of two values that is not addition or multiplication. What each computes
+/// is [`Pair::of`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pair {
+    Sub,
+    Div,
+    Min,
+    Max,
+}
+impl Pair {
+    pub const ALL: [Self; 4] = [Self::Sub, Self::Div, Self::Min, Self::Max];
+}
+/// An elementwise operation of one value. What each computes is [`Map::of`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Map {
+    Abs,
+    Sqrt,
+    Rsqrt,
+}
+impl Map {
+    pub const ALL: [Self; 3] = [Self::Abs, Self::Sqrt, Self::Rsqrt];
 }
 #[derive(Debug)]
 struct Node {
@@ -141,6 +167,32 @@ impl Expr {
     }
     pub fn relu(&self) -> Result<Self> {
         Self::new(self.0.shape, Op::Relu(self.clone()), 1 + self.0.depth, self.0.lease.domain.clone())
+    }
+    /// `operation` of this and `rhs`, in that order, with dimension-one broadcasting.
+    pub fn pair(&self, operation: Pair, rhs: &Self) -> Result<Self> {
+        self.binary(rhs, self.0.shape.broadcast(rhs.0.shape)?, Op::Pair(operation, self.clone(), rhs.clone()))
+    }
+    /// `operation` of each element.
+    pub fn map(&self, operation: Map) -> Result<Self> {
+        Self::new(self.0.shape, Op::Map(operation, self.clone()), 1 + self.0.depth, self.0.lease.domain.clone())
+    }
+    /// Each element times `factor`: a multiplication by that constant.
+    pub fn scale(&self, factor: f32) -> Result<Self> {
+        self.mul(&Self::constant(factor, self.0.lease.domain.clone())?)
+    }
+    /// Each element held between two constants: [`crate::compute::math::clamp`].
+    pub fn clamp(&self, least: f32, most: f32) -> Result<Self> {
+        Self::new(self.0.shape, Op::Clamp(self.clone(), least, most), 1 + self.0.depth, self.0.lease.domain.clone())
+    }
+    /// This where `condition` is greater than zero and `other` elsewhere, the three broadcast together:
+    /// [`crate::compute::math::keep`].
+    pub fn keep(&self, condition: &Self, other: &Self) -> Result<Self> {
+        self.same_domain(condition)?;
+        self.same_domain(other)?;
+        let shape = self.0.shape.broadcast(condition.0.shape)?.broadcast(other.0.shape)?;
+        let depth = 1 + self.0.depth.max(condition.0.depth).max(other.0.depth);
+        let op = Op::Keep(self.clone(), condition.clone(), other.clone());
+        Self::new(shape, op, depth, self.0.lease.domain.clone())
     }
     /// Accurate RMS or population layer normalization; epsilon is finite and positive.
     pub fn normalize(&self, epsilon: f64, center: bool) -> Result<Self> {
@@ -206,6 +258,14 @@ impl Expr {
                 Op::Transpose(a) => Instruction::Transpose(visit(a, ids, steps)?),
                 Op::SumRows(a) => Instruction::SumRows(visit(a, ids, steps)?),
                 Op::Relu(a) => Instruction::Relu(visit(a, ids, steps)?),
+                Op::Pair(operation, a, b) => {
+                    Instruction::Pair(*operation, visit(a, ids, steps)?, visit(b, ids, steps)?)
+                }
+                Op::Map(operation, a) => Instruction::Map(*operation, visit(a, ids, steps)?),
+                Op::Clamp(a, least, most) => Instruction::Clamp(visit(a, ids, steps)?, *least, *most),
+                Op::Keep(a, condition, other) => {
+                    Instruction::Keep(visit(a, ids, steps)?, visit(condition, ids, steps)?, visit(other, ids, steps)?)
+                }
             };
             if steps.len() >= MAX_NODES {
                 return Err(error("graph node budget exceeded"));
@@ -229,11 +289,34 @@ pub enum Instruction {
     Add(usize, usize),
     Mul(usize, usize),
     Relu(usize),
+    Pair(Pair, usize, usize),
+    Map(Map, usize),
+    /// A value, and the least and the most it may be.
+    Clamp(usize, f32, f32),
+    /// A value, the condition that keeps it and the value elsewhere.
+    Keep(usize, usize, usize),
     SumRows(usize),
     Softmax(usize),
     Transpose(usize),
     Normalize(usize, f64, bool),
     MatMul(usize, usize),
+}
+impl Instruction {
+    /// The values an elementwise operation reads, in order. Other instructions read none this way.
+    pub(crate) fn reads(self) -> [Option<usize>; 3] {
+        match self {
+            Self::Add(a, b) | Self::Mul(a, b) | Self::Pair(_, a, b) => [Some(a), Some(b), None],
+            Self::Relu(a) | Self::Map(_, a) | Self::Clamp(a, ..) => [Some(a), None, None],
+            Self::Keep(a, condition, other) => [Some(a), Some(condition), Some(other)],
+            Self::Slot(_)
+            | Self::Constant(_)
+            | Self::SumRows(_)
+            | Self::Softmax(_)
+            | Self::Transpose(_)
+            | Self::Normalize(..)
+            | Self::MatMul(..) => [None; 3],
+        }
+    }
 }
 /// One typed value in the validated topological plan.
 #[derive(Clone, Copy, Debug)]

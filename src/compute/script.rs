@@ -10,10 +10,10 @@ use std::sync::Arc;
 
 use crate::bind::{Call, VarArgs};
 use crate::compute::kernels::Inline;
-use crate::compute::{Budget, Domain, Executor, Expr, Limits, Numeric, Program, Shape, Tensor, View};
+use crate::compute::{Budget, Domain, Executor, Expr, Limits, Map, Numeric, Pair, Program, Shape, Tensor, View};
 use crate::convert::{BufferView, Exact, NewBuffer};
 use crate::error::{Error, Result};
-use crate::extension::{Extension, ExtensionDescriptor, InstallContext, TagPolicy};
+use crate::extension::{Extension, ExtensionDescriptor, InstallContext, TagPolicy, UserdataBuilder};
 use crate::userdata::{Owned, Userdata};
 
 const EXTENSION_ID: &str = "dream.compute";
@@ -322,6 +322,7 @@ fn describe_expression(d: &mut ExtensionDescriptor) {
     binary!("mul", mul, "Elementwise product, with dimension-one broadcasting.");
     binary!("matmul", matmul, "The matrix product.");
     unary!("relu", relu, "Each element clamped below at +0.");
+    describe_elementwise(&mut expression);
     unary!("softmax", softmax, "Each row's accurate softmax.");
     unary!("sumRows", sum_rows, "Each row's sum, added in column order from +0, as a one-column matrix.");
     unary!("transpose", transpose, "Rows and columns exchanged.");
@@ -347,6 +348,70 @@ fn describe_expression(d: &mut ExtensionDescriptor) {
         .method("compileFast", |a: &ScriptExpression, call: &Call<'_>| a.compile(call, Numeric::Fast))
         .signature("(self): dream_compute_Program")
         .doc("A reusable program that may fuse multiply-add where the CPU has it and reorder the additions of long dot products. Results can differ from compile's and between CPUs with and without FMA, by what any summation order can differ by.");
+}
+
+/// The elementwise operations beyond `add`, `mul` and `relu`.
+fn describe_elementwise(expression: &mut UserdataBuilder<'_, ScriptExpression>) {
+    macro_rules! pair {
+        ($operation:expr, $doc:literal) => {
+            expression
+                .method($operation.name(), |a: &ScriptExpression, call: &Call<'_>, b: &ScriptExpression| {
+                    a.derive(call, || a.expression.pair($operation, &b.expression))
+                })
+                .signature("(self, other: dream_compute_Expression): dream_compute_Expression")
+                .doc($doc);
+        };
+    }
+    macro_rules! map {
+        ($operation:expr, $doc:literal) => {
+            expression
+                .method($operation.name(), |a: &ScriptExpression, call: &Call<'_>| {
+                    a.derive(call, || a.expression.map($operation))
+                })
+                .signature("(self): dream_compute_Expression")
+                .doc($doc);
+        };
+    }
+    pair!(Pair::Sub, "Elementwise difference, with dimension-one broadcasting.");
+    pair!(
+        Pair::Div,
+        "Elementwise quotient, with dimension-one broadcasting. A division by zero gives an infinity, and zero by zero NaN."
+    );
+    pair!(
+        Pair::Min,
+        "The lesser of each two elements, with dimension-one broadcasting: NaN if either is, and -0 of the two zeros."
+    );
+    pair!(
+        Pair::Max,
+        "The greater of each two elements, with dimension-one broadcasting: NaN if either is, and +0 of the two zeros."
+    );
+    map!(Map::Abs, "Each element's magnitude.");
+    map!(Map::Sqrt, "Each element's square root, rounded once: NaN below zero.");
+    map!(
+        Map::Rsqrt,
+        "One over each element's square root, the root and the quotient each rounded: an infinity at zero, NaN below it."
+    );
+    expression
+        .method("scale", |a: &ScriptExpression, call: &Call<'_>, factor: f32| {
+            a.derive(call, || a.expression.scale(factor))
+        })
+        .signature("(self, factor: number): dream_compute_Expression")
+        .doc("Each element times a constant.");
+    expression
+        .method("clamp", |a: &ScriptExpression, call: &Call<'_>, least: f32, most: f32| {
+            a.derive(call, || a.expression.clamp(least, most))
+        })
+        .signature("(self, least: number, most: number): dream_compute_Expression")
+        .doc("Each element held between two constants: min(max(x, least), most), so the upper one where they cross, and NaN for a NaN element or bound.");
+    expression
+        .method(
+            "where",
+            |a: &ScriptExpression, call: &Call<'_>, condition: &ScriptExpression, other: &ScriptExpression| {
+                a.derive(call, || a.expression.keep(&condition.expression, &other.expression))
+            },
+        )
+        .signature("(self, condition: dream_compute_Expression, other: dream_compute_Expression): dream_compute_Expression")
+        .doc("This where the condition is greater than zero and the other value elsewhere, which is where the condition is zero, negative or NaN. The three broadcast together.");
 }
 
 fn describe_program(d: &mut ExtensionDescriptor) {

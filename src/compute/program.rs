@@ -5,11 +5,11 @@
 //! constants fold with the same f32 operations the kernels perform. A `Program` is immutable,
 //! `Send + Sync`, and can run concurrently against any compatible inputs.
 use crate::Result;
-use crate::compute::graph::{Instruction, Lease, Step};
+use crate::compute::graph::{Instruction, Lease, Map, Pair, Step};
 use crate::compute::kernels::{self, CHUNK, Element, Isa, Rows, Source};
 use crate::compute::storage::{Aligned, Unwritten};
 use crate::compute::storage::{Allocation, PreparedSide};
-use crate::compute::{Budget, Executor, Shape, Tensor, View, error, reduction};
+use crate::compute::{Budget, Executor, Shape, Tensor, View, error, math, reduction};
 use std::fmt::Write;
 use std::sync::{Arc, Mutex};
 
@@ -38,6 +38,32 @@ pub(crate) enum Kind {
     Mul,
     Relu,
     Copy,
+    /// `a` and `b`, in that order.
+    Pair(Pair),
+    Map(Map),
+    /// `a` between the constants `b` and `c`.
+    Clamp,
+    /// `a` where `b` is greater than zero, and `c` elsewhere.
+    Keep,
+}
+impl Kind {
+    /// Whether a kernel of this kind is a tile by itself: its loop is compiled for it alone.
+    fn alone(self) -> bool {
+        matches!(self, Self::Pair(_) | Self::Map(_) | Self::Clamp | Self::Keep)
+    }
+    /// The step a kernel of this kind is in a tile.
+    fn op(self) -> Op {
+        match self {
+            Self::Add => Op::Add,
+            Self::Mul => Op::Mul,
+            Self::Relu => Op::Relu,
+            Self::Copy => Op::None,
+            Self::Pair(operation) => Op::Pair(operation),
+            Self::Map(operation) => Op::Map(operation),
+            Self::Clamp => Op::Clamp,
+            Self::Keep => Op::Keep,
+        }
+    }
 }
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Operand {
@@ -50,13 +76,15 @@ pub(crate) enum Dst {
     Register(u16),
     Output,
 }
-/// One bulk operation: `dst = kind(a, b)` over a chunk. `dst` is never `a` or `b`.
+/// One bulk operation: `dst = kind(a, b, c)` over a chunk. `dst` is never an operand. Operands a kind
+/// does not read are the constant zero.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Kernel {
     pub(crate) kind: Kind,
     pub(crate) dst: Dst,
     pub(crate) a: Operand,
     pub(crate) b: Operand,
+    pub(crate) c: Operand,
 }
 /// Steps one compiled loop can hold.
 pub(crate) const TILE_STEPS: usize = 3;
@@ -79,6 +107,13 @@ pub(crate) enum Op {
     AddMul,
     /// `value * x + c` for each of the tile's coefficients in turn: Horner's rule. A tile's only step.
     Horner,
+    /// The value and `x`, in that order. A tile's only step, as the three below are.
+    Pair(Pair),
+    Map(Map),
+    /// The value between the constants `x` and `y`.
+    Clamp,
+    /// The value where `x` is greater than zero, and `y` elsewhere.
+    Keep,
 }
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TileStep {
@@ -878,7 +913,8 @@ fn products(code: &[Kernel], uses: &[usize], index: usize, numeric: Numeric) -> 
     // reads that.
     let next = |dst: Dst, at: usize| -> Option<(&Kernel, Operand)> {
         let Dst::Register(r) = dst else { return None };
-        let kernel = code.get(at).filter(|kernel| kernel.kind != Kind::Copy && uses[r as usize] == 1)?;
+        let joins = |kernel: &&Kernel| kernel.kind != Kind::Copy && !kernel.kind.alone() && uses[r as usize] == 1;
+        let kernel = code.get(at).filter(joins)?;
         let binary = kernel.kind != Kind::Relu;
         match (reads(kernel.a, r), binary && reads(kernel.b, r)) {
             (true, false) => Some((kernel, if binary { kernel.b } else { Operand::Constant(0.0) })),
@@ -924,16 +960,12 @@ fn products(code: &[Kernel], uses: &[usize], index: usize, numeric: Numeric) -> 
 fn tile(code: &[Kernel], numeric: Numeric) -> Vec<Tile> {
     let limit = if numeric == Numeric::Fast { FAST_TILE_STEPS } else { TILE_STEPS };
     let binary = |kernel: &Kernel| matches!(kernel.kind, Kind::Add | Kind::Mul);
-    let op = |kernel: &Kernel| match kernel.kind {
-        Kind::Add => Op::Add,
-        Kind::Mul => Op::Mul,
-        Kind::Relu => Op::Relu,
-        Kind::Copy => Op::None,
-    };
-    // Each value is one virtual register here, so its reader count decides whether it can merge.
+    let op = |kernel: &Kernel| kernel.kind.op();
+    // Each value is one virtual register here, so its reader count decides whether it can merge. An
+    // operand a kind does not read is a constant.
     let mut uses = vec![0usize; code.len()];
     for kernel in code {
-        for operand in [Some(kernel.a), binary(kernel).then_some(kernel.b)].into_iter().flatten() {
+        for operand in [kernel.a, kernel.b, kernel.c] {
             if let Operand::Register(r) = operand {
                 uses[r as usize] += 1;
             }
@@ -959,6 +991,19 @@ fn tile(code: &[Kernel], numeric: Numeric) -> Vec<Tile> {
         }
         let first = code[index];
         let mut dst = first.dst;
+        if first.kind.alone() {
+            let steps = [TileStep { op: op(&first), x: first.b, y: first.c }, NO_STEP, NO_STEP];
+            tiles.push(Tile {
+                dst,
+                start: first.a,
+                steps,
+                coefficients: [0.0; MOST_DEGREE],
+                degree: 0,
+                rectified: false,
+            });
+            index += 1;
+            continue;
+        }
         let mut steps: Vec<TileStep> = Vec::with_capacity(TILE_STEPS);
         if first.kind != Kind::Copy {
             steps.push(TileStep {
@@ -968,7 +1013,7 @@ fn tile(code: &[Kernel], numeric: Numeric) -> Vec<Tile> {
             });
         }
         while let (Dst::Register(r), Some(next)) = (dst, code.get(index + 1)) {
-            if next.kind == Kind::Copy {
+            if next.kind == Kind::Copy || next.kind.alone() {
                 break;
             }
             // The next kernel must read the running value exactly once, and nothing after it may
@@ -1063,6 +1108,27 @@ fn operands(tile: &Tile) -> impl Iterator<Item = Operand> + '_ {
     std::iter::once(tile.start).chain(tile.steps.iter().flat_map(|step| [step.x, step.y]))
 }
 
+/// What an elementwise instruction gives for constant operands, `None` unless every one it reads is
+/// given: the very f32 operation the kernel would perform.
+fn folded(op: Instruction, given: [Option<f32>; 3]) -> Option<f32> {
+    Some(match (op, given) {
+        (Instruction::Add(..), [Some(a), Some(b), _]) => a + b,
+        (Instruction::Mul(..), [Some(a), Some(b), _]) => a * b,
+        (Instruction::Relu(_), [Some(value), ..]) => {
+            if value <= 0.0 {
+                0.0
+            } else {
+                value
+            }
+        }
+        (Instruction::Pair(operation, ..), [Some(a), Some(b), _]) => operation.of(a, b),
+        (Instruction::Map(operation, _), [Some(value), ..]) => operation.of(value),
+        (Instruction::Clamp(_, least, most), [Some(value), ..]) => math::clamp(value, least, most),
+        (Instruction::Keep(..), [Some(value), Some(condition), Some(other)]) => math::keep(value, condition, other),
+        _ => return None,
+    })
+}
+
 /// Plans one materialized elementwise root over the steps it needs.
 #[allow(clippy::too_many_lines)] // One linear pass over the nodes; splitting it hides the invariants.
 fn plan_elementwise(steps: &[Step], root: usize, boundary: &[Option<Value>], numeric: Numeric) -> Elementwise {
@@ -1073,20 +1139,8 @@ fn plan_elementwise(steps: &[Step], root: usize, boundary: &[Option<Value>], num
         if !needed[id] || (id != root && boundary[id].is_some()) {
             continue;
         }
-        let mut read = |operand: usize| needed[operand] = true;
-        match steps[id].op {
-            Instruction::Add(a, b) | Instruction::Mul(a, b) => {
-                read(a);
-                read(b);
-            }
-            Instruction::Relu(a) => read(a),
-            Instruction::Slot(_)
-            | Instruction::Constant(_)
-            | Instruction::SumRows(_)
-            | Instruction::Softmax(_)
-            | Instruction::Transpose(_)
-            | Instruction::Normalize(..)
-            | Instruction::MatMul(..) => (),
+        for operand in steps[id].op.reads().into_iter().flatten() {
+            needed[operand] = true;
         }
     }
     let mut planned: Vec<Option<Planned>> = vec![None; root + 1];
@@ -1101,23 +1155,14 @@ fn plan_elementwise(steps: &[Step], root: usize, boundary: &[Option<Value>], num
             Some(Planned::Constant(v)) => Some(v),
             _ => None,
         };
-        let operands = match steps[id].op {
-            Instruction::Add(a, b) | Instruction::Mul(a, b) => (a, Some(b)),
-            Instruction::Relu(a) => (a, None),
-            Instruction::Constant(v) => {
-                planned[id] = Some(Planned::Constant(v));
-                continue;
-            }
-            Instruction::Slot(_)
-            | Instruction::SumRows(_)
-            | Instruction::Softmax(_)
-            | Instruction::Transpose(_)
-            | Instruction::Normalize(..)
-            | Instruction::MatMul(..) => {
-                let value = boundary[id].expect("slots and matmuls are materialized");
-                planned[id] = Some(Planned::Source(value));
-                continue;
-            }
+        if let Instruction::Constant(v) = steps[id].op {
+            planned[id] = Some(Planned::Constant(v));
+            continue;
+        }
+        let [Some(first), second, third] = steps[id].op.reads() else {
+            let value = boundary[id].expect("slots and matmuls are materialized");
+            planned[id] = Some(Planned::Source(value));
+            continue;
         };
         if id != root
             && let Some(value) = boundary[id]
@@ -1125,16 +1170,9 @@ fn plan_elementwise(steps: &[Step], root: usize, boundary: &[Option<Value>], num
             planned[id] = Some(Planned::Source(value));
             continue;
         }
-        let a = planned[operands.0].expect("topological");
-        let b = operands.1.map(|b| planned[b].expect("topological"));
-        // Constant folding performs the very f32 operation the kernel would.
-        let folded = match (steps[id].op, constant(Some(a)), b.and_then(|b| constant(Some(b)))) {
-            (Instruction::Add(..), Some(x), Some(y)) => Some(x + y),
-            (Instruction::Mul(..), Some(x), Some(y)) => Some(x * y),
-            (Instruction::Relu(_), Some(x), _) => Some(if x <= 0.0 { 0.0 } else { x }),
-            _ => None,
-        };
-        if let Some(value) = folded {
+        let [second, third] = [second, third].map(|read| read.map(|read| planned[read].expect("topological")));
+        let first = planned[first].expect("topological");
+        if let Some(value) = folded(steps[id].op, [Some(first), second, third].map(constant)) {
             planned[id] = Some(Planned::Constant(value));
             continue;
         }
@@ -1155,8 +1193,9 @@ fn plan_elementwise(steps: &[Step], root: usize, boundary: &[Option<Value>], num
                 )
             }
         };
-        let a_operand = operand(a);
-        let b_operand = b.map_or(Operand::Constant(0.0), &mut operand);
+        let a_operand = operand(first);
+        let mut b_operand = second.map_or(Operand::Constant(0.0), &mut operand);
+        let mut c_operand = third.map_or(Operand::Constant(0.0), &mut operand);
         let dst = if id == root {
             Dst::Output
         } else {
@@ -1166,9 +1205,21 @@ fn plan_elementwise(steps: &[Step], root: usize, boundary: &[Option<Value>], num
         let kind = match steps[id].op {
             Instruction::Add(..) => Kind::Add,
             Instruction::Mul(..) => Kind::Mul,
+            // Taking a constant away is adding its negation, bit for bit, and an addition joins a tile.
+            Instruction::Pair(Pair::Sub, ..) if let Operand::Constant(taken) = b_operand => {
+                b_operand = Operand::Constant(-taken);
+                Kind::Add
+            }
+            Instruction::Pair(operation, ..) => Kind::Pair(operation),
+            Instruction::Map(operation, _) => Kind::Map(operation),
+            Instruction::Clamp(_, least, most) => {
+                (b_operand, c_operand) = (Operand::Constant(least), Operand::Constant(most));
+                Kind::Clamp
+            }
+            Instruction::Keep(..) => Kind::Keep,
             _ => Kind::Relu,
         };
-        code.push(Kernel { kind, dst, a: a_operand, b: b_operand });
+        code.push(Kernel { kind, dst, a: a_operand, b: b_operand, c: c_operand });
         if let Dst::Register(r) = dst {
             planned[id] = Some(Planned::Register(r));
         }
@@ -1183,7 +1234,13 @@ fn plan_elementwise(steps: &[Step], root: usize, boundary: &[Option<Value>], num
             }
             Planned::Register(r) => Operand::Register(r),
         };
-        code.push(Kernel { kind: Kind::Copy, dst: Dst::Output, a, b: Operand::Constant(0.0) });
+        code.push(Kernel {
+            kind: Kind::Copy,
+            dst: Dst::Output,
+            a,
+            b: Operand::Constant(0.0),
+            c: Operand::Constant(0.0),
+        });
     }
     let mut tiles = tile(&code, Numeric::Strict);
     let mut registers = allocate(&mut tiles);

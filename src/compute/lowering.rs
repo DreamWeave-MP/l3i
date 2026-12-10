@@ -1,8 +1,36 @@
 //! Lower a validated program into existing JSL/Luau and Jess shader frontends.
 //! These strings are compiler artifacts, not a new user-authored expression language.
 use crate::Result;
-use crate::compute::{Instruction, Program, Shape, error};
+use crate::compute::{Instruction, Map, Pair, Program, Shape, error};
 use std::fmt::Write;
+
+/// A Luau expression for `v`.
+fn literal(v: f32) -> String {
+    if v.is_nan() {
+        "(0/0)".into()
+    } else if v == f32::INFINITY {
+        "math.huge".into()
+    } else if v == f32::NEG_INFINITY {
+        "-math.huge".into()
+    } else {
+        format!("({:?})", f64::from(v))
+    }
+}
+/// A Luau expression for the lesser or the greater of two, as [`crate::compute::math`] defines them:
+/// NaN if either is, and between the two zeros the negative for the lesser and the positive for the
+/// greater. Luau's own `math.min` and `math.max` promise neither.
+fn extreme(a: &str, b: &str, lesser: bool) -> String {
+    let beyond = if lesser { '<' } else { '>' };
+    format!(
+        "(if {a} ~= {a} or {b} ~= {b} then 0/0 elseif {a} {beyond} {b} then {a} elseif {b} {beyond} {a} then {b} \
+         elseif {a} == 0 and 1/{a} {beyond} 0 then {a} else {b})"
+    )
+}
+
+/// The refusal of an operation the shader's integer-exact mode has no exact lowering for.
+fn unlowered(name: &str) -> String {
+    format!("shader integer-exact mode does not lower {name}")
+}
 
 impl Program {
     fn elementwise_slots(&self) -> Result<(Shape, usize)> {
@@ -44,17 +72,7 @@ impl Program {
         for (id, step) in self.steps.iter().enumerate() {
             let value = match step.op {
                 Instruction::Slot(slot) => format!("buffer.readf32(s{slot},i*4)"),
-                Instruction::Constant(v) => {
-                    if v.is_nan() {
-                        "(0/0)".into()
-                    } else if v == f32::INFINITY {
-                        "math.huge".into()
-                    } else if v == f32::NEG_INFINITY {
-                        "-math.huge".into()
-                    } else {
-                        format!("{:?}", f64::from(v))
-                    }
-                }
+                Instruction::Constant(v) => literal(v),
                 Instruction::Add(a, b) => {
                     writeln!(source, "local t{id}: vector = vector.create(v{a}+v{b},0,0)").unwrap();
                     format!("t{id}.x")
@@ -64,6 +82,34 @@ impl Program {
                     format!("t{id}.x")
                 }
                 Instruction::Relu(a) => format!("if v{a} <= 0 then 0 else v{a}"),
+                // A double's difference, quotient and square root round to the f32 ones: 53 bits are
+                // more than twice 24 and two.
+                Instruction::Pair(Pair::Sub, a, b) => {
+                    writeln!(source, "local t{id}: vector = vector.create(v{a}-v{b},0,0)").unwrap();
+                    format!("t{id}.x")
+                }
+                Instruction::Pair(Pair::Div, a, b) => {
+                    writeln!(source, "local t{id}: vector = vector.create(v{a}/v{b},0,0)").unwrap();
+                    format!("t{id}.x")
+                }
+                Instruction::Pair(Pair::Min, a, b) => extreme(&format!("v{a}"), &format!("v{b}"), true),
+                Instruction::Pair(Pair::Max, a, b) => extreme(&format!("v{a}"), &format!("v{b}"), false),
+                Instruction::Map(Map::Abs, a) => format!("math.abs(v{a})"),
+                Instruction::Map(Map::Sqrt, a) => {
+                    writeln!(source, "local t{id}: vector = vector.create(math.sqrt(v{a}),0,0)").unwrap();
+                    format!("t{id}.x")
+                }
+                Instruction::Map(Map::Rsqrt, a) => {
+                    writeln!(source, "local r{id}: vector = vector.create(math.sqrt(v{a}),0,0)").unwrap();
+                    writeln!(source, "local t{id}: vector = vector.create(1/r{id}.x,0,0)").unwrap();
+                    format!("t{id}.x")
+                }
+                Instruction::Clamp(a, least, most) => {
+                    writeln!(source, "local m{id}: number = {}", extreme(&format!("v{a}"), &literal(least), false))
+                        .unwrap();
+                    extreme(&format!("m{id}"), &literal(most), true)
+                }
+                Instruction::Keep(a, condition, other) => format!("if v{condition} > 0 then v{a} else v{other}"),
                 Instruction::MatMul(..)
                 | Instruction::SumRows(_)
                 | Instruction::Softmax(_)
@@ -93,6 +139,11 @@ impl Program {
                 Instruction::Add(a, b) => bounds[a] + bounds[b],
                 Instruction::Mul(a, b) => bounds[a] * bounds[b],
                 Instruction::Relu(a) => bounds[a],
+                Instruction::Pair(Pair::Sub, a, b) => bounds[a] + bounds[b],
+                Instruction::Pair(operation, ..) => return Err(error(&unlowered(operation.name()))),
+                Instruction::Map(operation, _) => return Err(error(&unlowered(operation.name()))),
+                Instruction::Clamp(..) => return Err(error(&unlowered("clamp"))),
+                Instruction::Keep(..) => return Err(error(&unlowered("where"))),
                 _ => return Err(error("unsupported shader integer-exact graph")),
             };
             if bound > 16_777_216.0 {
@@ -114,6 +165,10 @@ impl Program {
                 Instruction::Add(a, b) => format!("v{a}+v{b}"),
                 Instruction::Mul(a, b) => format!("v{a}*v{b}"),
                 Instruction::Relu(a) => format!("shader.max(v{a},shader.float(0))"),
+                Instruction::Pair(Pair::Sub, a, b) => format!("v{a}-v{b}"),
+                Instruction::Pair(..) | Instruction::Map(..) | Instruction::Clamp(..) | Instruction::Keep(..) => {
+                    unreachable!("refused with the bounds")
+                }
                 Instruction::MatMul(..)
                 | Instruction::SumRows(_)
                 | Instruction::Softmax(_)

@@ -4,32 +4,32 @@
 use crate::compute::*;
 use std::sync::Arc;
 
-fn domain() -> Arc<Domain> {
+pub(super) fn domain() -> Arc<Domain> {
     Domain::new(4096, 128)
 }
 fn bytes_of(values: &[f32]) -> Vec<u8> {
     values.iter().flat_map(|v| v.to_le_bytes()).collect()
 }
-fn tensor(values: &[f32], shape: Shape, budget: &Arc<Budget>) -> Tensor {
+pub(super) fn tensor(values: &[f32], shape: Shape, budget: &Arc<Budget>) -> Tensor {
     Tensor::import(&bytes_of(values), shape, budget).unwrap()
 }
-fn floats(bytes: &[u8]) -> Vec<f32> {
+pub(super) fn floats(bytes: &[u8]) -> Vec<f32> {
     bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
 }
-fn read(t: &Tensor) -> Vec<f32> {
+pub(super) fn read(t: &Tensor) -> Vec<f32> {
     floats(&t.readback().unwrap())
 }
 /// Bitwise equal, except that any NaN equals any NaN: payload bits are not promised.
 fn same(a: f32, b: f32) -> bool {
     (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
 }
-fn assert_same(actual: &[f32], expected: &[f32], context: &str) {
+pub(super) fn assert_same(actual: &[f32], expected: &[f32], context: &str) {
     assert_eq!(actual.len(), expected.len(), "{context}");
     for (i, (a, e)) in actual.iter().zip(expected).enumerate() {
         assert!(same(*a, *e), "{context}: element {i}: {a:?} ({:#x}) vs {e:?} ({:#x})", a.to_bits(), e.to_bits());
     }
 }
-fn isas() -> Vec<Isa> {
+pub(super) fn isas() -> Vec<Isa> {
     if Isa::detect() == Isa::Baseline { vec![Isa::Baseline] } else { vec![Isa::Baseline, Isa::Avx2] }
 }
 #[derive(Debug)]
@@ -41,28 +41,28 @@ impl Storage for Bytes {
 }
 
 /// Deterministic generator; every failure is reproducible from the seed in its message.
-struct Random(u64);
+pub(super) struct Random(pub(super) u64);
 impl Random {
-    fn next(&mut self) -> u64 {
+    pub(super) fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0
     }
-    fn below(&mut self, n: usize) -> usize {
+    pub(super) fn below(&mut self, n: usize) -> usize {
         usize::try_from(self.next() % n as u64).unwrap()
     }
     /// Same-magnitude finite values. Every add and product here rounds, so results are sensitive
     /// to reassociation, contraction and reordering, which edge values hide: a NaN poisons a whole
     /// sum, and wild exponents let one term dominate it.
-    fn moderate(&mut self) -> f32 {
+    pub(super) fn moderate(&mut self) -> f32 {
         let mantissa = u32::try_from(self.next() & 0x7f_ffff).unwrap();
         let sign = u32::try_from(self.next() & 1).unwrap() << 31;
         // Exponents 2^-1 and 2^0.
         f32::from_bits(sign | ((126 + u32::try_from(self.next() & 1).unwrap()) << 23) | mantissa)
     }
     /// Values that exercise every numerical edge the contract names.
-    fn value(&mut self) -> f32 {
+    pub(super) fn value(&mut self) -> f32 {
         match self.below(16) {
             0 => 0.0,
             1 => -0.0,
@@ -87,6 +87,44 @@ enum Model {
     Add(usize, usize),
     Mul(usize, usize),
     Relu(usize),
+    Pair(Pair, usize, usize),
+    Map(Map, usize),
+    Clamp(usize, f32, f32),
+    Keep(usize, usize, usize),
+}
+/// The contract's words for the lesser and the greater, written apart from the kernels' and the
+/// reference's: NaN if either is, the negative zero as the lesser and the positive as the greater.
+fn model_extreme(a: f32, b: f32, lesser: bool) -> f32 {
+    if a.is_nan() || b.is_nan() {
+        return f32::NAN;
+    }
+    if a == 0.0 && b == 0.0 {
+        let negative = a.is_sign_negative() || b.is_sign_negative();
+        let positive = a.is_sign_positive() || b.is_sign_positive();
+        return if lesser {
+            if negative { -0.0 } else { 0.0 }
+        } else if positive {
+            0.0
+        } else {
+            -0.0
+        };
+    }
+    if (a < b) == lesser { a } else { b }
+}
+fn model_pair(operation: Pair, a: f32, b: f32) -> f32 {
+    match operation {
+        Pair::Sub => a - b,
+        Pair::Div => a / b,
+        Pair::Min => model_extreme(a, b, true),
+        Pair::Max => model_extreme(a, b, false),
+    }
+}
+fn model_map(operation: Map, x: f32) -> f32 {
+    match operation {
+        Map::Abs => f32::from_bits(x.to_bits() << 1 >> 1),
+        Map::Sqrt => x.sqrt(),
+        Map::Rsqrt => x.sqrt().recip(),
+    }
 }
 fn evaluate(model: &[Model], inputs: &[(Vec<f32>, (usize, usize))], row: usize, col: usize) -> f32 {
     let mut values = Vec::with_capacity(model.len());
@@ -108,6 +146,13 @@ fn evaluate(model: &[Model], inputs: &[(Vec<f32>, (usize, usize))], row: usize, 
             Model::Relu(a) => {
                 let x: f32 = values[a];
                 if x <= 0.0 { 0.0 } else { x }
+            }
+            Model::Pair(operation, a, b) => model_pair(operation, values[a], values[b]),
+            Model::Map(operation, a) => model_map(operation, values[a]),
+            Model::Clamp(a, least, most) => model_extreme(model_extreme(values[a], least, false), most, true),
+            Model::Keep(a, condition, other) => {
+                let condition: f32 = values[condition];
+                if condition > 0.0 { values[a] } else { values[other] }
             }
         };
         values.push(value);
@@ -174,14 +219,45 @@ fn randomized_graphs_views_and_broadcasts_match_both_oracles() {
         let nodes = 1 + random.below(24);
         for _ in 0..nodes {
             let (a, b) = (random.below(exprs.len()), random.below(exprs.len()));
-            let (node, expr) = match random.below(5) {
+            let (node, expr) = match random.below(9) {
                 0 => {
                     let v = if moderate { random.moderate() } else { random.value() };
                     (Model::Constant(v), Expr::constant(v, domain.clone()).unwrap())
                 }
                 1 | 2 => (Model::Add(a, b), exprs[a].add(&exprs[b]).unwrap()),
                 3 => (Model::Mul(a, b), exprs[a].mul(&exprs[b]).unwrap()),
-                _ => (Model::Relu(a), exprs[a].relu().unwrap()),
+                4 => (Model::Relu(a), exprs[a].relu().unwrap()),
+                5 | 6 => {
+                    let operation = Pair::ALL[random.below(Pair::ALL.len())];
+                    (Model::Pair(operation, a, b), exprs[a].pair(operation, &exprs[b]).unwrap())
+                }
+                7 => match random.below(3) {
+                    0 => {
+                        let operation = Map::ALL[random.below(Map::ALL.len())];
+                        (Model::Map(operation, a), exprs[a].map(operation).unwrap())
+                    }
+                    1 => {
+                        let (least, most) = if moderate {
+                            (random.moderate(), random.moderate())
+                        } else {
+                            (random.value(), random.value())
+                        };
+                        (Model::Clamp(a, least, most), exprs[a].clamp(least, most).unwrap())
+                    }
+                    _ => {
+                        let v = if moderate { random.moderate() } else { random.value() };
+                        (Model::Mul(a, model.len()), {
+                            // The model's constant comes after the node that reads it, so it goes in first.
+                            model.push(Model::Constant(v));
+                            exprs.push(Expr::constant(v, domain.clone()).unwrap());
+                            exprs[a].scale(v).unwrap()
+                        })
+                    }
+                },
+                _ => {
+                    let other = random.below(exprs.len());
+                    (Model::Keep(a, b, other), exprs[a].keep(&exprs[b], &exprs[other]).unwrap())
+                }
             };
             model.push(node);
             exprs.push(expr);

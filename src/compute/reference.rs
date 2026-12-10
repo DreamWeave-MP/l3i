@@ -2,7 +2,7 @@
 //! It dispatches every instruction for every output element through the checked `View::at`,
 //! exactly as the first prototype did. It is deliberately not an optimized path.
 use crate::Result;
-use crate::compute::graph::Instruction;
+use crate::compute::graph::{Instruction, Map, Pair};
 use crate::compute::program::Program;
 use crate::compute::reduction::{LANES, exp_nonpositive};
 use crate::compute::{Budget, Tensor, View};
@@ -10,6 +10,68 @@ use std::sync::Arc;
 
 fn relu(value: f32) -> f32 {
     if value <= 0.0 { 0.0 } else { value }
+}
+/// The lesser, as the contract words it: NaN if either is, and of two equal values the negative zero.
+fn lesser(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() {
+        f32::NAN
+    } else if a == b {
+        if a.is_sign_negative() { a } else { b }
+    } else if a < b {
+        a
+    } else {
+        b
+    }
+}
+/// The greater: NaN if either is, and of two equal values the positive zero.
+fn greater(a: f32, b: f32) -> f32 {
+    if a.is_nan() || b.is_nan() {
+        f32::NAN
+    } else if a == b {
+        if a.is_sign_positive() { a } else { b }
+    } else if a > b {
+        a
+    } else {
+        b
+    }
+}
+fn pair(operation: Pair, a: f32, b: f32) -> f32 {
+    match operation {
+        Pair::Sub => a - b,
+        Pair::Div => a / b,
+        Pair::Min => lesser(a, b),
+        Pair::Max => greater(a, b),
+    }
+}
+fn map(operation: Map, value: f32) -> f32 {
+    match operation {
+        Map::Abs => value.abs(),
+        Map::Sqrt => value.sqrt(),
+        Map::Rsqrt => 1.0 / value.sqrt(),
+    }
+}
+fn kept(value: f32, condition: f32, other: f32) -> f32 {
+    if condition > 0.0 { value } else { other }
+}
+/// One element of what an elementwise instruction or a constant gives, its operands' elements read
+/// through `read`, and `None` for any other instruction.
+fn element(op: Instruction, read: impl Fn(usize) -> f32) -> Option<f32> {
+    Some(match op {
+        Instruction::Constant(value) => value,
+        Instruction::Add(a, b) => read(a) + read(b),
+        Instruction::Mul(a, b) => read(a) * read(b),
+        Instruction::Relu(a) => relu(read(a)),
+        Instruction::Pair(operation, a, b) => pair(operation, read(a), read(b)),
+        Instruction::Map(operation, a) => map(operation, read(a)),
+        Instruction::Clamp(a, least, most) => lesser(greater(read(a), least), most),
+        Instruction::Keep(a, condition, other) => kept(read(a), read(condition), read(other)),
+        Instruction::Slot(_)
+        | Instruction::MatMul(..)
+        | Instruction::SumRows(_)
+        | Instruction::Softmax(_)
+        | Instruction::Transpose(_)
+        | Instruction::Normalize(..) => return None,
+    })
 }
 
 impl Program {
@@ -53,57 +115,58 @@ impl Program {
             let value = |id: usize| values[id].borrow();
             for row in 0..rows {
                 for col in 0..cols {
-                    let result = match step.op {
-                        Instruction::Constant(v) => v,
-                        Instruction::Add(a, b) => value(a).at(row, col) + value(b).at(row, col),
-                        Instruction::Mul(a, b) => value(a).at(row, col) * value(b).at(row, col),
-                        Instruction::Relu(a) => relu(value(a).at(row, col)),
-                        Instruction::Normalize(a, epsilon, center) => {
-                            normalize_reference(value(a), row, col, epsilon, center)
-                        }
-                        Instruction::Softmax(a) => {
-                            let input = value(a);
-                            let width = input.shape.dims().1;
-                            let mut maximum = f64::NEG_INFINITY;
-                            let mut positive = 0u32;
-                            let mut nan = false;
-                            for c in 0..width {
-                                let v = input.at(row, c);
-                                nan |= v.is_nan();
-                                positive += u32::from(v == f32::INFINITY);
-                                maximum = maximum.max(f64::from(v));
+                    let elementwise = element(step.op, |id| value(id).at(row, col));
+                    let result = if let Some(result) = elementwise {
+                        result
+                    } else {
+                        match step.op {
+                            Instruction::Normalize(a, epsilon, center) => {
+                                normalize_reference(value(a), row, col, epsilon, center)
                             }
-                            let v = input.at(row, col);
-                            let probability = if nan {
-                                f64::NAN
-                            } else if positive != 0 {
-                                if v == f32::INFINITY { 1.0 / f64::from(positive) } else { 0.0 }
-                            } else if maximum == f64::NEG_INFINITY {
-                                0.0
-                            } else {
-                                let denominator =
-                                    lane_sum(width, |c| exp_nonpositive(f64::from(input.at(row, c)) - maximum));
-                                exp_nonpositive(f64::from(v) - maximum) / denominator
-                            };
-                            #[allow(clippy::cast_possible_truncation)]
-                            {
-                                probability as f32
+                            Instruction::Softmax(a) => {
+                                let input = value(a);
+                                let width = input.shape.dims().1;
+                                let mut maximum = f64::NEG_INFINITY;
+                                let mut positive = 0u32;
+                                let mut nan = false;
+                                for c in 0..width {
+                                    let v = input.at(row, c);
+                                    nan |= v.is_nan();
+                                    positive += u32::from(v == f32::INFINITY);
+                                    maximum = maximum.max(f64::from(v));
+                                }
+                                let v = input.at(row, col);
+                                let probability = if nan {
+                                    f64::NAN
+                                } else if positive != 0 {
+                                    if v == f32::INFINITY { 1.0 / f64::from(positive) } else { 0.0 }
+                                } else if maximum == f64::NEG_INFINITY {
+                                    0.0
+                                } else {
+                                    let denominator =
+                                        lane_sum(width, |c| exp_nonpositive(f64::from(input.at(row, c)) - maximum));
+                                    exp_nonpositive(f64::from(v) - maximum) / denominator
+                                };
+                                #[allow(clippy::cast_possible_truncation)]
+                                {
+                                    probability as f32
+                                }
                             }
-                        }
-                        Instruction::Transpose(a) => value(a).at(col, row),
-                        Instruction::SumRows(a) => {
-                            let input = value(a);
-                            (0..input.shape.dims().1).fold(0.0f32, |acc, c| acc + input.at(row, c))
-                        }
-                        Instruction::MatMul(a, b) => {
-                            let (a, b) = (value(a), value(b));
-                            let mut sum = 0.0f32;
-                            for k in 0..a.shape.dims().1 {
-                                sum += a.at(row, k) * b.at(k, col);
+                            Instruction::Transpose(a) => value(a).at(col, row),
+                            Instruction::SumRows(a) => {
+                                let input = value(a);
+                                (0..input.shape.dims().1).fold(0.0f32, |acc, c| acc + input.at(row, c))
                             }
-                            sum
+                            Instruction::MatMul(a, b) => {
+                                let (a, b) = (value(a), value(b));
+                                let mut sum = 0.0f32;
+                                for k in 0..a.shape.dims().1 {
+                                    sum += a.at(row, k) * b.at(k, col);
+                                }
+                                sum
+                            }
+                            _ => unreachable!("an input is already materialized, and the rest are elementwise"),
                         }
-                        Instruction::Slot(_) => unreachable!("input already materialized"),
                     };
                     let at = (row * cols + col) * 4;
                     output.bytes[at..at + 4].copy_from_slice(&result.to_le_bytes());
@@ -124,17 +187,7 @@ impl Program {
                 for (i, step) in self.steps.iter().enumerate() {
                     registers[i] = match step.op {
                         Instruction::Slot(id) => inputs[id].at(row, col),
-                        Instruction::Constant(v) => v,
-                        Instruction::Add(a, b) => registers[a] + registers[b],
-                        Instruction::Mul(a, b) => registers[a] * registers[b],
-                        Instruction::Relu(a) => relu(registers[a]),
-                        Instruction::MatMul(..)
-                        | Instruction::SumRows(_)
-                        | Instruction::Softmax(_)
-                        | Instruction::Transpose(_)
-                        | Instruction::Normalize(..) => {
-                            unreachable!("fused graphs have no matmul")
-                        }
+                        op => element(op, |id| registers[id]).expect("fused graphs have no matmul"),
                     };
                 }
                 let at = (row * cols + col) * 4;
