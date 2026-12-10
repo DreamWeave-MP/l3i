@@ -1,0 +1,43 @@
+diff --git a/benches/compute/cubecl/mod.rs b/benches/compute/cubecl/mod.rs
+index 9a3d79f..13dedce 100644
+--- a/benches/compute/cubecl/mod.rs
++++ b/benches/compute/cubecl/mod.rs
+@@ -806,6 +806,7 @@ fn ours_elementwise(
+     let (ab, bb) = (OnLines::new(&bytes_of(&a)), OnLines::new(&bytes_of(&b)));
+     let mut out = OnLines::new(&vec![0u8; n * 4]);
+     let (ab, bb, out) = (ab.bytes(), bb.bytes(), out.bytes_mut());
++    println!("addresses {label} n={n} a={} b={} out={} out-a={}", ab.as_ptr() as usize % 4096, bb.as_ptr() as usize % 4096, out.as_ptr() as usize % 4096, (out.as_ptr() as usize).wrapping_sub(ab.as_ptr() as usize) % 4096);
+     for threads in THREADS {
+         let pool = (threads > 1).then(|| pinned_pool(threads));
+         let part = n.div_ceil(threads);
+diff --git a/benches/compute/elementwise.rs b/benches/compute/elementwise.rs
+index d277150..f16cbc1 100644
+--- a/benches/compute/elementwise.rs
++++ b/benches/compute/elementwise.rs
+@@ -63,6 +63,9 @@ pub fn main() {
+             for numeric in [Numeric::Strict, Numeric::Fast] {
+                 let program = graph.compile_with(numeric).unwrap();
+                 let views = [tx.borrow(), ty.borrow()];
++                report(&format!("own_{name}_{numeric:?}"), elements, || {
++                    black_box(program.run(black_box(&[&tx, &ty]), &budget).unwrap());
++                });
+                 report(&format!("{name}_{numeric:?}"), elements, || {
+                     program.run_into(black_box(&views), black_box(&mut out), &budget).unwrap();
+                 });
+diff --git a/src/compute/storage.rs b/src/compute/storage.rs
+index 7c09aa9..53ce77f 100644
+--- a/src/compute/storage.rs
++++ b/src/compute/storage.rs
+@@ -116,10 +116,11 @@ pub(crate) struct Aligned {
+ unsafe impl Send for Aligned {}
+ // SAFETY: as above.
+ unsafe impl Sync for Aligned {}
++const PAGED: usize = 1 << 14;
+ impl Aligned {
+     const LINE: usize = 64;
+     fn layout(len: usize) -> Option<std::alloc::Layout> {
+-        std::alloc::Layout::from_size_align(len, Self::LINE).ok()
++        std::alloc::Layout::from_size_align(len, if len >= PAGED { 4096 } else { Self::LINE }).ok()
+     }
+     /// `None` if the allocator refuses, or `len` can't be the size of anything.
+     pub(crate) fn zeroed(len: usize) -> Option<Self> {

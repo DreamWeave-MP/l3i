@@ -75,6 +75,8 @@ mod carrier_cost;
 #[cfg(feature = "jit")]
 mod carrier_equivalence;
 mod comprehension;
+#[cfg(feature = "compute")]
+mod compute;
 #[cfg(feature = "data")]
 mod data;
 mod debug;

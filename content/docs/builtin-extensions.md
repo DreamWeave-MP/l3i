@@ -20,6 +20,7 @@ that requires its module type checks against the plan's definitions.
 | `dream.raster` | `@dream/raster` | `l3i::raster::RasterExtension` | always |
 | `dream.soft_render` | `@dream/soft-render` | `l3i::soft_render::SoftRenderExtension` | `soft-render` |
 | `dream.bytes` | `@dream/bytes` | `l3i::bytes::BytesExtension` | `bytes` |
+| `dream.compute` | `@dream/compute` | `l3i::compute::script::ComputeExtension` | `compute` |
 | `dream.data` | `@dream/data` | `l3i::data::DataExtension` | `data` (native loops need `jit`) |
 | `dream.intern` | `@dream/intern` | `l3i::intern::InternExtension` | `intern` |
 | `dream.intl` | `@dream/intl` | `l3i::intl::IntlExtension` | `intl` |
@@ -1065,6 +1066,76 @@ field), `argsort` through caller scratch (a spatial-index builder otherwise hand
 stable merge), buffer sinks (a spatial query writes a filtered index list into a caller buffer
 with a capacity), and thresholds held in locals (every comparison in those loops is against a
 local). Nothing on the original list remains deferred.
+
+## dream.compute
+
+Feature `compute`; module `@dream/compute`, `l3i::compute::script::ComputeExtension`. Typed f32
+matrix computations compiled once and run on precompiled native kernels, with no runtime code
+generation. The same program runs with or without `jit`.
+
+The feature is off by default. A host turns it on in its own manifest (`l3i = { version = "3", features = ["compute"] }`)
+and registers `ComputeExtension`; until it does, `require("@dream/compute")` finds no module.
+
+```luau
+local compute = require("@dream/compute")
+local x, y = compute.slot(0, 1, n), compute.slot(1, 1, n)
+local program = x:add(y):add(compute.constant(2)):relu():compile()
+
+program:runInto(out, a, b)          -- Buffers, borrowed for this call: no copy, no result object.
+local r = program:run(ta, tb)       -- Immutable tensors, giving a new immutable tensor.
+program:runTensorsInto(out, ta, tb) -- Immutable tensors in, a borrowed buffer out: no result object.
+local bytes = r:read()              -- An explicit copy into a new buffer.
+```
+
+An expression holds structure and shapes, never data, so one program runs on any inputs of its
+slots' shapes and retains none of them. Expressions have `add`, `mul`, `matmul`, `relu`, `softmax`,
+`sumRows`, `transpose`, `rmsNorm` and `layerNorm`. `compile` gives separately rounded f32 arithmetic
+in a defined order, the same bits on every CPU. `compileFast` may fuse multiply-add and add the terms
+of long dot products in lanes rather than in order. Its results can differ from `compile`'s, and
+between CPUs with and without FMA, by as much as any summation order can: the bound is about
+`k * 2^-24 * sum(|a[i] * b[i]|)`, which cancellation can make large relative to the result.
+
+A tensor is immutable. `tensor:view(rows, cols, offset, rowStride, colStride)` shares elements
+without copying and can only address elements its parent holds. `prepareRight` and `prepareLeft`
+pack weights ahead of time for repeated matrix products.
+
+`runTensorsInto(out, tensors...)` is `runInto` for tensors: one per slot in order, the result written
+to `out`, nothing allocated for it. It is the call that uses a prepared tensor's packing without
+making a result tensor, so it suits weights that stay and outputs that are read at once. It raises
+if `out` overlaps a tensor's elements, and a call that raises leaves `out` as it was.
+
+The operation names are shared with Jess's `@jess/tensor`, whose GPU `chain` spells its steps `add`,
+`sub`, `mul`, `scale`, `relu`, `silu`, `sigmoid`, `tanh` and `gelu`: an operation both have has one
+name and one meaning. This module has `add`, `mul` and `relu` of those today.
+
+### What is not bound
+
+- **Quantised kernels.** `l3i::compute::quantized` (int8 matrix times vector, int4 with group scales)
+  is a Rust API. No tensor type or method here reaches it.
+- **Lowering.** `Program::native_source` and `Program::shader_source` give generated Luau and Jess
+  shader source for elementwise programs over slots of one shape, from Rust. A program with `matmul`,
+  `sumRows`, `softmax`, `transpose` or a normalization is refused by name.
+
+### Limits
+
+Native tensors are invisible to Luau's memory limit, so the host bounds them. By default each runtime
+gets its own domain of 64 MiB, 4096 expression nodes, 512 programs, 1,048,576 elements per tensor and
+67,108,864 scalar operations per run; `ComputeExtension::new` takes other limits, and `ComputeExtension::shared` charges every runtime from a plan to one domain the
+host holds. A call the budget refuses collects garbage once and retries, then raises an ordinary
+error, and the runtime stays usable; `runInto` leaves its output as it was. A size or work limit
+raises at once, since collecting cannot help. `compute.used()` and `compute.limit()` report the domain's bytes.
+
+`ComputeExtension::with_executor` lends a host's workers to large matrix products and elementwise
+stages, with the same result to the bit and no threads of the engine's own. An executor that skips a
+task gets an error, and is the one case where `runInto` can raise with its output partly written.
+
+Scratch, temporaries and results all count. Memory returns when its tensor is collected or its
+runtime closes.
+
+### What it costs
+
+Measurements, comparisons against CubeCL, matrixmultiply and OpenBLAS, and how to reproduce them are
+in [`benches/compute-results.md`](https://github.com/DreamWeave-MP/l3i/blob/main/benches/compute-results.md).
 
 ## dream.intern
 

@@ -42,6 +42,8 @@ unsafe extern "C" {
 const SYS_PERF_EVENT_OPEN: c_long = 298;
 pub const PERF_TYPE_HARDWARE: u32 = 0;
 pub const PERF_TYPE_HW_CACHE: u32 = 3;
+/// A config is this CPU model's own event select and unit mask, as its vendor's tables give them.
+pub const PERF_TYPE_RAW: u32 = 4;
 pub const PERF_COUNT_HW_CPU_CYCLES: u64 = 0;
 pub const PERF_COUNT_HW_INSTRUCTIONS: u64 = 1;
 pub const PERF_COUNT_HW_BRANCH_MISSES: u64 = 5;
