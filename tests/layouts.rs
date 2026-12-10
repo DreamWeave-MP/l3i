@@ -448,6 +448,15 @@ fn it_compiles_to_the_handwritten_calls() {
             "local m, s = b, 2 local {a, b} = m[B @ s * B.size] return a + b",
             "local m, s = b, 2 local o = s * 24 local a = buffer.readf32(m, o) local b = buffer.readf32(m, o + 4) return a + b",
         ),
+        // A closure assigns the buffer's local, but a numeric offset runs no code: still direct.
+        (
+            "local m = b local function swap() m = b end swap() local s = 0 for i = 0, 3 do s += m[B.c @ i * 24 + -i % 2] end return s",
+            "local m = b local function swap() m = b end swap() local s = 0 for i = 0, 3 do s += buffer.readf32(m, i * 24 + -i % 2 + 8) end return s",
+        ),
+        (
+            "local m = b local function swap() m = b end swap() for i = 0, 3 do m[B.c @ i * 24] = i end",
+            "local m = b local function swap() m = b end swap() for i = 0, 3 do buffer.writef32(m, i * 24 + 8, i) end",
+        ),
         ("local m, o = b, 8 return m[B.c @ o]", "local m, o = b, 8 return buffer.readf32(m, o + 8)"),
         ("local m, o = b, 8 m[B.c @ o] = o", "local m, o = b, 8 buffer.writef32(m, o + 8, o)"),
         (
@@ -602,6 +611,67 @@ fn the_buffer_is_read_before_the_offset_runs() {
         )
         .unwrap();
         chunk.invoke::<(), _>(&stack, ()).unwrap();
+    }
+}
+
+/// An operator runs code too: a metamethod in the offset that assigns the buffer's local must not
+/// change which buffer is read or written. Every operator that can reach one is here, each in a
+/// read, a write, a compound assignment and a destructuring read.
+#[test]
+fn the_buffer_is_read_before_an_offset_metamethod_runs() {
+    let offsets = [
+        "t + 0",
+        "0 + t",
+        "t - 0",
+        "t * 1",
+        "t / 1",
+        "t // 1",
+        "t % 8",
+        "t ^ 1",
+        "-t",
+        "#t",
+        "(if t < u then 0 else 0)",
+        "(if t <= u then 0 else 0)",
+        "(if t == u then 0 else 0)",
+        "(if t .. 'x' then 0 else 0)",
+        "(if `{t}` then 0 else 0)",
+    ];
+    for offset in offsets {
+        let source = format!(
+            r"
+            layout A = {{ x: u8 }}
+            local b1, b2 = buffer.create(8), buffer.create(8)
+            buffer.writeu8(b1, 0, 1) buffer.writeu8(b2, 0, 2)
+            local b = b1
+            local function switch() b = b2 return 0 end
+            local meta = {{}}
+            for _, name in {{ '__add', '__sub', '__mul', '__div', '__idiv', '__mod', '__pow', '__unm',
+                '__len', '__lt', '__le', '__eq', '__concat' }} do
+                meta[name] = function() switch() return if name == '__lt' or name == '__le' or name == '__eq' then false else 0 end
+            end
+            meta.__tostring = function() switch() return '' end
+            local t, u = setmetatable({{}}, meta), setmetatable({{}}, meta)
+            local function read() return b[A.x @ {offset}] end
+            assert(read() == 1, 'read')
+            b = b1
+            b[A.x @ {offset}] = 7
+            assert(buffer.readu8(b1, 0) == 7 and buffer.readu8(b2, 0) == 2, 'write')
+            b = b1
+            b[A.x @ {offset}] += 1
+            assert(buffer.readu8(b1, 0) == 8 and buffer.readu8(b2, 0) == 2, 'compound')
+            b = b1
+            local {{x}} = b[A @ {offset}]
+            assert(x == 8, 'destructure')
+        "
+        );
+        for level in 0..=2 {
+            let runtime = l3i::Runtime::new().unwrap();
+            let stack = runtime.stack();
+            let options = l3i::source::CompileOptions { optimization_level: level, ..Default::default() };
+            let chunk = l3i::source::LoadScope::load_source(&stack, "=order", &source, &options)
+                .unwrap_or_else(|e| panic!("{offset} at O{level}: {e}"));
+            chunk.invoke::<(), _>(&stack, ()).unwrap_or_else(|e| panic!("{offset} at O{level}: {e}"));
+        }
     }
 }
 

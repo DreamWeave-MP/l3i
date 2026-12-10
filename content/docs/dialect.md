@@ -502,6 +502,12 @@ anything else is held in a local, which takes a register. Each access is the cal
 written, `buffer.readf32(motion, offset + 4)`, so it compiles to the same instructions, and Luau's
 own bounds checks and conversions apply.
 
+- The buffer is read before the offset runs. Where a nested function assigns the buffer's local
+  and the offset may run code, the access holds them as an `f32x3` read does. An offset runs code
+  when it calls, indexes, converts a value in a string, or applies an operator other than `and`,
+  `or`, `not` or a comparison with a literal, unless its operands are numbers proven without
+  running anything: numeric literals and numeric `for` variables nothing assigns, so
+  `buf[Name.a @ i * 16]` stays the direct call.
 - A value in a whole-layout write that is not a name or a number is held until all are known. That
   can cost a move for each one that a write with the value in place would not.
 - An `f32x3` field is written by [the vector buffer writer](@/docs/direct-access.md): by calling the

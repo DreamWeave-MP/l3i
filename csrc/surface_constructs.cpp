@@ -961,6 +961,7 @@ public:
             if (bound) bound->visit(this);
         const Shadowed around = shadowed;
         declared(node->var);
+        counters.insert(node->var);
         node->body->visit(this);
         shadowed = around;
         return false;
@@ -1693,7 +1694,34 @@ public:
         return false;
     }
 
-    // Whether the offset can assign the local that the buffer is read from.
+    // Whether `expression` is a number without running code: a numeric literal, a numeric `for`
+    // variable nothing assigns, or arithmetic of those.
+    bool numeric(const Luau::AstExpr* expression) const
+    {
+        for (;;)
+            if (auto* group = expression->as<Luau::AstExprGroup>()) expression = group->expr;
+            else if (auto* cast = expression->as<Luau::AstExprTypeAssertion>()) expression = cast->expr;
+            else break;
+        if (expression->is<Luau::AstExprConstantNumber>()) return true;
+        if (auto* local = expression->as<Luau::AstExprLocal>())
+            return counters.count(local->local) && !everAssigned.count(local->local);
+        if (auto* unary = expression->as<Luau::AstExprUnary>())
+            return unary->op == Luau::AstExprUnary::Op::Minus && numeric(unary->expr);
+        if (auto* binary = expression->as<Luau::AstExprBinary>())
+            switch (binary->op)
+            {
+            case Luau::AstExprBinary::Add: case Luau::AstExprBinary::Sub: case Luau::AstExprBinary::Mul:
+            case Luau::AstExprBinary::Div: case Luau::AstExprBinary::FloorDiv: case Luau::AstExprBinary::Mod:
+            case Luau::AstExprBinary::Pow:
+                return numeric(binary->left) && numeric(binary->right);
+            default:
+                return false;
+            }
+        return false;
+    }
+
+    // Whether the offset can assign the local that the buffer is read from: it calls, indexes,
+    // or applies an operator that can reach a metamethod.
     bool offsetChanges(Luau::AstExprIndexExpr* node) const
     {
         const Luau::AstExpr* base = node->expr;
@@ -1705,12 +1733,41 @@ public:
         if (!local || !changes(local)) return false;
         struct Runs final : Luau::AstVisitor
         {
+            const Locator* self;
             bool found = false;
+            explicit Runs(const Locator* self) : self(self) {}
             bool visit(Luau::AstExprCall*) override { return !(found = true); }
             bool visit(Luau::AstExprIndexName*) override { return !(found = true); }
             bool visit(Luau::AstExprIndexExpr*) override { return !(found = true); }
             bool visit(Luau::AstExprFunction*) override { return false; }
-        } runs;
+            // `{x}` converts with tostring, which may run `__tostring`.
+            bool visit(Luau::AstExprInterpString*) override { return !(found = true); }
+            bool visit(Luau::AstExprUnary* unary) override
+            {
+                if (unary->op != Luau::AstExprUnary::Op::Not && !self->numeric(unary->expr)) found = true;
+                return !found;
+            }
+            bool visit(Luau::AstExprBinary* binary) override
+            {
+                // `and` and `or` only test; `==` and `~=` reach `__eq` only between two tables
+                // or two userdata, never against a literal.
+                const auto literal = [](const Luau::AstExpr* e) {
+                    return e->is<Luau::AstExprConstantNumber>() || e->is<Luau::AstExprConstantString>() ||
+                           e->is<Luau::AstExprConstantNil>() || e->is<Luau::AstExprConstantBool>();
+                };
+                switch (binary->op)
+                {
+                case Luau::AstExprBinary::And: case Luau::AstExprBinary::Or:
+                    break;
+                case Luau::AstExprBinary::CompareEq: case Luau::AstExprBinary::CompareNe:
+                    if (!literal(binary->left) && !literal(binary->right)) found = true;
+                    break;
+                default:
+                    if (!self->numeric(binary->left) || !self->numeric(binary->right)) found = true;
+                }
+                return !found;
+            }
+        } runs(this);
         node->index->visit(&runs);
         return runs.found;
     }
@@ -2195,6 +2252,7 @@ private:
     std::vector<Matched> matched;
 
     std::unordered_set<Luau::AstLocal*> reassigned; // By a function inside the one that declares it.
+    std::unordered_set<Luau::AstLocal*> counters;   // Variables of numeric `for` loops.
     std::unordered_set<Luau::AstLocal*> everAssigned;
 
     // Whether code that runs in between may assign what `node` reads: another function that has
