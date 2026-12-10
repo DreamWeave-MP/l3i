@@ -426,6 +426,15 @@ struct Tiled {
     unit: usize,
     at: usize,
 }
+/// One loop of a small program's elementwise stage: what each of its operands reads, in the order
+/// [`kernels::DirectLoop::run`] asks, and the arena offset of the register it writes, or `None` for
+/// the stage's result.
+#[derive(Clone, Copy, Debug)]
+struct OneLoop {
+    looped: kernels::DirectLoop,
+    reads: [Place; TILE_SOURCES],
+    into: Option<usize>,
+}
 /// What one stage of a small program does.
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)] // A few to a program, read in order on every run, which a box would scatter.
@@ -436,9 +445,9 @@ enum Does {
         sizes: (usize, usize, usize),
         how: How,
     },
+    /// The stage's loops in order, after each of `tiled` is copied out.
     Loop {
-        looped: kernels::DirectLoop,
-        reads: [Place; TILE_SOURCES],
+        loops: Vec<OneLoop>,
         tiled: Vec<Tiled>,
     },
     /// Each of the source's `rows` of `cols` columns summed.
@@ -582,18 +591,14 @@ impl Small {
                 Work::Elementwise(e) => {
                     let fused = isa == Isa::Fma && !e.fast.is_empty();
                     let tiles = if fused { &e.fast } else { &e.tiles };
-                    let [tile] = tiles.as_slice() else { return None };
-                    if tile.dst != Dst::Output || e.registers != 0 || e.sources.len() > TILE_SOURCES {
-                        return None;
-                    }
                     let (rows, cols) = e.shape.dims();
-                    let mut sources = [Place::Arena(0); TILE_SOURCES];
+                    let mut sources = Vec::with_capacity(e.sources.len());
                     let mut tiled = Vec::new();
-                    for (source, value) in sources.iter_mut().zip(&e.sources) {
+                    for value in &e.sources {
                         let from = place(*value)?;
                         let shape = shape_of(*value);
                         let unit = if shape == e.shape {
-                            *source = reading(from, bytes);
+                            sources.push(reading(from, bytes));
                             continue;
                         } else if shape.elements().ok()? == 1 {
                             4
@@ -607,14 +612,53 @@ impl Small {
                         let at = layout.place(bytes, index, index);
                         tiled.push(Tiled { from: reading(from, unit), unit, at });
                         writes.push((at, bytes));
-                        *source = Place::Arena(at);
+                        sources.push(Place::Arena(at));
                     }
-                    let looped = kernels::DirectLoop::new(tile, fused, isa);
-                    let mut reads = [Place::Arena(0); TILE_SOURCES];
-                    for (read, source) in reads.iter_mut().zip(looped.reads()) {
-                        *read = sources[source];
+                    // A register for each value one loop leaves for a later one, the output's elements
+                    // long. `execute` holds a chunk's worth of each, and charges for that.
+                    let registers: Vec<usize> = (0..e.registers).map(|_| layout.place(bytes, index, index)).collect();
+                    writes.extend(registers.iter().map(|at| (*at, bytes)));
+                    room += e.registers * (rows * cols).min(CHUNK) * 4;
+                    let mut loops = Vec::with_capacity(tiles.len());
+                    for (nth, tile) in tiles.iter().enumerate() {
+                        // Every loop but the last leaves its value in a register, and the last is the stage's.
+                        let into = match tile.dst {
+                            Dst::Output if nth + 1 == tiles.len() => None,
+                            Dst::Register(register) if nth + 1 < tiles.len() => {
+                                Some(*registers.get(register as usize)?)
+                            }
+                            _ => return None,
+                        };
+                        // A loop is bound to what it reads by number, in the order it first reads each.
+                        let mut read: Vec<Place> = Vec::with_capacity(TILE_SOURCES);
+                        let mut bound = *tile;
+                        let operands = std::iter::once(&mut bound.start)
+                            .chain(bound.steps.iter_mut().flat_map(|step| [&mut step.x, &mut step.y]));
+                        for operand in operands {
+                            let from = match *operand {
+                                Operand::Constant(_) => continue,
+                                Operand::Source(source) => *sources.get(source as usize)?,
+                                Operand::Register(register) => Place::Arena(*registers.get(register as usize)?),
+                            };
+                            // `stages` borrows what a loop writes and what it reads at once: the planner
+                            // never makes them one register, and this holds it to that.
+                            if matches!(from, Place::Arena(at) if Some(at) == into) {
+                                return None;
+                            }
+                            let number = read.iter().position(|held| *held == from).unwrap_or_else(|| {
+                                read.push(from);
+                                read.len() - 1
+                            });
+                            *operand = Operand::Source(u16::try_from(number).ok()?);
+                        }
+                        let looped = kernels::DirectLoop::new(&bound, fused, isa);
+                        let mut places = [Place::Arena(0); TILE_SOURCES];
+                        for (place, number) in places.iter_mut().zip(looped.reads()) {
+                            *place = read[number];
+                        }
+                        loops.push(OneLoop { looped, reads: places, into });
                     }
-                    Does::Loop { looped, reads, tiled }
+                    Does::Loop { loops, tiled }
                 }
                 Work::SumRows { source, columns, .. } => {
                     let (rows, cols) = shape_of(*source).dims();
@@ -639,6 +683,8 @@ impl Small {
             };
             // What `stages` relies on to borrow the arena: no range a stage writes shares a byte with
             // another it writes or with one it only reads. The layout gives that, and this holds it to it.
+            // A register is among those written, and the loops that read it are held apart from the one
+            // that writes it where they are bound.
             let apart =
                 |one: &(usize, usize), other: &(usize, usize)| one.0 + one.1 <= other.0 || other.0 + other.1 <= one.0;
             let alone = |(nth, written): (usize, &(usize, usize))| {
@@ -695,9 +741,11 @@ impl Small {
         //
         // SAFETY: the range is inside `arena`, exclusively borrowed for this call, and initialized. `of`
         // kept the stages only after checking, stage by stage, that no range a stage writes (its result,
-        // its tiled operands and its scratch, of which `written` below makes the only exclusive borrows)
-        // shares a byte with another it writes or with a temporary it reads, and each borrow ends with
-        // its stage.
+        // its tiled operands, its registers and its scratch, of which `written` below makes the only
+        // exclusive borrows) shares a byte with another it writes or with an earlier stage's temporary it
+        // reads, and that no loop reads the register it writes. A stage reads what it wrote itself, a
+        // tiled operand or a register, only after the copy or the loop that wrote it has returned and
+        // that borrow with it; and every borrow ends with its stage.
         let held = |at: usize, bytes: usize| -> &[u8] {
             assert!(at.checked_add(bytes).is_some_and(|end| end <= len));
             unsafe { std::slice::from_raw_parts(base.add(at), bytes) }
@@ -726,7 +774,7 @@ impl Small {
                     let (left, right) = (from(*a, sizes.0 * sizes.1 * 4), from(*b, sizes.1 * sizes.2 * 4));
                     how.product(self.isa, left, right, *sizes, target);
                 }
-                Does::Loop { looped, reads, tiled } => {
+                Does::Loop { loops, tiled } => {
                     for tile in tiled {
                         let unit = from(tile.from, tile.unit);
                         let (copies, _) = written(tile.at, step.bytes).as_chunks_mut::<4>();
@@ -734,8 +782,14 @@ impl Small {
                             copy.copy_from_slice(unit);
                         }
                     }
-                    let ran = looped.run(|read| Some(from(reads[read], step.bytes)), target, CHUNK);
-                    debug_assert!(ran);
+                    for OneLoop { looped, reads, into } in loops {
+                        let result: &mut [u8] = match into {
+                            Some(at) => written(*at, step.bytes),
+                            None => &mut *target,
+                        };
+                        let ran = looped.run(|read| Some(from(reads[read], step.bytes)), result, CHUNK);
+                        debug_assert!(ran);
+                    }
                 }
                 Does::Sum { source, rows, cols } => {
                     let (sums, _) = target.as_chunks_mut::<4>();

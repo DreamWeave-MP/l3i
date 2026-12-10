@@ -949,6 +949,37 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
                 vec![mk, Shape::Matrix(1, k)],
                 false,
             ),
+            // A stage of several loops keeps each, and a register for what one leaves for the next.
+            ("a layer and a sigmoid", layer.map(Map::Sigmoid).unwrap(), vec![mk, kn, row], true),
+            (
+                "a bounded difference of a product",
+                product.pair(Pair::Sub, &matrix(2, m, n)).unwrap().clamp(-1.0, 1.0).unwrap(),
+                vec![mk, kn, mn],
+                true,
+            ),
+            (
+                "a product kept where an input is positive",
+                product.map(Map::Tanh).unwrap().keep(&matrix(2, m, n), &matrix(3, 1, n)).unwrap(),
+                vec![mk, kn, mn, row],
+                true,
+            ),
+            // Four loops take turns with two registers.
+            (
+                "a product through four loops",
+                (product.pair(Pair::Sub, &matrix(2, m, n)).unwrap().map(Map::Abs).unwrap())
+                    .map(Map::Sqrt)
+                    .unwrap()
+                    .clamp(0.25, 2.0)
+                    .unwrap(),
+                vec![mk, kn, mn],
+                true,
+            ),
+            (
+                "loops before a product",
+                x.pair(Pair::Div, &matrix(2, m, k)).unwrap().map(Map::Abs).unwrap().matmul(&w).unwrap(),
+                vec![mk, kn, mk],
+                true,
+            ),
         ]
     };
     // Where every product of these shapes keeps a route, which the expectations above take for granted.
@@ -1079,7 +1110,7 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
         }
     }
     if every_product_kept {
-        assert_eq!((kept_once, charged_once), (3 * (10 * 21 + 3 + 1 + 1), 3 * (10 * 18 + 3 + 1 + 1)));
+        assert_eq!((kept_once, charged_once), (3 * (10 * 26 + 3 + 1 + 1), 3 * (10 * 23 + 3 + 1 + 1)));
     }
 }
 
