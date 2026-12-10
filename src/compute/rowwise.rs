@@ -205,6 +205,42 @@ fn rows_are_joined_end_to_end_and_taken_from_any_run_of_them() {
 }
 
 #[test]
+fn loops_on_either_side_of_moved_rows_are_run_apart_from_them() {
+    let domain = domain();
+    let (rows, cols) = (4, 3);
+    let values = table(rows, cols);
+    let numbers = [1.0, 0.0, 1.5, 0.5];
+    let (t, i) = (slot(0, rows, cols, &domain), slot(1, rows, 1, &domain));
+    // A table doubled and numbers doubled, to rows 2, 0, 3 and 1: each a loop made before its rows move.
+    let (twice, doubled) = (t.add(&t).unwrap(), i.add(&i).unwrap());
+    let inputs: [(&[f32], usize, usize); 2] = [(&values, rows, cols), (&numbers, rows, 1)];
+    let row = |row: usize| -> Vec<f32> { values[row * cols..][..cols].iter().map(|v| v + v).collect() };
+    let run =
+        |graph: crate::Result<Expr>, slots: usize| every_way(&graph.unwrap().compile().unwrap(), &inputs[..slots]);
+    assert_eq!(run(twice.gather(&doubled), 2), [row(2), row(0), row(3), row(1)].concat());
+    assert_eq!(run(twice.scatter_add(&doubled, rows), 2), [row(1), row(3), row(0), row(2)].concat());
+    assert_eq!(run(twice.slice_rows(1, 2), 1), [row(1), row(2)].concat());
+    let all: Vec<f32> = (0..rows).flat_map(row).collect();
+    assert_eq!(run(twice.concat_rows(&t.relu().unwrap()), 1), [all.clone(), values.clone()].concat());
+    // And a loop reads what was moved, which is not the program's result.
+    let plus = |moved: Vec<f32>, add: &[f32]| -> Vec<f32> { moved.iter().zip(add).map(|(a, b)| a + b).collect() };
+    let gathered = twice.gather(&doubled).unwrap().add(&t);
+    assert_eq!(run(gathered, 2), plus([row(2), row(0), row(3), row(1)].concat(), &values));
+    let scattered = twice.scatter_add(&doubled, rows).unwrap().add(&t);
+    assert_eq!(run(scattered, 2), plus([row(1), row(3), row(0), row(2)].concat(), &values));
+    let sliced = twice.slice_rows(1, 2).unwrap().add(&t.slice_rows(2, 2).unwrap());
+    assert_eq!(run(sliced, 1), plus([row(1), row(2)].concat(), &values[2 * cols..]));
+    let joined = twice.slice_rows(0, 1).unwrap().concat_rows(&t.slice_rows(1, 3).unwrap()).unwrap().add(&t);
+    assert_eq!(run(joined, 1), plus([row(0), values[cols..].to_vec()].concat(), &values));
+    // One column may be both what is moved and what numbers its rows.
+    let (column, same) = ([2.0, 0.0, 1.0], slot(0, 3, 1, &domain));
+    let one: [(&[f32], usize, usize); 1] = [(&column, 3, 1)];
+    assert_eq!(every_way(&same.gather(&same).unwrap().compile().unwrap(), &one), [1.0, 2.0, 0.0]);
+    assert_eq!(every_way(&same.scatter_add(&same, 3).unwrap().compile().unwrap(), &one), [0.0, 1.0, 2.0]);
+    assert_eq!(every_way(&same.concat_rows(&same).unwrap().compile().unwrap(), &one), [column, column].concat());
+}
+
+#[test]
 fn rows_moved_between_other_stages_keep_a_small_programs_route() {
     let domain = domain();
     let (steps, width, items) = (6, 4, 5);
