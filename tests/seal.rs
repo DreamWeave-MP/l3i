@@ -384,6 +384,37 @@ fn a_thread_reserves_a_level_for_its_proxy() {
     assert!(run(&runtime, &thread, "return not rawequal(getfenv(1), globals) and x == 1"));
 }
 
+/// An instance behaves as the chunk loaded fresh into its environment when it is instantiated.
+/// An import that resolved to nil when the template loaded is looked up at run time by a clone;
+/// where the path resolves now, a fresh load would keep what it reads now, so the template is
+/// loaded anew instead of cloned. Mutable host configuration shows the difference.
+#[test]
+fn an_import_that_was_nil_reads_as_a_fresh_load_would() {
+    use l3i::runtime::{CallContext, MemoryCategory};
+    let runtime = Runtime::new().unwrap();
+    runtime.initialize("cfg = {}").unwrap();
+    let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
+    let source = "return function() return cfg.physics and cfg.physics.gravity end";
+    let early = sandbox.load_template(&runtime, "early", source).unwrap();
+    let unresolved =
+        sandbox.load_template(&runtime, "unresolved", "return function() return missing and missing.x end").unwrap();
+    runtime.exec("cfg.physics = { gravity = 1 }").unwrap();
+    let fresh = sandbox.load_template(&runtime, "fresh", source).unwrap();
+    let instance = instance_of(&runtime, &sandbox);
+    let reader = |template: &l3i::sandbox::Template| -> l3i::value::Function {
+        let context = CallContext { id: 1, category: MemoryCategory(0) };
+        let value = sandbox.run(&runtime, template, &instance, context).unwrap().into_iter().next().unwrap();
+        l3i::value::Function::from_value(value).unwrap()
+    };
+    let (from_early, from_fresh, from_unresolved) = (reader(&early), reader(&fresh), reader(&unresolved));
+    runtime.exec("cfg.physics.gravity = 2").unwrap();
+    let call = |f: &l3i::value::Function| -> Option<f64> { f.invoke(&runtime.stack(), ()).unwrap() };
+    assert_eq!(call(&from_fresh), Some(1.0), "Luau keeps what an import read when the chunk loaded");
+    assert_eq!(call(&from_early), call(&from_fresh));
+    // Still nil where it runs: a clone, looking the path up at run time as a fresh load would.
+    assert_eq!(call(&from_unresolved), None);
+}
+
 /// Instantiating allocates the clone: out of memory is an error, at host level as anywhere. The
 /// limit steps up from what is in use, so that some step fails each allocation instantiating
 /// makes, the clone's included.

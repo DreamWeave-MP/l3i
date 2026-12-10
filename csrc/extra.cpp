@@ -332,10 +332,11 @@ int l3i_weakref_unmarked(lua_State* L, int ref)
 
 // Pushes a table listing the imports `luau_load` resolved for the Luau closure at `idx`, in its
 // prototype and every one nested in it: an array of `{value, name1[, name2[, name3]]}`, one per
-// GETIMPORT whose constant holds a value. The VM reads that constant in place of the path for as
-// long as the closure's environment is safe; an import that resolved to nil is looked up at run
-// time and is left out. The prototypes are walked with a Lua table for a work stack, not
-// recursion. Raises only on out of memory.
+// GETIMPORT. The VM reads a non-nil value in place of the path for as long as the closure's
+// environment is safe, and looks a nil one up at run time, so both kinds are listed: a chunk
+// loaded where the path now resolves would cache it. The prototypes are walked with a Lua table
+// for a work stack, not recursion. Every prototype must be built: a closure `luau_load` made, not
+// `luau_loadlazy`. Raises only on out of memory.
 void l3i_push_resolved_imports(lua_State* L, int idx)
 {
     const TValue* o = luaA_toobject(L, idx);
@@ -370,7 +371,7 @@ void l3i_push_resolved_imports(lua_State* L, int idx)
                 const TValue* kv = &p->k[LUAU_INSN_D(insn)];
                 uint32_t aux = p->code[pc + 1];
                 int count = int(aux >> 30);
-                if (!ttisnil(kv) && count >= 1 && count <= 3)
+                if (count >= 1 && count <= 3)
                 {
                     lua_createtable(L, count + 1, 0);
                     pushConstant(L, kv);

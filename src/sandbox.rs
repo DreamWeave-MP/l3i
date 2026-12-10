@@ -122,9 +122,9 @@ pub struct Template {
     chunk_name: String,
     /// The chunk, for an environment whose imports would resolve differently ([`Template::imports`]).
     bytecode: Box<[u8]>,
-    /// What `luau_load` resolved the chunk's imports to, every prototype's
-    /// (`l3i_push_resolved_imports`): an array of `{value, name1[, name2[, name3]]}`. A clone reads
-    /// these values in place of the paths, in whatever environment it runs.
+    /// What `luau_load` resolved the chunk's imports to, every prototype's, nil ones included
+    /// (`l3i_push_resolved_imports`): an array of `{value, name1[, name2[, name3]]}`. A clone keeps
+    /// these, so it is made only where each path resolves the same in its environment.
     imports: Table,
     #[cfg(feature = "jit")]
     native: Option<crate::native_code::NativeCodeResult>,
@@ -190,9 +190,14 @@ impl Template {
 
 /// Pushes what the key at `key` reads through the value at `value` (absolute indexes) and returns
 /// true, where that reads without running code: through a table and its table-valued `__index`
-/// chain. Returns false, pushing nothing, where the read would run code or the chain is too deep.
+/// chain, or through nil, which reads nil as `luau_load` resolves an import. Returns false,
+/// pushing nothing, where the read would run code or the chain is too deep.
 unsafe fn push_resolved(state: *mut ffi::lua_State, value: c_int, key: c_int) -> bool {
     unsafe {
+        if ffi::lua_isnil(state, value) {
+            ffi::lua_pushnil(state);
+            return true;
+        }
         if !ffi::lua_istable(state, value) {
             return false;
         }

@@ -148,15 +148,18 @@ receives each `print` line, already tab-joined and prefixed with the instance's 
   Because the base environment is marked safe, Luau resolves the chunk's builtin imports
   (`math.sqrt`, a module placed as a global, ...) against it when the template loads, and every
   instance, whose environment is marked safe too, takes the fast import path from its first run.
-  A clone keeps the values Luau resolved the imports to when the template loaded, paths of up to
-  three parts (`cfg.physics.gravity`) included, so instantiation checks them: the template
-  records every import its prototypes resolved, with its value, and each path must read the same
-  value in the destination now, followed through tables and table-valued `__index` chains.
-  Numbers and vectors compare by representation (`0` is not `-0`), anything else by identity. A
-  path whose value differs, whose table the host changed since the load, or that cannot be read
-  without running code gets the chunk loaded anew against the destination, natively compiled
-  again when the template was, as initialization. The clone is made in the same protected call as
-  the seal and the check, so running out of memory while instantiating is an error. OpenMW loads
+  An instance behaves as the chunk loaded fresh into its environment at the moment it is
+  instantiated. A clone keeps the values Luau resolved the imports to when the template loaded,
+  paths of up to three parts (`cfg.physics.gravity`) included, so instantiation checks them: the
+  template records every import its prototypes resolved, with its value, nil included, and each
+  path must read the same value in the destination now, followed through tables and table-valued
+  `__index` chains, a nil step reading nil as Luau's own resolution does. Numbers and vectors
+  compare by representation (`0` is not `-0`), anything else by identity. A path whose value
+  differs, one that was nil and resolves now, or one that cannot be read without running code
+  gets the chunk loaded anew against the destination, natively compiled again when the template
+  was, as initialization. Where an environment is not marked safe, Luau looks every import up
+  at run time either way. The clone is made in the same protected call as the seal and the
+  check, so running out of memory while instantiating is an error. OpenMW loads
   templates on a thread with empty, unsafe globals and looks every import up at run time.
 
 `SandboxOptions` holds the compile options for templates and three compatibility switches:
