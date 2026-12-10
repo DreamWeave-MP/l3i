@@ -303,6 +303,35 @@ measured where they lie.
 The largest of these is not a small program: its 16,000 distances are 64,000 bytes, past what a program
 keeps on the stack, so it takes the general path and its three allocations.
 
+### What several outputs cost
+
+From Rust, on the branch that gives a program several outputs: cycles, the lowest of five pinned rounds,
+and instructions (`compute-results/several-output-calls.txt`). The layer is eight rows of twelve through
+twelve units with a bias; each output is checked against plain loops in f64 before it is timed.
+
+| Program | Cycles | Instructions | Allocations |
+|---|---:|---:|---:|
+| the layer's `argmaxRows`, one output | 1,216 | 3,833 | 0 |
+| the layer and its `argmaxRows`, two outputs | 1,255 | 3,959 | 0 |
+| the product, the layer and its `argmaxRows`, three outputs | 1,289 | 4,061 | 0 |
+
+An output that a later stage reads is about 35 cycles: it lies on the stack as it did when it was only a
+temporary, and its 384 bytes are copied to the caller's buffer once its stage is done.
+
+From JSL, with the loop's 114: the layer alone 1,053, its argmax alone 1,654, both from one call 2,006 and
+all three 2,116. Two calls for the layer and its argmax are 2,707, so one call saves about a quarter. The
+second output costs about 350 cycles from JSL where it costs 39 from Rust. The call for several outputs
+takes its buffers as a list, sets apart the outputs among them, and compares every output with every
+other output and with every input; what each of those costs was not tallied.
+
+Programs of one output run the same stages by the same routes. Against the branch below, from Rust:
+`add` of four 76 and 76 cycles (315 and 312 instructions), `sumRows` of four 89 and 92 (342 and 357), a
+2x2x2 product 38 and 39 (161 and 162), the layer with its ReLU 625 and 630 (2,026 and 2,045), the layer's
+argmax 1,214 and 1,216 (3,808 and 3,833). A small program of stages now reads which output each stage
+writes, which is the 10 to 25 instructions. From JSL, less the loop: `add:runInto` 291 and 314 cycles on
+1,010 and 1,011 instructions, the layer 936 and 943 on 2,772 and 2,798. The two sessions' loads differed,
+and with the instructions level the cycles between them are noise as far as this record can say.
+
 ### What applications spend
 
 JessQL's own bench suite under `jess run --profile`, at JessQL 0.1.6: the hottest lines are row-table
