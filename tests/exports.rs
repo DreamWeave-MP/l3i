@@ -5,15 +5,31 @@ use l3i::Runtime;
 use l3i::exports::{
     ExportSummary, ExportsExtension, SpecializedChunk, cache_key, compile_with_exports, disassemble_with_exports,
 };
-use l3i::extension::{NativeCodePolicy, RuntimePlan, RuntimePolicy};
+#[cfg(feature = "jit")]
+use l3i::extension::NativeCodePolicy;
+use l3i::extension::{RuntimePlan, RuntimePolicy};
+#[cfg(feature = "jit")]
 use l3i::native_code::NativeCodeMode;
 use l3i::sandbox::{InstanceSpec, Sandbox, SandboxOptions, Template};
 use l3i::source::CompileOptions;
 use l3i::value::{Function, Table};
 
+/// Without `jit`, every runtime interprets.
+#[cfg(not(feature = "jit"))]
+#[derive(Clone, Copy)]
+enum NativeCodeMode {
+    Off,
+}
+
 /// A runtime with the guard, its sandbox, and the compile options its templates use.
 fn sandboxed(native: NativeCodeMode) -> (Runtime, Sandbox) {
+    #[cfg(feature = "jit")]
     let policy = RuntimePolicy::new().native_code(NativeCodePolicy { mode: native, ..NativeCodePolicy::default() });
+    #[cfg(not(feature = "jit"))]
+    let policy = {
+        let NativeCodeMode::Off = native;
+        RuntimePolicy::new()
+    };
     let plan = RuntimePlan::builder().policy(policy).extension(ExportsExtension).finalize().unwrap();
     let runtime = Runtime::from_plan(&plan).unwrap();
     let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
@@ -352,6 +368,7 @@ fn a_require_that_fails_fails_as_it_did() {
     assert!(plain.contains("attempt to index nil"), "{plain}");
 }
 
+#[cfg(feature = "jit")]
 #[test]
 fn copies_run_natively_with_the_same_results() {
     let (runtime, sandbox) = {
@@ -397,6 +414,7 @@ fn a_module_that_has_run_still_matches() {
 /// Nanoseconds per iteration of each benchmark of the spike's corpus (`tests/export_inlining.rs`),
 /// best of seven, for: the module called through its table, the spike's text rewrite, this
 /// production path, and the module's code pasted into the importer; and the results, which must agree.
+#[cfg(all(feature = "jit", feature = "syntax"))]
 fn corpus(native: bool, n: u32) -> Vec<(&'static str, [f64; 4], [f64; 4])> {
     use crate::export_inlining::{MAIN, READER, rewritten, same_file};
     let policy = RuntimePolicy::new().native_code(NativeCodePolicy {
@@ -442,6 +460,7 @@ fn corpus(native: bool, n: u32) -> Vec<(&'static str, [f64; 4], [f64; 4])> {
         .collect()
 }
 
+#[cfg(all(feature = "jit", feature = "syntax"))]
 #[test]
 fn the_corpus_runs_the_same_every_way() {
     for native in [false, true] {
@@ -451,6 +470,7 @@ fn the_corpus_runs_the_same_every_way() {
     }
 }
 
+#[cfg(all(feature = "jit", feature = "syntax"))]
 #[test]
 #[ignore = "a measurement"]
 fn time_the_corpus() {
@@ -468,6 +488,7 @@ fn time_the_corpus() {
     }
 }
 
+#[cfg(all(feature = "jit", feature = "syntax"))]
 #[test]
 #[ignore = "a measurement"]
 fn cost_of_copies() {
@@ -520,6 +541,7 @@ fn cost_of_copies() {
 /// The optimization policy: under `Annotated`, an importer that is not `--!native` calling a
 /// `--!native` module through its table, with copies of it (which make their caller native),
 /// with copies of an interpreted build of it, and with the importer itself `--!native`.
+#[cfg(all(feature = "jit", feature = "syntax"))]
 #[test]
 #[ignore = "a measurement"]
 fn time_the_policy() {
