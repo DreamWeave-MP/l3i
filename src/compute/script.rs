@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::bind::{Call, StackResults, VarArgs};
 use crate::compute::kernels::Inline;
 use crate::compute::{
-    AdamW, Budget, Domain, Executor, Expr, Limits, Map, Numeric, Pair, Program, Reduce, Shape, Tensor, View,
+    AdamW, Budget, Domain, Executor, Expr, Limits, Map, Numeric, Pair, Program, Reduce, Shape, Tensor, View, random,
 };
 use crate::convert::{BufferView, Exact, NewBuffer};
 use crate::error::{Error, Result};
@@ -248,6 +248,21 @@ fn run_buffers_into(
         }
         program.run_into(&views, out.bytes_mut_unchecked())
     }
+}
+/// The last counter a script is given: past 2^53 a number no longer holds every integer.
+const LAST_COUNTER: u64 = 1 << 53;
+
+/// A random fill of the whole of `out` from `counter`, for a script: the counter after it, as a number.
+/// A fill whose next counter a number could not hold exactly is refused before anything is written.
+fn filled(out: &mut BufferView<'_>, counter: u64, fill: impl FnOnce(&mut [u8]) -> Result<u64>) -> Result<f64> {
+    if random::after(counter, out.len())? > LAST_COUNTER {
+        return Err(Error::runtime("a random fill's counter passes 2^53, the last a number holds exactly"));
+    }
+    // SAFETY: no Lua runs and nothing else reads or writes the buffer while this slice lives: `out` is
+    // the only view of a buffer this call was given, and the fill is arithmetic that calls nothing.
+    let next = fill(unsafe { out.bytes_mut_unchecked() })?;
+    #[allow(clippy::cast_precision_loss)] // At most 2^53, which a number holds exactly.
+    Ok(next as f64)
 }
 /// `program:runInto(out, ..., a, b, ...)` for a program of several outputs, from its arguments as they
 /// arrive: a buffer for each output, then one for each input, all borrowed for this call and never
@@ -854,6 +869,12 @@ impl Extension for ComputeExtension {
             .installed("f32")
             .signature("(bytes: buffer, rows: number, cols: number) -> dream_compute_Tensor")
             .doc("A tensor holding a copy of a buffer's little-endian f32 elements in row-major order, charged until collected.")
+            .installed("uniform")
+            .signature("(out: buffer, seed: number, counter: number, least: number?, most: number?) -> number")
+            .doc("Fills a buffer of little-endian f32 with values spread evenly from least, 0 unless given, up to most, 1 unless given, and gives the counter the next fill may begin at. The values are a function of the seed and the counter alone, the same on every machine: Philox4x32-10, a block of four elements to each counter.")
+            .installed("normal")
+            .signature("(out: buffer, seed: number, counter: number, mean: number?, deviation: number?) -> number")
+            .doc("Fills a buffer of little-endian f32 with values from the normal distribution of this mean, 0 unless given, and standard deviation, 1 unless given, and gives the counter the next fill may begin at. A function of the seed and the counter alone, the same on every machine, and unrelated to the uniform fill of the same two.")
             .installed("used")
             .signature("() -> number")
             .doc("Native bytes live in this domain right now.")
@@ -900,6 +921,24 @@ impl Extension for ComputeExtension {
                 let shape = Shape::Matrix(rows.0, cols.0);
                 let tensor = collecting(call, &import_budget, || Tensor::import_view(&bytes, shape, &import_budget))?;
                 Ok::<_, Error>(Owned(ScriptTensor { tensor, budget: import_budget.clone() }))
+            },
+        )?;
+        module.function(
+            "uniform",
+            |mut out: BufferView<'_>, seed: Exact<u64>, counter: Exact<u64>, least: Option<f32>, most: Option<f32>| {
+                let (least, most) = (least.unwrap_or(0.0), most.unwrap_or(1.0));
+                filled(&mut out, counter.0, |bytes| random::uniform(bytes, seed.0, counter.0, least, most))
+            },
+        )?;
+        module.function(
+            "normal",
+            |mut out: BufferView<'_>,
+             seed: Exact<u64>,
+             counter: Exact<u64>,
+             mean: Option<f32>,
+             deviation: Option<f32>| {
+                let (mean, deviation) = (mean.unwrap_or(0.0), deviation.unwrap_or(1.0));
+                filled(&mut out, counter.0, |bytes| random::normal(bytes, seed.0, counter.0, mean, deviation))
             },
         )?;
         let used_budget = budget.clone();

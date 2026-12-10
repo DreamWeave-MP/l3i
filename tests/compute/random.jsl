@@ -1,0 +1,140 @@
+-- Random fills through whole JSL invocations: the published block, fills laid end to end, bounds,
+-- a normal fill's mean and spread, dropout by a filled mask, and the refusals.
+local function floats(bytes)
+ local values={}
+ for i=0,buffer.len(bytes)/4-1 do values[i+1]=buffer.readf32(bytes,i*4) end
+ return values
+end
+local function same(a,b)
+ assert(buffer.len(a)==buffer.len(b))
+ for i=0,buffer.len(a)-1 do assert(buffer.readu8(a,i)==buffer.readu8(b,i),`byte {i}`) end
+end
+local function differ(a,b)
+ local alike=0
+ for i=0,buffer.len(a)/4-1 do if buffer.readu32(a,i*4)==buffer.readu32(b,i*4) then alike+=1 end end
+ assert(alike<2,`{alike} elements alike`)
+end
+local function refused(make,...)
+ local ok,message=pcall(make)
+ assert(not ok)
+ for _,part in {...} do assert(string.find(tostring(message),part,1,true),tostring(message)) end
+end
+
+-- The first block of seed 0 at counter 0 is Random123's known answer for Philox4x32-10 with a
+-- counter and a key of zeros: each element is its word's top 24 bits over 2^24.
+local four=buffer.create(16)
+assert(compute.uniform(four,0,0)==1)
+for i,word in {0x6627e8d5,0xe169c58d,0xbc57ac4c,0x9b00dbd8} do
+ assert(buffer.readf32(four,(i-1)*4)==bit32.rshift(word,8)/2^24,`word {i}`)
+end
+
+-- Fills of whole blocks laid end to end are one fill, and each gives the counter the next begins at.
+for _,fill in {compute.uniform,compute.normal} do
+ local whole,first,second=buffer.create(160),buffer.create(64),buffer.create(96)
+ assert(fill(whole,7,100,-1,3)==110)
+ local after=fill(first,7,100,-1,3)
+ assert(after==104 and fill(second,7,after,-1,3)==110)
+ local joined=buffer.create(160)
+ buffer.copy(joined,0,first) buffer.copy(joined,64,second)
+ same(whole,joined)
+ -- Five elements read two blocks, and are the first five of any longer fill.
+ local five=buffer.create(20)
+ assert(fill(five,7,100,-1,3)==102)
+ for i=0,19 do assert(buffer.readu8(five,i)==buffer.readu8(whole,i)) end
+ -- The same call is the same bytes, and another seed or another counter is other values.
+ local again,seeded,counted=buffer.create(160),buffer.create(160),buffer.create(160)
+ fill(again,7,100,-1,3) fill(seeded,8,100,-1,3) fill(counted,7,200,-1,3)
+ same(whole,again) differ(whole,seeded) differ(whole,counted)
+ -- No elements are no blocks.
+ assert(fill(buffer.create(0),7,100)==100)
+end
+
+-- A uniform fill lies from its least up to its most, which are 0 and 1 unless given, each alone too.
+do
+ local many,usual,upper=buffer.create(4096*4),buffer.create(4096*4),buffer.create(4096*4)
+ compute.uniform(many,2026,0,-1,3) compute.uniform(usual,2026,0) compute.uniform(upper,2026,0,nil,4)
+ local sum=0
+ for i,v in floats(many) do
+  assert(v>=-1 and v<3)
+  local unit=buffer.readf32(usual,(i-1)*4)
+  assert(unit>=0 and unit<1 and v==-1+4*unit and buffer.readf32(upper,(i-1)*4)==4*unit)
+  sum+=v
+ end
+ -- Five standard errors of the mean of 4,096 values spread over a width of four.
+ assert(math.abs(sum/4096-1)<5*4/math.sqrt(12*4096))
+end
+
+-- A normal fill has its mean and its deviation, 0 and 1 unless given, and is not the uniform fill
+-- of the same seed and counter put through anything: the two read different blocks.
+do
+ local many,usual,flat=buffer.create(4096*4),buffer.create(4096*4),buffer.create(4096*4)
+ compute.normal(many,2026,0,10,2) compute.normal(usual,2026,0) compute.uniform(flat,2026,0)
+ local sum,squares,together=0,0,0
+ for i,v in floats(many) do
+  local z=buffer.readf32(usual,(i-1)*4)
+  assert(math.abs(v-(10+2*z))<=1e-5)
+  sum+=v squares+=(v-10)^2 together+=z*(buffer.readf32(flat,(i-1)*4)-0.5)
+ end
+ assert(math.abs(sum/4096-10)<5*2/64)
+ assert(math.abs(squares/4096-4)<5*4*math.sqrt(2/4096))
+ -- A uniform value and its own quantile would have a covariance near 0.28.
+ assert(math.abs(together/4096)<0.03)
+ -- A deviation of nothing is the mean.
+ local level=buffer.create(16)
+ compute.normal(level,1,0,2.5,0)
+ for _,v in floats(level) do assert(v==2.5) end
+end
+
+-- Dropout: a mask filled anew for each step from the step's number, read by a program as an input.
+do
+ local x,mask=compute.slot(0,1,8),compute.slot(1,1,8)
+ local keep=0.75
+ local program=x:where(compute.constant(keep):sub(mask),compute.constant(0)):scale(1/keep):compile()
+ local ones,drawn,out=buffer.create(32),buffer.create(32),buffer.create(32)
+ for i=0,7 do buffer.writef32(ones,i*4,1) end
+ local kept=0
+ for step=0,63 do
+  compute.uniform(drawn,99,step*2)
+  program:runInto(out,ones,drawn)
+  for i=0,7 do
+   local want=if buffer.readf32(drawn,i*4)<keep then 1/keep else 0
+   assert(math.abs(buffer.readf32(out,i*4)-want)<=1e-6)
+   if want~=0 then kept+=1 end
+  end
+ end
+ -- 512 draws that each keep with a chance of three quarters: five standard deviations is 49.
+ assert(math.abs(kept-384)<49,`{kept} kept`)
+end
+
+-- Refused, with nothing written.
+buffer.fill(four,0,0xa5)
+refused(function() compute.uniform(buffer.create(6),0,0) end,"whole f32 elements")
+refused(function() compute.normal(buffer.create(3),0,0) end,"whole f32 elements")
+refused(function() compute.uniform(four,0,0,1,0) end,"finite and in order")
+refused(function() compute.uniform(four,0,0,0,math.huge) end,"finite and in order")
+refused(function() compute.uniform(four,0,0,0/0) end,"finite and in order")
+refused(function() compute.normal(four,0,0,0,-1) end,"zero or more")
+refused(function() compute.normal(four,0,0,0/0,1) end,"zero or more")
+refused(function() compute.normal(four,0,0,0,math.huge) end,"zero or more")
+-- A seed and a counter are whole numbers that are not below zero.
+refused(function() compute.uniform(four,-1,0) end,"not an exact")
+refused(function() compute.uniform(four,0,0.5) end,"not an exact")
+refused(function() compute.normal(four,0,-1) end,"not an exact")
+refused(function() compute.normal(four,"0",0) end)
+refused(function() compute.uniform({},0,0) end)
+-- The counter given back is one a number holds exactly: 2^53 is the last.
+refused(function() compute.uniform(four,0,2^53) end,"2^53")
+refused(function() compute.normal(buffer.create(20),0,2^53-1) end,"2^53")
+for i=0,15 do assert(buffer.readu8(four,i)==0xa5) end
+assert(compute.uniform(four,0,2^53-1)==2^53)
+assert(compute.normal(buffer.create(0),0,2^53)==2^53)
+-- A seed is all 64 bits where a number holds them: 2^53 and the number above it are different seeds.
+do
+ local low,high=buffer.create(64),buffer.create(64)
+ compute.uniform(low,2^53,0) compute.uniform(high,2^53+2,0)
+ differ(low,high)
+ compute.uniform(low,1,0) compute.uniform(high,1+2^32,0)
+ differ(low,high)
+end
+
+print("random: the published block, fills end to end, bounds and moments, dropout and the refusals verified")
