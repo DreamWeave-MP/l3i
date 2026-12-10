@@ -426,6 +426,10 @@ apart.
 The other rows did not move beyond what one build differs from the next: the layer was 621 cycles on 2,035
 instructions and is 637 on 2,044, the descent 7,348 on 18,822 and 7,381 on 18,831.
 
+Planted bugs for the losses, the steps and their binding, and for the planner's rule above
+(`compute-results/mutations-training.txt`): of 91, 90 were caught by an assertion and none survived, the
+other being the control. 81 are of the losses, the steps and their binding, and nine of the rule.
+
 ### What applications spend
 
 JessQL's own bench suite under `jess run --profile`, at JessQL 0.1.6: the hottest lines are row-table
