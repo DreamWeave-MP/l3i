@@ -517,6 +517,64 @@ fn cost_of_copies() {
     }
 }
 
+/// The optimization policy: under `Annotated`, an importer that is not `--!native` calling a
+/// `--!native` module through its table, with copies of it (which make their caller native),
+/// with copies of an interpreted build of it, and with the importer itself `--!native`.
+#[test]
+#[ignore = "a measurement"]
+fn time_the_policy() {
+    use crate::export_inlining::{MAIN, READER};
+    let interpreted_main = MAIN.strip_prefix("--!native\n").unwrap();
+    let interpreted_reader = READER.strip_prefix("--!native\n").unwrap();
+    let policy = RuntimePolicy::new()
+        .native_code(NativeCodePolicy { mode: NativeCodeMode::Annotated, ..NativeCodePolicy::default() });
+    let plan = RuntimePlan::builder().policy(policy).extension(ExportsExtension).finalize().unwrap();
+    let runtime = Runtime::from_plan(&plan).unwrap();
+    let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
+    let modules = Modules { runtime: &runtime, sandbox: &sandbox };
+    let reader = modules.instance(&modules.template("reader", READER));
+    let native = ExportSummary::new(READER, &CompileOptions::default()).unwrap();
+    let plain = ExportSummary::new(interpreted_reader, &CompileOptions::default()).unwrap();
+    let ways: Vec<(&str, Table)> = vec![
+        ("call through the table", modules.run(&modules.template("main", interpreted_main), &[("reader", &reader)])),
+        (
+            "native copies, caller promoted",
+            modules.run(&modules.specialized("main", interpreted_main, &[("reader", &native)]), &[("reader", &reader)]),
+        ),
+        (
+            "interpreted copies",
+            modules.run(&modules.specialized("main", interpreted_main, &[("reader", &plain)]), &[("reader", &reader)]),
+        ),
+        (
+            "importer --!native",
+            modules.run(&modules.specialized("main", MAIN, &[("reader", &native)]), &[("reader", &reader)]),
+        ),
+    ];
+    let timer = runtime
+        .load_function(
+            "return function(run, n)
+               local data = buffer.create(8192) for i = 0, 8188, 4 do buffer.writef32(data, i, i % 97) end
+               run(data, 100)
+               local best = math.huge
+               for _ = 1, 7 do local t = os.clock() run(data, n) best = math.min(best, os.clock() - t) end
+               return best
+             end",
+        )
+        .unwrap();
+    let stack = runtime.stack();
+    for name in ["cursor", "vertex", "constants", "doubled"] {
+        let line: Vec<String> = ways
+            .iter()
+            .map(|(way, bench)| {
+                let run = bench.get::<Function>(&stack, name).unwrap();
+                let best: f64 = timer.invoke(&stack, (&run, 2_000_000)).unwrap();
+                format!("{way} {:.2}", best * 1e9 / 2e6)
+            })
+            .collect();
+        println!("POLICY {name}: {} ns", line.join(", "));
+    }
+}
+
 #[test]
 fn coverage_turns_copying_off() {
     let options = CompileOptions { coverage_level: 1, ..CompileOptions::default() };

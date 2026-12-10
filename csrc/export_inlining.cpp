@@ -551,6 +551,16 @@ struct Uses : Luau::AstVisitor
     const std::unordered_set<Luau::AstExpr*>& targets;
     std::vector<Luau::AstExprCall*> calls;
     std::vector<Luau::AstExprIndexName*> reads;
+    // The innermost function around each call, null at the top level.
+    std::vector<Luau::AstExprFunction*> enclosing;
+    std::unordered_map<Luau::AstExprCall*, Luau::AstExprFunction*> owner;
+    bool visit(Luau::AstExprFunction* node) override
+    {
+        enclosing.push_back(node);
+        node->body->visit(this);
+        enclosing.pop_back();
+        return false;
+    }
     Uses(Luau::AstLocal* module, const Module& summary, const std::unordered_set<Luau::AstExpr*>& targets)
         : module(module)
         , summary(summary)
@@ -571,6 +581,7 @@ struct Uses : Luau::AstVisitor
             if (auto index = member(node->func); index && summary.exports.count(index->index.value))
             {
                 calls.push_back(node);
+                owner[node] = enclosing.empty() ? nullptr : enclosing.back();
             }
         return true;
     }
@@ -812,6 +823,15 @@ std::string splice(Luau::ParseResult& result, Luau::AstNameTable& names, Luau::A
             // The copy is a top-level local as the module's is: an upvalue exactly where that is.
             const bool upvalue = index->expr->as<Luau::AstExprLocal>()->upvalue;
             call->func = allocator.alloc<Luau::AstExprLocal>(call->func->location, copies.at(function.id), upvalue);
+            // A copy of a native function is inlined into its caller, where it runs as the caller
+            // does: the caller is made native too, so the export's native intent is kept.
+            if (Luau::AstExprFunction* caller = uses.owner.at(call); function.native && caller && !caller->hasNativeAttribute())
+            {
+                std::vector<Luau::AstAttr*> attributes(caller->attributes.begin(), caller->attributes.end());
+                attributes.push_back(allocator.alloc<Luau::AstAttr>(
+                    caller->location, Luau::AstAttr::Type::Native, Luau::AstArray<Luau::AstExpr*>{}));
+                caller->attributes = array(allocator, attributes);
+            }
         }
         for (Luau::AstExprIndexName* read : uses.reads)
             if (Luau::AstExpr* constant = constantExpr(allocator, read->location, module.constants.at(read->index.value)))

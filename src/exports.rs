@@ -25,6 +25,8 @@
 //!   every instance of an importer is bound to the instance of the module its `require` returned
 //!   and keeps it across a reload. A function that reads a module variable assigned anywhere is
 //!   not copied, since Luau cannot share a variable between functions of two chunks.
+//! - A copy of a `--!native` or `@native` function makes the function that calls it `@native`:
+//!   an inlined body runs as its caller does, and a native export should stay native.
 //!
 //! The global the guard is reached through, `__l3i_exports`, is installed by [`ExportsExtension`];
 //! without it, an importer compiled with summaries fails at its first such `require`.
