@@ -1,0 +1,58 @@
+# Planted bugs for programs of several outputs: which stage is which output, where each result is
+# written, what a failed run leaves, and what the calls that take the buffers refuse
+# (scripts/compute_mutate.jsl): labels containing "outputs: ". No test binary died on a bug without
+# naming a test.
+#
+# The run, at f10d8e2: of 43, 42 were caught by an assertion and one survived.
+#
+# "outputs: a buffer left out in the middle is skipped" took away the refusal of a call whose buffers
+# have a gap. The script test's two calls with a gap had the wrong number of buffers as well, and were
+# refused for that. It now makes a call whose buffers are the right number once the gap is passed over.
+# Planted by hand after that, the bug fails the test; it was not run again through the script.
+#
+1 [control: comment only, must survive] control survived, as it must
+2 [outputs: one stage asked for twice keeps the route of one output] asserted: outputs_are_held_to_their_number_their_sizes_and_their_program
+3 [outputs: a result a later stage reads is written only to its output] asserted: a_run_that_fails_writes_no_output_and_one_that_succeeds_writes_them_all every_output_is_its_expressions_value_in_the_order_asked_and_as_often
+4 [outputs: a result asked for twice is written to its first output only] asserted: every_output_is_its_expressions_value_in_the_order_asked_and_as_often outputs_are_held_to_their_number_their_sizes_and_their_program outputs_of_every_kind_of_stage_agree_with_the_reference_however_they_are_shared
+5 [outputs: the last stage's result is charged as a temporary] asserted: row_reductions_charge_nothing_and_count_their_work zero_budget_runs_what_needs_no_scratch_and_refuses_what_does a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order pairs_between_other_stages_keep_a_small_programs_route pairs_count_their_work_and_charge_only_for_what_they_copy rows_moved_alone_charge_nothing_and_count_each_element_once rows_moved_between_other_stages_keep_a_small_programs_route
+6 [outputs: only the last stage's result is charged] asserted: row_reductions_charge_nothing_and_count_their_work zero_budget_runs_what_needs_no_scratch_and_refuses_what_does a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order pairs_between_other_stages_keep_a_small_programs_route pairs_count_their_work_and_charge_only_for_what_they_copy a_run_that_fails_writes_no_output_and_one_that_succeeds_writes_them_all rows_moved_alone_charge_nothing_and_count_each_element_once rows_moved_between_other_stages_keep_a_small_programs_route
+7 [outputs: a small program runs with a buffer too many or too few] asserted: outputs_are_held_to_their_number_their_sizes_and_their_program
+8 [outputs: a small program runs with a buffer of any size] asserted: outputs_are_held_to_their_number_their_sizes_and_their_program
+9 [outputs: a small program of one output runs with a buffer of any size] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order
+10 [outputs: every kept stage writes to the first output] asserted: a_run_that_fails_writes_no_output_and_one_that_succeeds_writes_them_all an_output_is_the_value_the_rest_of_a_fast_program_reads outputs_of_every_kind_of_stage_agree_with_the_reference_however_they_are_shared every_output_is_its_expressions_value_in_the_order_asked_and_as_often
+11 [outputs: a kept result is copied to the first output it is only] asserted: every_output_is_its_expressions_value_in_the_order_asked_and_as_often outputs_are_held_to_their_number_their_sizes_and_their_program outputs_of_every_kind_of_stage_agree_with_the_reference_however_they_are_shared
+12 [outputs: a kept result that lies on the stack is copied to no output] asserted: a_run_that_fails_writes_no_output_and_one_that_succeeds_writes_them_all an_output_is_the_value_the_rest_of_a_fast_program_reads every_output_is_its_expressions_value_in_the_order_asked_and_as_often outputs_are_held_to_their_number_their_sizes_and_their_program outputs_of_every_kind_of_stage_agree_with_the_reference_however_they_are_shared
+13 [outputs: only the first output's stage is run] asserted: a_run_that_fails_writes_no_output_and_one_that_succeeds_writes_them_all an_output_is_the_value_the_rest_of_a_fast_program_reads every_output_counts_toward_a_programs_work_and_its_nodes every_output_is_its_expressions_value_in_the_order_asked_and_as_often outputs_are_held_to_their_number_their_sizes_and_their_program outputs_of_every_kind_of_stage_agree_with_the_reference_however_they_are_shared outputs_shared_among_workers_are_the_bits_one_thread_gives
+14 [outputs: an output's temporary is released after its last reader] asserted: a_run_that_fails_writes_no_output_and_one_that_succeeds_writes_them_all an_output_is_the_value_the_rest_of_a_fast_program_reads every_output_is_its_expressions_value_in_the_order_asked_and_as_often outputs_of_every_kind_of_stage_agree_with_the_reference_however_they_are_shared outputs_shared_among_workers_are_the_bits_one_thread_gives
+15 [outputs: an input that is an output is read from its copy] asserted: outputs_are_held_to_their_number_their_sizes_and_their_program
+16 [outputs: an input that is an output and not the last step has no stage] asserted: outputs_are_held_to_their_number_their_sizes_and_their_program outputs_of_every_kind_of_stage_agree_with_the_reference_however_they_are_shared every_output_is_its_expressions_value_in_the_order_asked_and_as_often
+17 [outputs: a step asked for twice is one output] asserted: every_output_is_its_expressions_value_in_the_order_asked_and_as_often outputs_are_held_to_their_number_their_sizes_and_their_program outputs_of_every_kind_of_stage_agree_with_the_reference_however_they_are_shared
+18 [outputs: only the last step is a stage for being an output] asserted: an_output_is_the_value_the_rest_of_a_fast_program_reads every_output_is_its_expressions_value_in_the_order_asked_and_as_often outputs_are_held_to_their_number_their_sizes_and_their_program outputs_of_every_kind_of_stage_agree_with_the_reference_however_they_are_shared
+19 [outputs: the general path's last stage writes to the first output] asserted: an_output_is_the_value_the_rest_of_a_fast_program_reads a_run_that_fails_writes_no_output_and_one_that_succeeds_writes_them_all every_output_is_its_expressions_value_in_the_order_asked_and_as_often outputs_of_every_kind_of_stage_agree_with_the_reference_however_they_are_shared outputs_shared_among_workers_are_the_bits_one_thread_gives
+20 [outputs: the last stage's result is one output only] asserted: every_output_is_its_expressions_value_in_the_order_asked_and_as_often outputs_are_held_to_their_number_their_sizes_and_their_program outputs_of_every_kind_of_stage_agree_with_the_reference_however_they_are_shared
+21 [outputs: the last stage's result is overwritten by a buffer not yet written] asserted: every_output_is_its_expressions_value_in_the_order_asked_and_as_often outputs_are_held_to_their_number_their_sizes_and_their_program outputs_of_every_kind_of_stage_agree_with_the_reference_however_they_are_shared
+22 [outputs: an earlier stage's output is never copied to its buffer] asserted: a_run_that_fails_writes_no_output_and_one_that_succeeds_writes_them_all an_output_is_the_value_the_rest_of_a_fast_program_reads every_output_is_its_expressions_value_in_the_order_asked_and_as_often outputs_of_every_kind_of_stage_agree_with_the_reference_however_they_are_shared outputs_shared_among_workers_are_the_bits_one_thread_gives
+23 [outputs: a buffer too many is let by] asserted: outputs_are_held_to_their_number_their_sizes_and_their_program
+24 [outputs: a buffer too few is let by] asserted: outputs_are_held_to_their_number_their_sizes_and_their_program
+25 [outputs: an output buffer too large is let by] asserted: a_lone_product_takes_its_kept_route_only_for_what_it_was_made_for a_lone_loop_takes_its_kept_route_only_for_inputs_lying_whole_and_in_order a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order outputs_are_held_to_their_number_their_sizes_and_their_program
+26 [outputs: an output buffer too small is let by] asserted: a_lone_loop_takes_its_kept_route_only_for_inputs_lying_whole_and_in_order a_lone_product_takes_its_kept_route_only_for_what_it_was_made_for a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order outputs_are_held_to_their_number_their_sizes_and_their_program input_mismatches_are_rejected_before_any_work
+27 [outputs: run gives the first output of several] asserted: outputs_are_held_to_their_number_their_sizes_and_their_program
+28 [outputs: more outputs than nodes are taken] asserted: every_output_counts_toward_a_programs_work_and_its_nodes
+29 [outputs: expressions of two domains make one program] asserted: outputs_are_held_to_their_number_their_sizes_and_their_program
+30 [outputs: what two outputs share is computed for each] asserted: an_output_is_the_value_the_rest_of_a_fast_program_reads every_output_counts_toward_a_programs_work_and_its_nodes
+31 [outputs: the reference gives the last step for every output] asserted: an_output_is_the_value_the_rest_of_a_fast_program_reads every_output_is_its_expressions_value_in_the_order_asked_and_as_often outputs_of_every_kind_of_stage_agree_with_the_reference_however_they_are_shared
+32 [outputs: the one-output reference takes a program of several] asserted: outputs_are_held_to_their_number_their_sizes_and_their_program
+33 [outputs: generated source is made for a program of two outputs] asserted: outputs_are_held_to_their_number_their_sizes_and_their_program
+34 [outputs: runInto takes buffers left over] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+35 [outputs: the outputs end with the named buffers] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+36 [outputs: every named buffer is an output] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+37 [outputs: outputs past the fourth are left out] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+38 [outputs: two outputs may be one buffer] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+39 [outputs: an output may be an input's buffer] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+40 [outputs: an input longer than its slot is taken beside several outputs] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+41 [outputs: a buffer left out in the middle is skipped] SURVIVED
+42 [outputs: run gives one tensor of several] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+43 [outputs: runInto takes its first buffer for the only output] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+44 [outputs: run gives its tensors last first] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+of 44: 42 asserted, 0 rejected at compilation, 0 crashed, 1 survived, 1 control
+exit 0

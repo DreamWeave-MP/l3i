@@ -338,6 +338,10 @@ writes, which is the 10 to 25 instructions. From JSL, less the loop: `add:runInt
 1,010 and 1,011 instructions, the layer 936 and 943 on 2,772 and 2,798. The two sessions' loads differed,
 and with the instructions level the cycles between them are noise as far as this record can say.
 
+Planted bugs for several outputs (`compute-results/mutations-outputs.txt`): of 43, 42 were caught by an
+assertion as written. One let a call with a buffer left out go on to the buffers after it; the test's
+calls with a gap were refused for their number of buffers, and it now makes one whose number is right.
+
 ### What applications spend
 
 JessQL's own bench suite under `jess run --profile`, at JessQL 0.1.6: the hottest lines are row-table
