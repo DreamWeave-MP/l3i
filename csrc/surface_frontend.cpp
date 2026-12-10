@@ -1494,6 +1494,7 @@ private:
         suffix.clear();
         size_t end = point(i).begin;
         std::vector<int> closers;
+        size_t braces = 0; // The `}` on `closers`: a `;` is a table's separator only inside one.
         bool functionSeen = false;
         size_t functionStart = i;
         while (!stopped && type(i) != T::Eof)
@@ -1513,7 +1514,7 @@ private:
             // expression. Only function bodies (and table-field semicolons)
             // own these tokens; an unmatched '(' must not swallow the file.
             if (!functionSeen && (t == T::ReservedLocal || t == T::ReservedReturn ||
-                (t == ';' && std::find(closers.begin(), closers.end(), '}') == closers.end()))) break;
+                (t == ';' && braces == 0))) break;
             const bool separator = !projection && (t == T::ReservedFor || t == T::ReservedIf);
             const bool sync = t == T::ReservedLocal || t == T::ReservedReturn || t == ';' || t == ',';
             if (closers.empty())
@@ -1546,11 +1547,15 @@ private:
             // Delimiters inside a clause are tracked on this vector, not the C stack, so only
             // comprehension nesting counts toward the limit; Luau's own parser bounds the rest.
             if (close)
+            {
                 closers.push_back(close);
+                braces += close == '}';
+            }
             else if (t == ')' || t == ']' || t == '}' || t == T::InterpStringEnd)
             {
                 if (closers.empty() || closers.back() != t) break;
                 closers.pop_back();
+                braces -= t == '}';
             }
             end = tokens[i++].range.end;
             // Validate the literal itself, not the whole surrounding prefix:

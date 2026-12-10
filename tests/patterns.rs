@@ -845,3 +845,11 @@ fn many_loop_patterns_compile_in_linear_time() {
         crate::dialect::compiles_in_linear_time(name, &line.repeat(500), &line.repeat(4_000));
     }
 }
+
+/// A `;` inside many open braces of a clause: whether one is open is a count, not a search.
+#[test]
+fn semicolons_deep_in_a_clause_compile_in_linear_time() {
+    // The brace is the last bracket opened, so a search from the first one passes every other.
+    let source = |n: usize| format!("local a = [for v in t => {}{{{}]\n", "(".repeat(n), "1;".repeat(n));
+    crate::dialect::compiles_in_linear_time("semicolons in braces", &source(1_000), &source(8_000));
+}
