@@ -1245,8 +1245,32 @@ fn overhead() {
         let greatest = outputs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         scored.push(outputs.iter().position(|value| *value == greatest).unwrap() as f64);
     }
-    let layer = slot(0, 8, 12).matmul(&slot(1, 12, 12)).unwrap().add(&slot(2, 1, 12)).unwrap();
+    let product = slot(0, 8, 12).matmul(&slot(1, 12, 12)).unwrap();
+    let layer = product.add(&slot(2, 1, 12)).unwrap();
+    let best = layer.reduce(Reduce::ArgMax).unwrap();
     let whole = vec![view(8, 12), view(12, 12), view(1, 12)];
+    // Programs of several outputs: the layer with the column of each row's greatest, and with its
+    // product too, which the layer's loop reads. Each output is checked against f64 as one is.
+    let term = |at: usize| (0..12).map(|k| element(at / 12 * 12 + k) * element(k * 12 + at % 12)).sum::<f64>();
+    let products: Vec<f64> = (0..96).map(term).collect();
+    let sums: Vec<f64> = (0..96).map(|at| products[at] + element(at % 12)).collect();
+    let several = vec![
+        ("dense_and_argmax_8x12x12", vec![&layer, &best], vec![sums.clone(), scored.clone()]),
+        ("product_dense_argmax_8x12", vec![&product, &layer, &best], vec![products, sums, scored.clone()]),
+    ];
+    let mut outputs = Vec::new();
+    for (name, expressions, wants) in several {
+        let program = Expr::compile_each(&expressions, Numeric::Strict).unwrap();
+        let mut outs: Vec<Vec<u8>> = wants.iter().map(|want| vec![0u8; want.len() * 4]).collect();
+        let mut each: Vec<&mut [u8]> = outs.iter_mut().map(Vec::as_mut_slice).collect();
+        program.run_into_each(&whole, &mut each, &budget, None).unwrap();
+        for (out, want) in outs.iter().zip(&wants) {
+            for (got, want) in out.as_chunks::<4>().0.iter().map(|bytes| f32::from_le_bytes(*bytes)).zip(want) {
+                assert!(f64::from(got) == *want, "{name}: {got} for {want}");
+            }
+        }
+        outputs.push((name, program, whole.clone(), outs));
+    }
     let mut reductions: Vec<(String, Expr, Vec<View<'_>>, Vec<f64>)> = vec![
         ("max_rows_1x12".into(), a.reduce(Reduce::Max).unwrap(), vec![window(mixed)], vec![ramp[11]]),
         ("min_rows_1x12".into(), a.reduce(Reduce::Min).unwrap(), vec![window(mixed)], vec![ramp[0]]),
@@ -1403,6 +1427,23 @@ fn overhead() {
             allocations as f64 / CALLS as f64
         );
     }
+    for (name, program, inputs, outs) in &mut outputs {
+        let mut each: Vec<&mut [u8]> = outs.iter_mut().map(Vec::as_mut_slice).collect();
+        let mut body = || {
+            for _ in 0..CALLS {
+                program.run_into_each(inputs, &mut each, &budget, None).unwrap();
+                black_box(&mut each);
+            }
+        };
+        let (c, i) = (median(&cycles, CALLS as f64, &mut body), median(&instructions, CALLS as f64, &mut body));
+        let before = crate::counting_alloc::ALLOCATIONS.load(Ordering::Relaxed);
+        body();
+        let allocations = crate::counting_alloc::ALLOCATIONS.load(Ordering::Relaxed) - before;
+        println!(
+            "{name:<22} cycles={c:<8.0} instructions={i:<8.0} allocations={:.1}",
+            allocations as f64 / CALLS as f64
+        );
+    }
     let runtime = host::runtime().unwrap();
     runtime
         .exec(
@@ -1443,13 +1484,18 @@ fn overhead() {
              g.one4 = slot(0, 4, 4):matmul(slot(1, 4, 4)):compile()
              g.a16, g.o16 = ramp(16), buffer.create(64)
              g.nearest = slot(0, 8, 12):squaredDistances(slot(1, 4, 12)):argminRows():compile()
+             local product = slot(0, 8, 12):matmul(slot(1, 12, 12))
+             local layer = product:add(slot(2, 1, 12))
+             g.denseBoth = compute.compile(layer, layer:argmaxRows())
+             g.denseThree = compute.compile(product, layer, layer:argmaxRows())
+             g.layer, g.p96 = layer:compile(), buffer.create(384)
              s.g = g",
         )
         .unwrap();
     println!("# per call, from JSL, including the interpreter's loop");
     let loop_of = |call: &str| {
         format!(
-            "local s = shared.state local a, o, o1, t, t2 = s.a, s.o, s.o1, s.t, s.t2 local add, sum, chain, softmax, matmul = s.add, s.sum, s.chain, s.softmax, s.matmul local noop = testing.noop local g = s.g local a12, a48, a96, a144, o8, o12, o32, o96 = g.a12, g.a48, g.a96, g.a144, g.o8, g.o12, g.o32, g.o96 local add12, column, row, heads, dense, columnFast, rowFast, headsFast, denseFast = g.add12, g.column, g.row, g.heads, g.dense, g.columnFast, g.rowFast, g.headsFast, g.denseFast local sub12, where12, sigmoid12, denseSigmoid = g.sub12, g.where12, g.sigmoid12, g.denseSigmoid local argmax12, logSumExp12, top12, denseArgmax, o3 = g.argmax12, g.logSumExp12, g.top12, g.denseArgmax, g.o3 local picks, o144, gather12, scatter12, gatherDense = g.picks, g.o144, g.gather12, g.scatter12, g.gatherDense local a128, b128, o128, each8, one4, a16, o16, nearest = g.a128, g.b128, g.o128, g.each8, g.one4, g.a16, g.o16, g.nearest for _ = 1, {CALLS} do {call} end"
+            "local s = shared.state local a, o, o1, t, t2 = s.a, s.o, s.o1, s.t, s.t2 local add, sum, chain, softmax, matmul = s.add, s.sum, s.chain, s.softmax, s.matmul local noop = testing.noop local g = s.g local a12, a48, a96, a144, o8, o12, o32, o96 = g.a12, g.a48, g.a96, g.a144, g.o8, g.o12, g.o32, g.o96 local add12, column, row, heads, dense, columnFast, rowFast, headsFast, denseFast = g.add12, g.column, g.row, g.heads, g.dense, g.columnFast, g.rowFast, g.headsFast, g.denseFast local sub12, where12, sigmoid12, denseSigmoid = g.sub12, g.where12, g.sigmoid12, g.denseSigmoid local argmax12, logSumExp12, top12, denseArgmax, o3 = g.argmax12, g.logSumExp12, g.top12, g.denseArgmax, g.o3 local picks, o144, gather12, scatter12, gatherDense = g.picks, g.o144, g.gather12, g.scatter12, g.gatherDense local a128, b128, o128, each8, one4, a16, o16, nearest = g.a128, g.b128, g.o128, g.each8, g.one4, g.a16, g.o16, g.nearest local denseBoth, denseThree, layer, p96 = g.denseBoth, g.denseThree, g.layer, g.p96 for _ = 1, {CALLS} do {call} end"
         )
     };
     for (name, call) in [
@@ -1489,6 +1535,9 @@ fn overhead() {
         ("matmul 4x4x4 runInto", "one4:runInto(o16, a16, a16)"),
         ("matmulEach 8 of 4x4x4", "each8:runInto(o128, a128, b128)"),
         ("nearest of 4x12 to 8x12", "nearest:runInto(o8, a96, a48)"),
+        ("biased 8x12x12", "layer:runInto(o96, a96, a144, a12)"),
+        ("dense and argmax 8x12x12", "denseBoth:runInto(o96, o8, a96, a144, a12)"),
+        ("product dense argmax", "denseThree:runInto(p96, o96, o8, a96, a144, a12)"),
     ] {
         let source = loop_of(call);
         let mut body = || runtime.exec(&source).unwrap();
