@@ -135,7 +135,7 @@ end
 return function(main, reader) return rewrite(main, {reader = summarize(reader)}) end
 "#;
 
-const READER: &str = "--!native
+pub(crate) const READER: &str = "--!native
 --!optimize 2
 export const STRIDE = 12
 export const LIMIT = 4096
@@ -149,7 +149,7 @@ end
 export function doubled(n: number): number return skip(n, n) end
 ";
 
-const MAIN: &str = r#"--!native
+pub(crate) const MAIN: &str = r#"--!native
 --!optimize 2
 local R = require("reader")
 local bench = {}
@@ -182,7 +182,7 @@ end
 return bench
 "#;
 
-fn same_file() -> String {
+pub(crate) fn same_file() -> String {
     let local = READER
         .replace("--!native\n--!optimize 2\n", "")
         .replace("export function", "local function")
@@ -201,7 +201,7 @@ fn rewritten_source(main: &str, reader: &str) -> String {
     rewrite.invoke(&runtime.stack(), (main, reader)).unwrap()
 }
 
-fn rewritten() -> String {
+pub(crate) fn rewritten() -> String {
     rewritten_source(MAIN, READER)
 }
 

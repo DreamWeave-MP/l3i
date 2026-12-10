@@ -342,6 +342,17 @@ pub(crate) fn compile_raw(source: &str, options: &CompileOptions) -> Result<Vec<
 
 /// Runs either the bytecode compiler or its textual disassembler with identical option setup.
 fn compile_native(source: &str, options: &CompileOptions, disassemble: bool) -> Result<Vec<u8>> {
+    compile_with_exports(source, options, disassemble, None).map(|(bytes, _)| bytes)
+}
+
+/// [`compile_native`], copying from the export `summaries` ([`crate::exports`]) where given;
+/// also returns the specifiers it copied from, one per line.
+pub(crate) fn compile_with_exports(
+    source: &str,
+    options: &CompileOptions,
+    disassemble: bool,
+    summaries: Option<&str>,
+) -> Result<(Vec<u8>, String)> {
     // Several flags change emitted bytecode; standalone compilation must see the same policy
     // a Runtime would.
     crate::flags::initialize()?;
@@ -378,25 +389,53 @@ fn compile_native(source: &str, options: &CompileOptions, disassemble: bool) -> 
     // an outer compile still points into its own.
     let outer = with_members.then(|| ACTIVE_MEMBERS.with(|active| active.replace(options.library_members.clone())));
     let strings = CONSTANT_STRINGS.with(|strings| strings.borrow().len());
-    let compile = if disassemble { ffi::l3i_luau_disassemble_erasing } else { ffi::l3i_luau_compile_erasing };
     let mut packed_types = Vec::new();
     let erased = c_array(&options.packed_types, &mut packed_types);
+    let (mut used, mut used_size) = (ptr::null_mut(), 0usize);
     // SAFETY: every pointer in `raw` and `erased` outlives this call (the CStrings and the
-    // pointer arrays are locals of this function or borrowed from `options`). The C++ shim owns
-    // lowering, mapping, erasure and parsing and catches all compiler exceptions, reporting
-    // failure in-band.
-    let bytecode = unsafe { compile(source.as_ptr().cast(), source.len(), &mut raw, erased, &mut size) };
+    // pointer arrays are locals of this function or borrowed from `options`), and `summaries`
+    // is borrowed for it. The C++ shim owns lowering, mapping, erasure and parsing and catches
+    // all compiler exceptions, reporting failure in-band.
+    let bytecode = unsafe {
+        match summaries {
+            Some(summaries) => ffi::l3i_luau_compile_exports(
+                source.as_ptr().cast(),
+                source.len(),
+                &mut raw,
+                erased,
+                summaries.as_ptr().cast(),
+                summaries.len(),
+                c_int::from(disassemble),
+                &mut used,
+                &mut used_size,
+                &mut size,
+            ),
+            None if disassemble => {
+                ffi::l3i_luau_disassemble_erasing(source.as_ptr().cast(), source.len(), &mut raw, erased, &mut size)
+            }
+            None => ffi::l3i_luau_compile_erasing(source.as_ptr().cast(), source.len(), &mut raw, erased, &mut size),
+        }
+    };
     if let Some(outer) = outer {
         ACTIVE_MEMBERS.with(|active| *active.borrow_mut() = outer);
         CONSTANT_STRINGS.with(|kept| kept.borrow_mut().truncate(strings));
     }
+    // SAFETY: a non-null list is `used_size` malloc'd bytes, ours to free.
+    let specifiers = if used.is_null() {
+        String::new()
+    } else {
+        let text =
+            String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(used.cast::<u8>(), used_size) }).into_owned();
+        unsafe { ffi::free(used.cast()) };
+        text
+    };
     if bytecode.is_null() {
         return Err(Error::runtime("Luau compiler returned no bytecode"));
     }
     // SAFETY: the selected compiler function returned `size` valid bytes, owned by us until `free`.
     let bytes = unsafe { std::slice::from_raw_parts(bytecode.cast::<u8>(), size) }.to_vec();
     unsafe { ffi::free(bytecode.cast()) };
-    Ok(bytes)
+    Ok((bytes, specifiers))
 }
 
 /// Loading chunks on the thread of any scope: a bound function's `Call`, a frame of a host

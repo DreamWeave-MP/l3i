@@ -1,0 +1,916 @@
+//! Export inlining: a chunk compiled with the summaries of the modules it requires calls copies
+//! of their exports, which Luau's optimizer can inline, instead of looking each one up in the
+//! module's table and calling it there.
+//!
+//! A host makes an [`ExportSummary`] of each module from its source and the compile options it
+//! compiles the module with, and compiles an importer with the summaries of what its `require`
+//! calls resolve to ([`compile_with_exports`]). The importer keeps its `require` calls where
+//! they were, so modules load as they would without summaries, in the same order and once. What
+//! changes is the code after them:
+//!
+//! - `local M = require("...")` at the importer's top level, with `M` never assigned, is a site.
+//!   A call `M.f(...)` of an exported function the summary lists calls a copy of `f`, and a read
+//!   of an `export const` the summary lists is its literal. A reference to `M.f` as a value, a
+//!   method call, and anything else stays as it was, so a function's identity is the module's.
+//! - The copies follow the `require`, which is wrapped in a guard that checks once, when the
+//!   `require` returns, that the module it returned is the one the summary describes: a frozen
+//!   table holding each constant read and each copied function, every function compiled to the
+//!   same code and constants as the summary's source, and every global path a copy reads
+//!   resolving to the same value in the importer's environment as in the module's. The guard
+//!   raises where any of that fails. Nothing is checked after it: the environments are sealed
+//!   ([`crate::sandbox`]), the module table is frozen, and a copy reads only what was checked.
+//! - A copied function that reads a variable of its module that is never assigned again (a
+//!   table of state, a helper it calls, its own name used as a value) reads the value the
+//!   module's instance holds: the guard takes it from the original function's upvalue, once, so
+//!   every instance of an importer is bound to the instance of the module its `require` returned
+//!   and keeps it across a reload. A function that reads a module variable assigned anywhere is
+//!   not copied, since Luau cannot share a variable between functions of two chunks.
+//!
+//! The global the guard is reached through, `__l3i_exports`, is installed by [`ExportsExtension`];
+//! without it, an importer compiled with summaries fails at its first such `require`.
+//!
+//! Bytecode compiled with summaries is valid only against modules whose summaries are the same.
+//! [`cache_key`] keys a cache of it; [`SpecializedChunk::is_current`] tells whether cached
+//! bytecode still matches what the host's loader resolves now. The guard is the last line: an
+//! importer whose summaries are stale raises at its `require` rather than running stale copies.
+
+use std::ffi::c_int;
+use std::fmt::{self, Write as _};
+use std::sync::Arc;
+
+use crate::error::{Error, Result};
+use crate::extension::{Extension, ExtensionDescriptor, InstallContext};
+use crate::raw::{ffi, trampoline};
+use crate::source::{CompileOptions, compile_with_exports as compile_raw_with_exports};
+
+/// The extension id.
+pub const EXTENSION_ID: &str = "l3i.exports";
+/// The global an importer compiled with summaries reaches its guard through.
+pub const GUARD_GLOBAL: &str = "__l3i_exports";
+/// The summary format; part of every hash and key.
+const FORMAT: &str = "l3i-export-summary 1";
+
+/// A 128-bit hash (FNV-1a): of a summary, a source revision, or a cache key. Not cryptographic:
+/// it tells versions apart, it does not resist someone making two collide.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SummaryHash(u128);
+
+impl SummaryHash {
+    fn of(parts: &[&[u8]]) -> SummaryHash {
+        let mut hash: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+        for part in parts {
+            for byte in (part.len() as u64).to_le_bytes().iter().chain(part.iter()) {
+                hash ^= u128::from(*byte);
+                hash = hash.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+            }
+        }
+        SummaryHash(hash)
+    }
+
+    /// The hash as 16 bytes, for storing.
+    #[must_use]
+    pub fn to_bytes(self) -> [u8; 16] {
+        self.0.to_le_bytes()
+    }
+
+    /// A hash [`SummaryHash::to_bytes`] stored.
+    #[must_use]
+    pub fn from_bytes(bytes: [u8; 16]) -> SummaryHash {
+        SummaryHash(u128::from_le_bytes(bytes))
+    }
+}
+
+impl fmt::Display for SummaryHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:032x}", self.0)
+    }
+}
+
+impl fmt::Debug for SummaryHash {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SummaryHash({self})")
+    }
+}
+
+/// What of a module an importer may copy: its exported literal constants, and each function it
+/// exports, or that those call, that is small, makes no closure, and reads of its module only
+/// constants, functions it may copy too, and variables never assigned again. Made from the
+/// module's source and the options the module is compiled with; cheap to clone.
+#[derive(Clone)]
+pub struct ExportSummary {
+    inner: Arc<Summary>,
+}
+
+struct Summary {
+    hash: SummaryHash,
+    revision: SummaryHash,
+    /// The summary as `csrc/export_inlining.cpp` reads it, without its `module` line.
+    wire: String,
+    functions: Vec<String>,
+    constants: Vec<String>,
+}
+
+impl fmt::Debug for ExportSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExportSummary")
+            .field("hash", &self.inner.hash)
+            .field("functions", &self.inner.functions)
+            .field("constants", &self.inner.constants)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A function of the module, as `candidates` lists it.
+#[derive(Default)]
+struct Candidate {
+    name: String,
+    exported: bool,
+    native: bool,
+    text: String,
+    line: i64,
+    calls: Vec<String>,
+    bound: Vec<String>,
+    paths: Vec<String>,
+}
+
+/// A prototype of the module's compiled chunk, as `l3i_export_protos` lists it.
+struct Proto {
+    name: String,
+    line: i64,
+    fingerprint: Option<String>,
+    nups: String,
+    nparams: String,
+    vararg: String,
+    upvalues: Vec<String>,
+}
+
+fn unhex(text: &str) -> Option<String> {
+    if text == "-" {
+        return Some(String::new());
+    }
+    let bytes: Option<Vec<u8>> = (0..text.len())
+        .step_by(2)
+        .map(|i| text.get(i..i + 2).and_then(|pair| u8::from_str_radix(pair, 16).ok()))
+        .collect();
+    String::from_utf8(bytes?).ok()
+}
+
+fn hex(text: &str) -> String {
+    use fmt::Write;
+    if text.is_empty() {
+        return "-".to_owned();
+    }
+    text.bytes().fold(String::with_capacity(text.len() * 2), |mut out, byte| {
+        let _ = write!(out, "{byte:02x}");
+        out
+    })
+}
+
+/// Takes a malloc'd, `size`-byte result of the shim, or an error where it is null.
+///
+/// # Safety
+/// `data` is null or `size` bytes the shim malloc'd, which this frees.
+unsafe fn take(data: *mut std::ffi::c_char, size: usize, what: &str) -> Result<Vec<u8>> {
+    if data.is_null() {
+        return Err(Error::runtime(format!("{what}: out of memory")));
+    }
+    // SAFETY: per the contract, `size` readable bytes, freed once here.
+    let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) }.to_vec();
+    unsafe { ffi::free(data.cast()) };
+    if bytes.first() == Some(&0) {
+        return Err(Error::runtime(String::from_utf8_lossy(&bytes[1..]).into_owned()));
+    }
+    Ok(bytes)
+}
+
+/// What of the options a summary depends on: everything that changes the compiled code. The
+/// debug level does not, and a library member callback is taken only as being there or not.
+fn options_text(options: &CompileOptions) -> String {
+    format!(
+        "{} {} {} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {}",
+        options.optimization_level,
+        options.type_info_level,
+        options.coverage_level,
+        options.vector_lib,
+        options.vector_ctor,
+        options.vector_type,
+        options.mutable_globals,
+        options.userdata_types,
+        options.packed_types,
+        options.disabled_builtins,
+        options.known_libraries,
+        options.library_members.is_some()
+    )
+}
+
+impl ExportSummary {
+    /// Summarizes the module `source`, compiled with `options`: the options the host compiles
+    /// the module itself with, since the guard compares the module's compiled functions with
+    /// the ones the summary's are compiled to.
+    ///
+    /// # Errors
+    /// The source does not compile.
+    pub fn new(source: &str, options: &CompileOptions) -> Result<ExportSummary> {
+        crate::flags::initialize()?;
+        let mut size = 0usize;
+        // SAFETY: the source is borrowed for the call; the result is the shim's to give.
+        let candidates = unsafe {
+            take(ffi::l3i_export_candidates(source.as_ptr().cast(), source.len(), &mut size), size, "export summary")?
+        };
+        // Upvalue names come with debug level 2, which changes no code.
+        let named = CompileOptions { debug_level: 2, ..options.clone() };
+        let bytecode = crate::source::compile(source, &named)?;
+        // SAFETY: the bytecode is borrowed for the call; the result is the shim's to give.
+        let protos = unsafe {
+            take(ffi::l3i_export_protos(bytecode.as_ptr().cast(), bytecode.len(), &mut size), size, "export summary")?
+        };
+        let protos = read_protos(&String::from_utf8_lossy(&protos));
+        let (constants, candidates) = read_candidates(&String::from_utf8_lossy(&candidates));
+        Ok(Self::settle(source, options, &constants, candidates, &protos))
+    }
+
+    /// Settles which candidates may be copied against the compiled prototypes, and writes the
+    /// summary.
+    fn settle(
+        source: &str,
+        options: &CompileOptions,
+        constants: &[(String, String)],
+        candidates: Vec<Candidate>,
+        protos: &[Proto],
+    ) -> ExportSummary {
+        let proto_of =
+            |c: &Candidate| protos.iter().find(|p| p.name == c.name && p.line == c.line && p.fingerprint.is_some());
+        // Start from every candidate whose prototype is known, and drop what cannot be copied
+        // until nothing more drops.
+        let mut eligible: Vec<bool> = candidates.iter().map(|c| proto_of(c).is_some()).collect();
+        loop {
+            let index_of = |name: &str| candidates.iter().position(|c| c.name == name);
+            let mut changed = false;
+            for (i, candidate) in candidates.iter().enumerate() {
+                if !eligible[i] {
+                    continue;
+                }
+                let proto = proto_of(candidate).expect("eligible candidates have a prototype");
+                let holds = |name: &str| proto.upvalues.iter().any(|upvalue| upvalue == name);
+                // A helper is reached only through the copies that call it, so it cannot bind values.
+                let binds = candidate.exported;
+                let ok = candidate.bound.iter().all(|name| binds && holds(name))
+                    && candidate.calls.iter().all(|name| {
+                        *name == candidate.name || index_of(name).is_some_and(|j| eligible[j]) || (binds && holds(name))
+                    });
+                if !ok {
+                    eligible[i] = false;
+                    changed = true;
+                }
+            }
+            // A copy follows the ones it calls: no cycles but a function calling itself.
+            if !changed && let Some(member) = cycle_member(&candidates, &eligible) {
+                eligible[member] = false;
+                changed = true;
+            }
+            if !changed {
+                break;
+            }
+        }
+
+        let id = |name: &str| candidates.iter().position(|c| c.name == name).map(|i| i + 1);
+        let mut wire = String::new();
+        for (name, value) in constants {
+            let _ = writeln!(wire, "const {name} {value}");
+        }
+        for (i, candidate) in candidates.iter().enumerate() {
+            if !eligible[i] {
+                continue;
+            }
+            let proto = proto_of(candidate).expect("eligible candidates have a prototype");
+            let upvalue = |name: &str| proto.upvalues.iter().position(|u| u == name);
+            let _ = writeln!(
+                wire,
+                "fn {} {} {} {} {} {} {} {} {}",
+                i + 1,
+                candidate.name,
+                if candidate.exported { "e" } else { "h" },
+                u8::from(candidate.native),
+                proto.fingerprint.as_deref().unwrap_or("-"),
+                proto.nups,
+                proto.nparams,
+                proto.vararg,
+                hex(&candidate.text)
+            );
+            for name in &candidate.calls {
+                match id(name) {
+                    Some(j) if *name == candidate.name || eligible[j - 1] => {
+                        let _ = writeln!(wire, "call {name} copy {j}");
+                    }
+                    _ => {
+                        let _ = writeln!(wire, "call {name} bound {}", upvalue(name).unwrap_or_default());
+                    }
+                }
+            }
+            for name in &candidate.bound {
+                let _ = writeln!(wire, "bound {name} {}", upvalue(name).unwrap_or_default());
+            }
+            // A helper this function holds is verified through it.
+            for (index, name) in proto.upvalues.iter().enumerate() {
+                if let Some(j) = id(name)
+                    && eligible[j - 1]
+                    && !candidates[j - 1].exported
+                    && candidate.calls.contains(name)
+                {
+                    let _ = writeln!(wire, "edge {index} {j}");
+                }
+            }
+            for path in &candidate.paths {
+                let _ = writeln!(wire, "path {}", hex(path));
+            }
+        }
+        let options = options_text(options);
+        let functions =
+            candidates.iter().zip(&eligible).filter(|(c, e)| **e && c.exported).map(|(c, _)| c.name.clone()).collect();
+        ExportSummary {
+            inner: Arc::new(Summary {
+                hash: SummaryHash::of(&[
+                    FORMAT.as_bytes(),
+                    crate::LUAU_VERSION.as_bytes(),
+                    options.as_bytes(),
+                    wire.as_bytes(),
+                ]),
+                revision: SummaryHash::of(&[source.as_bytes()]),
+                wire,
+                functions,
+                constants: constants.iter().map(|(name, _)| name.clone()).collect(),
+            }),
+        }
+    }
+
+    /// The summary's hash: two summaries with one hash copy the same, so bytecode an importer
+    /// was compiled to with one is valid with the other ([`cache_key`]).
+    #[must_use]
+    pub fn hash(&self) -> SummaryHash {
+        self.inner.hash
+    }
+
+    /// The hash of the exact source the summary was made from: which revision of the module it
+    /// describes. Two revisions may have one summary (a change to a function nothing copies).
+    #[must_use]
+    pub fn revision(&self) -> SummaryHash {
+        self.inner.revision
+    }
+
+    /// The exported functions an importer may copy.
+    pub fn functions(&self) -> impl Iterator<Item = &str> {
+        self.inner.functions.iter().map(String::as_str)
+    }
+
+    /// The exported constants an importer may read as literals.
+    pub fn constants(&self) -> impl Iterator<Item = &str> {
+        self.inner.constants.iter().map(String::as_str)
+    }
+
+    /// The summary as bytes, for a cache: [`ExportSummary::from_bytes`] reads it back.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        format!("{FORMAT}\n{}\n{}\n{}", self.inner.hash, self.inner.revision, self.inner.wire).into_bytes()
+    }
+
+    /// A summary [`ExportSummary::to_bytes`] wrote, by this build. `None` where it is not one, or
+    /// another build's.
+    #[must_use]
+    pub fn from_bytes(bytes: &[u8]) -> Option<ExportSummary> {
+        let text = std::str::from_utf8(bytes).ok()?;
+        let mut lines = text.splitn(4, '\n');
+        if lines.next()? != FORMAT {
+            return None;
+        }
+        let hash = u128::from_str_radix(lines.next()?, 16).ok()?;
+        let revision = u128::from_str_radix(lines.next()?, 16).ok()?;
+        let wire = lines.next().unwrap_or_default().to_owned();
+        let (mut functions, mut constants) = (Vec::new(), Vec::new());
+        for line in wire.lines() {
+            let words: Vec<&str> = line.split(' ').collect();
+            match words.as_slice() {
+                ["fn", _, name, "e", ..] => functions.push((*name).to_owned()),
+                ["const", name, ..] => constants.push((*name).to_owned()),
+                _ => {}
+            }
+        }
+        // The hash covers the options, which the bytes do not hold: a summary is taken as it was
+        // written, and the guard checks what it describes against the module whatever it says.
+        Some(ExportSummary {
+            inner: Arc::new(Summary {
+                hash: SummaryHash(hash),
+                revision: SummaryHash(revision),
+                wire,
+                functions,
+                constants,
+            }),
+        })
+    }
+}
+
+/// A member of a cycle of eligible candidates calling each other, other than a function calling
+/// itself; `None` where there is none.
+fn cycle_member(candidates: &[Candidate], eligible: &[bool]) -> Option<usize> {
+    fn visit(at: usize, candidates: &[Candidate], eligible: &[bool], state: &mut [u8]) -> Option<usize> {
+        state[at] = 1;
+        for name in &candidates[at].calls {
+            let Some(next) = candidates.iter().position(|c| &c.name == name) else { continue };
+            if next == at || !eligible[next] {
+                continue;
+            }
+            if state[next] == 1 {
+                return Some(next);
+            }
+            if state[next] == 0
+                && let Some(found) = visit(next, candidates, eligible, state)
+            {
+                return Some(found);
+            }
+        }
+        state[at] = 2;
+        None
+    }
+    let mut state = vec![0u8; candidates.len()];
+    (0..candidates.len())
+        .find_map(|i| if eligible[i] && state[i] == 0 { visit(i, candidates, eligible, &mut state) } else { None })
+}
+
+fn read_protos(text: &str) -> Vec<Proto> {
+    text.lines()
+        .filter_map(|line| {
+            let words: Vec<&str> = line.split(' ').collect();
+            if words.len() < 6 {
+                return None;
+            }
+            Some(Proto {
+                name: unhex(words[0])?,
+                line: words[1].parse().ok()?,
+                fingerprint: (words[2] != "-").then(|| words[2].to_owned()),
+                nups: words[3].to_owned(),
+                nparams: words[4].to_owned(),
+                vararg: words[5].to_owned(),
+                upvalues: words[6..].iter().map(|name| unhex(name).unwrap_or_default()).collect(),
+            })
+        })
+        .collect()
+}
+
+fn read_candidates(text: &str) -> (Vec<(String, String)>, Vec<Candidate>) {
+    let (mut constants, mut candidates) = (Vec::new(), Vec::new());
+    let mut current: Option<Candidate> = None;
+    for line in text.lines() {
+        let words: Vec<&str> = line.split(' ').collect();
+        match (words.as_slice(), current.as_mut()) {
+            (["const", name, kind, value], _) => constants.push(((*name).to_owned(), format!("{kind} {value}"))),
+            (["fn", name, kind, native, _nodes, text], _) => {
+                current = Some(Candidate {
+                    name: (*name).to_owned(),
+                    exported: *kind == "e",
+                    native: *native == "1",
+                    text: unhex(text).unwrap_or_default(),
+                    ..Candidate::default()
+                });
+            }
+            (["call", name], Some(c)) => c.calls.push((*name).to_owned()),
+            (["bound", name], Some(c)) => c.bound.push((*name).to_owned()),
+            (["path", path], Some(c)) => c.paths.push(unhex(path).unwrap_or_default()),
+            (["line", line], Some(c)) => c.line = line.parse().unwrap_or(-1),
+            (["end"], Some(_)) => candidates.extend(current.take()),
+            _ => {}
+        }
+    }
+    (constants, candidates)
+}
+
+/// A summary a chunk was compiled with: which specifier, and the summary's hash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SummaryUse {
+    pub specifier: String,
+    pub hash: SummaryHash,
+}
+
+/// An importer compiled with summaries.
+#[derive(Clone, Debug)]
+pub struct SpecializedChunk {
+    /// The bytecode, for [`crate::source::LoadScope::load_bytecode`] or a cache.
+    pub bytecode: Vec<u8>,
+    /// The summaries it copied from; empty where it copied nothing, and is then the bytecode
+    /// [`crate::source::compile`] makes.
+    pub uses: Vec<SummaryUse>,
+}
+
+impl SpecializedChunk {
+    /// Whether the bytecode is still valid: `resolve` gives, for a specifier, the hash of the
+    /// summary of the module the host's loader would return for it now, and each one used must
+    /// be the one compiled with. Where it is not, compile the importer again.
+    pub fn is_current(&self, mut resolve: impl FnMut(&str) -> Option<SummaryHash>) -> bool {
+        self.uses.iter().all(|used| resolve(&used.specifier) == Some(used.hash))
+    }
+}
+
+/// Compiles the importer `source` with `options`, copying from the modules `imports` names: each
+/// a specifier exactly as the importer's `require` calls spell it, and the summary of the module
+/// the host's loader resolves it to from this importer. Where a site cannot be rewritten (the
+/// module variable is assigned, the importer has too many locals, it names the guard), it is
+/// compiled as it would be without summaries. With coverage on, nothing is copied.
+///
+/// # Errors
+/// The source does not compile.
+pub fn compile_with_exports(
+    source: &str,
+    options: &CompileOptions,
+    imports: &[(&str, &ExportSummary)],
+) -> Result<SpecializedChunk> {
+    // Coverage accrues to the chunk that runs: a copy would take it from the module's.
+    let imports = if options.coverage_level > 0 { &[][..] } else { imports };
+    let wire = imports.iter().fold(String::new(), |mut wire, (specifier, summary)| {
+        let _ = write!(wire, "module {} {}\n{}", hex(specifier), summary.hash(), summary.inner.wire);
+        wire
+    });
+    let (bytecode, used) =
+        compile_raw_with_exports(source, options, false, (!imports.is_empty()).then_some(wire.as_str()))?;
+    if bytecode.first() == Some(&0) {
+        return Err(Error::runtime(String::from_utf8_lossy(&bytecode[1..]).into_owned()));
+    }
+    let uses = used
+        .lines()
+        .filter_map(|specifier| {
+            imports
+                .iter()
+                .find(|(name, _)| *name == specifier)
+                .map(|(name, summary)| SummaryUse { specifier: (*name).to_owned(), hash: summary.hash() })
+        })
+        .collect();
+    Ok(SpecializedChunk { bytecode, uses })
+}
+
+/// [`compile_with_exports`]'s disassembly, for inspecting what was copied and inlined.
+///
+/// # Errors
+/// The source does not compile.
+pub fn disassemble_with_exports(
+    source: &str,
+    options: &CompileOptions,
+    imports: &[(&str, &ExportSummary)],
+) -> Result<String> {
+    let wire = imports.iter().fold(String::new(), |mut wire, (specifier, summary)| {
+        let _ = write!(wire, "module {} {}\n{}", hex(specifier), summary.hash(), summary.inner.wire);
+        wire
+    });
+    let (bytes, _) = compile_raw_with_exports(source, options, true, Some(&wire))?;
+    if bytes.first() == Some(&0) {
+        return Err(Error::runtime(String::from_utf8_lossy(&bytes[1..]).into_owned()));
+    }
+    String::from_utf8(bytes).map_err(|_| Error::runtime("disassembly is not UTF-8"))
+}
+
+/// The key of the bytecode [`compile_with_exports`] makes from these arguments: the source, every
+/// option, this build of l3i and Luau, and each import's specifier and summary hash, in order.
+/// Two revisions of a module with one summary give one key. A hit is valid only while
+/// [`SpecializedChunk::is_current`] holds.
+#[must_use]
+pub fn cache_key(source: &str, options: &CompileOptions, imports: &[(&str, &ExportSummary)]) -> SummaryHash {
+    let options = format!("{} {}", options.debug_level, options_text(options));
+    let mut parts: Vec<Vec<u8>> = vec![
+        FORMAT.as_bytes().to_vec(),
+        env!("CARGO_PKG_VERSION").as_bytes().to_vec(),
+        crate::LUAU_VERSION.as_bytes().to_vec(),
+        options.into_bytes(),
+        source.as_bytes().to_vec(),
+    ];
+    for (specifier, summary) in imports {
+        parts.push(specifier.as_bytes().to_vec());
+        parts.push(summary.hash().to_bytes().to_vec());
+    }
+    SummaryHash::of(&parts.iter().map(Vec::as_slice).collect::<Vec<_>>())
+}
+
+/// Installs the guard importers compiled with summaries call ([`GUARD_GLOBAL`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ExportsExtension;
+
+impl Extension for ExportsExtension {
+    fn id(&self) -> &'static str {
+        EXTENSION_ID
+    }
+
+    fn describe(&self, _descriptor: &mut ExtensionDescriptor) -> Result<()> {
+        Ok(())
+    }
+
+    fn install(&self, context: &mut InstallContext<'_>) -> Result<()> {
+        context.runtime().stack().with_frame(|frame| {
+            // SAFETY: pushing a C function allocates and may raise: inside the frame's protected call.
+            unsafe {
+                frame.raising(0, 1, |state| {
+                    ffi::lua_pushcclosure(state, guard, c"__l3i_exports".as_ptr(), 0);
+                    1
+                })?;
+            }
+            frame.set_global(GUARD_GLOBAL)
+        })
+    }
+}
+
+/// The registry key of the guard's memo: a weak-keyed table from each module table to the last
+/// token it was found to match. The table is frozen and its functions' code fixed, so a match
+/// holds for as long as the table lives.
+static MEMO_KEY: u8 = 0;
+
+/// Decodes hex `text` into `out`, returning the bytes written; `None` where it is not hex or does
+/// not fit. `-` is empty.
+fn unhex_into<'b>(text: &str, out: &'b mut [u8]) -> Option<&'b [u8]> {
+    if text == "-" {
+        return Some(&out[..0]);
+    }
+    let bytes = text.as_bytes();
+    if !bytes.len().is_multiple_of(2) || bytes.len() / 2 > out.len() {
+        return None;
+    }
+    let digit = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    for (i, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
+        out[i] = digit(pair[0])? << 4 | digit(pair[1])?;
+    }
+    Some(&out[..bytes.len() / 2])
+}
+
+/// Pushes `module[name]`, raw.
+///
+/// # Safety
+/// `state` is live with a slot to spare; `module` is an absolute index of a table.
+unsafe fn push_field(state: *mut ffi::lua_State, module: c_int, name: &str) {
+    unsafe {
+        ffi::lua_pushlstring(state, name.as_ptr().cast(), name.len());
+        ffi::lua_rawget(state, module);
+    }
+}
+
+/// `__l3i_exports(module, token)`: checks the module a `require` returned against the summary
+/// the importer was compiled with, once, and returns it with the values the copies bind.
+unsafe extern "C-unwind" fn guard(state: *mut ffi::lua_State) -> c_int {
+    // SAFETY: called by Luau with its arguments on `state`; every push is within the room
+    // checked in `check_module`, and an error raises through `enter`.
+    unsafe { trampoline::enter(state, || check_module(state)) }
+}
+
+/// One site's checks, borrowed from the token `csrc/export_inlining.cpp` wrote: `spec`, `hash`,
+/// then `c` constants, `f` functions, `v` fingerprints, `u` verified upvalues, `b` bound values
+/// and `p` paths, one a line.
+#[derive(Default)]
+struct Site<'t> {
+    specifier: &'t str,
+    constants: Vec<(&'t str, &'t str, &'t str)>,
+    /// Id and exported name of each function reached through the module.
+    exports: Vec<(&'t str, &'t str)>,
+    fingerprints: Vec<(&'t str, u64)>,
+    edges: Vec<(&'t str, c_int, &'t str)>,
+    bound: Vec<(&'t str, c_int)>,
+    paths: Vec<&'t str>,
+}
+
+impl<'t> Site<'t> {
+    fn read(token: &'t str) -> Option<Site<'t>> {
+        let mut lines = token.lines();
+        if lines.next()? != "l3i-exports 1" {
+            return None;
+        }
+        let mut site = Site::default();
+        for line in lines {
+            let mut w = line.split(' ');
+            match (w.next()?, w.next(), w.next(), w.next()) {
+                ("spec", Some(specifier), None, None) => site.specifier = specifier,
+                ("hash", Some(_), None, None) | ("f", Some(_), Some("h"), None) => {}
+                ("c", Some(name), Some(kind), Some(value)) => site.constants.push((name, kind, value)),
+                ("f", Some(id), Some("e"), Some(name)) => site.exports.push((id, name)),
+                ("v", Some(id), Some(hash), _) => site.fingerprints.push((id, u64::from_str_radix(hash, 16).ok()?)),
+                ("u", Some(id), Some(upvalue), Some(child)) => site.edges.push((id, upvalue.parse().ok()?, child)),
+                ("b", Some(id), Some(upvalue), None) => site.bound.push((id, upvalue.parse().ok()?)),
+                ("p", Some(_), Some(path), None) => site.paths.push(path),
+                _ => return None,
+            }
+        }
+        Some(site)
+    }
+
+    fn fingerprint(&self, id: &str) -> Option<u64> {
+        self.fingerprints.iter().find(|(f, _)| *f == id).map(|(_, hash)| *hash)
+    }
+}
+
+/// # Safety
+/// `state` is the guard's call: the module at 1, the token at 2.
+#[allow(clippy::too_many_lines)]
+unsafe fn check_module(state: *mut ffi::lua_State) -> Result<c_int> {
+    unsafe {
+        let mut length = 0usize;
+        let data = ffi::lua_tolstring(state, 2, &mut length);
+        // The token is a string constant of the importer, which holds it while this runs.
+        let site = (!data.is_null())
+            .then(|| std::str::from_utf8(std::slice::from_raw_parts(data.cast::<u8>(), length)).ok())
+            .flatten()
+            .and_then(Site::read)
+            .ok_or_else(|| Error::runtime("__l3i_exports: the summary token is malformed"))?;
+        let fail = |what: &str| {
+            let mut buffer = [0u8; 256];
+            let specifier = unhex_into(site.specifier, &mut buffer).map_or("?".into(), String::from_utf8_lossy);
+            Error::runtime(format!("{specifier}: {what}; compile the importer again"))
+        };
+        if ffi::lua_type(state, 1) != ffi::LUA_TTABLE || ffi::lua_getreadonly(state, 1) == 0 {
+            return Err(fail("the module is not the frozen export table its summary describes"));
+        }
+        let needed =
+            c_int::try_from(site.exports.len() + site.edges.len() + site.bound.len() + 16).unwrap_or(c_int::MAX);
+        ffi::luaL_checkstack(state, needed, c"checking a module against its summary".as_ptr());
+
+        // Whether this table was already found to match this token.
+        ffi::lua_pushlightuserdata(state, std::ptr::from_ref(&MEMO_KEY).cast_mut().cast());
+        if ffi::lua_rawget(state, ffi::LUA_REGISTRYINDEX) != ffi::LUA_TTABLE {
+            ffi::lua_pop(state, 1);
+            ffi::lua_createtable(state, 0, 0);
+            ffi::lua_createtable(state, 0, 1);
+            ffi::lua_pushstring(state, c"k".as_ptr());
+            ffi::lua_setfield(state, -2, c"__mode".as_ptr());
+            ffi::lua_setmetatable(state, -2);
+            ffi::lua_pushlightuserdata(state, std::ptr::from_ref(&MEMO_KEY).cast_mut().cast());
+            ffi::lua_pushvalue(state, -2);
+            ffi::lua_rawset(state, ffi::LUA_REGISTRYINDEX);
+        }
+        let memo = ffi::lua_gettop(state);
+        ffi::lua_pushvalue(state, 1);
+        ffi::lua_rawget(state, memo);
+        let known = ffi::lua_rawequal(state, -1, 2) != 0;
+        ffi::lua_pop(state, 1);
+        let base = ffi::lua_gettop(state);
+
+        if !known {
+            for (name, kind, value) in &site.constants {
+                push_field(state, 1, name);
+                let mut buffer = [0u8; 1024];
+                let same = match *kind {
+                    "n" => {
+                        ffi::lua_type(state, -1) == ffi::LUA_TNUMBER
+                            && u64::from_str_radix(value, 16)
+                                .is_ok_and(|bits| ffi::lua_tonumber(state, -1).to_bits() == bits)
+                    }
+                    "b" => {
+                        ffi::lua_type(state, -1) == ffi::LUA_TBOOLEAN
+                            && (ffi::lua_toboolean(state, -1) != 0) == (*value == "1")
+                    }
+                    "s" => {
+                        let mut size = 0usize;
+                        let at = ffi::lua_tolstring(state, -1, &mut size);
+                        ffi::lua_type(state, -1) == ffi::LUA_TSTRING
+                            && unhex_into(value, &mut buffer)
+                                .is_some_and(|bytes| std::slice::from_raw_parts(at.cast::<u8>(), size) == bytes)
+                    }
+                    _ => false,
+                };
+                ffi::lua_settop(state, base);
+                if !same {
+                    return Err(fail(&format!("the module's constant '{name}' is not the summary's")));
+                }
+            }
+        }
+
+        // The copied functions reached through the module, then the helpers reached through them,
+        // each verified unless the memo says they were.
+        let verify = |id: &str, index: c_int| -> bool {
+            let mut hash = 0u64;
+            known || (ffi::l3i_function_fingerprint(state, index, &mut hash) != 0 && Some(hash) == site.fingerprint(id))
+        };
+        let mut slots: Vec<(&str, c_int)> = Vec::with_capacity(site.exports.len() + site.edges.len());
+        for (id, name) in &site.exports {
+            push_field(state, 1, name);
+            if !verify(id, -1) {
+                return Err(fail(&format!("the module's function '{name}' is not the summary's")));
+            }
+            slots.push((id, ffi::lua_gettop(state)));
+        }
+        if !known {
+            let mut at = 0;
+            while at < slots.len() {
+                let (holder, index) = slots[at];
+                for (id, upvalue, child) in &site.edges {
+                    if *id != holder || slots.iter().any(|(s, _)| s == child) {
+                        continue;
+                    }
+                    ffi::lua_getupvalue(state, index, upvalue + 1);
+                    if !verify(child, -1) {
+                        return Err(fail("a function the module's functions call is not the summary's"));
+                    }
+                    slots.push((child, ffi::lua_gettop(state)));
+                }
+                at += 1;
+            }
+        }
+
+        // Every global path a copy reads, read in the importer's environment and the module's.
+        // The importer's differs per instance, so this is checked each time.
+        if !site.paths.is_empty() {
+            let Some(&(_, module_function)) = slots.first() else {
+                return Err(fail("the summary's paths have no function to read them for"));
+            };
+            ffi::lua_getfenv(state, module_function);
+            let module_env = ffi::lua_gettop(state);
+            let mut ar = std::mem::MaybeUninit::<ffi::lua_Debug>::zeroed();
+            if ffi::lua_getinfo(state, 1, c"f".as_ptr(), ar.as_mut_ptr()) == 0 {
+                return Err(fail("the importer cannot be found"));
+            }
+            ffi::lua_getfenv(state, -1);
+            let importer_env = ffi::lua_gettop(state);
+            if !known {
+                for (_, index) in &slots[1..] {
+                    ffi::lua_getfenv(state, *index);
+                    let same = ffi::lua_rawequal(state, -1, module_env) != 0;
+                    ffi::lua_pop(state, 1);
+                    if !same {
+                        return Err(fail("the module's functions run in different environments"));
+                    }
+                }
+            }
+            for path in &site.paths {
+                let mut buffer = [0u8; 256];
+                let path = unhex_into(path, &mut buffer).ok_or_else(|| fail("the summary token is malformed"))?;
+                let same = read_path(state, importer_env, path)
+                    && read_path(state, module_env, path)
+                    && crate::sandbox::same_value(state, -1, -2);
+                ffi::lua_settop(state, importer_env);
+                if !same {
+                    return Err(fail(&format!(
+                        "'{}' does not read the same, frozen, in the importer as in the module",
+                        String::from_utf8_lossy(path)
+                    )));
+                }
+            }
+        }
+        if !known {
+            ffi::lua_pushvalue(state, 1);
+            ffi::lua_pushvalue(state, 2);
+            ffi::lua_rawset(state, memo);
+        }
+
+        // The module, then each bound value from its function's upvalue.
+        ffi::lua_pushvalue(state, 1);
+        for (id, upvalue) in &site.bound {
+            let Some(&(_, index)) = slots.iter().find(|(s, _)| s == id) else {
+                return Err(fail("a value a copy binds has no function to take it from"));
+            };
+            ffi::lua_getupvalue(state, index, upvalue + 1);
+        }
+        Ok(c_int::try_from(site.bound.len() + 1).unwrap_or(c_int::MAX))
+    }
+}
+
+/// Pushes what `path` (names joined by dots) reads in the sealed environment at `env`, and
+/// returns true, where each table it reads through after the environment is frozen, along its
+/// `__index` chain too, so the value cannot change; returns false otherwise, having pushed one
+/// value either way.
+///
+/// # Safety
+/// `state` is live with room for four values; `env` is an absolute index.
+unsafe fn read_path(state: *mut ffi::lua_State, env: c_int, path: &[u8]) -> bool {
+    unsafe {
+        let top = ffi::lua_gettop(state);
+        let stable = crate::seal::is_committed(state, env);
+        ffi::lua_pushvalue(state, env);
+        for (step, part) in path.split(|byte| *byte == b'.').enumerate() {
+            // Stack: current. Walk its table-valued `__index` chain with raw reads.
+            let mut found = false;
+            for _ in 0..16 {
+                if ffi::lua_type(state, -1) != ffi::LUA_TTABLE || (step > 0 && ffi::lua_getreadonly(state, -1) == 0) {
+                    break;
+                }
+                ffi::lua_pushlstring(state, part.as_ptr().cast(), part.len());
+                if ffi::lua_rawget(state, -2) != ffi::LUA_TNIL {
+                    ffi::lua_remove(state, -2);
+                    found = true;
+                    break;
+                }
+                ffi::lua_pop(state, 1);
+                if ffi::lua_getmetatable(state, -1) == 0 {
+                    ffi::lua_pop(state, 1);
+                    ffi::lua_pushnil(state);
+                    found = true;
+                    break;
+                }
+                ffi::lua_rawgetfield(state, -1, c"__index".as_ptr());
+                ffi::lua_remove(state, -2);
+                ffi::lua_remove(state, -2);
+                if ffi::lua_type(state, -1) == ffi::LUA_TNIL {
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                ffi::lua_settop(state, top);
+                ffi::lua_pushnil(state);
+                return false;
+            }
+        }
+        stable
+    }
+}

@@ -1,0 +1,527 @@
+//! Export inlining through the public API (`l3i::exports`, `Sandbox::load_template_with_exports_in`):
+//! what is copied, that importers behave as they do without it, the guard, caching and reloads.
+
+use l3i::Runtime;
+use l3i::exports::{
+    ExportSummary, ExportsExtension, SpecializedChunk, cache_key, compile_with_exports, disassemble_with_exports,
+};
+use l3i::extension::{NativeCodePolicy, RuntimePlan, RuntimePolicy};
+use l3i::native_code::NativeCodeMode;
+use l3i::sandbox::{InstanceSpec, Sandbox, SandboxOptions, Template};
+use l3i::source::CompileOptions;
+use l3i::value::{Function, Table};
+
+/// A runtime with the guard, its sandbox, and the compile options its templates use.
+fn sandboxed(native: NativeCodeMode) -> (Runtime, Sandbox) {
+    let policy = RuntimePolicy::new().native_code(NativeCodePolicy { mode: native, ..NativeCodePolicy::default() });
+    let plan = RuntimePlan::builder().policy(policy).extension(ExportsExtension).finalize().unwrap();
+    let runtime = Runtime::from_plan(&plan).unwrap();
+    let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
+    (runtime, sandbox)
+}
+
+/// Runs `template` in a new instance whose `require` returns `modules[name]`, made by running
+/// each module's template in an instance of its own when first required. Returns what the
+/// chunk returns.
+struct Modules<'a> {
+    runtime: &'a Runtime,
+    sandbox: &'a Sandbox,
+}
+
+impl Modules<'_> {
+    /// A module instance: the template run in a fresh instance.
+    fn instance(&self, template: &Template) -> Table {
+        let env = self.instance_env(&[]);
+        let chunk = self.sandbox.instantiate(self.runtime, template, Some(&env)).unwrap();
+        chunk.invoke(&self.runtime.stack(), ()).unwrap()
+    }
+
+    /// An instance environment whose `require` returns the given tables by name.
+    fn instance_env(&self, modules: &[(&str, &Table)]) -> Table {
+        let factory = self
+            .runtime
+            .load_function("return function(map) return function(name) return function() return map[name] end end end")
+            .unwrap();
+        let loader = {
+            let stack = self.runtime.stack();
+            let map = Table::new(&stack, 0, modules.len()).unwrap();
+            for (name, table) in modules {
+                map.set(&stack, name, *table).unwrap();
+            }
+            factory.invoke::<Function, _>(&stack, (&map,)).unwrap()
+        };
+        let instance = self
+            .sandbox
+            .new_instance(self.runtime, &InstanceSpec { name: "t", packages: &[], hidden_data: None, loader: &loader })
+            .unwrap();
+        instance.env
+    }
+
+    fn run<R: l3i::call::CallResults>(&self, template: &Template, modules: &[(&str, &Table)]) -> R {
+        let env = self.instance_env(modules);
+        let chunk = self.sandbox.instantiate(self.runtime, template, Some(&env)).unwrap();
+        chunk.invoke(&self.runtime.stack(), ()).unwrap()
+    }
+}
+
+const READER: &str = "export const STRIDE = 12
+export const NAME = 'reader'
+export function skip(cursor: number, n: number): number return cursor + n end
+export function u16(b: buffer, cursor: number): (number, number) return buffer.readu16(b, cursor), skip(cursor, 2) end
+export function vertexAt(b: buffer, i: number): vector
+  local o = i * STRIDE
+  return vector.create(buffer.readf32(b, o), buffer.readf32(b, o + 4), buffer.readf32(b, o + 8))
+end
+";
+
+const IMPORTER: &str = "local R = require('reader')
+local b = buffer.create(64)
+for i = 0, 15 do buffer.writef32(b, i * 4, i) end
+local v, at = R.u16(b, 4)
+local p = R.vertexAt(b, 1)
+return `{R.NAME} {R.STRIDE} {v} {at} {R.skip(1, 2)} {p.x} {p.y} {p.z}`
+";
+
+#[test]
+fn an_importer_calls_copies_and_reads_the_same() {
+    let (runtime, sandbox) = sandboxed(NativeCodeMode::Off);
+    let options = CompileOptions::default();
+    let summary = ExportSummary::new(READER, &options).unwrap();
+    assert_eq!(summary.functions().collect::<Vec<_>>(), ["skip", "u16", "vertexAt"]);
+    assert_eq!(summary.constants().collect::<Vec<_>>(), ["STRIDE", "NAME"]);
+    let listing = disassemble_with_exports(IMPORTER, &options, &[("reader", &summary)]).unwrap();
+    assert!(listing.contains("__l3i_exports"), "{listing}");
+    let modules = Modules { runtime: &runtime, sandbox: &sandbox };
+    let reader = modules.instance(&sandbox.load_template(&runtime, "reader", READER).unwrap());
+    let plain = sandbox.load_template(&runtime, "importer", IMPORTER).unwrap();
+    let copied =
+        sandbox.load_template_with_exports_in(&runtime.stack(), "importer", IMPORTER, &[("reader", &summary)]).unwrap();
+    assert_eq!(copied.export_uses().len(), 1);
+    let expected: String = modules.run(&plain, &[("reader", &reader)]);
+    assert_eq!(expected, "reader 12 0 6 3 3 4 5");
+    assert_eq!(modules.run::<String>(&copied, &[("reader", &reader)]), expected);
+}
+
+impl Modules<'_> {
+    fn template(&self, name: &str, source: &str) -> Template {
+        self.sandbox.load_template(self.runtime, name, source).unwrap()
+    }
+
+    fn specialized(&self, name: &str, source: &str, imports: &[(&str, &ExportSummary)]) -> Template {
+        self.sandbox.load_template_with_exports_in(&self.runtime.stack(), name, source, imports).unwrap()
+    }
+
+    fn try_run<R: l3i::call::CallResults>(&self, template: &Template, modules: &[(&str, &Table)]) -> Result<R, String> {
+        let env = self.instance_env(modules);
+        let chunk = self.sandbox.instantiate(self.runtime, template, Some(&env)).map_err(|e| e.to_string())?;
+        chunk.invoke(&self.runtime.stack(), ()).map_err(|e| e.to_string())
+    }
+}
+
+fn summary(source: &str) -> ExportSummary {
+    ExportSummary::new(source, &CompileOptions::default()).unwrap()
+}
+
+#[test]
+fn copied_calls_are_inlined_where_luau_inlines() {
+    let importer = "local R = require('reader')
+        local function run(b: buffer, n: number): number
+          local cursor, total = 0, 0
+          for _ = 1, n do local v v, cursor = R.u16(b, cursor) total += v end
+          return total
+        end
+        return run";
+    let summary = summary(READER);
+    let listing = disassemble_with_exports(importer, &CompileOptions::default(), &[("reader", &summary)]).unwrap();
+    let run = listing.split_once("(run)").unwrap().1.split("Function ").next().unwrap();
+    // The copy is inlined: the builtin is read in the loop, and no closure is called.
+    assert!(run.contains("FASTCALL2 69") && !run.contains("GETUPVAL") && !run.contains("GETTABLEKS"), "{listing}");
+    let plain = l3i::source::disassemble(importer, &CompileOptions::default()).unwrap();
+    assert!(plain.split_once("(run)").unwrap().1.contains("GETTABLEKS"), "{plain}");
+}
+
+const COUNTER: &str = "local state = { n = 0 }
+export function bump(k: number): number state.n += k return state.n end
+export function peek(): number return state.n end
+";
+
+/// Each importer instance binds the module instance its `require` returned, and keeps it.
+#[test]
+fn a_copy_binds_the_state_of_the_instance_it_required() {
+    let (runtime, sandbox) = sandboxed(NativeCodeMode::Off);
+    let modules = Modules { runtime: &runtime, sandbox: &sandbox };
+    let counter = summary(COUNTER);
+    assert_eq!(counter.functions().collect::<Vec<_>>(), ["bump", "peek"]);
+    let module = modules.template("counter", COUNTER);
+    let importer = "local C = require('counter') return function(k) return C.bump(k) end";
+    let copied = modules.specialized("importer", importer, &[("counter", &counter)]);
+    assert_eq!(copied.export_uses().len(), 1);
+    let (first, second) = (modules.instance(&module), modules.instance(&module));
+    let bump_first: Function = modules.run(&copied, &[("counter", &first)]);
+    let bump_second: Function = modules.run(&copied, &[("counter", &second)]);
+    let stack = runtime.stack();
+    let peek = |module: &Table| module.get::<Function>(&stack, "peek").unwrap().invoke::<f64, _>(&stack, ()).unwrap();
+    assert_eq!(bump_first.invoke::<f64, _>(&stack, (1,)).unwrap(), 1.0);
+    assert_eq!(bump_first.invoke::<f64, _>(&stack, (1,)).unwrap(), 2.0);
+    assert_eq!(bump_second.invoke::<f64, _>(&stack, (5,)).unwrap(), 5.0);
+    // The original functions see what the copies wrote, instance by instance.
+    assert_eq!((peek(&first), peek(&second)), (2.0, 5.0));
+    let original = first.get::<Function>(&stack, "bump").unwrap();
+    assert_eq!(original.invoke::<f64, _>(&stack, (10,)).unwrap(), 12.0);
+    assert_eq!(bump_first.invoke::<f64, _>(&stack, (1,)).unwrap(), 13.0);
+
+    // A reload is a new instance of the module: a new importer instance binds it, one made before
+    // keeps the old one, and both run the template's bytecode.
+    drop(stack);
+    let reloaded = modules.instance(&module);
+    let bump_reloaded: Function = modules.run(&copied, &[("counter", &reloaded)]);
+    let stack = runtime.stack();
+    assert_eq!(bump_reloaded.invoke::<f64, _>(&stack, (1,)).unwrap(), 1.0);
+    assert_eq!(bump_first.invoke::<f64, _>(&stack, (1,)).unwrap(), 14.0);
+}
+
+#[test]
+fn what_cannot_be_copied_is_left_as_a_call() {
+    let module = "local count = 0
+export function inc() count += 1 return count end
+export function maker() return function() return 1 end end
+export function env() return getfenv(1) end
+local function ping(n) if n > 0 then return pong(n - 1) end return n end
+function pong(n) return ping(n) end
+export function bounce(n) return ping(n) end
+export function fine(n) return n + 1 end
+";
+    let listed = summary(module);
+    // `bounce` calls the module's own `ping`, bound from its upvalue: `ping` reads a global the
+    // module assigns, so it is not copied itself.
+    assert_eq!(listed.functions().collect::<Vec<_>>(), ["bounce", "fine"]);
+    let (runtime, sandbox) = sandboxed(NativeCodeMode::Off);
+    let modules = Modules { runtime: &runtime, sandbox: &sandbox };
+    // `inc` writes a module variable: it stays a call, and the original's count is the one kept.
+    let counting = "local count = 0
+export function inc() count += 1 return count end
+export function fine(n) return n + 1 end
+";
+    let instance = modules.instance(&modules.template("m", counting));
+    let importer = "local M = require('m') M.inc() return `{M.inc()} {M.fine(1)}`";
+    let copied = modules.specialized("importer", importer, &[("m", &summary(counting))]);
+    assert_eq!(modules.run::<String>(&copied, &[("m", &instance)]), "2 2");
+}
+
+#[test]
+fn an_importer_that_assigns_its_module_is_compiled_as_it_was() {
+    let summary = summary(READER);
+    for importer in [
+        "local R = require('reader') R = R return R.skip(1, 2)",
+        "local R = require('reader') local function f() R = nil end return R.skip(1, 2)",
+        "local __l3i_exports = 1 local R = require('reader') return R.skip(1, 2)",
+    ] {
+        let chunk = compile_with_exports(importer, &CompileOptions::default(), &[("reader", &summary)]).unwrap();
+        assert!(chunk.uses.is_empty(), "{importer}");
+        assert_eq!(chunk.bytecode, l3i::source::compile(importer, &CompileOptions::default()).unwrap());
+    }
+}
+
+/// Bytecode compiled against one revision of a module, run against another whose summary
+/// differs, raises at its `require` instead of running stale copies.
+#[test]
+fn stale_copies_raise_at_the_require() {
+    let (runtime, sandbox) = sandboxed(NativeCodeMode::Off);
+    let modules = Modules { runtime: &runtime, sandbox: &sandbox };
+    let old = "export const K = 2\nexport function scale(x) return x * 2 end";
+    let new = "export const K = 2\nexport function scale(x) return x * 3 end";
+    let importer = "local M = require('m') return M.scale(5)";
+    let compiled = modules.specialized("importer", importer, &[("m", &summary(old))]);
+    let current = modules.instance(&modules.template("m", new));
+    let error = modules.try_run::<f64>(&compiled, &[("m", &current)]).unwrap_err();
+    assert!(error.contains("m: the module's function 'scale' is not the summary's"), "{error}");
+    // A constant that changed, too.
+    let constant = modules.specialized("importer", "local M = require('m') return M.K", &[("m", &summary(old))]);
+    let changed =
+        modules.instance(&modules.template("m", "export const K = 3\nexport function scale(x) return x * 2 end"));
+    let error = modules.try_run::<f64>(&constant, &[("m", &changed)]).unwrap_err();
+    assert!(error.contains("the module's constant 'K' is not the summary's"), "{error}");
+    // A module that is not an export table at all.
+    let table = modules.instance(&modules.template("m", "return { scale = function(x) return x * 2 end }"));
+    let error = modules.try_run::<f64>(&compiled, &[("m", &table)]).unwrap_err();
+    assert!(error.contains("not the frozen export table"), "{error}");
+    // The same revision runs.
+    let fine = modules.instance(&modules.template("m", old));
+    assert_eq!(modules.run::<f64>(&compiled, &[("m", &fine)]), 10.0);
+    // A module table found to match one summary is checked again against another.
+    let newer = modules.specialized("importer", importer, &[("m", &summary(new))]);
+    assert!(modules.try_run::<f64>(&newer, &[("m", &fine)]).unwrap_err().contains("is not the summary's"));
+    assert_eq!(modules.run::<f64>(&compiled, &[("m", &fine)]), 10.0);
+}
+
+#[test]
+fn a_cache_key_follows_summaries_not_revisions() {
+    let options = CompileOptions::default();
+    let v1 = "export function f(x) return x + 1 end\nlocal function private() return function() end end";
+    // A private edit, and the function moved down a line: the summary is the same.
+    let v2 = "\nexport function f(x) return x + 1 end\nlocal function private() return function() return 2 end end";
+    let v3 = "export function f(x) return x + 2 end";
+    let (s1, s2, s3) = (summary(v1), summary(v2), summary(v3));
+    assert_ne!(s1.revision(), s2.revision());
+    assert_eq!(s1.hash(), s2.hash());
+    assert_ne!(s1.hash(), s3.hash());
+    let importer = "local M = require('m') return M.f(1)";
+    assert_eq!(cache_key(importer, &options, &[("m", &s1)]), cache_key(importer, &options, &[("m", &s2)]));
+    assert_ne!(cache_key(importer, &options, &[("m", &s1)]), cache_key(importer, &options, &[("m", &s3)]));
+    assert_ne!(cache_key(importer, &options, &[("m", &s1)]), cache_key(importer, &options, &[("n", &s1)]));
+    let other = CompileOptions { optimization_level: 1, ..CompileOptions::default() };
+    assert_ne!(cache_key(importer, &options, &[("m", &s1)]), cache_key(importer, &other, &[("m", &s1)]));
+
+    let chunk: SpecializedChunk = compile_with_exports(importer, &options, &[("m", &s1)]).unwrap();
+    assert!(chunk.is_current(|specifier| (specifier == "m").then(|| s2.hash())));
+    assert!(!chunk.is_current(|specifier| (specifier == "m").then(|| s3.hash())));
+    assert!(!chunk.is_current(|_| None));
+
+    // A summary read back from bytes copies the same.
+    let restored = ExportSummary::from_bytes(&s1.to_bytes()).unwrap();
+    assert_eq!(restored.hash(), s1.hash());
+    assert_eq!(compile_with_exports(importer, &options, &[("m", &restored)]).unwrap().bytecode, chunk.bytecode);
+    assert!(ExportSummary::from_bytes(b"something else").is_none());
+}
+
+/// A copy reads globals in the importer's environment: the guard refuses a pairing where one
+/// it reads is not the module's.
+#[test]
+fn a_global_the_environments_read_differently_raises() {
+    let (runtime, sandbox) = sandboxed(NativeCodeMode::Off);
+    let modules = Modules { runtime: &runtime, sandbox: &sandbox };
+    let module = "export function round(x) return math.floor(x + 0.5) end";
+    let instance = modules.instance(&modules.template("m", module));
+    let importer =
+        modules.specialized("importer", "local M = require('m') return M.round(1.6)", &[("m", &summary(module))]);
+    assert_eq!(modules.run::<f64>(&importer, &[("m", &instance)]), 2.0);
+    let env = modules.instance_env(&[("m", &instance)]);
+    let make = runtime.load_function("return function() return { floor = function() return 0 end } end").unwrap();
+    {
+        let stack = runtime.stack();
+        let fake: Table = make.invoke(&stack, ()).unwrap();
+        env.set(&stack, "math", &fake).unwrap();
+    }
+    let chunk = sandbox.instantiate(&runtime, &importer, Some(&env)).unwrap();
+    let error = chunk.invoke::<f64, _>(&runtime.stack(), ()).unwrap_err().to_string();
+    assert!(error.contains("'math.floor' does not read the same"), "{error}");
+}
+
+#[test]
+fn a_function_used_as_a_value_is_the_modules() {
+    let (runtime, sandbox) = sandboxed(NativeCodeMode::Off);
+    let modules = Modules { runtime: &runtime, sandbox: &sandbox };
+    let instance = modules.instance(&modules.template("reader", READER));
+    let importer = modules.specialized(
+        "importer",
+        "local R = require('reader') local f = R.skip return f == rawget(R, 'skip'), R.skip(1, 1), pcall(function() return R.vertexAt(buffer.create(1), 5) end)",
+        &[("reader", &summary(READER))],
+    );
+    let (same, two, ok): (bool, f64, bool) = modules.run(&importer, &[("reader", &instance)]);
+    assert!(same && !ok);
+    assert_eq!(two, 2.0);
+}
+
+/// A copy raises what the original raises, with the same payload.
+#[test]
+fn errors_and_their_payloads_are_kept() {
+    let (runtime, sandbox) = sandboxed(NativeCodeMode::Off);
+    let modules = Modules { runtime: &runtime, sandbox: &sandbox };
+    let module = "export function fail(payload) error(payload) end";
+    let instance = modules.instance(&modules.template("m", module));
+    let source = "local M = require('m') local t = {} local ok, e = pcall(function() M.fail(t) end) return ok, e == t";
+    for template in
+        [modules.template("importer", source), modules.specialized("importer", source, &[("m", &summary(module))])]
+    {
+        assert_eq!(modules.run::<(bool, bool)>(&template, &[("m", &instance)]), (false, true));
+    }
+}
+
+/// The `require` stays where it was: a module that fails to load fails the importer there,
+/// with the same error, and nothing after it runs.
+#[test]
+fn a_require_that_fails_fails_as_it_did() {
+    let (runtime, sandbox) = sandboxed(NativeCodeMode::Off);
+    let modules = Modules { runtime: &runtime, sandbox: &sandbox };
+    let source = "local M = require('missing') return M.skip(1, 2)";
+    let plain = modules.try_run::<f64>(&modules.template("importer", source), &[]).unwrap_err();
+    let copied = modules
+        .try_run::<f64>(&modules.specialized("importer", source, &[("missing", &summary(READER))]), &[])
+        .unwrap_err();
+    assert!(copied.contains("not the frozen export table"), "{copied}");
+    assert!(plain.contains("attempt to index nil"), "{plain}");
+}
+
+#[test]
+fn copies_run_natively_with_the_same_results() {
+    let (runtime, sandbox) = {
+        let policy = RuntimePolicy::new().native_code(NativeCodePolicy {
+            mode: NativeCodeMode::Eager,
+            record_counters: true,
+            ..NativeCodePolicy::default()
+        });
+        let plan = RuntimePlan::builder().policy(policy).extension(ExportsExtension).finalize().unwrap();
+        let runtime = Runtime::from_plan(&plan).unwrap();
+        let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
+        (runtime, sandbox)
+    };
+    let modules = Modules { runtime: &runtime, sandbox: &sandbox };
+    let reader = modules.instance(&modules.template("reader", READER));
+    let plain = modules.template("importer", IMPORTER);
+    let copied = modules.specialized("importer", IMPORTER, &[("reader", &summary(READER))]);
+    let generator = runtime.native_code().unwrap();
+    assert!(generator.is_available());
+    let before = generator.execution_stats(&runtime.stack()).regular_blocks_executed;
+    let expected: String = modules.run(&plain, &[("reader", &reader)]);
+    assert_eq!(modules.run::<String>(&copied, &[("reader", &reader)]), expected);
+    assert!(generator.execution_stats(&runtime.stack()).regular_blocks_executed > before);
+}
+
+/// The interpreter patches instructions as it runs them (cache slots, feedback slots): a module
+/// that ran before an importer bound it still matches its summary.
+#[test]
+fn a_module_that_has_run_still_matches() {
+    let (runtime, sandbox) = sandboxed(NativeCodeMode::Off);
+    let modules = Modules { runtime: &runtime, sandbox: &sandbox };
+    let busy = "export function work(t, s: string) t.count = (t.count or 0) + 3 return s:upper(), t.count, math.max(t.count, 1) end";
+    let instance = modules.instance(&modules.template("m", busy));
+    let warm = modules
+        .template("warm", "local M = require('m') local t = {} for i = 1, 100 do M.work(t, 'x') end return t.count");
+    assert_eq!(modules.run::<f64>(&warm, &[("m", &instance)]), 300.0);
+    let importer = "local M = require('m') local t = { count = 0 } local s, n = M.work(t, 'a') return `{s} {n}`";
+    let copied = modules.specialized("importer", importer, &[("m", &summary(busy))]);
+    assert_eq!(copied.export_uses().len(), 1);
+    assert_eq!(modules.run::<String>(&copied, &[("m", &instance)]), "A 3");
+}
+
+/// Nanoseconds per iteration of each benchmark of the spike's corpus (`tests/export_inlining.rs`),
+/// best of seven, for: the module called through its table, the spike's text rewrite, this
+/// production path, and the module's code pasted into the importer; and the results, which must agree.
+fn corpus(native: bool, n: u32) -> Vec<(&'static str, [f64; 4], [f64; 4])> {
+    use crate::export_inlining::{MAIN, READER, rewritten, same_file};
+    let policy = RuntimePolicy::new().native_code(NativeCodePolicy {
+        mode: if native { NativeCodeMode::Eager } else { NativeCodeMode::Off },
+        ..NativeCodePolicy::default()
+    });
+    let plan = RuntimePlan::builder().policy(policy).extension(ExportsExtension).finalize().unwrap();
+    let runtime = Runtime::from_plan(&plan).unwrap();
+    let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
+    let modules = Modules { runtime: &runtime, sandbox: &sandbox };
+    let reader = modules.instance(&modules.template("reader", READER));
+    let summary = ExportSummary::new(READER, &CompileOptions::default()).unwrap();
+    let benches: Vec<Table> = vec![
+        modules.run(&modules.template("main", MAIN), &[("reader", &reader)]),
+        modules.run(&modules.template("main", &rewritten()), &[("reader", &reader)]),
+        modules.run(&modules.specialized("main", MAIN, &[("reader", &summary)]), &[("reader", &reader)]),
+        modules.run(&modules.template("main", &same_file()), &[]),
+    ];
+    let timer = runtime
+        .load_function(
+            "return function(run, n)
+               local data = buffer.create(8192) for i = 0, 8188, 4 do buffer.writef32(data, i, i % 97) end
+               run(data, 100)
+               local best, result = math.huge, 0
+               for _ = 1, 7 do local t = os.clock() result = run(data, n) best = math.min(best, os.clock() - t) end
+               return best, result
+             end",
+        )
+        .unwrap();
+    let stack = runtime.stack();
+    ["cursor", "vertex", "constants", "doubled"]
+        .into_iter()
+        .map(|name| {
+            let (mut times, mut results) = ([0.0; 4], [0.0; 4]);
+            for (i, bench) in benches.iter().enumerate() {
+                let run = bench.get::<Function>(&stack, name).unwrap();
+                let (best, result): (f64, f64) = timer.invoke(&stack, (&run, n)).unwrap();
+                times[i] = best * 1e9 / f64::from(n);
+                results[i] = result;
+            }
+            (name, times, results)
+        })
+        .collect()
+}
+
+#[test]
+fn the_corpus_runs_the_same_every_way() {
+    for native in [false, true] {
+        for (name, _, results) in corpus(native, 1000) {
+            assert!(results.iter().all(|r| *r == results[0]), "{name}: {results:?}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "a measurement"]
+fn time_the_corpus() {
+    for native in [false, true] {
+        for (name, times, _) in corpus(native, 2_000_000) {
+            println!(
+                "TIME {} {name}: through the module {:.2}, spike {:.2}, production {:.2}, same file {:.2} ns",
+                if native { "native" } else { "interp" },
+                times[0],
+                times[1],
+                times[2],
+                times[3]
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "a measurement"]
+fn cost_of_copies() {
+    use crate::export_inlining::{MAIN, READER};
+    use std::time::Instant;
+    let options = CompileOptions::default();
+    let per = |f: &mut dyn FnMut(), n: u32| {
+        let start = Instant::now();
+        for _ in 0..n {
+            f();
+        }
+        start.elapsed().as_secs_f64() * 1e6 / f64::from(n)
+    };
+    let summarize = per(&mut || drop(ExportSummary::new(READER, &options).unwrap()), 200);
+    let summary = ExportSummary::new(READER, &options).unwrap();
+    let plain_compile = per(&mut || drop(l3i::source::compile(MAIN, &options).unwrap()), 200);
+    let copied_compile = per(&mut || drop(compile_with_exports(MAIN, &options, &[("reader", &summary)]).unwrap()), 200);
+    let plain_bytes = l3i::source::compile(MAIN, &options).unwrap().len();
+    let copied_bytes = compile_with_exports(MAIN, &options, &[("reader", &summary)]).unwrap().bytecode.len();
+    println!("COST summary {summarize:.1} us; compile {plain_compile:.1} us plain, {copied_compile:.1} us with copies");
+    println!("COST bytecode {plain_bytes} bytes plain, {copied_bytes} with copies");
+    for native in [false, true] {
+        let (runtime, sandbox) = sandboxed(if native { NativeCodeMode::Eager } else { NativeCodeMode::Off });
+        let modules = Modules { runtime: &runtime, sandbox: &sandbox };
+        let reader = modules.instance(&modules.template("reader", READER));
+        let before = runtime.total_bytes();
+        let plain = modules.template("main", MAIN);
+        let plain_memory = runtime.total_bytes() - before;
+        let before = runtime.total_bytes();
+        let copied = modules.specialized("main", MAIN, &[("reader", &summary)]);
+        let copied_memory = runtime.total_bytes() - before;
+        let env = modules.instance_env(&[("reader", &reader)]);
+        let instance = |template: &Template| {
+            let chunk = sandbox.instantiate(&runtime, template, Some(&env)).unwrap();
+            drop(chunk.invoke::<Table, _>(&runtime.stack(), ()).unwrap());
+        };
+        let instantiate = |template: &Template| drop(sandbox.instantiate(&runtime, template, Some(&env)).unwrap());
+        let plain_inst = per(&mut || instantiate(&plain), 5000);
+        let copied_inst = per(&mut || instantiate(&copied), 5000);
+        println!("COST instantiate alone {plain_inst:.2} us plain, {copied_inst:.2} us with copies");
+        let plain_init = per(&mut || instance(&plain), 5000);
+        let copied_init = per(&mut || instance(&copied), 5000);
+        println!(
+            "COST {}: template {plain_memory} bytes plain, {copied_memory} with copies; an instance runs its chunk in {plain_init:.2} us plain, {copied_init:.2} us with copies",
+            if native { "native" } else { "interp" }
+        );
+    }
+}
+
+#[test]
+fn coverage_turns_copying_off() {
+    let options = CompileOptions { coverage_level: 1, ..CompileOptions::default() };
+    let summary = summary(READER);
+    let chunk = compile_with_exports(IMPORTER, &options, &[("reader", &summary)]).unwrap();
+    assert_eq!(chunk.uses, Vec::new());
+    assert_eq!(chunk.bytecode, l3i::source::compile(IMPORTER, &options).unwrap());
+}

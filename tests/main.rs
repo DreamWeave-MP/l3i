@@ -108,6 +108,7 @@ mod direct;
 mod dns;
 #[cfg(all(feature = "jit", feature = "syntax"))]
 mod export_inlining;
+mod exports;
 mod extension;
 mod first_keyed;
 #[cfg(feature = "fs")]

@@ -126,11 +126,19 @@ pub struct Template {
     /// (`l3i_push_resolved_imports`): an array of `{value, name1[, name2[, name3]]}`. A clone keeps
     /// these, so it is made only where each path resolves the same in its environment.
     imports: Table,
+    /// The export summaries the chunk was compiled with.
+    export_uses: Vec<crate::exports::SummaryUse>,
     #[cfg(feature = "jit")]
     native: Option<crate::native_code::NativeCodeResult>,
 }
 
 impl Template {
+    /// The export summaries the chunk was compiled with
+    /// ([`Sandbox::load_template_with_exports_in`]); empty for a template compiled without.
+    pub fn export_uses(&self) -> &[crate::exports::SummaryUse] {
+        &self.export_uses
+    }
+
     pub fn chunk_name(&self) -> &str {
         &self.chunk_name
     }
@@ -230,7 +238,7 @@ unsafe fn push_resolved(state: *mut ffi::lua_State, value: c_int, key: c_int) ->
 
 /// Whether the values at `a` and `b` are the same to a chunk: numbers and vectors by their bits,
 /// so that `0` and `-0` differ and a NaN matches itself, anything else by identity.
-unsafe fn same_value(state: *mut ffi::lua_State, a: c_int, b: c_int) -> bool {
+pub(crate) unsafe fn same_value(state: *mut ffi::lua_State, a: c_int, b: c_int) -> bool {
     unsafe {
         let kind = ffi::lua_type(state, a);
         if kind != ffi::lua_type(state, b) {
@@ -525,8 +533,39 @@ impl Sandbox {
         if source.as_bytes().starts_with(b"\x1bLua") {
             return Err(Error::runtime(format!("Binary Lua/Luau chunks are not supported: {chunk_name}")));
         }
-        let name = CString::new(chunk_name).map_err(|_| Error::logic("Chunk name cannot contain NUL"))?;
         let bytecode = compile_raw(source, &self.compile_options)?;
+        self.load_compiled_template(scope, chunk_name, bytecode, Vec::new())
+    }
+
+    /// [`Sandbox::load_template_in`], compiling `source` with the export summaries `imports`
+    /// ([`crate::exports::compile_with_exports`]). Every instance shares the compiled copies;
+    /// each binds, at its own `require`, the module instance that `require` returns
+    /// ([`Template::export_uses`] lists the summaries it was compiled with).
+    ///
+    /// # Errors
+    /// As [`Sandbox::load_template_in`].
+    pub fn load_template_with_exports_in(
+        &self,
+        scope: &impl Scope,
+        chunk_name: &str,
+        source: &str,
+        imports: &[(&str, &crate::exports::ExportSummary)],
+    ) -> Result<Template> {
+        if source.as_bytes().starts_with(b"\x1bLua") {
+            return Err(Error::runtime(format!("Binary Lua/Luau chunks are not supported: {chunk_name}")));
+        }
+        let chunk = crate::exports::compile_with_exports(source, &self.compile_options, imports)?;
+        self.load_compiled_template(scope, chunk_name, chunk.bytecode, chunk.uses)
+    }
+
+    fn load_compiled_template(
+        &self,
+        scope: &impl Scope,
+        chunk_name: &str,
+        bytecode: Vec<u8>,
+        export_uses: Vec<crate::exports::SummaryUse>,
+    ) -> Result<Template> {
+        let name = CString::new(chunk_name).map_err(|_| Error::logic("Chunk name cannot contain NUL"))?;
         // Everything the load needs from the runtime, the initialization context and the native
         // code generator, lives in the VM's shared block, so a thread of the VM is enough: a
         // `require` loader running inside a call has one and needs no handle to the `Runtime`.
@@ -578,6 +617,7 @@ impl Sandbox {
                 closure,
                 chunk_name: chunk_name.to_owned(),
                 bytecode: bytecode.into(),
+                export_uses,
                 imports: Table::from_value(Value::store(frame.top_value())?)?,
                 #[cfg(feature = "jit")]
                 native,
