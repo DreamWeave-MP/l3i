@@ -116,6 +116,11 @@ do
  local sum,square=buffer.create(24),buffer.create(24)
  doubled:runInto(sum,square,input)
  same(sum,{2,4,6,8,10,12}) same(square,{1,4,9,16,25,36})
+ -- A buffer left out is not passed over for the ones after it, even where their number would then be right.
+ buffer.fill(sum,0,0x55) buffer.fill(square,0,0x55)
+ refused(function() (doubled :: any):runInto(sum,nil,square,input) end,'output and input set mismatch')
+ refused(function() (doubled :: any):runInto(sum,square,nil,nil,input) end,'output and input set mismatch')
+ for i=0,23 do assert(buffer.readu8(sum,i)==0x55 and buffer.readu8(square,i)==0x55) end
 end
 
 -- No expression is no program, and what is not an expression is refused by its type.
