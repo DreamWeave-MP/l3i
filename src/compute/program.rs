@@ -283,7 +283,10 @@ impl How {
     /// `a @ b` into `out`, each the whole of its `m x k`, `k x n` and `m x n` elements, by this kernel,
     /// which was chosen for those sizes and `isa`.
     #[inline(always)]
-    #[allow(clippy::many_single_char_names)] // The matmul names are the mathematics'.
+    #[allow(clippy::many_single_char_names)]
+    // The matmul names are the mathematics'.
+    // Only the kernel computing in place takes the row count, and it is x86-64's.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
     fn product(&self, isa: Isa, a: &[Element], b: &[Element], (m, k, n): (usize, usize, usize), out: &mut [u8]) {
         match self {
             Self::Fixed(product) => product(a, b, out.as_chunks_mut::<4>().0),
