@@ -1,0 +1,100 @@
+-- Gradients through whole JSL invocations: answers worked by hand, a seed, the refusals, a
+-- regression trained by descent, and what happens to their native memory.
+local function buffer_of(values)
+ local bytes=buffer.create(#values*4)
+ for i,v in values do buffer.writef32(bytes,(i-1)*4,v) end
+ return bytes
+end
+local function floats(bytes)
+ local values={}
+ for i=0,buffer.len(bytes)/4-1 do values[i+1]=buffer.readf32(bytes,i*4) end
+ return values
+end
+local function same(bytes,values)
+ local got=floats(bytes)
+ assert(#got==#values,`{#got} elements, not {#values}`)
+ for i,v in values do assert(got[i]==v,`element {i}: {got[i]}, not {v}`) end
+end
+local function refused(make,...)
+ local ok,message=pcall(make)
+ assert(not ok)
+ for _,part in {...} do assert(string.find(tostring(message),part,1,true),tostring(message)) end
+end
+
+testing.collect()
+local base=compute.used()
+
+-- In a function, so that no expression outlives it in a register nothing clears.
+local function all()
+ -- y = x w + b is {-0.5,-0.5}, and the value is the sum of its squares.
+ local x,w,b=compute.slot(0,2,2),compute.slot(1,2,1),compute.slot(2,1,1)
+ local y=x:matmul(w):add(b)
+ local value=y:mul(y):transpose():sumRows()
+ local input,weights,bias=buffer_of({1,2,3,4}),buffer_of({1,-1}),buffer_of({0.5})
+ do
+  assert(select('#',value:gradient(x,w,b))==3)
+  assert(select('#',value:gradient())==0)
+  local gx,gw,gb=value:gradient(x,w,b)
+  local program=compute.compile(value,gx,gw,gb)
+  local v,ox,ow,ob=buffer.create(4),buffer.create(16),buffer.create(8),buffer.create(4)
+  program:runInto(v,ox,ow,ob,input,weights,bias)
+  same(v,{0.5}) same(ox,{-1,1,-1,1}) same(ow,{-4,-6}) same(ob,{-2})
+  -- A gradient is an expression like any other: it composes, and it has a gradient of its own.
+  local stepped=compute.compile(w:sub(gw:scale(0.5)))
+  local moved=buffer.create(8)
+  stepped:runInto(moved,input,weights,bias)
+  same(moved,{3,2})
+  local twice=gw:transpose():sumRows():gradient(w)
+  local curve=compute.compile(value,twice)
+  local second=buffer.create(8)
+  curve:runInto(v,second,input,weights,bias)
+  -- The gradient for w is twice x'(x w + b). Its sum is twice the sum of each row's total times its y,
+  -- and the gradient of that for w is twice x' times the rows' totals {3, 7}: {48, 68}.
+  same(second,{48,68})
+ end
+ -- A seed weighs each element of what it continues, and what the value is not made of gets zeros.
+ do
+  local seed,apart=compute.slot(3,2,1),compute.slot(4,3,2)
+  local gw,gb,ga=y:gradientFrom(seed,w,b,apart)
+  local program=compute.compile(y,gw,gb,ga)
+  local oy,ow,ob,oa=buffer.create(8),buffer.create(8),buffer.create(4),buffer.create(24)
+  buffer.fill(oa,0,0x55)
+  program:runInto(oy,ow,ob,oa,input,weights,bias,buffer_of({10,100}),buffer.create(24))
+  same(ow,{310,420}) same(ob,{110}) same(oa,{0,0,0,0,0,0})
+ end
+ -- What has no gradient is refused, and what is not an expression is refused by its type.
+ refused(function() return y:gradient(w) end,'takes a seed')
+ refused(function() return y:gradientFrom(compute.slot(3,3,1),w) end,'broadcast')
+ refused(function() return x:topRows(1):transpose():sumRows():gradient(x) end,'topRows has no gradient')
+ assert(not pcall(function() return (value :: any):gradient(1) end))
+ assert(not pcall(function() return (value :: any):gradientFrom(nil,w) end))
+ assert(not pcall(function() return (value :: any):gradientFrom() end))
+
+ -- A line fitted by descent: sixteen points on t = 3 a - 2, and a weight and an offset from zero.
+ do
+  local a,t=compute.slot(0,16,1),compute.slot(1,16,1)
+  local slope,offset=compute.slot(2,1,1),compute.slot(3,1,1)
+  local miss=a:mul(slope):add(offset):sub(t)
+  local loss=miss:mul(miss):transpose():meanRows()
+  local gs,go=loss:gradient(slope,offset)
+  local step=compute.compile(loss,slope:sub(gs:scale(0.25)),offset:sub(go:scale(0.25)))
+  local points,targets={},{}
+  for i=1,16 do points[i]=(i-8.5)/4 targets[i]=3*points[i]-2 end
+  local pa,pt=buffer_of(points),buffer_of(targets)
+  local s,o,ns,no,l=buffer.create(4),buffer.create(4),buffer.create(4),buffer.create(4),buffer.create(4)
+  local first
+  for round=1,60 do
+   step:runInto(l,ns,no,pa,pt,s,o)
+   s,ns,o,no=ns,s,no,o
+   first=first or buffer.readf32(l,0)
+  end
+  assert(first>10 and buffer.readf32(l,0)<1e-6,`{first} to {buffer.readf32(l,0)}`)
+  assert(math.abs(buffer.readf32(s,0)-3)<1e-3 and math.abs(buffer.readf32(o,0)+2)<1e-3)
+ end
+end
+all()
+
+-- A gradient holds nothing but expressions: when all are collected, nothing is charged.
+testing.collect()
+assert(compute.used()==base)
+print('gradients: answers by hand, a seed, the refusals, a line fitted by descent and recovery verified')

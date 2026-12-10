@@ -8,6 +8,8 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+mod gradient;
+
 /// Largest compiled graph, and the longest path through it. Mechanical: plans number their values
 /// in `u16` and validation recurses once per level.
 pub(crate) const MAX_NODES: usize = 1024;
@@ -212,6 +214,11 @@ impl Expr {
             return Err(error("graph depth budget exceeded"));
         }
         Ok(Self(Arc::new(Node { shape, op, depth, lease: Lease::acquire(domain, false)? })))
+    }
+    /// The shape of this value.
+    #[must_use]
+    pub fn shape(&self) -> Shape {
+        self.0.shape
     }
     /// Input position `id` of the compiled program. Ids must be dense when compiled.
     pub fn slot(id: usize, shape: Shape, domain: Arc<Domain>) -> Result<Self> {
