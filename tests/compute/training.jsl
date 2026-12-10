@@ -1,0 +1,153 @@
+-- Losses and optimizer steps through whole JSL invocations: answers worked by hand, the refusals,
+-- strengths fitted to the results of games, and what happens to their native memory.
+local function buffer_of(values)
+ local bytes=buffer.create(#values*4)
+ for i,v in values do buffer.writef32(bytes,(i-1)*4,v) end
+ return bytes
+end
+local function floats(bytes)
+ local values={}
+ for i=0,buffer.len(bytes)/4-1 do values[i+1]=buffer.readf32(bytes,i*4) end
+ return values
+end
+local function same(bytes,values)
+ local got=floats(bytes)
+ assert(#got==#values,`{#got} elements, not {#values}`)
+ for i,v in values do assert(got[i]==v,`element {i}: {got[i]}, not {v}`) end
+end
+local function near(bytes,values)
+ local got=floats(bytes)
+ assert(#got==#values,`{#got} elements, not {#values}`)
+ for i,v in values do assert(math.abs(got[i]-v)<=1e-6*(1+math.abs(v)),`element {i}: {got[i]}, not {v}`) end
+end
+local function refused(make,...)
+ local ok,message=pcall(make)
+ assert(not ok)
+ for _,part in {...} do assert(string.find(tostring(message),part,1,true),tostring(message)) end
+end
+
+testing.collect()
+local base=compute.used()
+
+-- In a function, so that no expression outlives it in a register nothing clears.
+local function all()
+ local x,t=compute.slot(0,2,2),compute.slot(1,2,2)
+ local one,four,eight=buffer.create(4),buffer.create(16),buffer.create(16)
+ -- Squared differences of {1,0,2,4}: their mean, and twice each difference over the four.
+ do
+  local loss=x:meanSquaredError(t)
+  compute.compile(loss,loss:gradient(x)):runInto(one,four,buffer_of({1,2,3,5}),buffer_of({0,2,1,1}))
+  same(one,{5.25}) same(four,{0.5,0,1,2})
+ end
+ -- Scores all alike give each class a half. The first row's target is its first class, and the
+ -- second row has none, so it counts for nothing in the loss or the gradient.
+ do
+  local loss=x:crossEntropy(t)
+  compute.compile(loss,loss:gradient(x)):runInto(one,four,buffer_of({3,3,3,3}),buffer_of({1,0,0,0}))
+  near(one,{math.log(2)/2}) near(four,{-0.25,0.25,0,0})
+ end
+ -- A score of zero is an even chance: the loss is log 2 whatever the label, and the gradient is a
+ -- half less the label, over the four.
+ do
+  local loss=x:logisticLoss(t)
+  compute.compile(loss,loss:gradient(x)):runInto(one,four,buffer.create(16),buffer_of({1,0,0.5,0.25}))
+  near(one,{math.log(2)}) same(four,{-0.125,0.125,0,0.0625})
+  compute.compile(x:softplus()):runInto(eight,buffer_of({0,100,-100,1}))
+  near(eight,{math.log(2),100,0,math.log(1+math.exp(1))})
+  assert(buffer.readf32(eight,4)==100 and buffer.readf32(eight,8)==0)
+ end
+
+ local w,g,m,s=compute.slot(0,1,2),compute.slot(1,1,2),compute.slot(2,1,2),compute.slot(3,1,2)
+ local quarter,half=compute.constant(0.25),compute.constant(0.5)
+ local two,more=buffer.create(8),buffer.create(8)
+ -- A step of descent, and one with half the velocity kept.
+ compute.compile(w:sgd(g,quarter)):runInto(two,buffer_of({1,2}),buffer_of({4,8}))
+ same(two,{0,0})
+ do
+  assert(select('#',w:momentum(g,m,quarter,0.5))==2)
+  local next,velocity=w:momentum(g,m,quarter,0.5)
+  compute.compile(next,velocity):runInto(two,more,buffer_of({1,2}),buffer_of({4,8}),buffer_of({1,1}))
+  same(two,{-0.125,-0.125}) same(more,{4.5,8.5})
+ end
+ -- The first step of AdamW from means of nothing moves each weight by the rate against its
+ -- gradient's sign, and takes the decay's part of the weight beside that.
+ do
+  local step=compute.slot(4,1,1)
+  assert(select('#',w:adamw(g,m,s,step,half))==3)
+  local zeros,first=buffer.create(8),buffer_of({1})
+  local next,mean,square=w:adamw(g,m,s,step,half)
+  local third=buffer.create(8)
+  compute.compile(next,mean,square):runInto(two,more,third,buffer_of({1,2}),buffer_of({4,-8}),zeros,zeros,first)
+  near(two,{0.495,2.49}) near(more,{0.4,-0.8}) near(third,{0.016,0.064})
+  -- No decay, the usual parts kept and no epsilon.
+  local plain=w:adamw(g,m,s,step,half,0,nil,nil,0)
+  compute.compile(plain):runInto(two,buffer_of({1,2}),buffer_of({4,-8}),zeros,zeros,first)
+  near(two,{0.5,2.5})
+  -- All of each mean replaced at every step: nothing is short of a mean of one term, so the step's
+  -- number is not read and the program has no slot for it.
+  local next,mean,square=w:adamw(g,m,s,step,half,0,0,0,0)
+  compute.compile(next,mean,square):runInto(two,more,third,buffer_of({1,2}),buffer_of({4,-8}),buffer_of({9,9}),buffer_of({9,9}))
+  near(two,{0.5,2.5}) same(more,{4,-8}) same(third,{16,64})
+  -- Each setting is the one its place names: three of them, and an epsilon as large as a half.
+  compute.compile((w:adamw(g,m,s,step,half,0,0,0))):runInto(two,buffer_of({1,2}),buffer_of({4,-8}),buffer_of({9,9}),buffer_of({9,9}))
+  near(two,{0.5,2.5})
+  compute.compile((w:adamw(g,m,s,step,half,0,0,0,0.5))):runInto(two,buffer_of({1,2}),buffer_of({4,-8}),buffer_of({9,9}),buffer_of({9,9}))
+  near(two,{1-0.5*4/4.5,2+0.5*8/8.5})
+  refused(function() return (w :: any):adamw(g,m,s,step,half,0,0.9,0.999,1e-8,1) end,'at most')
+  refused(function() return w:adamw(g,m,s,step,half,0,1) end,'from zero up to one')
+  refused(function() return w:adamw(g,m,s,step,half,-1) end,'zero or more')
+  refused(function() return w:adamw(g,m,s,w,half) end,'a step of one element')
+  refused(function() return w:adamw(g,m,s,step,w) end,'a rate of one element')
+  refused(function() return w:adamw(g,compute.slot(2,2,1),s,step,half) end,'in the shape of the weight')
+ end
+ refused(function() return x:crossEntropy(w) end,'in the shape of the scores')
+ refused(function() return x:logisticLoss(w) end,'in the shape of the scores')
+ refused(function() return x:meanSquaredError(w) end,'in the shape of the values')
+ refused(function() return w:sgd(x,quarter) end,'in the shape of the weight')
+ refused(function() return w:sgd(g,g) end,'a rate of one element')
+ refused(function() return w:momentum(g,m,quarter,-1) end,'zero or more')
+ assert(not pcall(function() return (w :: any):sgd(g,0.25) end))
+ assert(not pcall(function() return (w :: any):momentum(g,m,quarter) end))
+ assert(not pcall(function() return (x :: any):crossEntropy() end))
+ assert(not pcall(function() return (w :: any):adamw(g,m,s) end))
+
+ -- Strengths fitted to games, as Bradley and Terry have it: the chance that one player beats another
+ -- is the sigmoid of the difference of their strengths. Four players; of every four games between
+ -- two, the one named first here wins three.
+ do
+  local winners,losers,won={},{},{}
+  for first=0,2 do for second=first+1,3 do for game=1,4 do
+   table.insert(winners,first) table.insert(losers,second) table.insert(won,if game<4 then 1 else 0)
+  end end end
+  local games=#won
+  local strengths=compute.slot(0,4,1)
+  local a,b,results=compute.slot(1,games,1),compute.slot(2,games,1),compute.slot(3,games,1)
+  local mean,square,step=compute.slot(4,4,1),compute.slot(5,4,1),compute.slot(6,1,1)
+  local loss=strengths:gather(a):sub(strengths:gather(b)):logisticLoss(results)
+  local next,nextMean,nextSquare=strengths:adamw(loss:gradient(strengths),mean,square,step,compute.constant(0.05),0)
+  local program=compute.compile(loss,next,nextMean,nextSquare)
+  local pa,pb,pr=buffer_of(winners),buffer_of(losers),buffer_of(won)
+  local held={buffer.create(16),buffer.create(16),buffer.create(16)}
+  local spare={buffer.create(16),buffer.create(16),buffer.create(16)}
+  local l,count=buffer.create(4),buffer.create(4)
+  local first
+  for round=1,200 do
+   buffer.writef32(count,0,round)
+   program:runInto(l,spare[1],spare[2],spare[3],held[1],pa,pb,pr,held[2],held[3],count)
+   held,spare=spare,held
+   first=first or buffer.readf32(l,0)
+  end
+  local fitted=floats(held[1])
+  -- With every strength at nothing each game is an even chance.
+  assert(math.abs(first-math.log(2))<1e-6 and buffer.readf32(l,0)<first-0.05,`{first} to {buffer.readf32(l,0)}`)
+  assert(fitted[1]>fitted[2] and fitted[2]>fitted[3] and fitted[3]>fitted[4],table.concat(fitted,' '))
+  -- The games are the same seen from either end of the table, so the strengths are too.
+  assert(math.abs(fitted[1]+fitted[2]+fitted[3]+fitted[4])<1e-4 and math.abs(fitted[1]+fitted[4])<1e-4)
+ end
+end
+all()
+
+-- A loss or a step holds nothing but expressions: when all are collected, nothing is charged.
+testing.collect()
+assert(compute.used()==base)
+print('training: losses and steps by hand, the refusals, strengths fitted to games and recovery verified')

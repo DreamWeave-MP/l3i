@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::bind::{Call, StackResults, VarArgs};
 use crate::compute::kernels::Inline;
 use crate::compute::{
-    Budget, Domain, Executor, Expr, Limits, Map, Numeric, Pair, Program, Reduce, Shape, Tensor, View,
+    AdamW, Budget, Domain, Executor, Expr, Limits, Map, Numeric, Pair, Program, Reduce, Shape, Tensor, View,
 };
 use crate::convert::{BufferView, Exact, NewBuffer};
 use crate::error::{Error, Result};
@@ -463,6 +463,7 @@ fn describe_expression(d: &mut ExtensionDescriptor) {
     unary!("transpose", transpose, "Rows and columns exchanged.");
     describe_rows(&mut expression);
     describe_gradients(&mut expression);
+    describe_training(&mut expression);
     expression
         .method("rmsNorm", |a: &ScriptExpression, call: &Call<'_>, epsilon: f64| {
             a.derive(call, || a.expression.normalize(epsilon, false))
@@ -544,11 +545,7 @@ fn push_gradients(
     let seed = seed.map(|seed| &seed.expression);
     let gradients = retrying(call, || of.domain.denials(), || of.expression.gradients(&asked, seed))?;
     call.stack().check(gradients.len())?;
-    for expression in gradients {
-        let (budget, domain, executor) = (of.budget.clone(), of.domain.clone(), of.executor.clone());
-        push_owned(call, ScriptExpression { expression, budget, domain, executor })?;
-    }
-    Ok(StackResults)
+    push_each(of, call, gradients)
 }
 
 /// Gradients, as expressions.
@@ -568,6 +565,121 @@ fn describe_gradients(expression: &mut UserdataBuilder<'_, ScriptExpression>) {
         )
         .signature("(self, seed: dream_compute_Expression, ...: dream_compute_Expression): ...dream_compute_Expression")
         .doc("gradient for an expression of any shape, continued from seed: the derivative of some further value with respect to this expression, in its shape or repeating to it.");
+}
+
+/// Each of `made`, an expression charged as `of` is, pushed in order.
+fn push_each(of: &ScriptExpression, call: &Call<'_>, made: impl IntoIterator<Item = Expr>) -> Result<StackResults> {
+    for expression in made {
+        let (budget, domain, executor) = (of.budget.clone(), of.domain.clone(), of.executor.clone());
+        push_owned(call, ScriptExpression { expression, budget, domain, executor })?;
+    }
+    Ok(StackResults)
+}
+
+/// Losses and the steps of optimizers, as expressions.
+fn describe_training(expression: &mut UserdataBuilder<'_, ScriptExpression>) {
+    expression
+        .method("softplus", |a: &ScriptExpression, call: &Call<'_>| a.derive(call, || a.expression.softplus()))
+        .signature("(self): dream_compute_Expression")
+        .doc("The log of one more than e to each element, written so that a large element does not overflow.");
+    macro_rules! loss {
+        ($name:literal, $build:ident, $doc:literal) => {
+            expression
+                .method($name, |a: &ScriptExpression, call: &Call<'_>, b: &ScriptExpression| {
+                    a.derive(call, || a.expression.$build(&b.expression))
+                })
+                .signature("(self, targets: dream_compute_Expression): dream_compute_Expression")
+                .doc($doc);
+        };
+    }
+    loss!(
+        "crossEntropy",
+        cross_entropy,
+        "The mean over rows, as one element, of each row's cross-entropy against the same row of targets: the sum of each target times what its score is short of the log of the sum of e to the row's scores."
+    );
+    loss!(
+        "logisticLoss",
+        logistic_loss,
+        "The mean over every element, as one element, of the logistic loss of each score against its label from 0 to 1: the score's softplus less the score times the label."
+    );
+    loss!(
+        "meanSquaredError",
+        mean_squared_error,
+        "The mean over every element, as one element, of the squared difference from the same element of targets."
+    );
+    expression
+        .method(
+            "sgd",
+            |weight: &ScriptExpression, call: &Call<'_>, gradient: &ScriptExpression, rate: &ScriptExpression| {
+                weight.derive(call, || weight.expression.sgd(&gradient.expression, &rate.expression))
+            },
+        )
+        .signature(
+            "(self, gradient: dream_compute_Expression, rate: dream_compute_Expression): dream_compute_Expression",
+        )
+        .doc("This weight after a step of gradient descent: less rate, an expression of one element, times gradient.");
+    expression
+        .method(
+            "momentum",
+            |weight: &ScriptExpression,
+             call: &Call<'_>,
+             gradient: &ScriptExpression,
+             velocity: &ScriptExpression,
+             rate: &ScriptExpression,
+             momentum: f32| {
+                let step = || weight.expression.momentum(&gradient.expression, &velocity.expression, &rate.expression, momentum);
+                let (next, speed) = retrying(call, || weight.domain.denials(), step)?;
+                call.stack().check(2)?;
+                push_each(weight, call, [next, speed])
+            },
+        )
+        .signature("(self, gradient: dream_compute_Expression, velocity: dream_compute_Expression, rate: dream_compute_Expression, momentum: number): (dream_compute_Expression, dream_compute_Expression)")
+        .doc("This weight and its velocity after a step of gradient descent with momentum: the velocity is momentum times what it was and the gradient, and the weight is less rate times that.");
+    expression
+        .method(
+            "adamw",
+            |weight: &ScriptExpression,
+             call: &Call<'_>,
+             gradient: &ScriptExpression,
+             first: &ScriptExpression,
+             second: &ScriptExpression,
+             step: &ScriptExpression,
+             rate: &ScriptExpression,
+             settings: VarArgs<Option<f32>>| {
+                // A function is bound with eight parameters at most, so the four settings come as the
+                // rest: the decay, the two parts kept and the epsilon, each the usual one where it is nil.
+                let usual = AdamW::default();
+                let [decay, beta1, beta2, epsilon] = match *settings.values {
+                    [] => [None; 4],
+                    [decay] => [decay, None, None, None],
+                    [decay, beta1] => [decay, beta1, None, None],
+                    [decay, beta1, beta2] => [decay, beta1, beta2, None],
+                    [decay, beta1, beta2, epsilon] => [decay, beta1, beta2, epsilon],
+                    _ => return Err(Error::runtime("adamw takes a decay, two parts kept and an epsilon at most")),
+                };
+                let set = AdamW {
+                    decay: decay.unwrap_or(usual.decay),
+                    beta1: beta1.unwrap_or(usual.beta1),
+                    beta2: beta2.unwrap_or(usual.beta2),
+                    epsilon: epsilon.unwrap_or(usual.epsilon),
+                };
+                let stepped = || {
+                    weight.expression.adamw(
+                        &gradient.expression,
+                        &first.expression,
+                        &second.expression,
+                        &step.expression,
+                        &rate.expression,
+                        &set,
+                    )
+                };
+                let made = retrying(call, || weight.domain.denials(), stepped)?;
+                call.stack().check(3)?;
+                push_each(weight, call, made)
+            },
+        )
+        .signature("(self, gradient: dream_compute_Expression, first: dream_compute_Expression, second: dream_compute_Expression, step: dream_compute_Expression, rate: dream_compute_Expression, decay: number?, beta1: number?, beta2: number?, epsilon: number?): (dream_compute_Expression, dream_compute_Expression, dream_compute_Expression)")
+        .doc("This weight and the running means of its gradient and of the gradient's square after a step of AdamW. step is the number of this step, counted from one, and rate the learning rate, each an expression of one element. decay is 0.01, beta1 0.9, beta2 0.999 and epsilon 1e-8 unless given.");
 }
 
 /// The elementwise operations beyond `add`, `mul` and `relu`.

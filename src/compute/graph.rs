@@ -9,6 +9,8 @@ use std::sync::{
 };
 
 mod gradient;
+mod training;
+pub use training::AdamW;
 
 /// Largest compiled graph, and the longest path through it. Mechanical: plans number their values
 /// in `u16` and validation recurses once per level.
