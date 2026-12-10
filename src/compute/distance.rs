@@ -13,6 +13,10 @@ use crate::compute::kernels::{Element, Isa};
 /// Rows of `y` whose distances from one row of `x` are summed at once. Each sum is a chain of
 /// additions that wait for each other, and independent chains overlap, as the row sums' do.
 const ACROSS: usize = 8;
+/// The most columns a group of `y`'s rows is turned on the stack for: a column of the group side by
+/// side, which every row of `x` then reads as one vector where it would gather the group's rows from
+/// where they lie, once for each of its own.
+const TURNED: usize = 64;
 
 /// The squared distance between two rows of as many columns.
 #[inline(always)]
@@ -36,6 +40,38 @@ fn squared_distances_body(x: &[Element], y: &[Element], cols: usize, out: &mut [
     }
     let others = y.len() / cols;
     if others == 0 {
+        return;
+    }
+    if cols <= TURNED {
+        let mut turned = [[0.0f32; ACROSS]; TURNED];
+        let turned = &mut turned[..cols];
+        let mut first = 0;
+        while first < others {
+            // Lanes past the last row repeat it: their sums are worked out and dropped.
+            let width = ACROSS.min(others - first);
+            let to: [&[Element]; ACROSS] =
+                std::array::from_fn(|lane| &y[(first + lane.min(width - 1)) * cols..][..cols]);
+            // A row at a time, so that no column is looked for past a row's end.
+            for (lane, row) in to.iter().enumerate() {
+                for (side, value) in turned.iter_mut().zip(*row) {
+                    side[lane] = f32::from_le_bytes(*value);
+                }
+            }
+            for (row, from) in x.chunks_exact(cols).enumerate() {
+                let mut sums = [0.0f32; ACROSS];
+                for (here, side) in from.iter().zip(turned.iter()) {
+                    let here = f32::from_le_bytes(*here);
+                    for lane in 0..ACROSS {
+                        let apart = here - side[lane];
+                        sums[lane] += apart * apart;
+                    }
+                }
+                for (slot, sum) in out[row * others + first..][..width].iter_mut().zip(sums) {
+                    *slot = sum.to_le_bytes();
+                }
+            }
+            first += width;
+        }
         return;
     }
     for (from, out) in x.chunks_exact(cols).zip(out.chunks_exact_mut(others)) {
