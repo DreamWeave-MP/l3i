@@ -63,6 +63,11 @@ fn many_products_in_one_stage_are_each_the_product_of_its_pair() {
         let alone = every_way(&one, &[(&left[..m * k], m, k), (&right[..k * n], k, n)]);
         assert_eq!(bits(&alone), vec![0; m * n], "one {m}x{k}x{n}");
     }
+    // A program does not run a stage of no elements, so what cuts a batch's bytes into its products
+    // is asked here: for no rows and for no columns it makes no product, and cuts no piece of none.
+    for sizes in [(0, 3, 2), (3, 2, 0)] {
+        crate::compute::program::each_product(&[], &[], sizes, &mut [], |_, _, _| unreachable!("a product of nothing"));
+    }
     // One product keeps a NaN and an infinity to itself.
     let left = [1.0, 2.0, NAN, 1.0, INF, 0.0];
     let right = [1.0, 1.0, 5.0, 5.0, 0.0, 2.0];
@@ -167,6 +172,8 @@ fn pairs_between_other_stages_keep_a_small_programs_route() {
     for (name, graph, inputs) in [
         ("the nearest center", nearest, clustered),
         ("a point's center", assigned, clustered),
+        // Distances that an elementwise stage reads are a stage of their own before it.
+        ("the distances' roots", p.squared_distances(&c).unwrap().map(Map::Sqrt).unwrap(), clustered),
         ("frames moved twice", moved, framed),
     ] {
         for numeric in [Numeric::Strict, Numeric::Fast] {

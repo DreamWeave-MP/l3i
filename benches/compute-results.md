@@ -309,6 +309,12 @@ measured where they lie.
 The largest of these is not a small program: its 16,000 distances are 64,000 bytes, past what a program
 keeps on the stack, so it takes the general path and its three allocations.
 
+Planted bugs for these operations (`compute-results/mutations-pairs.txt`): of 44, 42 were caught by an
+assertion as written. One let distances that an elementwise stage reads go without a stage of their own,
+which no test asked for, and the test of pairs between other stages now takes the distances' roots. One
+let a batch of products of no rows be cut into pieces of no bytes, which no program reaches, and a test
+now asks what cuts them itself.
+
 ### What several outputs cost
 
 From Rust, on the branch that gives a program several outputs: cycles, the lowest of five pinned rounds,

@@ -2561,7 +2561,7 @@ fn pack_among(
 /// kernel is asked for that. A product of no rows or no columns is no bytes, and nothing is a piece of
 /// those.
 #[inline(always)]
-fn each_product(
+pub(super) fn each_product(
     left: &[Element],
     right: &[Element],
     (m, k, n): (usize, usize, usize),
