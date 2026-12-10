@@ -1116,8 +1116,10 @@ pub struct Program {
     _lease: Lease,
     pub(crate) steps: Vec<Step>,
     pub(crate) slots: Vec<Shape>,
-    /// The step each output is, in the order they were asked for, and their shapes.
+    /// The step each output is, in the order they were asked for: what the reference interpreter gives.
+    #[cfg(feature = "compute-testing")]
     pub(crate) roots: Vec<usize>,
+    /// Each output's shape, in that order.
     outputs: Vec<Shape>,
     stages: Vec<Stage>,
     numeric: Numeric,
@@ -1779,7 +1781,18 @@ impl Program {
             _ => false,
         });
         let outputs = roots.iter().map(|root| steps[*root].shape).collect();
-        Ok(Self { _lease: lease, steps, slots, roots, outputs, stages, numeric, route, shares })
+        Ok(Self {
+            _lease: lease,
+            steps,
+            slots,
+            #[cfg(feature = "compute-testing")]
+            roots,
+            outputs,
+            stages,
+            numeric,
+            route,
+            shares,
+        })
     }
 
     /// How this program computes the one product it is, if it keeps a route for it: tests only.
