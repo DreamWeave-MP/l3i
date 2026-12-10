@@ -213,6 +213,11 @@ the first wrote. Keeping that stage's route, as a stage of one loop already was:
 The same layer with a ReLU, one loop, went from 607 cycles and 1,985 instructions to 631 and 2,005: a stage
 now walks a list of its loops, and that is the list of one.
 
+Planted bugs for these operations (`compute-results/mutations-elementwise.txt`): of 149, 146 were caught by
+an assertion as written. One showed a case no test ran, an operation that is a loop of its own after a sum
+of two products, and is caught by the test added for it. One changed nothing a caller can see, which NaN
+`min` gives, and was left out of the list.
+
 ### What applications spend
 
 JessQL's own bench suite under `jess run --profile`, at JessQL 0.1.6: the hottest lines are row-table
