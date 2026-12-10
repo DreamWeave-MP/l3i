@@ -11,7 +11,7 @@ use l3i::extension::{RuntimePlan, RuntimePolicy};
 #[cfg(feature = "jit")]
 use l3i::native_code::NativeCodeMode;
 use l3i::sandbox::{InstanceSpec, Sandbox, SandboxOptions, Template};
-use l3i::source::CompileOptions;
+use l3i::source::{CompileConstant, CompileOptions, LibraryMembers};
 use l3i::value::{Function, Table};
 
 /// Without `jit`, every runtime interprets.
@@ -282,11 +282,33 @@ fn a_cache_key_follows_summaries_not_revisions() {
     assert_eq!(s1.hash(), s2.hash());
     assert_ne!(s1.hash(), s3.hash());
     let importer = "local M = require('m') return M.f(1)";
-    assert_eq!(cache_key(importer, &options, &[("m", &s1)]), cache_key(importer, &options, &[("m", &s2)]));
-    assert_ne!(cache_key(importer, &options, &[("m", &s1)]), cache_key(importer, &options, &[("m", &s3)]));
-    assert_ne!(cache_key(importer, &options, &[("m", &s1)]), cache_key(importer, &options, &[("n", &s1)]));
+    let key =
+        |options: &CompileOptions, summary: &ExportSummary| cache_key(importer, options, &[("m", summary)]).unwrap();
+    assert_eq!(key(&options, &s1), key(&options, &s2));
+    assert_ne!(key(&options, &s1), key(&options, &s3));
+    assert_ne!(key(&options, &s1), cache_key(importer, &options, &[("n", &s1)]).unwrap());
     let other = CompileOptions { optimization_level: 1, ..CompileOptions::default() };
-    assert_ne!(cache_key(importer, &options, &[("m", &s1)]), cache_key(importer, &other, &[("m", &s1)]));
+    assert_ne!(key(&options, &s1), key(&other, &s1));
+
+    // Library member answers fold into the bytecode: a key needs their identity, and has none
+    // without it.
+    struct Members(f64, Option<u128>);
+    impl LibraryMembers for Members {
+        fn member_constant(&self, library: &str, member: &str) -> Option<CompileConstant> {
+            (library == "config" && member == "SCALE").then_some(CompileConstant::Number(self.0))
+        }
+        fn identity(&self) -> Option<u128> {
+            self.1
+        }
+    }
+    let with = |members: Members| CompileOptions {
+        known_libraries: vec![std::ffi::CString::new("config").unwrap()],
+        library_members: Some(std::rc::Rc::new(members)),
+        ..CompileOptions::default()
+    };
+    assert_eq!(cache_key(importer, &with(Members(2.0, None)), &[("m", &s1)]), None);
+    assert_ne!(key(&with(Members(2.0, Some(1))), &s1), key(&with(Members(3.0, Some(2))), &s1));
+    assert_eq!(key(&with(Members(2.0, Some(1))), &s1), key(&with(Members(2.0, Some(1))), &s1));
 
     let chunk: SpecializedChunk = compile_with_exports(importer, &options, &[("m", &s1)]).unwrap();
     assert!(chunk.is_current(|specifier| (specifier == "m").then(|| s2.hash())));

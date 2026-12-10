@@ -55,6 +55,12 @@ pub trait LibraryMembers {
         let _ = (library, member);
         None
     }
+    /// What identifies these answers, for caches of what is compiled with them: two values with
+    /// one identity answer every query alike. `None`, the default, keys nothing: export-inlining
+    /// cache keys ([`crate::exports::cache_key`]) are then refused.
+    fn identity(&self) -> Option<u128> {
+        None
+    }
 }
 
 /// A constant the compiler may fold in place of a library member access.

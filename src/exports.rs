@@ -186,7 +186,8 @@ unsafe fn take(data: *mut std::ffi::c_char, size: usize, what: &str) -> Result<V
 }
 
 /// What of the options a summary depends on: everything that changes the compiled code. The
-/// debug level does not, and a library member callback is taken only as being there or not.
+/// debug level does not. Library member answers count by their
+/// [`crate::source::LibraryMembers::identity`] (`-` for none, `?` for answers that have no identity).
 fn options_text(options: &CompileOptions) -> String {
     format!(
         "{} {} {} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {}",
@@ -201,7 +202,10 @@ fn options_text(options: &CompileOptions) -> String {
         options.packed_types,
         options.disabled_builtins,
         options.known_libraries,
-        options.library_members.is_some()
+        options.library_members.as_ref().map_or_else(
+            || "-".to_owned(),
+            |members| members.identity().map_or_else(|| "?".to_owned(), |id| format!("{id:032x}"))
+        )
     )
 }
 
@@ -570,8 +574,14 @@ pub fn disassemble_with_exports(
 /// option, this build of l3i and Luau, and each import's specifier and summary hash, in order.
 /// Two revisions of a module with one summary give one key. A hit is valid only while
 /// [`SpecializedChunk::is_current`] holds.
+///
+/// `None` where the options carry library member answers without an identity
+/// ([`crate::source::LibraryMembers::identity`]): what they fold into the bytecode cannot be keyed.
 #[must_use]
-pub fn cache_key(source: &str, options: &CompileOptions, imports: &[(&str, &ExportSummary)]) -> SummaryHash {
+pub fn cache_key(source: &str, options: &CompileOptions, imports: &[(&str, &ExportSummary)]) -> Option<SummaryHash> {
+    if options.library_members.as_ref().is_some_and(|members| members.identity().is_none()) {
+        return None;
+    }
     let options = format!("{} {}", options.debug_level, options_text(options));
     let mut parts: Vec<Vec<u8>> = vec![
         FORMAT.as_bytes().to_vec(),
@@ -584,7 +594,7 @@ pub fn cache_key(source: &str, options: &CompileOptions, imports: &[(&str, &Expo
         parts.push(specifier.as_bytes().to_vec());
         parts.push(summary.hash().to_bytes().to_vec());
     }
-    SummaryHash::of(&parts.iter().map(Vec::as_slice).collect::<Vec<_>>())
+    Some(SummaryHash::of(&parts.iter().map(Vec::as_slice).collect::<Vec<_>>()))
 }
 
 /// Installs the guard importers compiled with summaries call ([`GUARD_GLOBAL`]).

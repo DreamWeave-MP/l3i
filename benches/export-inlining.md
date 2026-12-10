@@ -195,7 +195,9 @@ same code over the same bound values.
 `cache_key(importer, options, imports)` hashes the summary format, the crate and Luau versions,
 the compile options, the importer's source and each specifier with its summary's hash. Not the
 module's revision: a private edit that leaves the summary the same keeps the importer's bytecode
-(`a_cache_key_follows_summaries_not_revisions`). `SpecializedChunk::uses` records the summaries a
+(`a_cache_key_follows_summaries_not_revisions`). Library member answers fold into the bytecode
+too, so they count by `LibraryMembers::identity`; options carrying answers without one get no
+key (`None`). `SpecializedChunk::uses` records the summaries a
 compile used; `is_current(resolve)` asks the host for the summary hash each specifier resolves to
 now and says whether the bytecode still applies. A host that skips that check gets the guard's
 error at the `require`, never stale copies (`stale_copies_raise_at_the_require`). This is shaped
