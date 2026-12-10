@@ -415,9 +415,11 @@ fn an_import_that_was_nil_reads_as_a_fresh_load_would() {
     assert_eq!(call(&from_unresolved), None);
 }
 
-/// Instantiating allocates the clone: out of memory is an error, at host level as anywhere. The
-/// limit steps up from what is in use, so that some step fails each allocation instantiating
-/// makes, the clone's included.
+/// Instantiating allocates the clone: out of memory is an error, at host level as anywhere.
+/// Luau takes small objects from pages it already holds, so a limit only bites where an
+/// instantiation needs a new page: stepping the limit up from what is in use may never refuse
+/// one (it never did on wasm32). Clones kept alive use up those pages until the next one must
+/// come from the allocator, which a limit of one byte refuses.
 #[test]
 fn instantiating_out_of_memory_is_an_error() {
     let runtime = Runtime::new().unwrap();
@@ -433,23 +435,35 @@ fn instantiating_out_of_memory_is_an_error() {
     )
     .unwrap();
     sandbox.instantiate(&runtime, &template, Some(&env)).unwrap();
-    let (mut failed, mut made) = (0, 0);
+    let set_limit = |bytes: usize| {
+        let mut limits = runtime.limits();
+        limits.memory_bytes = bytes;
+        runtime.set_limits(limits);
+    };
+    // Each limit from what is in use up: an instance, or a memory error.
     for headroom in (0..4096).step_by(8) {
-        let mut limits = runtime.limits();
-        limits.memory_bytes = runtime.total_bytes() + headroom;
-        runtime.set_limits(limits);
-        match sandbox.instantiate(&runtime, &template, Some(&env)) {
-            Ok(_) => made += 1,
-            Err(error) => {
-                assert!(error.to_string().contains("memory"), "{error}");
-                failed += 1;
-            }
+        set_limit(runtime.total_bytes() + headroom);
+        if let Err(error) = sandbox.instantiate(&runtime, &template, Some(&env)) {
+            assert!(error.to_string().contains("memory"), "{error}");
         }
-        let mut limits = runtime.limits();
-        limits.memory_bytes = 0;
-        runtime.set_limits(limits);
+        set_limit(0);
     }
-    assert!(failed > 0 && made > 0, "{failed} failed, {made} made");
+    set_limit(1);
+    let mut kept = Vec::new();
+    let error = loop {
+        match sandbox.instantiate(&runtime, &template, Some(&env)) {
+            Ok(chunk) => kept.push(chunk),
+            Err(error) => break error,
+        }
+        assert!(kept.len() < 1_000_000, "a million clones fitted pages Luau already held");
+    };
+    set_limit(0);
+    assert!(error.to_string().contains("memory"), "{error}");
+    drop(kept);
+    assert_eq!(
+        sandbox.instantiate(&runtime, &template, Some(&env)).unwrap().invoke::<i32, _>(&runtime.stack(), ()).unwrap(),
+        1
+    );
 }
 
 /// Sealing a fresh environment grows the stack, which a full collection has shrunk: where the
