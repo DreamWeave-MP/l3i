@@ -426,6 +426,35 @@ apart.
 The other rows did not move beyond what one build differs from the next: the layer was 621 cycles on 2,035
 instructions and is 637 on 2,044, the descent 7,348 on 18,822 and 7,381 on 18,831.
 
+Planted bugs for the losses, the steps and their binding, and for the planner's rule above
+(`compute-results/mutations-training.txt`): of 91, 90 were caught by an assertion and none survived, the
+other being the control. 81 are of the losses, the steps and their binding, and nine of the rule.
+
+### What a random fill costs
+
+Fills of 96 elements, a mask for a batch of 8x12, and of 4,096, weights for a layer of 64x64, with one seed
+and counter (`compute-results/random-calls.txt`, the lowest of five pinned rounds; other sessions kept the
+load near 4.5, and five rounds an hour before had the same lowest to within three parts in a thousand).
+A fill allocates nothing.
+
+| Fill | From Rust: cycles | instructions | for each element | From JSL, less the loop |
+|---|---:|---:|---:|---:|
+| `uniform`, 96 | 2,140 | 5,113 | 22.3 cycles | 2,292 |
+| `normal`, 96 | 7,221 | 10,851 | 75.2 cycles | 7,386 |
+| `uniform`, 4,096 | 90,290 | 214,113 | 22.0 cycles | |
+| `normal`, 4,096 | 313,591 | 462,333 | 76.6 cycles | |
+
+The loop alone is 154 cycles, so the call from JSL is about 150 cycles over the fill in each row.
+
+A block of Philox is ten rounds of two 32-bit products each and gives four elements, at 88 cycles a block
+or so here. It is scalar code as the compiler made it: the rounds of one block follow each other, and nothing was
+written to work several blocks at once, which is where a vector kernel would gain. `normal` is 53 cycles
+an element over `uniform`: the quantile's two polynomials and their division for every element, and a
+logarithm and a square root in f64 for the elements in the tails, about one in seven.
+
+Against a step of training these are small and not nothing: a mask of 96 is 2,140 cycles beside AdamW's
+step of about 14,000 for the layer it would mask. Weights are filled once.
+
 ### What applications spend
 
 JessQL's own bench suite under `jess run --profile`, at JessQL 0.1.6: the hottest lines are row-table
