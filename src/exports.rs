@@ -726,7 +726,7 @@ unsafe fn check_module(state: *mut ffi::lua_State) -> Result<c_int> {
         }
         let needed =
             c_int::try_from(site.exports.len() + site.edges.len() + site.bound.len() + 16).unwrap_or(c_int::MAX);
-        ffi::luaL_checkstack(state, needed, c"checking a module against its summary".as_ptr());
+        ffi::l3i_checkstack(state, needed, c"checking a module against its summary".as_ptr());
 
         // Whether this table was already found to match this token.
         ffi::lua_pushlightuserdata(state, std::ptr::from_ref(&MEMO_KEY).cast_mut().cast());
