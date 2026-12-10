@@ -38,15 +38,17 @@ The same corpus, `exports::cost_of_copies` (release, microseconds and bytes):
 | Importer bytecode | 897 bytes | 1,899 bytes |
 | Template, loaded (VM allocation) | 3,010 bytes | 6,378 bytes |
 | Instantiate the template | 6.4 µs | 7.8 µs |
-| Instantiate and run the chunk, interpreted | 6.9 µs | 10.3 µs |
-| Instantiate and run the chunk, native | 7.1 µs | 11.4 µs |
+| Instantiate and run the chunk, interpreted | 7.2 µs | 11.9 µs |
+| Instantiate and run the chunk, native (before pinning) | 7.1 µs | 11.4 µs |
 
 The chunk's run includes the guard, which reads each global path a copy uses in both
-environments per importer instance, and everything else once per module table (a weak-keyed memo
+environments per importer instance and pins the tables they read through that are not sealed yet,
+and everything else once per module table (a weak-keyed memo
 from the table to the summary it matched). Making the copies' closures is the rest. The bytecode
 grows by each copy (Luau keeps a function even when every call of it is inlined) and by the
 inlined bodies. Native code size was measured for the spike only (below); the runtime does not
-report it.
+report it. The interpreted row is the median of three runs alternated with pinning every table
+on each instance, which took 12.4 to 14.1 µs; the native row predates pinning.
 
 ### Native intent
 
@@ -237,3 +239,16 @@ globals compiles those importers without summaries.
 `table.freeze(...)` and are the natural first to migrate; 734 return a table constructor and 1,250 a
 local. Migrating is turning `local function f` into `export function f` and deleting the `return`.
 It changes meaning where a module returns anything but that table, or changes it after loading.
+
+## 8. Compile time with many sites
+
+`exports::cost_of_many_sites`: an importer with 2,000 statements calling through a growing number
+of `require` sites, compiled with the summary (release, ms a compile). The uses of every site are
+found in one walk of the importer, and none once the 160-local budget is spent:
+
+| Sites | One walk per site | One walk for all |
+|---:|---:|---:|
+| 10 | 7.07 | 6.75 |
+| 100 | 17.58 | 9.81 |
+| 150 | 23.14 | 10.33 |
+| 170 (over the budget) | 25.23 | 10.04 |
