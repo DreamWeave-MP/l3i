@@ -1,0 +1,145 @@
+# Planted bugs for an expression's gradients: every rule, the walk, the seed, the binding, and the rows,
+# columns and elements a small program lays out in its arena (scripts/compute_mutate.jsl): labels
+# containing "gradient: ", "stages: a column", "stages: a row", "stages: one element copied" and
+# "stages: a tiled". No test binary died on a bug without naming a test.
+#
+# The run, at 386ffa9: of 104, 97 were caught by an assertion and six survived.
+#
+# Four of the six passed a rule an adjoint as it came where the rule makes it whole first: gather,
+# scatterAdd, the rows below in concatRows, and the second operand of squaredDistances. Every test that
+# gave those rules a smaller adjoint gave one a column wide, from a sum of rows, and a column is scattered,
+# gathered, sliced and summed down as rightly as the whole is. An adjoint one row high is not: there is one
+# row of it for all of theirs. Four cases now sum each result's columns.
+#
+# "gradient: normalize reads its adjoint as it came" changed nothing: every term of that rule repeats a
+# smaller adjoint to the row itself, and the mean of an adjoint that is one column is that column. The
+# rule no longer makes its adjoint whole, four cases give it a row and one element as they came, and the
+# bug is gone from the script.
+#
+# "gradient: topRows is refused wherever it stands" refused the greatest few of a row even where nothing
+# asked about is in them. The walk reaches such a node only when it is the expression the gradient is of,
+# and no test asked for that. One now does, and asks too that it is refused there for what is in it.
+#
+# The six again and the rules beside them, at a65fd3c: of 13, 12 were caught and none survived.
+#
+# --- at 386ffa9 ---
+1 [control: comment only, must survive] control survived, as it must
+2 [stages: a row taken for an operand of the output's shape] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated a_gradient_is_the_answer_worked_by_hand_for_inputs_and_for_what_lies_between a_run_that_fails_writes_no_output_and_one_that_succeeds_writes_them_all rules_compose_through_what_is_shared_repeated_and_reduced every_output_is_its_expressions_value_in_the_order_asked_and_as_often a_lent_executor_is_asked_nothing_by_a_program_too_small_to_share
+3 [stages: one element copied a row at a time] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order corners_take_the_side_the_contract_names every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated rules_compose_through_what_is_shared_repeated_and_reduced
+4 [stages: a row copied an element at a time] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated rules_compose_through_what_is_shared_repeated_and_reduced a_run_that_fails_writes_no_output_and_one_that_succeeds_writes_them_all every_output_is_its_expressions_value_in_the_order_asked_and_as_often
+5 [stages: a row charged nothing] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order a_run_that_fails_writes_no_output_and_one_that_succeeds_writes_them_all
+6 [stages: a row charged for every element past a chunk] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order
+7 [stages: a column copied whole as a row is] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+8 [stages: a column taken for one element] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated rules_compose_through_what_is_shared_repeated_and_reduced every_rule_for_rows_and_products_is_the_slope_of_its_operation
+9 [stages: a column not laid out] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order
+10 [stages: a column charged nothing] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order
+11 [stages: a column charged for every element past a chunk] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order
+12 [stages: a column's elements copied once each] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+13 [stages: a column laid out time after time as a row is] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+14 [stages: a tiled operand laid at the arena's start] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order a_gradient_is_the_answer_worked_by_hand_for_inputs_and_for_what_lies_between a_small_network_trains_to_the_same_bits_everywhere rules_compose_through_what_is_shared_repeated_and_reduced a_run_that_fails_writes_no_output_and_one_that_succeeds_writes_them_all every_output_is_its_expressions_value_in_the_order_asked_and_as_often
+15 [stages: a tiled operand copied once] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order a_gradient_is_the_answer_worked_by_hand_for_inputs_and_for_what_lies_between corners_take_the_side_the_contract_names every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated rules_compose_through_what_is_shared_repeated_and_reduced a_run_that_fails_writes_no_output_and_one_that_succeeds_writes_them_all every_output_is_its_expressions_value_in_the_order_asked_and_as_often
+16 [gradient: add passes nothing to its second operand] asserted: a_small_network_trains_to_the_same_bits_everywhere a_gradient_is_the_answer_worked_by_hand_for_inputs_and_for_what_lies_between every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated rules_compose_through_what_is_shared_repeated_and_reduced
+17 [gradient: mul passes its first operand itself] asserted: corners_take_the_side_the_contract_names every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated rules_compose_through_what_is_shared_repeated_and_reduced
+18 [gradient: mul passes its second operand itself] asserted: a_small_network_trains_to_the_same_bits_everywhere every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+19 [gradient: relu passes everywhere] asserted: corners_take_the_side_the_contract_names every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+20 [gradient: relu passes where it is flat] asserted: corners_take_the_side_the_contract_names every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+21 [gradient: sub passes its second operand unturned] asserted: a_small_network_trains_to_the_same_bits_everywhere every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+22 [gradient: div passes its first operand over itself] asserted: every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+23 [gradient: div passes its second operand the wrong sign] asserted: every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+24 [gradient: div forgets the quotient for its second operand] asserted: every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+25 [gradient: min and max pass to each other's operand] asserted: corners_take_the_side_the_contract_names every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+26 [gradient: min and max pass all to the first] asserted: corners_take_the_side_the_contract_names every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+27 [gradient: min and max pass to the second where the first was taken] asserted: corners_take_the_side_the_contract_names every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+28 [gradient: abs passes a negative operand unturned] asserted: corners_take_the_side_the_contract_names every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+29 [gradient: abs passes at zero] asserted: corners_take_the_side_the_contract_names
+30 [gradient: sqrt divides by its operand] asserted: every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+31 [gradient: sqrt forgets its half] asserted: every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+32 [gradient: rsqrt squares where it cubes] asserted: every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+33 [gradient: rsqrt has the wrong sign] asserted: every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+34 [gradient: exp passes its operand] asserted: every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+35 [gradient: log divides by its result] asserted: every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated rules_compose_through_what_is_shared_repeated_and_reduced
+36 [gradient: sigmoid forgets itself] asserted: every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated rules_compose_through_what_is_shared_repeated_and_reduced
+37 [gradient: tanh does not square] asserted: a_small_network_trains_to_the_same_bits_everywhere every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated rules_compose_through_what_is_shared_repeated_and_reduced
+38 [gradient: silu passes its sigmoid alone] asserted: every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+39 [gradient: silu adds the sigmoid where it takes it from one] asserted: every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+40 [gradient: gelu's cube is not tripled] asserted: every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+41 [gradient: gelu takes its second term away] asserted: every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+42 [gradient: gelu's slope is not doubled] asserted: every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+43 [gradient: gelu's sigmoid is of the operand] asserted: every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+44 [gradient: clamp passes below its least] asserted: corners_take_the_side_the_contract_names every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+45 [gradient: clamp passes above its most] asserted: corners_take_the_side_the_contract_names every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+46 [gradient: clamp passes nothing at its bounds] asserted: corners_take_the_side_the_contract_names
+47 [gradient: where passes to what was not taken] asserted: corners_take_the_side_the_contract_names every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+48 [gradient: where passes all to the other] asserted: corners_take_the_side_the_contract_names every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+49 [gradient: sumRows passes nothing] asserted: a_gradient_is_refused_where_it_has_no_meaning a_gradient_is_the_answer_worked_by_hand_for_inputs_and_for_what_lies_between a_small_network_trains_to_the_same_bits_everywhere corners_take_the_side_the_contract_names every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+50 [gradient: meanRows passes the whole] asserted: a_small_network_trains_to_the_same_bits_everywhere every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+51 [gradient: meanRows divides by its rows] asserted: a_small_network_trains_to_the_same_bits_everywhere every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+52 [gradient: logSumExpRows passes each element alike] asserted: a_small_network_trains_to_the_same_bits_everywhere every_rule_for_rows_and_products_is_the_slope_of_its_operation
+53 [gradient: maxRows and minRows pass to each other's element] asserted: corners_take_the_side_the_contract_names every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+54 [gradient: equal elements each get the whole] asserted: corners_take_the_side_the_contract_names
+55 [gradient: topRows passes nothing in silence] asserted: a_gradient_is_refused_where_it_has_no_meaning
+56 [gradient: topRows is refused wherever it stands] SURVIVED
+57 [gradient: softmax passes g y alone] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+58 [gradient: softmax takes away the adjoint times the sum] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+59 [gradient: transpose passes its adjoint unturned] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+60 [gradient: normalize forgets the mean of the adjoint] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+61 [gradient: normalize takes the mean of the adjoint when it is not centered] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+62 [gradient: normalize scales by the root mean square when it is centered] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+63 [gradient: normalize forgets its epsilon] asserted: rules_compose_through_what_is_shared_repeated_and_reduced every_rule_for_rows_and_products_is_the_slope_of_its_operation
+64 [gradient: normalize forgets what the scale passes back] asserted: rules_compose_through_what_is_shared_repeated_and_reduced every_rule_for_rows_and_products_is_the_slope_of_its_operation
+65 [gradient: normalize does not divide by its scale] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+66 [gradient: normalize reads its adjoint as it came] SURVIVED
+67 [gradient: matmul passes its first operand an adjoint as it came] asserted: rules_compose_through_what_is_shared_repeated_and_reduced
+68 [gradient: matmul passes its second operand an adjoint as it came] asserted: a_gradient_is_the_answer_worked_by_hand_for_inputs_and_for_what_lies_between
+69 [gradient: gather scatters an adjoint as it came] SURVIVED
+70 [gradient: gather scatters to as many rows as it gathered] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+71 [gradient: scatterAdd passes its first rows back] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+72 [gradient: scatterAdd gathers an adjoint as it came] SURVIVED
+73 [gradient: concatRows passes the rows below the first rows] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+74 [gradient: concatRows passes the rows above the last rows] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+75 [gradient: concatRows slices an adjoint as it came] SURVIVED
+76 [gradient: sliceRows puts the rows above below] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+77 [gradient: sliceRows forgets the rows above] asserted: rules_compose_through_what_is_shared_repeated_and_reduced every_rule_for_rows_and_products_is_the_slope_of_its_operation
+78 [gradient: sliceRows forgets the rows below] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+79 [gradient: sliceRows pads an adjoint as it came] asserted: rules_compose_through_what_is_shared_repeated_and_reduced
+80 [gradient: matmulEach passes every product the first right matrix] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+81 [gradient: matmulEach passes every product the first left matrix] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+82 [gradient: matmulEach passes every product the first part of the adjoint] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+83 [gradient: matmulEach stacks its parts last first] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+84 [gradient: matmulEach slices an adjoint as it came] asserted: rules_compose_through_what_is_shared_repeated_and_reduced
+85 [gradient: squaredDistances forgets its two for the first operand] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+86 [gradient: squaredDistances passes the first operand its product alone] asserted: rules_compose_through_what_is_shared_repeated_and_reduced every_rule_for_rows_and_products_is_the_slope_of_its_operation
+87 [gradient: squaredDistances turns an adjoint as it came for the second operand] SURVIVED
+88 [gradient: squaredDistances adds the product for the second operand] asserted: rules_compose_through_what_is_shared_repeated_and_reduced every_rule_for_rows_and_products_is_the_slope_of_its_operation
+89 [gradient: squaredDistances sums an adjoint as it came] asserted: rules_compose_through_what_is_shared_repeated_and_reduced
+90 [gradient: an operand repeated across columns is given one column's part] asserted: every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated rules_compose_through_what_is_shared_repeated_and_reduced
+91 [gradient: an operand repeated down rows is given its columns' sum] asserted: a_gradient_is_refused_where_it_has_no_meaning a_gradient_is_the_answer_worked_by_hand_for_inputs_and_for_what_lies_between a_small_network_trains_to_the_same_bits_everywhere every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated rules_compose_through_what_is_shared_repeated_and_reduced
+92 [gradient: a repeated operand sums its part as it came] asserted: rules_compose_through_what_is_shared_repeated_and_reduced
+93 [gradient: a second part replaces the first] asserted: a_gradient_is_the_answer_worked_by_hand_for_inputs_and_for_what_lies_between a_small_network_trains_to_the_same_bits_everywhere corners_take_the_side_the_contract_names every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated rules_compose_through_what_is_shared_repeated_and_reduced every_rule_for_rows_and_products_is_the_slope_of_its_operation
+94 [gradient: a seed is passed over] asserted: a_gradient_is_the_answer_worked_by_hand_for_inputs_and_for_what_lies_between every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+95 [gradient: a seed of any shape that repeats is taken] asserted: a_gradient_is_refused_where_it_has_no_meaning
+96 [gradient: more than one element needs no seed] asserted: a_gradient_is_refused_where_it_has_no_meaning
+97 [gradient: a seed crosses domains] asserted: a_gradient_is_refused_where_it_has_no_meaning
+98 [gradient: every node is passed back to] asserted: a_gradient_is_refused_where_it_has_no_meaning
+99 [gradient: a node of no elements is passed back through] asserted: a_gradient_is_refused_where_it_has_no_meaning
+100 [gradient: an adjoint is given in the shape it came] asserted: a_gradient_is_refused_where_it_has_no_meaning a_gradient_is_the_answer_worked_by_hand_for_inputs_and_for_what_lies_between corners_take_the_side_the_contract_names every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+101 [gradient: what the value is not made of gets ones] asserted: a_gradient_is_the_answer_worked_by_hand_for_inputs_and_for_what_lies_between corners_take_the_side_the_contract_names every_rule_for_rows_and_products_is_the_slope_of_its_operation every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+102 [gradient: where's other is not read] asserted: corners_take_the_side_the_contract_names every_elementwise_rule_is_the_slope_of_its_operation_whatever_is_repeated
+103 [gradient: gradientFrom by script passes its seed over] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+104 [gradient: gradient by script gives its expressions last first] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+of 104: 97 asserted, 0 rejected at compilation, 0 crashed, 6 survived, 1 control
+# --- at a65fd3c ---
+1 [control: comment only, must survive] control survived, as it must
+2 [gradient: topRows passes nothing in silence] asserted: a_gradient_is_refused_where_it_has_no_meaning
+3 [gradient: topRows is refused wherever it stands] asserted: a_gradient_is_refused_where_it_has_no_meaning
+4 [gradient: normalize forgets the mean of the adjoint] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+5 [gradient: normalize takes the mean of the adjoint when it is not centered] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+6 [gradient: normalize scales by the root mean square when it is centered] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+7 [gradient: normalize forgets its epsilon] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+8 [gradient: normalize forgets what the scale passes back] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+9 [gradient: normalize does not divide by its scale] asserted: every_rule_for_rows_and_products_is_the_slope_of_its_operation rules_compose_through_what_is_shared_repeated_and_reduced
+10 [gradient: gather scatters an adjoint as it came] asserted: rules_compose_through_what_is_shared_repeated_and_reduced
+11 [gradient: scatterAdd gathers an adjoint as it came] asserted: rules_compose_through_what_is_shared_repeated_and_reduced
+12 [gradient: concatRows slices an adjoint as it came] asserted: rules_compose_through_what_is_shared_repeated_and_reduced
+13 [gradient: squaredDistances turns an adjoint as it came for the second operand] asserted: rules_compose_through_what_is_shared_repeated_and_reduced
+of 13: 12 asserted, 0 rejected at compilation, 0 crashed, 0 survived, 1 control
