@@ -97,7 +97,9 @@ nan=one(p:log(),-1); assert(nan~=nan)
 -- a > b is a difference greater than zero.
 assert(one(p:where(p:sub(q),q),5,3)==5 and one(p:where(p:sub(q),q),3,5)==5 and one(p:where(p:sub(q),q),4,4)==4)
 
--- Malformed calls raise and build nothing.
+-- Malformed calls raise and leave nothing charged. What is charged falls when a collection frees
+-- what came before, so both readings follow one.
+testing.collect()
 local nodes=compute.used()
 for _,bad in {
  function() return (p :: any):sub() end,
@@ -108,6 +110,7 @@ for _,bad in {
  function() return (p :: any):abs():sqrt():min(3) end,
  function() return p:sub(compute.slot(1,2,3):add(compute.slot(2,3,2))) end,
 } do assert(not pcall(bad)) end
+testing.collect()
 assert(compute.used()==nodes)
 
 -- The shader's exact mode takes a difference and names what it refuses.
