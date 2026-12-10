@@ -990,6 +990,21 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
                 true,
             ),
             ("where rows are greatest", x.reduce(Reduce::ArgMax).unwrap(), vec![mk], true),
+            // Rows moved whole, between other stages.
+            (
+                "a product's rows gathered",
+                product.gather(&matrix(2, 3, 1)).unwrap(),
+                vec![mk, kn, Shape::Matrix(3, 1)],
+                true,
+            ),
+            (
+                "a product scattered",
+                product.scatter_add(&matrix(2, m, 1), 4).unwrap(),
+                vec![mk, kn, Shape::Matrix(m, 1)],
+                true,
+            ),
+            ("a product over itself", product.concat_rows(&product.relu().unwrap()).unwrap(), vec![mk, kn], true),
+            ("a layer's first row", layer.slice_rows(0, 1).unwrap(), vec![mk, kn, row], true),
         ]
     };
     // Where every product of these shapes keeps a route, which the expectations above take for granted.
@@ -1120,7 +1135,7 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
         }
     }
     if every_product_kept {
-        assert_eq!((kept_once, charged_once), (3 * (10 * 30 + 3 + 1 + 1), 3 * (10 * 26 + 3 + 1 + 1)));
+        assert_eq!((kept_once, charged_once), (3 * (10 * 34 + 3 + 1 + 1), 3 * (10 * 30 + 3 + 1 + 1)));
     }
 }
 

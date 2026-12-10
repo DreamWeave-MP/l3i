@@ -363,6 +363,7 @@ fn describe_expression(d: &mut ExtensionDescriptor) {
         .signature("(self, count: number): dream_compute_Expression")
         .doc("This many of each row's elements from the greatest down, as a matrix that many columns wide: NaNs first, and equal elements in column order.");
     unary!("transpose", transpose, "Rows and columns exchanged.");
+    describe_rows(&mut expression);
     expression
         .method("rmsNorm", |a: &ScriptExpression, call: &Call<'_>, epsilon: f64| {
             a.derive(call, || a.expression.normalize(epsilon, false))
@@ -385,6 +386,37 @@ fn describe_expression(d: &mut ExtensionDescriptor) {
         .method("compileFast", |a: &ScriptExpression, call: &Call<'_>| a.compile(call, Numeric::Fast))
         .signature("(self): dream_compute_Program")
         .doc("A reusable program that may fuse multiply-add where the CPU has it and reorder the additions of long dot products. Results can differ from compile's and between CPUs with and without FMA, by what any summation order can differ by.");
+}
+
+/// The operations that move whole rows.
+fn describe_rows(expression: &mut UserdataBuilder<'_, ScriptExpression>) {
+    expression
+        .method("gather", |a: &ScriptExpression, call: &Call<'_>, indices: &ScriptExpression| {
+            a.derive(call, || a.expression.gather(&indices.expression))
+        })
+        .signature("(self, indices: dream_compute_Expression): dream_compute_Expression")
+        .doc("The rows of this table that a column of row numbers, counted from 0, names, in its order. A number that names no row gathers a row of NaNs.");
+    expression
+        .method(
+            "scatterAdd",
+            |a: &ScriptExpression, call: &Call<'_>, indices: &ScriptExpression, rows: Exact<usize>| {
+                a.derive(call, || a.expression.scatter_add(&indices.expression, rows.0))
+            },
+        )
+        .signature("(self, indices: dream_compute_Expression, rows: number): dream_compute_Expression")
+        .doc("A matrix of this many rows in which each row here is added to the row its number names, from +0 in this matrix's row order. All NaN if a number names no row.");
+    expression
+        .method("concatRows", |a: &ScriptExpression, call: &Call<'_>, below: &ScriptExpression| {
+            a.derive(call, || a.expression.concat_rows(&below.expression))
+        })
+        .signature("(self, below: dream_compute_Expression): dream_compute_Expression")
+        .doc("This matrix's rows and then another's, which has as many columns.");
+    expression
+        .method("sliceRows", |a: &ScriptExpression, call: &Call<'_>, first: Exact<usize>, count: Exact<usize>| {
+            a.derive(call, || a.expression.slice_rows(first.0, count.0))
+        })
+        .signature("(self, first: number, count: number): dream_compute_Expression")
+        .doc("This many of the matrix's rows from the row numbered first, counted from 0.");
 }
 
 /// The elementwise operations beyond `add`, `mul` and `relu`.

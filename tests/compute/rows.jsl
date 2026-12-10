@@ -98,6 +98,71 @@ do
  assert(not pcall(function() return y:topRows(-1) end))
  assert(not pcall(function() return (y :: any):topRows() end))
 end
+-- Whole rows moved by number, joined and sliced, through every way of running a program.
+do
+ local nan,inf=0/0,math.huge
+ local function same(got,want,name)
+  assert(#got==#want,`{name}: {#got} elements for {#want}`)
+  for i,v in want do
+   local g=got[i]
+   assert((g~=g and v~=v) or (g==v and 1/g==1/v),`{name} at {i}: {g} for {v}`)
+  end
+ end
+ local function every(name,expression,want,...)
+  local buffers={...}
+  local tensors={}
+  for i,b in buffers do tensors[i]=compute.f32(b[1],b[2],b[3]) buffers[i]=b[1] end
+  local program=expression:compile()
+  local into=buffer.create(#want*4)
+  program:runInto(into,table.unpack(buffers))
+  same(floats(into),want,name..' by runInto')
+  buffer.fill(into,0,0x55)
+  program:runTensorsInto(into,table.unpack(tensors))
+  same(floats(into),want,name..' by runTensorsInto')
+  same(floats(program:run(table.unpack(tensors)):read()),want,name..' by run')
+  same(floats(program:runReference(table.unpack(tensors)):read()),want,name..' by the reference')
+  same(floats(expression:compileFast():run(table.unpack(tensors)):read()),want,name..' compiled fast')
+ end
+ local rows={buffer_of({1,2, 3,4, 5,6, 7,8}),4,2}
+ local t=compute.slot(0,4,2)
+ -- Rows by number: twice, out of order, by either zero, and NaNs for what names no row.
+ local numbers={buffer_of({3,0,-0,3,1.5,4,-1,nan,inf,2}),10,1}
+ every('gather',t:gather(compute.slot(1,10,1)),{7,8, 1,2, 1,2, 7,8, nan,nan, nan,nan, nan,nan, nan,nan, nan,nan, 5,6},rows,numbers)
+ -- Each row's updates in their own order from +0, and +0 where nothing was added.
+ local to={buffer_of({2,0,2,0}),4,1}
+ every('scatterAdd',t:scatterAdd(compute.slot(1,4,1),3),{3+7,4+8, 0,0, 1+5,2+6},rows,to)
+ every('scatterAdd to rows it lacks',t:scatterAdd(compute.slot(1,4,1),2),{nan,nan,nan,nan},rows,to)
+ every('scatterAdd of what was gathered',t:gather(compute.slot(1,4,1)):scatterAdd(compute.slot(1,4,1),4),{1+1,2+2, 0,0, 5+5,6+6, 0,0},rows,to)
+ -- Rows joined and sliced.
+ local more={buffer_of({9,10}),1,2}
+ every('concatRows',t:concatRows(compute.slot(1,1,2)),{1,2,3,4,5,6,7,8,9,10},rows,more)
+ every('sliceRows',t:sliceRows(1,2),{3,4,5,6},rows)
+ every('sliceRows of none',t:sliceRows(4,0),{},rows)
+ every('rows exchanged',t:sliceRows(2,2):concatRows(t:sliceRows(0,2)),{5,6,7,8,1,2,3,4},rows)
+ -- A row's greatest column is a number like any other: the row of a table it names is gathered.
+ local scores={buffer_of({0,9,1, 5,2,3, 1,1,8}),3,3}
+ every('gather by argmaxRows',compute.slot(0,4,2):gather(compute.slot(1,3,3):argmaxRows()),{3,4, 1,2, 5,6},rows,scores)
+ -- What cannot number or hold rows is refused by name when the expression is made.
+ local function refused(make,...)
+  local ok,message=pcall(make)
+  assert(not ok)
+  for _,part in {...} do assert(string.find(tostring(message),part,1,true),tostring(message)) end
+ end
+ refused(function() return t:gather(t) end,'gather','one column of row numbers')
+ refused(function() return t:gather(compute.constant(1)) end,'gather','one column of row numbers')
+ refused(function() return t:scatterAdd(t,4) end,'scatterAdd','one column of row numbers')
+ refused(function() return t:scatterAdd(compute.slot(1,3,1),4) end,'scatterAdd','one row number for each row')
+ refused(function() return t:concatRows(compute.slot(1,2,3)) end,'concatRows','as many columns')
+ refused(function() return t:sliceRows(3,2) end,'sliceRows','rows the matrix has')
+ for _,bad in {-1,1.5,nan,inf} do
+  assert(not pcall(function() return t:sliceRows(bad,1) end))
+  assert(not pcall(function() return t:sliceRows(0,bad) end))
+  assert(not pcall(function() return t:scatterAdd(compute.slot(1,4,1),bad) end))
+ end
+ assert(not pcall(function() return (t :: any):gather() end))
+ assert(not pcall(function() return (t :: any):gather(4) end))
+ assert(not pcall(function() return (t :: any):concatRows(rows[1]) end))
+end
 local transposed=x:transpose():compile():run(compute.f32(input,2,3)):read()
 s=floats(transposed)
 assert(s[1]==1 and s[2]==4 and s[3]==2 and s[4]==5 and s[5]==3 and s[6]==6)

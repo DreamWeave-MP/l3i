@@ -71,6 +71,10 @@ fn element(op: Instruction, read: impl Fn(usize) -> f32) -> Option<f32> {
         Instruction::Keep(a, condition, other) => kept(read(a), read(condition), read(other)),
         Instruction::Slot(_)
         | Instruction::MatMul(..)
+        | Instruction::Gather(..)
+        | Instruction::ScatterAdd(..)
+        | Instruction::ConcatRows(..)
+        | Instruction::SliceRows(..)
         | Instruction::SumRows(_)
         | Instruction::Reduce(..)
         | Instruction::Softmax(_)
@@ -84,17 +88,9 @@ impl Program {
     pub fn run_reference(&self, inputs: &[View<'_>], budget: &Arc<Budget>) -> Result<Tensor> {
         self.check(inputs)?;
         let shape = self.output_shape();
-        let fused = !self.steps.iter().any(|step| {
-            matches!(
-                step.op,
-                Instruction::MatMul(..)
-                    | Instruction::SumRows(_)
-                    | Instruction::Reduce(..)
-                    | Instruction::Softmax(_)
-                    | Instruction::Transpose(_)
-                    | Instruction::Normalize(..)
-            )
-        });
+        // Nothing but inputs and what `element` gives of them.
+        let alone = |op: Instruction| matches!(op, Instruction::Slot(_)) || element(op, |_| 0.0).is_some();
+        let fused = self.steps.iter().all(|step| alone(step.op));
         if fused {
             let mut output = budget.allocate(shape.elements()? * 4)?;
             self.reference_into(inputs, &mut output.bytes);
@@ -122,7 +118,8 @@ impl Program {
             for row in 0..rows {
                 for col in 0..cols {
                     let elementwise = element(step.op, |id| value(id).at(row, col));
-                    let result = if let Some(result) = elementwise {
+                    let alone = elementwise.or_else(|| moved(step.op, &values, rows, row, col));
+                    let result = if let Some(result) = alone {
                         result
                     } else {
                         match step.op {
@@ -205,6 +202,42 @@ impl Program {
 }
 
 /// The row kernels' f64 accumulation contract, one element at a time.
+/// One element of what an instruction that moves whole rows gives, of a result of `rows` rows, and
+/// `None` for any other instruction.
+fn moved(op: Instruction, values: &[Tensor], rows: usize, row: usize, col: usize) -> Option<f32> {
+    let value = |id: usize| values[id].borrow();
+    Some(match op {
+        Instruction::Gather(table, indices) => {
+            let table = value(table);
+            numbered(value(indices).at(row, 0), table.shape.dims().0).map_or(f32::NAN, |from| table.at(from, col))
+        }
+        Instruction::ScatterAdd(updates, indices) => {
+            let (updates, indices) = (value(updates), value(indices));
+            let count = updates.shape.dims().0;
+            let to = |n: usize| numbered(indices.at(n, 0), rows);
+            if (0..count).any(|n| to(n).is_none()) {
+                f32::NAN
+            } else {
+                let here = (0..count).filter(|n| to(*n) == Some(row));
+                here.fold(0.0f32, |sum, n| sum + updates.at(n, col))
+            }
+        }
+        Instruction::ConcatRows(above, below) => {
+            let above = value(above);
+            let over = above.shape.dims().0;
+            if row < over { above.at(row, col) } else { value(below).at(row - over, col) }
+        }
+        Instruction::SliceRows(a, first) => value(a).at(first + row, col),
+        _ => return None,
+    })
+}
+
+/// The row of `rows` that has the number `index`, found by counting up to it.
+fn numbered(index: f32, rows: usize) -> Option<usize> {
+    #[allow(clippy::cast_precision_loss, clippy::float_cmp)] // A row number is exact, or it is no row's.
+    (0..rows).find(|row| *row as f32 == index)
+}
+
 /// Column `col` of what `row` of `input` reduces to, worked out from the row's elements each time.
 fn reduced(operation: Reduce, input: View<'_>, row: usize, col: usize) -> f32 {
     let width = input.shape.dims().1;

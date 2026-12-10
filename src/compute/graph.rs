@@ -98,6 +98,14 @@ enum Op {
     Transpose(Expr),
     Normalize(Expr, f64, bool),
     MatMul(Expr, Expr),
+    /// A table and the numbers of the rows wanted of it.
+    Gather(Expr, Expr),
+    /// Updates and the number of the row each is added to.
+    ScatterAdd(Expr, Expr),
+    /// The rows above and the rows below.
+    ConcatRows(Expr, Expr),
+    /// A matrix and the first of its rows that is kept.
+    SliceRows(Expr, usize),
 }
 /// What each row of a matrix reduces to, other than its sum: one column, but for [`Self::Top`], which
 /// keeps as many as it names. What each computes is in [`crate::compute::reduction`].
@@ -145,6 +153,8 @@ impl Reduce {
 }
 /// The most columns whose count, and each of whose numbers, an f32 holds exactly.
 pub const EXACT_COLUMNS: usize = 1 << 24;
+/// The most rows each of whose numbers an f32 holds exactly.
+pub const EXACT_ROWS: usize = EXACT_COLUMNS;
 /// An elementwise operation of two values that is not addition or multiplication. What each computes
 /// is [`Pair::of`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -317,6 +327,58 @@ impl Expr {
             .ok_or_else(|| error("matmul work budget exceeded"))?;
         self.binary(rhs, shape, Op::MatMul(self.clone(), rhs.clone()))
     }
+    /// The rows of this table that `indices` names, in the order it names them: one column of row
+    /// numbers, counted from zero, and as many rows out as it has. A number that names no row, as a
+    /// NaN, a fraction, a negative or one past the last row does, gathers a row of NaNs. See
+    /// [`crate::compute::gather::named`].
+    pub fn gather(&self, indices: &Self) -> Result<Self> {
+        let (Shape::Matrix(rows, cols), Shape::Matrix(count, 1)) = (self.0.shape, indices.0.shape) else {
+            return Err(error("gather takes a matrix and one column of row numbers"));
+        };
+        if rows > EXACT_ROWS {
+            return Err(error(&format!(
+                "gather takes a table of at most {EXACT_ROWS} rows, which f32 numbers exactly"
+            )));
+        }
+        self.binary(indices, Shape::Matrix(count, cols), Op::Gather(self.clone(), indices.clone()))
+    }
+    /// A matrix of `rows` rows in which each row of these updates is added to the row `indices` names
+    /// for it: from `+0`, one update after another in their own order, each addition rounded. If any
+    /// number names no row, every element is NaN.
+    pub fn scatter_add(&self, indices: &Self, rows: usize) -> Result<Self> {
+        let (Shape::Matrix(count, cols), Shape::Matrix(numbered, 1)) = (self.0.shape, indices.0.shape) else {
+            return Err(error("scatterAdd takes a matrix and one column of row numbers"));
+        };
+        if count != numbered {
+            return Err(error("scatterAdd takes one row number for each row of updates"));
+        }
+        if rows > EXACT_ROWS {
+            return Err(error(&format!("scatterAdd makes at most {EXACT_ROWS} rows, which f32 numbers exactly")));
+        }
+        self.binary(indices, Shape::Matrix(rows, cols), Op::ScatterAdd(self.clone(), indices.clone()))
+    }
+    /// This matrix's rows and then `below`'s, which has as many columns.
+    pub fn concat_rows(&self, below: &Self) -> Result<Self> {
+        let (Shape::Matrix(above, cols), Shape::Matrix(under, same)) = (self.0.shape, below.0.shape) else {
+            return Err(error("concatRows takes two matrices"));
+        };
+        if cols != same {
+            return Err(error("concatRows takes matrices of as many columns as each other"));
+        }
+        let rows = above.checked_add(under).ok_or_else(|| error("concatRows makes more rows than can be counted"))?;
+        self.binary(below, Shape::Matrix(rows, cols), Op::ConcatRows(self.clone(), below.clone()))
+    }
+    /// `count` of this matrix's rows from row `first`, counted from zero.
+    pub fn slice_rows(&self, first: usize, count: usize) -> Result<Self> {
+        let Shape::Matrix(rows, cols) = self.0.shape else {
+            return Err(error("sliceRows takes a matrix"));
+        };
+        if first.checked_add(count).is_none_or(|end| end > rows) {
+            return Err(error("sliceRows takes rows the matrix has"));
+        }
+        let shape = Shape::Matrix(count, cols);
+        Self::new(shape, Op::SliceRows(self.clone(), first), 1 + self.0.depth, self.0.lease.domain.clone())
+    }
     /// Validates the DAG into a [`Program`]. The result retains no node and no input data.
     pub fn compile(&self) -> Result<Program> {
         self.compile_with(Numeric::Strict)
@@ -340,6 +402,16 @@ impl Expr {
                 Op::Transpose(a) => Instruction::Transpose(visit(a, ids, steps)?),
                 Op::SumRows(a) => Instruction::SumRows(visit(a, ids, steps)?),
                 Op::Reduce(operation, a) => Instruction::Reduce(*operation, visit(a, ids, steps)?),
+                Op::Gather(table, indices) => {
+                    Instruction::Gather(visit(table, ids, steps)?, visit(indices, ids, steps)?)
+                }
+                Op::ScatterAdd(updates, indices) => {
+                    Instruction::ScatterAdd(visit(updates, ids, steps)?, visit(indices, ids, steps)?)
+                }
+                Op::ConcatRows(above, below) => {
+                    Instruction::ConcatRows(visit(above, ids, steps)?, visit(below, ids, steps)?)
+                }
+                Op::SliceRows(a, first) => Instruction::SliceRows(visit(a, ids, steps)?, *first),
                 Op::Relu(a) => Instruction::Relu(visit(a, ids, steps)?),
                 Op::Pair(operation, a, b) => {
                     Instruction::Pair(*operation, visit(a, ids, steps)?, visit(b, ids, steps)?)
@@ -385,6 +457,14 @@ pub enum Instruction {
     Transpose(usize),
     Normalize(usize, f64, bool),
     MatMul(usize, usize),
+    /// A table and the numbers of the rows wanted of it.
+    Gather(usize, usize),
+    /// Updates and the number of the row each is added to. The step's shape has how many rows there are.
+    ScatterAdd(usize, usize),
+    /// The rows above and the rows below.
+    ConcatRows(usize, usize),
+    /// A value and the first of its rows that is kept. The step's shape has how many are.
+    SliceRows(usize, usize),
 }
 impl Instruction {
     /// The values an elementwise operation reads, in order. Other instructions read none this way.
@@ -400,7 +480,11 @@ impl Instruction {
             | Self::Softmax(_)
             | Self::Transpose(_)
             | Self::Normalize(..)
-            | Self::MatMul(..) => [None; 3],
+            | Self::MatMul(..)
+            | Self::Gather(..)
+            | Self::ScatterAdd(..)
+            | Self::ConcatRows(..)
+            | Self::SliceRows(..) => [None; 3],
         }
     }
 }

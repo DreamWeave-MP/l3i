@@ -14,6 +14,7 @@
 #![allow(clippy::missing_errors_doc, clippy::missing_panics_doc)]
 #[cfg(feature = "compute-testing")]
 pub mod forward;
+pub mod gather;
 pub mod graph;
 pub mod kernels;
 #[cfg(feature = "compute-testing")]
@@ -33,9 +34,11 @@ mod elementwise;
 #[cfg(all(test, feature = "compute-testing"))]
 mod parallel;
 #[cfg(all(test, feature = "compute-testing"))]
+mod rowwise;
+#[cfg(all(test, feature = "compute-testing"))]
 mod tests;
 
-pub use graph::{Domain, EXACT_COLUMNS, Expr, Instruction, Map, Pair, Reduce, Step};
+pub use graph::{Domain, EXACT_COLUMNS, EXACT_ROWS, Expr, Instruction, Map, Pair, Reduce, Step};
 pub use kernels::{CHUNK, Isa};
 pub use program::{Numeric, Program};
 pub use storage::{Budget, Shape, Storage, Tensor, View};

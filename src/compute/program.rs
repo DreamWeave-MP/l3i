@@ -9,7 +9,7 @@ use crate::compute::graph::{Instruction, Lease, Map, Pair, Reduce, Step};
 use crate::compute::kernels::{self, CHUNK, Element, Isa, Rows, Source};
 use crate::compute::storage::{Aligned, Unwritten};
 use crate::compute::storage::{Allocation, PreparedSide};
-use crate::compute::{Budget, Executor, Shape, Tensor, View, error, math, reduction};
+use crate::compute::{Budget, Executor, Shape, Tensor, View, error, gather, math, reduction};
 use std::fmt::Write;
 use std::sync::{Arc, Mutex};
 
@@ -175,11 +175,60 @@ enum RowMap {
 #[derive(Debug)]
 enum Work {
     Elementwise(Elementwise),
-    SumRows { source: Value, shape: Shape, columns: usize },
-    Reduce { source: Value, shape: Shape, operation: Reduce, columns: usize },
-    RowMap { source: Value, shape: Shape, operation: RowMap },
-    Transpose { source: Value, shape: Shape },
-    MatMul { a: Value, b: Value, shape: Shape, inner: usize },
+    SumRows {
+        source: Value,
+        shape: Shape,
+        columns: usize,
+    },
+    Reduce {
+        source: Value,
+        shape: Shape,
+        operation: Reduce,
+        columns: usize,
+    },
+    RowMap {
+        source: Value,
+        shape: Shape,
+        operation: RowMap,
+    },
+    Transpose {
+        source: Value,
+        shape: Shape,
+    },
+    MatMul {
+        a: Value,
+        b: Value,
+        shape: Shape,
+        inner: usize,
+    },
+    /// `rows` is how many the table has.
+    Gather {
+        table: Value,
+        indices: Value,
+        shape: Shape,
+        rows: usize,
+    },
+    /// `count` is how many updates there are.
+    Scatter {
+        updates: Value,
+        indices: Value,
+        shape: Shape,
+        count: usize,
+    },
+    /// `over` is how many rows `above` has.
+    Stack {
+        above: Value,
+        below: Value,
+        shape: Shape,
+        over: usize,
+    },
+    /// `first` is the source's row that is this one's first, and `from` how many the source has.
+    Slice {
+        source: Value,
+        shape: Shape,
+        first: usize,
+        from: usize,
+    },
 }
 impl Work {
     fn shape(&self) -> Shape {
@@ -189,6 +238,10 @@ impl Work {
             | Self::SumRows { shape, .. }
             | Self::Reduce { shape, .. }
             | Self::Transpose { shape, .. }
+            | Self::Gather { shape, .. }
+            | Self::Scatter { shape, .. }
+            | Self::Stack { shape, .. }
+            | Self::Slice { shape, .. }
             | Self::MatMul { shape, .. } => *shape,
         }
     }
@@ -205,10 +258,14 @@ impl Work {
             Self::RowMap { source, .. }
             | Self::SumRows { source, .. }
             | Self::Reduce { source, .. }
+            | Self::Slice { source, .. }
             | Self::Transpose { source, .. } => {
                 read(*source);
             }
-            Self::MatMul { a, b, .. } => {
+            Self::MatMul { a, b, .. }
+            | Self::Gather { table: a, indices: b, .. }
+            | Self::Scatter { updates: a, indices: b, .. }
+            | Self::Stack { above: a, below: b, .. } => {
                 read(*a);
                 read(*b);
             }
@@ -468,6 +525,34 @@ enum Does {
         rows: usize,
         cols: usize,
     },
+    /// The rows that `count` indices name of a table of `rows` rows of `cols` columns.
+    Gather {
+        table: Place,
+        indices: Place,
+        count: usize,
+        rows: usize,
+        cols: usize,
+    },
+    /// `count` updates of `cols` columns added to the rows their indices name, of `rows`.
+    Scatter {
+        updates: Place,
+        indices: Place,
+        count: usize,
+        rows: usize,
+        cols: usize,
+    },
+    /// `split` bytes of `above` and then the rest from `below`.
+    Stacked {
+        above: Place,
+        below: Place,
+        split: usize,
+    },
+    /// The source's `all` bytes from `skip` on, as many as the stage's result has.
+    Part {
+        source: Place,
+        skip: usize,
+        all: usize,
+    },
     /// Each row of `cols` columns through `operation`, with `scratch` bytes of the arena at `at` for a
     /// row's own arithmetic.
     Rows {
@@ -687,6 +772,28 @@ impl Small {
                     let source = reading(place(*source)?, rows * cols * 4);
                     Does::Reduce { operation: *operation, source, rows, cols }
                 }
+                Work::Gather { table, indices, shape, rows } => {
+                    let (count, cols) = shape.dims();
+                    let table = reading(place(*table)?, rows * cols * 4);
+                    let indices = reading(place(*indices)?, count * 4);
+                    Does::Gather { table, indices, count, rows: *rows, cols }
+                }
+                Work::Scatter { updates, indices, shape, count } => {
+                    let (rows, cols) = shape.dims();
+                    let updates = reading(place(*updates)?, count * cols * 4);
+                    let indices = reading(place(*indices)?, count * 4);
+                    Does::Scatter { updates, indices, count: *count, rows, cols }
+                }
+                Work::Stack { above, below, over, .. } => {
+                    let split = over * shape_of(*above).dims().1 * 4;
+                    let above = reading(place(*above)?, split);
+                    Does::Stacked { above, below: reading(place(*below)?, bytes - split), split }
+                }
+                Work::Slice { source, shape, first, from } => {
+                    let row = shape.dims().1 * 4;
+                    let all = from * row;
+                    Does::Part { source: reading(place(*source)?, all), skip: first * row, all }
+                }
                 Work::RowMap { source, shape, operation } => {
                     let cols = shape.dims().1;
                     // An f64 for each of a softmax row's columns, as `execute` holds and charges.
@@ -818,6 +925,27 @@ impl Small {
                 Does::Reduce { operation, source, rows, cols } => {
                     let (reduced, _) = target.as_chunks_mut::<4>();
                     reduction::reduce_rows(*operation, from(*source, rows * cols * 4), *cols, *cols, reduced, self.isa);
+                }
+                Does::Gather { table, indices, count, rows, cols } => {
+                    let (table, indices) = (from(*table, rows * cols * 4), from(*indices, count * 4));
+                    let row = |row: usize, out: &mut [Element]| out.copy_from_slice(&table[row * cols..][..*cols]);
+                    let (gathered, _) = target.as_chunks_mut::<4>();
+                    gather::gather(|n| f32::from_le_bytes(indices[n]), *rows, *cols, row, gathered);
+                }
+                Does::Scatter { updates, indices, count, rows, cols } => {
+                    let (updates, indices) = (from(*updates, count * cols * 4), from(*indices, count * 4));
+                    let update = |n: usize, col: usize| f32::from_le_bytes(updates[n * cols + col]);
+                    let (sums, _) = target.as_chunks_mut::<4>();
+                    gather::scatter_add(|n| f32::from_le_bytes(indices[n]), *count, *rows, *cols, update, sums);
+                }
+                Does::Stacked { above, below, split } => {
+                    let (first, second) = target.split_at_mut(*split);
+                    first.as_chunks_mut::<4>().0.copy_from_slice(from(*above, *split));
+                    second.as_chunks_mut::<4>().0.copy_from_slice(from(*below, step.bytes - split));
+                }
+                Does::Part { source, skip, all } => {
+                    let part = &from(*source, *all)[skip / 4..][..step.bytes / 4];
+                    target.as_chunks_mut::<4>().0.copy_from_slice(part);
                 }
                 Does::Rows { source, cols, operation, at, scratch } => {
                     // SAFETY: any eight bytes are an f64, and `align_to_mut` gives only whole, aligned ones.
@@ -1382,6 +1510,34 @@ impl Program {
                     shape: steps[id].shape,
                     columns: steps[a].shape.dims().1,
                 }
+            } else if let Instruction::Gather(table, indices) = steps[id].op {
+                Work::Gather {
+                    table: boundary[table].expect("operand materialized"),
+                    indices: boundary[indices].expect("operand materialized"),
+                    shape: steps[id].shape,
+                    rows: steps[table].shape.dims().0,
+                }
+            } else if let Instruction::ScatterAdd(updates, indices) = steps[id].op {
+                Work::Scatter {
+                    updates: boundary[updates].expect("operand materialized"),
+                    indices: boundary[indices].expect("operand materialized"),
+                    shape: steps[id].shape,
+                    count: steps[updates].shape.dims().0,
+                }
+            } else if let Instruction::ConcatRows(above, below) = steps[id].op {
+                Work::Stack {
+                    above: boundary[above].expect("operand materialized"),
+                    below: boundary[below].expect("operand materialized"),
+                    shape: steps[id].shape,
+                    over: steps[above].shape.dims().0,
+                }
+            } else if let Instruction::SliceRows(a, first) = steps[id].op {
+                Work::Slice {
+                    source: boundary[a].expect("operand materialized"),
+                    shape: steps[id].shape,
+                    first,
+                    from: steps[a].shape.dims().0,
+                }
             } else if let Instruction::Reduce(operation, a) = steps[id].op {
                 Work::Reduce {
                     source: boundary[a].expect("operand materialized"),
@@ -1436,10 +1592,21 @@ impl Program {
                 }
                 Work::Reduce { shape, columns, .. } => (*shape, *columns),
                 Work::MatMul { shape, inner, .. } => (*shape, *inner),
+                // Each element of the result written once.
+                Work::Gather { shape, .. }
+                | Work::Scatter { shape, .. }
+                | Work::Stack { shape, .. }
+                | Work::Slice { shape, .. } => (*shape, 1),
+            };
+            // Each element of a scatter's updates, added once, beside the result it clears.
+            let also = match &stage.work {
+                Work::Scatter { shape, count, .. } => count.checked_mul(shape.dims().1),
+                _ => Some(0),
             };
             total = shape
                 .elements()?
                 .checked_mul(factor.max(1))
+                .and_then(|n| n.checked_add(also?))
                 .and_then(|n| total.checked_add(n))
                 .filter(|n| *n <= work_limit)
                 .ok_or_else(|| error("graph work budget exceeded"))?;
@@ -1563,6 +1730,18 @@ impl Program {
                 }
                 Work::Reduce { source, shape, operation, .. } => {
                     writeln!(text, "stage {index}: reduce {operation:?} {shape:?} {source:?}").unwrap();
+                }
+                Work::Gather { table, indices, shape, .. } => {
+                    writeln!(text, "stage {index}: gather {shape:?} {table:?} by {indices:?}").unwrap();
+                }
+                Work::Scatter { updates, indices, shape, .. } => {
+                    writeln!(text, "stage {index}: scatter_add {shape:?} {updates:?} by {indices:?}").unwrap();
+                }
+                Work::Stack { above, below, shape, .. } => {
+                    writeln!(text, "stage {index}: concat_rows {shape:?} {above:?} {below:?}").unwrap();
+                }
+                Work::Slice { source, shape, first, .. } => {
+                    writeln!(text, "stage {index}: slice_rows {shape:?} {source:?} from {first}").unwrap();
                 }
                 Work::Transpose { source, shape } => {
                     writeln!(text, "stage {index}: transpose {shape:?} {source:?}").unwrap();
@@ -1812,6 +1991,38 @@ impl Program {
                             *output = (0..*columns).fold(0.0f32, |sum, col| sum + input.at(row, col)).to_le_bytes();
                         }
                     }
+                }
+                Work::Gather { table, indices, shape, rows } => {
+                    let (table, indices) = (view_of(*table), view_of(*indices));
+                    let row = |row: usize, out: &mut [Element]| {
+                        for (col, slot) in out.iter_mut().enumerate() {
+                            *slot = table.at(row, col).to_le_bytes();
+                        }
+                    };
+                    let (gathered, _) = target.as_chunks_mut::<4>();
+                    gather::gather(|n| indices.at(n, 0), *rows, shape.dims().1, row, gathered);
+                }
+                Work::Scatter { updates, indices, shape, count } => {
+                    let (updates, indices) = (view_of(*updates), view_of(*indices));
+                    let (rows, cols) = shape.dims();
+                    let (sums, _) = target.as_chunks_mut::<4>();
+                    gather::scatter_add(|n| indices.at(n, 0), *count, rows, cols, |n, col| updates.at(n, col), sums);
+                }
+                Work::Stack { above, below, shape, over } => {
+                    let (first, second) = target.split_at_mut(over * shape.dims().1 * 4);
+                    // A part of no rows has nothing to copy, and its view need address nothing.
+                    for (part, to) in [(view_of(*above), first), (view_of(*below), second)] {
+                        if !to.is_empty() {
+                            Source::bind(part, part.shape).materialize(to);
+                        }
+                    }
+                }
+                Work::Slice { source, shape, first, .. } => {
+                    let input = view_of(*source);
+                    // One row lies at the view's start whatever its row stride says, and is its own first.
+                    let skipped = if input.shape.dims().0 == 1 { 0 } else { first * input.strides[0] };
+                    let part = View { shape: *shape, offset: input.offset + skipped, prepared: None, ..input };
+                    Source::bind(part, *shape).materialize(target);
                 }
                 Work::Reduce { source, operation, columns, .. } => {
                     let input = view_of(*source);
@@ -2098,13 +2309,18 @@ fn materialization_boundaries(steps: &[Step]) -> Vec<bool> {
     for step in steps {
         if let Instruction::SumRows(a)
         | Instruction::Reduce(_, a)
+        | Instruction::SliceRows(a, _)
         | Instruction::Softmax(a)
         | Instruction::Normalize(a, ..)
         | Instruction::Transpose(a) = step.op
         {
             materialized[a] = true;
         }
-        if let Instruction::MatMul(a, b) = step.op {
+        if let Instruction::MatMul(a, b)
+        | Instruction::Gather(a, b)
+        | Instruction::ScatterAdd(a, b)
+        | Instruction::ConcatRows(a, b) = step.op
+        {
             materialized[a] = true;
             materialized[b] = true;
         }
@@ -2113,6 +2329,10 @@ fn materialization_boundaries(steps: &[Step]) -> Vec<bool> {
         if matches!(
             step.op,
             Instruction::MatMul(..)
+                | Instruction::Gather(..)
+                | Instruction::ScatterAdd(..)
+                | Instruction::ConcatRows(..)
+                | Instruction::SliceRows(..)
                 | Instruction::SumRows(_)
                 | Instruction::Reduce(..)
                 | Instruction::Softmax(_)
