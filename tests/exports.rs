@@ -716,3 +716,32 @@ fn a_table_a_copy_reads_through_stays_frozen() {
     assert_eq!(modules.run::<f64>(&importer, &[("m", &instance)]), 6.0);
     assert!(thaw(&config).is_err(), "the host thawed a table a copy reads through");
 }
+
+/// Compiling an importer with many sites, and with more locals than copies fit in.
+#[test]
+#[ignore = "a measurement"]
+fn cost_of_many_sites() {
+    use std::fmt::Write as _;
+    let options = CompileOptions::default();
+    let module = "export function f(x) return x + 1 end";
+    let listed = summary(module);
+    for (sites, filler) in [(10, 2000), (100, 2000), (150, 2000), (170, 2000)] {
+        let mut source = String::new();
+        for i in 0..sites {
+            let _ = writeln!(source, "local M{i} = require('m')");
+        }
+        for i in 0..filler {
+            let _ = writeln!(source, "do local t = {{}} t.x = {i} + M{}.f({i}) end", i % sites);
+        }
+        let start = std::time::Instant::now();
+        let runs = 20;
+        let mut used = 0;
+        for _ in 0..runs {
+            used = compile_with_exports(&source, &options, &[("m", &listed)]).unwrap().uses.len();
+        }
+        println!(
+            "SITES {sites} sites, {filler} statements: {:.2} ms a compile, {used} used",
+            start.elapsed().as_secs_f64() * 1e3 / f64::from(runs)
+        );
+    }
+}

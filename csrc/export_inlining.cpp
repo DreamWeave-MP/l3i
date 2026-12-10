@@ -571,16 +571,29 @@ struct Rebind : Luau::AstVisitor
     }
 };
 
+// What the importer does with each site's module, in one walk for every site: the calls of
+// exports the summary lists, and the reads of its constants.
 struct Uses : Luau::AstVisitor
 {
-    Luau::AstLocal* module;
-    const Module& summary;
+    struct Found
+    {
+        std::vector<Luau::AstExprCall*> calls;
+        std::vector<Luau::AstExprIndexName*> reads;
+    };
+    // Each site's module local, with the site's position and summary.
+    const std::unordered_map<Luau::AstLocal*, std::pair<size_t, const Module*>>& modules;
     const std::unordered_set<Luau::AstExpr*>& targets;
-    std::vector<Luau::AstExprCall*> calls;
-    std::vector<Luau::AstExprIndexName*> reads;
+    std::vector<Found> found;
     // The innermost function around each call, null at the top level.
     std::vector<Luau::AstExprFunction*> enclosing;
     std::unordered_map<Luau::AstExprCall*, Luau::AstExprFunction*> owner;
+    Uses(const std::unordered_map<Luau::AstLocal*, std::pair<size_t, const Module*>>& modules, size_t sites,
+        const std::unordered_set<Luau::AstExpr*>& targets)
+        : modules(modules)
+        , targets(targets)
+        , found(sites)
+    {
+    }
     bool visit(Luau::AstExprFunction* node) override
     {
         enclosing.push_back(node);
@@ -588,34 +601,32 @@ struct Uses : Luau::AstVisitor
         enclosing.pop_back();
         return false;
     }
-    Uses(Luau::AstLocal* module, const Module& summary, const std::unordered_set<Luau::AstExpr*>& targets)
-        : module(module)
-        , summary(summary)
-        , targets(targets)
-    {
-    }
-    const Luau::AstExprIndexName* member(Luau::AstExpr* expr) const
+    // `M.name` of a site's `M`: the site's position and summary.
+    const std::pair<size_t, const Module*>* member(Luau::AstExpr* expr) const
     {
         auto index = expr->as<Luau::AstExprIndexName>();
         if (!index || index->op != '.')
             return nullptr;
         auto local = index->expr->as<Luau::AstExprLocal>();
-        return local && local->local == module ? index : nullptr;
+        if (!local)
+            return nullptr;
+        auto it = modules.find(local->local);
+        return it == modules.end() ? nullptr : &it->second;
     }
     bool visit(Luau::AstExprCall* node) override
     {
         if (!node->self)
-            if (auto index = member(node->func); index && summary.exports.count(index->index.value))
+            if (auto site = member(node->func); site && site->second->exports.count(node->func->as<Luau::AstExprIndexName>()->index.value))
             {
-                calls.push_back(node);
+                found[site->first].calls.push_back(node);
                 owner[node] = enclosing.empty() ? nullptr : enclosing.back();
             }
         return true;
     }
     bool visit(Luau::AstExprIndexName* node) override
     {
-        if (member(node) && !targets.count(node) && summary.constants.count(node->index.value))
-            reads.push_back(node);
+        if (auto site = member(node); site && !targets.count(node) && site->second->constants.count(node->index.value))
+            found[site->first].reads.push_back(node);
         return true;
     }
 };
@@ -717,14 +728,23 @@ std::string splice(Luau::ParseResult& result, Luau::AstNameTable& names, Luau::A
             sites.push_back({i, local, &module->second});
     }
 
+    // Each accepted site takes a local at least: past the budget, nothing more is copied.
+    if (sites.empty() || locals >= kLocalBudget)
+        return {};
+    std::unordered_map<Luau::AstLocal*, std::pair<size_t, const Module*>> byLocal;
+    for (size_t k = 0; k < sites.size(); ++k)
+        byLocal[sites[k].stat->vars.data[0]] = {k, sites[k].module};
+    Uses all(byLocal, sites.size(), assigned.targets);
+    result.root->visit(&all);
+
     std::string used;
     std::unordered_map<size_t, std::vector<Luau::AstStat*>> inserted; // After each site's index.
     Replace replace;
-    for (const Site& site : sites)
+    for (size_t k = 0; k < sites.size() && locals < kLocalBudget; ++k)
     {
+        const Site& site = sites[k];
         const Module& module = *site.module;
-        Uses uses(site.stat->vars.data[0], module, assigned.targets);
-        result.root->visit(&uses);
+        const Uses::Found& uses = all.found[k];
         if (uses.calls.empty() && uses.reads.empty())
             continue;
 
@@ -852,7 +872,7 @@ std::string splice(Luau::ParseResult& result, Luau::AstNameTable& names, Luau::A
             call->func = allocator.alloc<Luau::AstExprLocal>(call->func->location, copies.at(function.id), upvalue);
             // A copy of a native function is inlined into its caller, where it runs as the caller
             // does: the caller is made native too, so the export's native intent is kept.
-            if (Luau::AstExprFunction* caller = uses.owner.at(call); function.native && caller && !caller->hasNativeAttribute())
+            if (Luau::AstExprFunction* caller = all.owner.at(call); function.native && caller && !caller->hasNativeAttribute())
             {
                 std::vector<Luau::AstAttr*> attributes(caller->attributes.begin(), caller->attributes.end());
                 attributes.push_back(allocator.alloc<Luau::AstAttr>(
