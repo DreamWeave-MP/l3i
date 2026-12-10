@@ -666,6 +666,12 @@ fn row_reductions_keep_their_rules_for_special_values_and_refuse_what_has_no_ans
     assert_eq!(reduce(Reduce::ArgMin, &row), [1.0]);
     let top = reduce(Reduce::Top(4), &row);
     assert!(top[0].is_nan() && top[1].is_nan() && top[2..] == [3.0, 1.0]);
+    // A NaN with its sign bit set is a NaN like any other.
+    let row = [1.0, f32::from_bits(0xffc0_0001), 3.0];
+    assert!(reduce(Reduce::Max, &row)[0].is_nan() && reduce(Reduce::Min, &row)[0].is_nan());
+    assert!(reduce(Reduce::Top(1), &row)[0].is_nan() && reduce(Reduce::LogSumExp, &row)[0].is_nan());
+    assert_eq!(reduce(Reduce::ArgMax, &row), [1.0]);
+    assert_eq!(reduce(Reduce::ArgMin, &row), [1.0]);
     // Infinities are elements like any other, and opposite ones have no mean.
     let row = [-inf, 5.0, inf, 5.0, inf];
     assert_eq!(reduce(Reduce::Max, &row), [inf]);
@@ -717,6 +723,35 @@ fn row_reductions_keep_their_rules_for_special_values_and_refuse_what_has_no_ans
         let program = slot(4, 1).reduce(operation).unwrap().compile().unwrap();
         for source in [program.native_source(), program.shader_source("integer-exact")] {
             assert!(refused(source.map(|_| slot(1, 1))).contains("elementwise"), "{operation:?}");
+        }
+    }
+}
+
+#[test]
+fn row_reductions_read_whole_rows_wherever_each_starts() {
+    let base: Vec<f32> = (0..40).map(|i| ((i * 29) % 40) as f32 * 0.5 - 7.0).collect();
+    let owner: Arc<dyn Storage> = Arc::new(Vector(bytes_of(&base)));
+    let budget = Budget::new(1 << 16);
+    // Rows apart, rows that overlap, one row over and over, rows end to end from an offset, and two far apart.
+    for (rows, cols, offset, stride) in [(4, 6, 8, 40), (5, 8, 0, 8), (3, 7, 12, 0), (6, 5, 4, 20), (2, 12, 16, 96)] {
+        let shape = Shape::Matrix(rows, cols);
+        let view = Tensor::from_storage(owner.clone(), shape, offset, [stride, 4]).unwrap();
+        let logical: Vec<f32> =
+            (0..rows).flat_map(|row| base[(offset + row * stride) / 4..][..cols].to_vec()).collect();
+        for operation in Reduce::PLAIN.into_iter().chain([Reduce::Top(cols.min(3))]) {
+            let x = Expr::slot(0, shape, Domain::new(8, 8)).unwrap();
+            let program = x.reduce(operation).unwrap().compile().unwrap();
+            let expected = run_every_way(&program, &logical, rows, cols);
+            let label = format!("{operation:?} {rows}x{cols} from {offset} every {stride}");
+            let same = |out: &[u8]| floats(out).iter().zip(&expected).all(|(a, b)| a.to_bits() == b.to_bits());
+            let mut out = vec![0x55u8; expected.len() * 4];
+            program.run_into(&[view.borrow()], &mut out, &budget).unwrap();
+            assert!(same(&out), "{label}");
+            for isa in strict_isas() {
+                out.fill(0x55);
+                program.run_with(&[view.borrow()], &mut out, &budget, isa, CHUNK).unwrap();
+                assert!(same(&out), "{label} on {isa:?}");
+            }
         }
     }
 }
