@@ -8,7 +8,7 @@
 
 use std::sync::Arc;
 
-use crate::bind::{Call, VarArgs};
+use crate::bind::{Call, StackResults, VarArgs};
 use crate::compute::kernels::Inline;
 use crate::compute::{
     Budget, Domain, Executor, Expr, Limits, Map, Numeric, Pair, Program, Reduce, Shape, Tensor, View,
@@ -16,7 +16,7 @@ use crate::compute::{
 use crate::convert::{BufferView, Exact, NewBuffer};
 use crate::error::{Error, Result};
 use crate::extension::{Extension, ExtensionDescriptor, InstallContext, TagPolicy, UserdataBuilder};
-use crate::userdata::{Owned, Userdata};
+use crate::userdata::{Owned, Userdata, push_owned};
 
 const EXTENSION_ID: &str = "dream.compute";
 const MODULE: &str = "@dream/compute";
@@ -151,10 +151,16 @@ impl ScriptExpression {
         Self::new(call, &self.budget, &self.domain, self.executor.as_ref(), build)
     }
     fn compile(&self, call: &Call<'_>, numeric: Numeric) -> Result<Owned<ScriptProgram>> {
-        let program = retrying(call, || self.domain.denials(), || self.expression.compile_with(numeric))?;
+        Self::compile_each(call, &[self], numeric)
+    }
+    /// One program giving each of `outputs`, which charges what the first of them charges.
+    fn compile_each(call: &Call<'_>, outputs: &[&Self], numeric: Numeric) -> Result<Owned<ScriptProgram>> {
+        let Some(first) = outputs.first() else { return Err(Error::runtime("a program takes at least one output")) };
+        let expressions: Inline<&Expr, 8> = outputs.iter().map(|output| &output.expression).collect();
+        let program = retrying(call, || first.domain.denials(), || Expr::compile_each(&expressions, numeric))?;
         let sized = |shape: &Shape| Ok((*shape, shape.elements()? * 4));
         let slots = program.signature().iter().map(sized).collect::<Result<_>>()?;
-        Ok(Owned(ScriptProgram { program, budget: self.budget.clone(), executor: self.executor.clone(), slots }))
+        Ok(Owned(ScriptProgram { program, budget: first.budget.clone(), executor: first.executor.clone(), slots }))
     }
 }
 impl ScriptProgram {
@@ -232,6 +238,47 @@ fn run_buffers_into(
             views.push(whole(input, target, slot)?);
         }
         program.run_into(&views, out.bytes_mut_unchecked())
+    }
+}
+/// `program:runInto(out, ..., a, b, ...)` for a program of several outputs: a buffer for each output,
+/// then one for each input, all borrowed for this call and never retained.
+fn run_buffers_into_each(program: &ScriptProgram, given: &mut [BufferView<'_>]) -> Result<()> {
+    let slots = &program.slots;
+    let count = program.program.outputs().len();
+    if given.len() != count + slots.len() {
+        return Err(Error::runtime("output and input set mismatch"));
+    }
+    let (outs, inputs) = given.split_at_mut(count);
+    // SAFETY: no Lua runs and no other view writes between here and the end of `run_into` below. An
+    // exclusive slice is only made after every output's byte range is shown disjoint from every other
+    // output's and from every input's, so this holds for any `BufferView`, including sub-ranges of one
+    // buffer. Inputs only read, so they may overlap each other.
+    unsafe {
+        for (nth, out) in outs.iter().enumerate() {
+            let target = out.bytes_unchecked();
+            if outs[..nth].iter().any(|other| overlaps(other.bytes_unchecked(), target)) {
+                return Err(Error::runtime("output buffer aliases another output"));
+            }
+        }
+        let mut views: Inline<View<'_>, 8> = Inline::new();
+        for (input, (shape, bytes)) in inputs.iter().zip(slots.iter()) {
+            let held = input.bytes_unchecked();
+            if outs.iter().any(|out| overlaps(held, out.bytes_unchecked())) {
+                return Err(Error::runtime("output buffer aliases an input"));
+            }
+            if held.len() != *bytes {
+                return Err(Error::runtime("input byte size mismatch"));
+            }
+            views.push(View {
+                bytes: held,
+                shape: *shape,
+                offset: 0,
+                strides: [shape.dims().1 * 4, 4],
+                prepared: None,
+            });
+        }
+        let mut targets: Vec<&mut [u8]> = outs.iter_mut().map(|out| out.bytes_mut_unchecked()).collect();
+        program.program.run_into_each(&views, &mut targets, &program.budget, program.executor.as_deref())
     }
 }
 /// The place of a view not made yet.
@@ -518,14 +565,24 @@ fn describe_program(d: &mut ExtensionDescriptor) {
     program
         .method("run", |p: &ScriptProgram, call: &Call<'_>, tensors: VarArgs<&ScriptTensor>| {
             let tensors: Inline<&Tensor, 8> = tensors.values.iter().map(|t| &t.tensor).collect();
-            let result = collecting(call, &p.budget, || match &p.executor {
-                Some(executor) => p.program.run_parallel(&tensors, &p.budget, executor.as_ref()),
-                None => p.program.run(&tensors, &p.budget),
-            })?;
-            Ok::<_, Error>(Owned(ScriptTensor { tensor: result, budget: p.budget.clone() }))
+            if p.program.outputs().len() == 1 {
+                let result = collecting(call, &p.budget, || match &p.executor {
+                    Some(executor) => p.program.run_parallel(&tensors, &p.budget, executor.as_ref()),
+                    None => p.program.run(&tensors, &p.budget),
+                })?;
+                push_owned(call, ScriptTensor { tensor: result, budget: p.budget.clone() })?;
+                return Ok::<_, Error>(StackResults);
+            }
+            let results =
+                collecting(call, &p.budget, || p.program.run_each(&tensors, &p.budget, p.executor.as_deref()))?;
+            call.stack().check(results.len())?;
+            for tensor in results {
+                push_owned(call, ScriptTensor { tensor, budget: p.budget.clone() })?;
+            }
+            Ok(StackResults)
         })
-        .signature("(self, ...: dream_compute_Tensor): dream_compute_Tensor")
-        .doc("Runs on tensors, one per slot in order, giving a new tensor charged until collected.");
+        .signature("(self, ...: dream_compute_Tensor): ...dream_compute_Tensor")
+        .doc("Runs on tensors, one per slot in order, giving a new tensor for each output, charged until collected.");
     program
         .method(
             "runInto",
@@ -536,12 +593,23 @@ fn describe_program(d: &mut ExtensionDescriptor) {
              second: Option<BufferView<'_>>,
              third: Option<BufferView<'_>>,
              rest: VarArgs<BufferView<'_>>| {
-                let given = [first.as_ref(), second.as_ref(), third.as_ref()];
-                collecting(call, &p.budget, || run_buffers_into(p, &mut out, given, &rest.values))
+                if p.program.outputs().len() == 1 {
+                    let given = [first.as_ref(), second.as_ref(), third.as_ref()];
+                    return collecting(call, &p.budget, || run_buffers_into(p, &mut out, given, &rest.values));
+                }
+                // A buffer left out ends the list, as it does where there is one output.
+                let named = [first, second, third];
+                let leading = named.iter().take_while(|buffer| buffer.is_some()).count();
+                if named[leading..].iter().any(Option::is_some) || (leading != named.len() && !rest.values.is_empty()) {
+                    return Err(Error::runtime("output and input set mismatch"));
+                }
+                let mut given: Vec<BufferView<'_>> =
+                    std::iter::once(out).chain(named.into_iter().flatten()).chain(rest.values).collect();
+                collecting(call, &p.budget, || run_buffers_into_each(p, &mut given))
             },
         )
         .signature("(self, out: buffer, ...: buffer)")
-        .doc("Runs on buffers of little-endian f32, one per slot in order, writing to out. Nothing is retained. Raises if out overlaps an input. A call that raises leaves out as it was.");
+        .doc("Runs on buffers of little-endian f32, writing to out. A program of several outputs takes a buffer for each, in order, before its inputs. Then one buffer per slot in order. Nothing is retained. Raises if an output overlaps an input or another output. A call that raises leaves every output as it was.");
     program
         .method(
             "runTensorsInto",
@@ -563,7 +631,7 @@ fn describe_program(d: &mut ExtensionDescriptor) {
             },
         )
         .signature("(self, out: buffer, ...: dream_compute_Tensor)")
-        .doc("Runs on tensors, writing to out. A call that raises leaves out as it was.");
+        .doc("Runs a program of one output on tensors, writing to out. A call that raises leaves out as it was.");
 }
 
 impl Extension for ComputeExtension {
@@ -584,6 +652,12 @@ impl Extension for ComputeExtension {
             .installed("constant")
             .signature("(value: number) -> dream_compute_Expression")
             .doc("A constant that broadcasts to any shape.")
+            .installed("compile")
+            .signature("(...dream_compute_Expression) -> dream_compute_Program")
+            .doc("One program giving each expression's value, in order, with what they share computed once. Strict, as an expression's own compile is.")
+            .installed("compileFast")
+            .signature("(...dream_compute_Expression) -> dream_compute_Program")
+            .doc("compile, with fused multiply-adds where the host has them.")
             .installed("f32")
             .signature("(bytes: buffer, rows: number, cols: number) -> dream_compute_Tensor")
             .doc("A tensor holding a copy of a buffer's little-endian f32 elements in row-major order, charged until collected.")
@@ -621,6 +695,11 @@ impl Extension for ComputeExtension {
                 Expr::constant(value, domain.clone())
             })
         })?;
+        for (name, numeric) in [("compile", Numeric::Strict), ("compileFast", Numeric::Fast)] {
+            module.function(name, move |call: &Call<'_>, outputs: VarArgs<&ScriptExpression>| {
+                ScriptExpression::compile_each(call, &outputs.values, numeric)
+            })?;
+        }
         let import_budget = budget.clone();
         module.function(
             "f32",

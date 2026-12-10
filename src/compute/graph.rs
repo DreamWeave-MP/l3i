@@ -434,6 +434,11 @@ impl Expr {
     }
     /// [`Self::compile`] under an explicit numerical mode.
     pub fn compile_with(&self, numeric: Numeric) -> Result<Program> {
+        Self::compile_each(&[self], numeric)
+    }
+    /// Validates the DAGs of `outputs` into one [`Program`] that gives each of them, in order, having
+    /// computed whatever they share once. An expression may be given more than once.
+    pub fn compile_each(outputs: &[&Self], numeric: Numeric) -> Result<Program> {
         type Ids = HashMap<*const Node, usize>;
         fn visit(expr: &Expr, ids: &mut Ids, steps: &mut Vec<Step>) -> Result<usize> {
             let key = Arc::as_ptr(&expr.0);
@@ -482,10 +487,17 @@ impl Expr {
             ids.insert(key, steps.len() - 1);
             Ok(steps.len() - 1)
         }
-        let mut steps = Vec::new();
-        visit(self, &mut Ids::new(), &mut steps)?;
-        let domain = &self.0.lease.domain;
-        Program::plan(steps, Lease::acquire(domain.clone(), true)?, numeric, domain.limits().work)
+        let Some(first) = outputs.first() else { return Err(error("a program takes at least one output")) };
+        if outputs.len() > MAX_NODES {
+            return Err(error("program output budget exceeded"));
+        }
+        let (mut steps, mut ids, mut roots) = (Vec::new(), Ids::new(), Vec::with_capacity(outputs.len()));
+        for output in outputs {
+            first.same_domain(output)?;
+            roots.push(visit(output, &mut ids, &mut steps)?);
+        }
+        let domain = &first.0.lease.domain;
+        Program::plan(steps, roots, Lease::acquire(domain.clone(), true)?, numeric, domain.limits().work)
     }
 }
 
