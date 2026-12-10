@@ -355,6 +355,33 @@ fn rules_compose_through_what_is_shared_repeated_and_reduced() {
             s[0].normalize(1.0e-3, false)?.reduce(Reduce::Max)
         }),
         ("the greatest of a softmax", &[WHOLE], |s| s[0].softmax()?.reduce(Reduce::Max)),
+        // And given one a row high, which rows that are gathered, scattered, joined or measured
+        // cannot take as it came: there is one row of it for all of theirs.
+        ("gathered rows' columns summed", &[(5, 3, Kind::Any), (4, 1, Kind::Numbers(&[3.0, 0.0, 3.0, 1.0]))], |s| {
+            s[0].gather(&s[1])?.transpose()?.sum_rows()
+        }),
+        ("scattered rows' columns summed", &[(4, 3, Kind::Any), (4, 1, Kind::Numbers(&[2.0, 0.0, 2.0, 4.0]))], |s| {
+            s[0].scatter_add(&s[1], 5)?.transpose()?.sum_rows()
+        }),
+        ("joined rows' columns summed", &[(2, 3, Kind::Any), (3, 3, Kind::Any)], |s| {
+            s[0].concat_rows(&s[1])?.transpose()?.sum_rows()
+        }),
+        ("distances' columns summed", &[WHOLE, (2, 4, Kind::Any)], |s| {
+            s[0].squared_distances(&s[1])?.transpose()?.sum_rows()
+        }),
+        // A normalized row takes its adjoint as it came, whatever its shape: a row, and one element.
+        ("the columns of rows about their means summed", &[WHOLE], |s| {
+            s[0].normalize(1.0e-3, true)?.transpose()?.sum_rows()
+        }),
+        ("the columns of rows by their root mean squares summed", &[WHOLE], |s| {
+            s[0].normalize(1.0e-3, false)?.transpose()?.sum_rows()
+        }),
+        ("rows about their means summed whole", &[WHOLE], |s| {
+            s[0].normalize(1.0e-3, true)?.sum_rows()?.transpose()?.sum_rows()
+        }),
+        ("rows by their root mean squares summed whole", &[WHOLE], |s| {
+            s[0].normalize(1.0e-3, false)?.sum_rows()?.transpose()?.sum_rows()
+        }),
     ];
     for case in cases {
         differentiated(*case);
@@ -472,6 +499,12 @@ fn a_gradient_is_refused_where_it_has_no_meaning() {
     assert!(refusal(few.gradients(&[&x], None)).contains("topRows has no gradient"));
     let beside = slot(1, 1, 1, &domain);
     assert!(few.add(&beside).unwrap().gradients(&[&beside], None).is_ok());
+    // Nor are they refused for being what the gradient is of, when nothing asked about is in them.
+    let seed = Expr::constant(1.0, domain.clone()).unwrap();
+    assert!(x.reduce(Reduce::Top(2)).unwrap().gradients(&[&beside], Some(&seed)).is_ok());
+    assert!(
+        refusal(x.reduce(Reduce::Top(2)).unwrap().gradients(&[&x], Some(&seed))).contains("topRows has no gradient")
+    );
     // A value of no elements passes nothing back, whatever its rule would ask of it: a mean of no columns here.
     let (narrow, level) = (slot(2, 3, 0, &domain), slot(3, 1, 1, &domain));
     let through = narrow.normalize(1.0e-5, true).unwrap().sum_rows().unwrap().add(&level).unwrap();

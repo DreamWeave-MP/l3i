@@ -385,6 +385,14 @@ The JSL rows compile their chunk inside what is measured, and the chunk names mo
 so the loop is 136 cycles on 262 instructions where it was 114 on 238. Less the loop, `add:runInto` is 307
 cycles on 1,013 instructions, where the branch below was 314 on 1,011.
 
+Planted bugs for the gradients (`compute-results/mutations-gradient.txt`): of 104, 97 were caught by an
+assertion and six survived. Four gave a rule that needs its adjoint whole one as it came, which every test
+had only tried with an adjoint a column wide, where it is right; cases with one a row high catch them. One
+was no bug, since `normalize`'s rule is right for an adjoint of any shape, and the rule no longer makes it
+whole. One refused `topRows` where nothing asked about was in it, which only a gradient of `topRows` itself
+reaches, and that is now asked. Run again with the rules beside them, 12 of 13 were caught and none
+survived, the thirteenth being the control.
+
 ### What applications spend
 
 JessQL's own bench suite under `jess run --profile`, at JessQL 0.1.6: the hottest lines are row-table

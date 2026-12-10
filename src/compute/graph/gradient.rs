@@ -220,8 +220,9 @@ impl Walk {
             }
             // y = d / s, for d the row less its mean where it is centered and s the root of the mean
             // of d squared and epsilon: (g - y mean(g y) - mean(g)) / s, the last term where centered.
+            // Every term here repeats a smaller adjoint to the row itself, and the mean of an adjoint
+            // that is one column is that column.
             Op::Normalize(a, epsilon, center) => self.give(a, || {
-                let g = spread(g, y)?;
                 let d = if *center { a.pair(Pair::Sub, &a.reduce(Reduce::Mean)?)? } else { a.clone() };
                 #[allow(clippy::cast_possible_truncation)] // The nearest f32 to the epsilon the node was given.
                 let epsilon = Expr::constant(*epsilon as f32, domain())?;

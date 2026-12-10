@@ -2208,8 +2208,6 @@ local mutations: { Mutation } = {
 	  old = "let mut inner = g.pair(Pair::Sub, &y.mul(&g.mul(y)?.reduce(Reduce::Mean)?)?)?;", new = "let mut inner = g.pair(Pair::Sub, &zero)?;" },
 	{ label = "gradient: normalize does not divide by its scale", file = "graph/gradient.rs",
 	  old = "inner.pair(Pair::Div, &s)", new = "inner.pair(Pair::Div, &s.pair(Pair::Div, &s)?)" },
-	{ label = "gradient: normalize reads its adjoint as it came", file = "graph/gradient.rs",
-	  old = "                let g = spread(g, y)?;\n                let d = if", new = "                let g = g.clone();\n                let d = if" },
 	{ label = "gradient: matmul passes its first operand an adjoint as it came", file = "graph/gradient.rs",
 	  old = "self.give(a, || spread(g, y)?.matmul(&b.transpose()?))?;", new = "self.give(a, || g.matmul(&b.transpose()?))?;" },
 	{ label = "gradient: matmul passes its second operand an adjoint as it came", file = "graph/gradient.rs",
