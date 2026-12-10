@@ -174,6 +174,23 @@ pub(crate) unsafe fn is_committed(state: *mut ffi::lua_State, index: c_int) -> b
     unsafe { ffi::l3i_seal_state(state, index, std::ptr::from_ref(&SEALED_KEY).cast_mut().cast()) == 2 }
 }
 
+/// Records the frozen table at `index` as sealed, for good: [`is_sealed_table`] answers true, so
+/// the host can no longer thaw it or set a field of it. Export inlining pins what a copy's global
+/// paths read through once it has checked them ([`crate::exports`]).
+///
+/// # Safety
+/// `state` is live inside a protected call with room for three values; `index` is valid.
+pub(crate) unsafe fn pin(state: *mut ffi::lua_State, index: c_int) {
+    unsafe {
+        let index = ffi::lua_absindex(state, index);
+        crate::readonly::push_weak_registry_table(state, std::ptr::from_ref(&SEALED_KEY).cast_mut().cast(), c"k");
+        ffi::lua_pushvalue(state, index);
+        ffi::lua_pushboolean(state, 1);
+        ffi::lua_rawset(state, -3);
+        ffi::lua_pop(state, 1);
+    }
+}
+
 /// What the check reads and the commit freezes besides the environment's own chain, held on the
 /// stack from `first`: each library's value, then each one's view backing, then the string and
 /// the vector metatables, a table or `nil` each.

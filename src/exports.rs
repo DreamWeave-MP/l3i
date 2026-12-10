@@ -650,6 +650,23 @@ fn unhex_into<'b>(text: &str, out: &'b mut [u8]) -> Option<&'b [u8]> {
     Some(&out[..bytes.len() / 2])
 }
 
+/// Whether lowercase hex `text` spells exactly `bytes`; compares in place, at any length.
+fn hex_matches(text: &str, bytes: &[u8]) -> bool {
+    let digit = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    text.len() == 2 * bytes.len()
+        && text
+            .as_bytes()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .zip(bytes)
+            .all(|(pair, byte)| digit(pair[0]).zip(digit(pair[1])).is_some_and(|(high, low)| high << 4 | low == *byte))
+}
+
 /// Pushes `module[name]`, raw.
 ///
 /// # Safety
@@ -727,7 +744,8 @@ unsafe fn check_module(state: *mut ffi::lua_State) -> Result<c_int> {
             .and_then(Site::read)
             .ok_or_else(|| Error::runtime("__l3i_exports: the summary token is malformed"))?;
         let fail = |what: &str| {
-            let mut buffer = [0u8; 256];
+            // Only on failure: the specifier, at any length.
+            let mut buffer = vec![0u8; site.specifier.len() / 2];
             let specifier = unhex_into(site.specifier, &mut buffer).map_or("?".into(), String::from_utf8_lossy);
             Error::runtime(format!("{specifier}: {what}; compile the importer again"))
         };
@@ -761,7 +779,6 @@ unsafe fn check_module(state: *mut ffi::lua_State) -> Result<c_int> {
         if !known {
             for (name, kind, value) in &site.constants {
                 push_field(state, 1, name);
-                let mut buffer = [0u8; 1024];
                 let same = match *kind {
                     "n" => {
                         ffi::lua_type(state, -1) == ffi::LUA_TNUMBER
@@ -776,8 +793,7 @@ unsafe fn check_module(state: *mut ffi::lua_State) -> Result<c_int> {
                         let mut size = 0usize;
                         let at = ffi::lua_tolstring(state, -1, &mut size);
                         ffi::lua_type(state, -1) == ffi::LUA_TSTRING
-                            && unhex_into(value, &mut buffer)
-                                .is_some_and(|bytes| std::slice::from_raw_parts(at.cast::<u8>(), size) == bytes)
+                            && hex_matches(value, std::slice::from_raw_parts(at.cast::<u8>(), size))
                     }
                     _ => false,
                 };
@@ -845,10 +861,11 @@ unsafe fn check_module(state: *mut ffi::lua_State) -> Result<c_int> {
                 }
             }
             for path in &site.paths {
+                // `csrc/export_inlining.cpp` copies no function reading a longer path.
                 let mut buffer = [0u8; 256];
                 let path = unhex_into(path, &mut buffer).ok_or_else(|| fail("the summary token is malformed"))?;
-                let same = read_path(state, importer_env, path)
-                    && read_path(state, module_env, path)
+                let same = read_path(state, importer_env, path, false)
+                    && read_path(state, module_env, path, false)
                     && crate::sandbox::same_value(state, -1, -2);
                 ffi::lua_settop(state, importer_env);
                 if !same {
@@ -857,6 +874,16 @@ unsafe fn check_module(state: *mut ffi::lua_State) -> Result<c_int> {
                         String::from_utf8_lossy(path)
                     )));
                 }
+            }
+            // Every path reads the same: what they read through stays frozen from now on, for the
+            // host too (`Table::set_read_only`, `set_read_only_field` refuse a sealed table), so
+            // the copies may rely on it for as long as they live.
+            for path in &site.paths {
+                let mut buffer = [0u8; 256];
+                let path = unhex_into(path, &mut buffer).ok_or_else(|| fail("the summary token is malformed"))?;
+                read_path(state, importer_env, path, true);
+                read_path(state, module_env, path, true);
+                ffi::lua_settop(state, importer_env);
             }
         }
         if !known {
@@ -878,22 +905,36 @@ unsafe fn check_module(state: *mut ffi::lua_State) -> Result<c_int> {
 }
 
 /// Pushes what `path` (names joined by dots) reads in the sealed environment at `env`, and
-/// returns true, where each table it reads through after the environment is frozen, along its
-/// `__index` chain too, so the value cannot change; returns false otherwise, having pushed one
-/// value either way.
+/// returns true, where the value cannot change: the environment is sealed, and each table the
+/// path reads through after it, and each metatable whose `__index` it follows, is frozen. Pushes
+/// one value either way. With `pin`, each of those tables is recorded as sealed
+/// ([`crate::seal::pin`]), so the host cannot thaw it either.
 ///
 /// # Safety
-/// `state` is live with room for four values; `env` is an absolute index.
-unsafe fn read_path(state: *mut ffi::lua_State, env: c_int, path: &[u8]) -> bool {
+/// `state` is live inside a protected call with room for four values; `env` is an absolute index.
+unsafe fn read_path(state: *mut ffi::lua_State, env: c_int, path: &[u8], pin: bool) -> bool {
     unsafe {
         let top = ffi::lua_gettop(state);
         let stable = crate::seal::is_committed(state, env);
+        // A table after the environment's own chain must be frozen; the chain is the seal's.
+        let frozen = |step: usize| {
+            if step == 0 {
+                return true;
+            }
+            if ffi::lua_getreadonly(state, -1) == 0 {
+                return false;
+            }
+            if pin {
+                crate::seal::pin(state, -1);
+            }
+            true
+        };
         ffi::lua_pushvalue(state, env);
         for (step, part) in path.split(|byte| *byte == b'.').enumerate() {
             // Stack: current. Walk its table-valued `__index` chain with raw reads.
             let mut found = false;
             for _ in 0..16 {
-                if ffi::lua_type(state, -1) != ffi::LUA_TTABLE || (step > 0 && ffi::lua_getreadonly(state, -1) == 0) {
+                if ffi::lua_type(state, -1) != ffi::LUA_TTABLE || !frozen(step) {
                     break;
                 }
                 ffi::lua_pushlstring(state, part.as_ptr().cast(), part.len());
@@ -907,6 +948,10 @@ unsafe fn read_path(state: *mut ffi::lua_State, env: c_int, path: &[u8]) -> bool
                     ffi::lua_pop(state, 1);
                     ffi::lua_pushnil(state);
                     found = true;
+                    break;
+                }
+                // A metatable that is not frozen could take another `__index`.
+                if !frozen(step) {
                     break;
                 }
                 ffi::lua_rawgetfield(state, -1, c"__index".as_ptr());

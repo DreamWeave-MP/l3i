@@ -670,3 +670,49 @@ export function fine(x) return x end
     );
     assert_eq!(modules.run::<f64>(&importer, &[("m", &instance)]), 14.0);
 }
+
+/// The guard compares a string constant of any length.
+#[test]
+fn a_long_string_constant_is_compared_whole() {
+    let module = format!("export const DESCRIPTION = '{}'\nexport function id(x) return x end", "d".repeat(5000));
+    let (runtime, sandbox) = sandboxed(NativeCodeMode::Off);
+    let modules = Modules { runtime: &runtime, sandbox: &sandbox };
+    let instance = modules.instance(&modules.template("m", &module));
+    let listed = summary(&module);
+    assert_eq!(listed.constants().collect::<Vec<_>>(), ["DESCRIPTION"]);
+    let importer = modules.specialized("importer", "local M = require('m') return #M.DESCRIPTION", &[("m", &listed)]);
+    assert_eq!(importer.export_uses().len(), 1);
+    assert_eq!(modules.run::<f64>(&importer, &[("m", &instance)]), 5000.0);
+}
+
+/// A copy reads a host table through a global path: once the guard has checked it, the table
+/// stays frozen for the host too, so the copy cannot go stale.
+#[test]
+fn a_table_a_copy_reads_through_stays_frozen() {
+    let (runtime, sandbox) = {
+        let policy = RuntimePolicy::new();
+        let plan = RuntimePlan::builder().policy(policy).extension(ExportsExtension).finalize().unwrap();
+        let runtime = Runtime::from_plan(&plan).unwrap();
+        let config = Table::new(&runtime.stack(), 0, 1).unwrap();
+        {
+            let stack = runtime.stack();
+            config.set(&stack, "scale", &3).unwrap();
+            // Frozen by the host, which could thaw it again (a view's backing alone would not be
+            // frozen, and the guard would refuse the path).
+            stack.with_frame(|frame| config.push_to(frame)?.set_read_only(true)).unwrap();
+        }
+        runtime.set_global("config", &config).unwrap();
+        let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
+        (runtime, sandbox)
+    };
+    let config = Table::from_value(runtime.global("config").unwrap()).unwrap();
+    let thaw = |config: &Table| runtime.stack().with_frame(|frame| config.push_to(frame)?.set_read_only(false));
+    let modules = Modules { runtime: &runtime, sandbox: &sandbox };
+    let module = "export function scaled(x) return x * config.scale end";
+    let instance = modules.instance(&modules.template("m", module));
+    let importer =
+        modules.specialized("importer", "local M = require('m') return M.scaled(2)", &[("m", &summary(module))]);
+    assert_eq!(importer.export_uses().len(), 1);
+    assert_eq!(modules.run::<f64>(&importer, &[("m", &instance)]), 6.0);
+    assert!(thaw(&config).is_err(), "the host thawed a table a copy reads through");
+}

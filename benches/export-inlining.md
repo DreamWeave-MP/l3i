@@ -171,11 +171,16 @@ raises "compile the importer again" unless:
    slots, call feedback slots, coverage counters, userdata access opcodes) are left out, so a
    module that already ran still matches (`a_module_that_has_run_still_matches`). Each helper a
    copy calls is reached through the original's upvalue and checked the same way;
-4. every global path a copy reads reads the same value, through tables that are frozen, in the
-   importer's environment and the module's. The environments are sealed at first load, so this
-   holds for the importer instance's life; it is checked per importer instance, since two
-   instances can be given different environments
-   (`a_global_the_environments_read_differently_raises`).
+4. every global path a copy reads reads the same value in the importer's environment and the
+   module's, where each environment is sealed and every table the path reads through after it,
+   and every metatable whose `__index` it follows, is frozen. It is checked per importer
+   instance, since two instances can be given different environments
+   (`a_global_the_environments_read_differently_raises`). Frozen is not yet permanent: the host
+   can thaw a table it froze. So once the paths agree, the guard records each table and
+   metatable they read through as sealed, and `Table::set_read_only(false)` and
+   `set_read_only_field` refuse it from then on (`a_table_a_copy_reads_through_stays_frozen`).
+   A path through a read-only view stops at the view's backing table, which the host keeps
+   writable; such a copy raises at the `require`.
 
 A match of 1 to 3 is remembered per table in a weak-keyed registry memo, so further importer
 instances against the same module instance check only 4 and bind. The guard then returns the
