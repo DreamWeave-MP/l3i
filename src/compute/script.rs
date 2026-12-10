@@ -8,14 +8,16 @@
 
 use std::sync::Arc;
 
-use crate::bind::{Call, StackResults, VarArgs};
+use crate::bind::{Call, ParamItem, StackResults, VarArgs};
 use crate::compute::kernels::Inline;
 use crate::compute::{
-    AdamW, Budget, Domain, Executor, Expr, Limits, Map, Numeric, Pair, Program, Reduce, Shape, Tensor, View, random,
+    AdamW, Budget, Domain, Executor, Expr, Limits, Map, Numeric, Pair, Program, Reduce, Shape, Tensor, View,
+    checkpoint, random,
 };
-use crate::convert::{BufferView, Exact, NewBuffer};
+use crate::convert::{BufferView, Exact, FromView, NewBuffer};
 use crate::error::{Error, Result};
 use crate::extension::{Extension, ExtensionDescriptor, InstallContext, TagPolicy, UserdataBuilder};
+use crate::stack::{Scope, ValueView};
 use crate::userdata::{Owned, Userdata, push_owned};
 
 const EXTENSION_ID: &str = "dream.compute";
@@ -249,6 +251,51 @@ fn run_buffers_into(
         program.run_into(&views, out.bytes_mut_unchecked())
     }
 }
+/// `compute.save(tensors)`: the checkpoint of a table of tensors by name, as a new buffer, and its hash
+/// as the hexadecimal digits a record cites.
+fn save_tensors(call: &Call<'_>, tensors: ValueView<'_>) -> Result<StackResults> {
+    let table = tensors.as_table()?;
+    let mut frame = call.frame();
+    let mut held: Vec<(String, usize, usize, Vec<u8>)> = Vec::new();
+    table.for_each(&frame, |_, name, tensor| {
+        // A key that is not a string is refused as it is: nothing here converts it where it lies.
+        let name = <&str>::from_view(name).map_err(|_| Error::runtime("save takes a table of tensors by name"))?;
+        let tensor = <&ScriptTensor as ParamItem>::read_slot(tensor)?;
+        let (rows, cols) = tensor.tensor.shape().dims();
+        held.push((name.to_owned(), rows, cols, tensor.tensor.readback()?));
+        Ok(())
+    })?;
+    let entries: Vec<checkpoint::Entry<'_>> = held
+        .iter()
+        .map(|(name, rows, cols, bytes)| checkpoint::Entry { name, rows: *rows, cols: *cols, bytes })
+        .collect();
+    let bytes = checkpoint::save(&entries)?;
+    let hash = checkpoint::load(&bytes)?.hash();
+    frame.push(&NewBuffer(bytes))?;
+    frame.push(checkpoint::hex(&hash).as_str())?;
+    frame.release();
+    Ok(StackResults)
+}
+
+/// `compute.load(bytes)`: a table of new tensors by name, each a copy charged to `budget` until it is
+/// collected, and the checkpoint's hash. Nothing is made unless the whole checkpoint reads.
+fn load_tensors(call: &Call<'_>, budget: &Arc<Budget>, bytes: &BufferView<'_>) -> Result<StackResults> {
+    // SAFETY: nothing writes the buffer while this slice lives. This call runs no script, what it
+    // pushes are new values, a collection it asks for runs destructors that never call the Lua API,
+    // and the argument's slot keeps the buffer where it is.
+    let read = checkpoint::load(unsafe { bytes.bytes_unchecked() })?;
+    let mut frame = call.frame();
+    let table = frame.push_table(0, read.entries().len().min(1024))?;
+    for entry in read.entries() {
+        let tensor = collecting(call, budget, || Tensor::import(entry.bytes, entry.shape(), budget))?;
+        push_owned(&frame, ScriptTensor { tensor, budget: budget.clone() })?;
+        table.raw_set(&frame, entry.name)?;
+    }
+    frame.push(checkpoint::hex(&read.hash()).as_str())?;
+    frame.release();
+    Ok(StackResults)
+}
+
 /// The last counter a script is given: past 2^53 a number no longer holds every integer.
 const LAST_COUNTER: u64 = 1 << 53;
 
@@ -869,6 +916,12 @@ impl Extension for ComputeExtension {
             .installed("f32")
             .signature("(bytes: buffer, rows: number, cols: number) -> dream_compute_Tensor")
             .doc("A tensor holding a copy of a buffer's little-endian f32 elements in row-major order, charged until collected.")
+            .installed("save")
+            .signature("(tensors: { [string]: dream_compute_Tensor }) -> (buffer, string)")
+            .doc("A checkpoint of the tensors under their names, as a new buffer, and its SHA-256 as 64 hexadecimal digits. The same names, shapes and elements are the same bytes and the same hash, in whatever order the table gives them.")
+            .installed("load")
+            .signature("(bytes: buffer) -> ({ [string]: dream_compute_Tensor }, string)")
+            .doc("The tensors of a checkpoint by name, each a copy charged until collected, and the checkpoint's hash. Raises, having made nothing, unless every byte is what its hash says and the layout holds.")
             .installed("uniform")
             .signature("(out: buffer, seed: number, counter: number, least: number?, most: number?) -> number")
             .doc("Fills a buffer of little-endian f32 with values spread evenly from least, 0 unless given, up to most, 1 unless given, and gives the counter the next fill may begin at. The values are a function of the seed and the counter alone, the same on every machine: Philox4x32-10, a block of four elements to each counter.")
@@ -923,6 +976,10 @@ impl Extension for ComputeExtension {
                 Ok::<_, Error>(Owned(ScriptTensor { tensor, budget: import_budget.clone() }))
             },
         )?;
+        module.function("save", save_tensors)?;
+        let load_budget = budget.clone();
+        module
+            .function("load", move |call: &Call<'_>, bytes: BufferView<'_>| load_tensors(call, &load_budget, &bytes))?;
         module.function(
             "uniform",
             |mut out: BufferView<'_>, seed: Exact<u64>, counter: Exact<u64>, least: Option<f32>, most: Option<f32>| {

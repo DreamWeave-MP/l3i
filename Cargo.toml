@@ -209,7 +209,7 @@ bytes-regex = ["bytes", "dep:regex"]
 data = []
 # The CPU compute engine (`compute`): typed f32 graphs compiled to reusable plans over precompiled
 # native kernels, with no runtime code generation.
-compute = []
+compute = ["dep:sha2"]
 # What compute's tests and benches need beyond the engine: the reference oracle, generated-code
 # comparators and shared workloads.
 compute-testing = ["compute", "data"]

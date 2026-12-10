@@ -82,6 +82,37 @@ fn a_refused_call_collects_garbage_retries_and_otherwise_raises_recoverably() {
 }
 
 #[test]
+fn a_checkpoint_is_loaded_within_the_budget_or_not_at_all() {
+    let runtime = Runtime::from_plan(&limited(3900, 64, 8)).unwrap();
+    runtime
+        .exec(
+            "local a, b = compute.f32(buffer.create(1600), 20, 20), compute.f32(buffer.create(1200), 10, 30)
+             saved = compute.save({ a = a, b = b })
+             -- With both still held there is no room for the first copy.
+             local ok, message = pcall(compute.load, saved)
+             assert(not ok and string.find(message, 'budget', 1, true), message)
+             assert(compute.used() == 2800)
+             -- With one held there is room for the first copy and not the second: the first is not kept.
+             a = nil
+             local ok2, message2 = pcall(compute.load, saved)
+             assert(not ok2 and string.find(message2, 'budget', 1, true), message2)
+             held = b",
+        )
+        .unwrap();
+    runtime.collect_garbage();
+    runtime
+        .exec(
+            "assert(compute.used() == 1200, compute.used())
+             -- With neither held, what the load is refused it finds by collecting, and asking again.
+             held = nil
+             local loaded = compute.load(saved)
+             assert(compute.used() == 2800, compute.used())
+             assert(buffer.len(loaded.a:read()) == 1600 and buffer.len(loaded.b:read()) == 1200)",
+        )
+        .unwrap();
+}
+
+#[test]
 fn graph_limits_are_the_hosts_and_come_back_when_collected() {
     let (budget, domain) = (Budget::new(1024), Domain::new(4, 1));
     let runtime = Runtime::from_plan(&plan(ComputeExtension::shared(budget, domain.clone()))).unwrap();
@@ -263,6 +294,7 @@ fn run() -> l3i::Result<()> {
     runtime.exec(include_str!("compute/gradients.jsl"))?;
     runtime.exec(include_str!("compute/training.jsl"))?;
     runtime.exec(include_str!("compute/random.jsl"))?;
+    runtime.exec(include_str!("compute/checkpoint.jsl"))?;
     #[cfg(feature = "jit")]
     assert!(runtime.native_code().unwrap().execution_stats(&runtime.stack()).regular_blocks_executed > 0);
     runtime.collect_garbage();
