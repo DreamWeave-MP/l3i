@@ -249,65 +249,88 @@ fn run_buffers_into(
         program.run_into(&views, out.bytes_mut_unchecked())
     }
 }
-/// `program:runInto` for a program of several outputs, from its arguments as they arrive: every buffer
-/// in one list. Kept out of the call for one output, which it would otherwise cost the moves.
+/// `program:runInto(out, ..., a, b, ...)` for a program of several outputs, from its arguments as they
+/// arrive: a buffer for each output, then one for each input, all borrowed for this call and never
+/// retained. Kept out of the call for one output, which it would otherwise cost the moves.
 #[cold]
 #[inline(never)]
 fn run_buffers_listed<'a>(
     program: &ScriptProgram,
     call: &Call<'_>,
-    out: BufferView<'a>,
-    named: [Option<BufferView<'a>>; 3],
-    rest: Vec<BufferView<'a>>,
+    mut out: BufferView<'a>,
+    mut named: [Option<BufferView<'a>>; 3],
+    mut rest: Vec<BufferView<'a>>,
 ) -> Result<()> {
     // A buffer left out ends the list, as it does where there is one output.
     let leading = named.iter().take_while(|buffer| buffer.is_some()).count();
     if named[leading..].iter().any(Option::is_some) || (leading != named.len() && !rest.is_empty()) {
         return Err(Error::runtime("output and input set mismatch"));
     }
-    let mut given: Vec<BufferView<'_>> = std::iter::once(out).chain(named.into_iter().flatten()).chain(rest).collect();
-    collecting(call, &program.budget, || run_buffers_into_each(program, &mut given))
-}
-/// `program:runInto(out, ..., a, b, ...)` for a program of several outputs: a buffer for each output,
-/// then one for each input, all borrowed for this call and never retained.
-fn run_buffers_into_each(program: &ScriptProgram, given: &mut [BufferView<'_>]) -> Result<()> {
     let slots = &program.slots;
     let count = program.program.outputs().len();
-    if given.len() != count + slots.len() {
-        return Err(Error::runtime("output and input set mismatch"));
-    }
-    let (outs, inputs) = given.split_at_mut(count);
-    // SAFETY: no Lua runs and no other view writes between here and the end of `run_into` below. An
-    // exclusive slice is only made after every output's byte range is shown disjoint from every other
-    // output's and from every input's, so this holds for any `BufferView`, including sub-ranges of one
-    // buffer. Inputs only read, so they may overlap each other.
-    unsafe {
-        for (nth, out) in outs.iter().enumerate() {
-            let target = out.bytes_unchecked();
-            if outs[..nth].iter().any(|other| overlaps(other.bytes_unchecked(), target)) {
-                return Err(Error::runtime("output buffer aliases another output"));
-            }
+    collecting(call, &program.budget, || {
+        if 1 + leading + rest.len() != count + slots.len() {
+            return Err(Error::runtime("output and input set mismatch"));
         }
-        let mut views: Inline<View<'_>, 8> = Inline::new();
-        for (input, (shape, bytes)) in inputs.iter().zip(slots.iter()) {
-            let held = input.bytes_unchecked();
-            if outs.iter().any(|out| overlaps(held, out.bytes_unchecked())) {
-                return Err(Error::runtime("output buffer aliases an input"));
+        // The first `count` buffers are the outputs, wherever among the named ones and the others that ends.
+        let (named_outs, named_inputs) = named.split_at_mut(leading.min(count - 1));
+        let (rest_outs, rest_inputs) = rest.split_at_mut((count - 1).saturating_sub(leading));
+        // SAFETY: no Lua runs and no other view writes between here and the end of `run_into_each` below.
+        // An exclusive slice is only made after every output's byte range is shown disjoint from every
+        // other output's and from every input's, and after the shared slices the outputs were compared
+        // by are done with, so this holds for any `BufferView`, including sub-ranges of one buffer.
+        // Inputs only read, so they may overlap each other.
+        unsafe {
+            // Filled where it lies: a list of views is large to hand back from a block.
+            let mut views: Inline<View<'_>, 8> = Inline::new();
+            {
+                let outs: Inline<&[u8], 8> = std::iter::once(&out)
+                    .chain(named_outs.iter().flatten())
+                    .chain(rest_outs.iter())
+                    .map(|out| out.bytes_unchecked())
+                    .collect();
+                for (nth, target) in outs.iter().enumerate() {
+                    if outs[..nth].iter().any(|other| overlaps(other, target)) {
+                        return Err(Error::runtime("output buffer aliases another output"));
+                    }
+                }
+                for (input, (shape, bytes)) in named_inputs.iter().flatten().chain(rest_inputs.iter()).zip(slots.iter())
+                {
+                    let held = input.bytes_unchecked();
+                    if outs.iter().any(|out| overlaps(held, out)) {
+                        return Err(Error::runtime("output buffer aliases an input"));
+                    }
+                    if held.len() != *bytes {
+                        return Err(Error::runtime("input byte size mismatch"));
+                    }
+                    views.push(View {
+                        bytes: held,
+                        shape: *shape,
+                        offset: 0,
+                        strides: [shape.dims().1 * 4, 4],
+                        prepared: None,
+                    });
+                }
             }
-            if held.len() != *bytes {
-                return Err(Error::runtime("input byte size mismatch"));
-            }
-            views.push(View {
-                bytes: held,
-                shape: *shape,
-                offset: 0,
-                strides: [shape.dims().1 * 4, 4],
-                prepared: None,
-            });
+            // A few outputs are listed on the stack, and more than that in a list of their own.
+            let outs = std::iter::once(&mut out)
+                .chain(named_outs.iter_mut().flatten())
+                .chain(rest_outs.iter_mut())
+                .map(|out| out.bytes_mut_unchecked());
+            let mut few: [&mut [u8]; 4] = [&mut [], &mut [], &mut [], &mut []];
+            let mut many = Vec::new();
+            let targets: &mut [&mut [u8]] = if count <= few.len() {
+                for (place, out) in few.iter_mut().zip(outs) {
+                    *place = out;
+                }
+                &mut few[..count]
+            } else {
+                many.extend(outs);
+                &mut many
+            };
+            program.program.run_into_each(&views, targets, &program.budget, program.executor.as_deref())
         }
-        let mut targets: Vec<&mut [u8]> = outs.iter_mut().map(|out| out.bytes_mut_unchecked()).collect();
-        program.program.run_into_each(&views, &mut targets, &program.budget, program.executor.as_deref())
-    }
+    })
 }
 /// The place of a view not made yet.
 const UNFILLED: View<'static> = View { bytes: &[], shape: Shape::Scalar, offset: 0, strides: [0, 0], prepared: None };

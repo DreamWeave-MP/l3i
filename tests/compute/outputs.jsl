@@ -50,6 +50,22 @@ for _,compile in {compute.compile,compute.compileFast} do
  turned:runInto(p,h,again,at,input,weights,bias)
  same(p,{-2,3,-2,6}) same(h,{1,0,1,2}) same(again,{-2,3,-2,6}) same(at,{0,1})
  assert(select('#',turned:run(tx,tw,tb))==4)
+ -- More outputs than a call names are taken from the buffers after them, and held to the same rules.
+ local six=compile(pre,hidden,best,best,hidden,pre)
+ local o={buffer.create(16),buffer.create(16),buffer.create(8),buffer.create(8),buffer.create(16),buffer.create(16)}
+ six:runInto(o[1],o[2],o[3],o[4],o[5],o[6],input,weights,bias)
+ same(o[1],{-2,3,-2,6}) same(o[2],{1,0,1,2}) same(o[3],{0,1}) same(o[4],{0,1}) same(o[5],{1,0,1,2}) same(o[6],{-2,3,-2,6})
+ for _,out in o do buffer.fill(out,0,0x55) end
+ local spare=buffer_of({1,-1,0,2,-1,0})
+ refused(function() six:runInto(o[1],o[2],o[3],o[4],o[5],o[5],input,weights,bias) end,'output buffer aliases another output')
+ refused(function() six:runInto(o[1],o[2],o[3],o[4],o[5],spare,input,spare,bias) end,'output buffer aliases an input')
+ refused(function() six:runInto(o[1],o[2],o[3],o[4],o[5],o[6],input,weights) end,'output and input set mismatch')
+ refused(function() six:runInto(o[1],o[2],o[3],o[4],o[5],buffer.create(12),input,weights,bias) end,'output byte size mismatch')
+ refused(function() six:runInto(o[1],o[2],o[3],o[4],o[5],o[6],input,weights,buffer.create(12)) end,'input byte size mismatch')
+ for _,out in o do
+  for i=0,buffer.len(out)-1 do assert(buffer.readu8(out,i)==0x55) end
+ end
+ same(spare,{1,-1,0,2,-1,0})
  -- One expression compiled by the module is the program its own compile gives.
  local one=compile(hidden)
  local out=buffer.create(16)
