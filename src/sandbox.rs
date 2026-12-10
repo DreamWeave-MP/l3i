@@ -601,52 +601,52 @@ impl Sandbox {
             return Err(Error::logic("Script environment belongs to a different Lua state"));
         }
         scope.with_frame(|frame| {
-            // One protected call seals the destination and compares the imports the template
-            // resolved when it loaded, which a clone keeps, with what they resolve to there now;
-            // where one differs, the chunk is loaded anew there instead.
-            let mut agree = false;
+            // One protected call seals the destination, compares the imports the template
+            // resolved when it loaded, which a clone keeps, with what they resolve to there now,
+            // and clones the template where they all agree. Cloning allocates, so it belongs in
+            // the protected call too. Where an import differs, the chunk is loaded anew instead.
+            template.closure.push_to(frame)?;
             template.imports.push_to(frame)?;
             let operands = match env {
                 Some(env) => {
                     env.push_to(frame)?;
-                    2
+                    3
                 }
-                None => 1,
+                None => 2,
             };
-            // SAFETY: the operands are on top: the import list, then the destination unless it is the
-            // thread's globals. The body seals the destination, reads both and pops them; it
-            // raises where the destination cannot be sealed and on out of memory.
+            // SAFETY: the operands are on top: the template, the import list, then the
+            // destination unless it is the thread's globals. The body seals the destination,
+            // reads the list, and leaves one value in place of the operands: the clone, or nil
+            // where the imports disagree. It raises where the destination cannot be sealed and on
+            // out of memory.
             unsafe {
-                frame.raising(operands, 0, |state| {
+                frame.raising(operands, 1, |state| {
                     let top = ffi::lua_gettop(state);
-                    if operands == 1 {
+                    let first = top + 1 - operands;
+                    if operands == 2 {
                         ffi::lua_pushvalue(state, ffi::LUA_GLOBALSINDEX);
                     } else if !ffi::lua_istable(state, -1) {
                         ffi::luaL_errorL(state, c"an environment must be a table".as_ptr());
                     }
                     let dest = ffi::lua_gettop(state);
                     crate::seal::seal(state, dest);
-                    agree = Template::imports_agree(state, top + 1 - operands, dest);
-                    ffi::lua_settop(state, top - operands);
-                    0
+                    if Template::imports_agree(state, first + 1, dest) {
+                        // The clone takes the thread's globals; a given environment replaces them.
+                        ffi::lua_clonefunction(state, first);
+                        if operands == 3 {
+                            ffi::lua_pushvalue(state, dest);
+                            ffi::lua_setfenv(state, -2);
+                        }
+                    } else {
+                        ffi::lua_pushnil(state);
+                    }
+                    ffi::lua_replace(state, first);
+                    ffi::lua_settop(state, first);
+                    1
                 })?;
             }
-            if !agree {
+            if frame.top_value().is_nil() {
                 return Self::load_anew(frame, template, env);
-            }
-            template.closure.push_to(frame)?;
-            let state = frame.state();
-            // SAFETY: the template is a Lua closure (luau_load made it); clonefunction pushes the
-            // clone, the original is removed, and setfenv pops the env.
-            unsafe {
-                ffi::lua_clonefunction(state, -1);
-                ffi::lua_remove(state, -2);
-                if let Some(env) = env {
-                    env.push_to(frame)?;
-                    if ffi::lua_setfenv(state, -2) == 0 {
-                        return Err(Error::logic("Unable to set the script environment"));
-                    }
-                }
             }
             Function::from_value(Value::store(frame.top_value())?)
         })

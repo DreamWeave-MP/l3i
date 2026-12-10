@@ -155,7 +155,8 @@ receives each `print` line, already tab-joined and prefixed with the instance's 
   Numbers and vectors compare by representation (`0` is not `-0`), anything else by identity. A
   path whose value differs, whose table the host changed since the load, or that cannot be read
   without running code gets the chunk loaded anew against the destination, natively compiled
-  again when the template was, as initialization. OpenMW loads
+  again when the template was, as initialization. The clone is made in the same protected call as
+  the seal and the check, so running out of memory while instantiating is an error. OpenMW loads
   templates on a thread with empty, unsafe globals and looks every import up at run time.
 
 `SandboxOptions` holds the compile options for templates and three compatibility switches:

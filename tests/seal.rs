@@ -383,3 +383,40 @@ fn a_thread_reserves_a_level_for_its_proxy() {
     thread.sandbox(&runtime.stack()).unwrap();
     assert!(run(&runtime, &thread, "return not rawequal(getfenv(1), globals) and x == 1"));
 }
+
+/// Instantiating allocates the clone: out of memory is an error, at host level as anywhere. The
+/// limit steps up from what is in use, so that some step fails each allocation instantiating
+/// makes, the clone's included.
+#[test]
+fn instantiating_out_of_memory_is_an_error() {
+    let runtime = Runtime::new().unwrap();
+    let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
+    let template = sandbox.load_template(&runtime, "t", "return 1").unwrap();
+    // The base environment's libraries reach the environment, as they reach an instance.
+    let env = l3i::value::Table::from_value(
+        runtime
+            .load_function("return function(base) return setmetatable({}, {__index = base}) end")
+            .unwrap()
+            .invoke(&runtime.stack(), (sandbox.base_env(),))
+            .unwrap(),
+    )
+    .unwrap();
+    sandbox.instantiate(&runtime, &template, Some(&env)).unwrap();
+    let (mut failed, mut made) = (0, 0);
+    for headroom in (0..4096).step_by(8) {
+        let mut limits = runtime.limits();
+        limits.memory_bytes = runtime.total_bytes() + headroom;
+        runtime.set_limits(limits);
+        match sandbox.instantiate(&runtime, &template, Some(&env)) {
+            Ok(_) => made += 1,
+            Err(error) => {
+                assert!(error.to_string().contains("memory"), "{error}");
+                failed += 1;
+            }
+        }
+        let mut limits = runtime.limits();
+        limits.memory_bytes = 0;
+        runtime.set_limits(limits);
+    }
+    assert!(failed > 0 && made > 0, "{failed} failed, {made} made");
+}
