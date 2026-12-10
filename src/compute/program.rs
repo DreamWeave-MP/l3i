@@ -934,9 +934,9 @@ impl Small {
                 }
                 Does::Scatter { updates, indices, count, rows, cols } => {
                     let (updates, indices) = (from(*updates, count * cols * 4), from(*indices, count * 4));
-                    let update = |n: usize, col: usize| f32::from_le_bytes(updates[n * cols + col]);
+                    let add = |n: usize, sums: &mut [Element]| gather::add_row(sums, &updates[n * cols..][..*cols]);
                     let (sums, _) = target.as_chunks_mut::<4>();
-                    gather::scatter_add(|n| f32::from_le_bytes(indices[n]), *count, *rows, *cols, update, sums);
+                    gather::scatter_add(|n| f32::from_le_bytes(indices[n]), *count, *rows, *cols, add, sums);
                 }
                 Does::Stacked { above, below, split } => {
                     let (first, second) = target.split_at_mut(*split);
@@ -2005,8 +2005,13 @@ impl Program {
                 Work::Scatter { updates, indices, shape, count } => {
                     let (updates, indices) = (view_of(*updates), view_of(*indices));
                     let (rows, cols) = shape.dims();
+                    let add = |n: usize, sums: &mut [Element]| {
+                        for (col, sum) in sums.iter_mut().enumerate() {
+                            *sum = (f32::from_le_bytes(*sum) + updates.at(n, col)).to_le_bytes();
+                        }
+                    };
                     let (sums, _) = target.as_chunks_mut::<4>();
-                    gather::scatter_add(|n| indices.at(n, 0), *count, rows, cols, |n, col| updates.at(n, col), sums);
+                    gather::scatter_add(|n| indices.at(n, 0), *count, rows, cols, add, sums);
                 }
                 Work::Stack { above, below, shape, over } => {
                     let (first, second) = target.split_at_mut(over * shape.dims().1 * 4);

@@ -35,15 +35,26 @@ pub(crate) fn gather(
     }
 }
 
+/// Adds each element of `update` to the element of `sums` in its column, rounded. A plain loop: eight
+/// columns at once in a block of their own measured slower on a row of twelve, as the row reductions'
+/// blocks did.
+#[inline(always)]
+pub(crate) fn add_row(sums: &mut [Element], update: &[Element]) {
+    for (sum, update) in sums.iter_mut().zip(update) {
+        *sum = (f32::from_le_bytes(*sum) + f32::from_le_bytes(*update)).to_le_bytes();
+    }
+}
+
 /// `out`, of `rows` rows of `cols` columns, is every row of `count` updates added to the row its index
 /// names: from `+0`, one update after another in the updates' own order, each addition rounded.
-/// Element `col` of update `n` is `update(n, col)`. If any index names no row, every element is NaN.
+/// `add(n, sums)` adds update `n` to the row of sums it is given, a column at a time. If any index
+/// names no row, every element is NaN.
 pub(crate) fn scatter_add(
     indices: impl Fn(usize) -> f32,
     count: usize,
     rows: usize,
     cols: usize,
-    update: impl Fn(usize, usize) -> f32,
+    mut add: impl FnMut(usize, &mut [Element]),
     out: &mut [Element],
 ) {
     if (0..count).any(|n| named(indices(n), rows).is_none()) {
@@ -53,8 +64,6 @@ pub(crate) fn scatter_add(
     out.fill(0.0f32.to_le_bytes());
     for n in 0..count {
         let Some(to) = named(indices(n), rows) else { continue };
-        for (col, slot) in out[to * cols..][..cols].iter_mut().enumerate() {
-            *slot = (f32::from_le_bytes(*slot) + update(n, col)).to_le_bytes();
-        }
+        add(n, &mut out[to * cols..][..cols]);
     }
 }
