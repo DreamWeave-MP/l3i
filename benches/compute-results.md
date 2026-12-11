@@ -118,19 +118,35 @@ Exact against an independent i128 oracle, at the extremes and past where a parti
 
 None of this says how well a real model survives quantizing, which isn't tested.
 
-At a game's sizes the integer kernels lose to f32. A layer of 8x12 (`compute-results/integer-calls.txt`,
-the lowest of five pinned rounds on a quiet machine):
+At a game's sizes, a layer of 8x12 (`compute-results/integer-small-calls.txt`, the lowest of five pinned
+rounds for each branch, at loads of 3.3 to 6.8 with another session working, so a few cycles either way are
+noise; the cycles and instructions are the bench's own counters):
 
-| Product of 8x12 by 12 | From Rust: cycles | instructions | From JSL, less the loop |
-|---|---:|---:|---:|
-| f32, `matmul` 8x12x1 | 95 | 328 | 338 |
-| int8, `matvecInt8` | 427 | 1,595 | 628 |
-| int4, `matvecInt4`, a scale for four rows | 335 | 1,173 | 561 |
+| Product of 8x12 by 12 | From Rust: cycles | instructions | From JSL, less the loop | Before (S13): Rust | JSL |
+|---|---:|---:|---:|---:|---:|
+| f32, `matmul` 8x12x1 | 96 | 328 | 341 | 96 | 341 |
+| int8, `matvecInt8` | 131 | 364 | 299 | 428 | 642 |
+| int4, `matvecInt4`, a scale for four rows | 157 | 554 | 359 | 343 | 568 |
 
-The kernels were written for rows a thousand wide, where they read a quarter or an eighth of the weight
-memory. For each row they set up a sum in vector registers, run it twelve elements, and add it across, and
-`matvec` checks every scale before it starts; at twelve elements that is most of the work. Where the cycles
-go was not tallied. Quantizing a layer this small saves its memory and costs time.
+The kernels were written for rows a thousand wide. Executed instructions, counted one by one under gdb,
+showed where a short row's cycles went: of int8's 1,595, 1,201 were the kernel setting up a sum for each row,
+running it twelve elements and adding it across, about 30 classified each scale's bits to ask whether it was
+finite, and the rest copied and checked. Rows of fewer than sixteen weights (int4: at most sixteen) now go
+eight at a time: the activations are widened once, padded with zeros, each row's sixteen bytes are read from
+where it starts (the bytes past it meet zeros), the last row reads the sixteen that end where it does
+against activations moved to meet them, the eight sums stay in registers and are added across together, and
+the eight are scaled in f64 four at a time. The bits are the same: each total is exact, then multiplied by
+its scale times the activation scale and rounded once, as before. A scale is checked with two comparisons the
+compiler vectorizes.
+
+From JSL int8 now costs less than the f32 product and int4 a little more. From Rust f32 stays ahead, and the
+counters say why. int8's 364 instructions are 128 in `matvec_with`, which checks the shapes, all eight
+scales and the instruction set on every call, 185 in the kernel and 13 in one copy; the f32 product's 328
+include no such checks, because its `Program` made them once when it was compiled. And int8's instructions
+run at 2.8 a cycle against f32's 3.4: each group of rows is one chain of dependent steps (widen, multiply-add,
+three levels of adding across, convert to f64, two products, convert to f32), where f32's products are
+independent fused multiply-adds. A prepared int8 matrix whose scales are checked once would remove the
+first part; it is not built.
 
 ### What preparing costs
 

@@ -223,54 +223,211 @@ fn matvec_native(weights: &[i8], input: &[i8], scales: &[f64], input_scale: f64,
         out.fill(0.0);
         return;
     }
-    let k = input.len();
-    let mut row = 0;
-    while out.len() - row >= SHARED {
-        let totals = rows_native(std::array::from_fn(|r| &weights[(row + r) * k..][..k]), input);
-        for (r, total) in totals.into_iter().enumerate() {
-            out[row + r] = scaled(total, scales[row + r], input_scale);
-        }
-        row += SHARED;
+    if input.len() < 16 {
+        matvec_short_native(weights, input, scales, input_scale, out);
+        return;
     }
-    for ((row, out), scale) in weights[row * k..].chunks_exact(k).zip(&mut out[row..]).zip(&scales[row..]) {
-        *out = scaled(dot_native(row, input), *scale, input_scale);
+    // Rows go eight at a time, and the last group of fewer as one too: the activations are widened once
+    // for every row of a group, and the group's sums are gathered across in one go.
+    for first in (0..out.len()).step_by(SHARED) {
+        let count = (out.len() - first).min(SHARED);
+        let totals = rows_native(weights, first, count, input);
+        for (r, total) in totals.into_iter().take(count).enumerate() {
+            out[first + r] = scaled(total, scales[first + r], input_scale);
+        }
     }
 }
 /// Rows of int8 weights one pass over the activations serves, which are then widened once for all.
 #[cfg(target_arch = "x86_64")]
 const SHARED: usize = 8;
-/// [`dot_native`] of each of `rows`, all as long as `input`.
+/// [`dot_native`] of `count` rows of `weights` from row `first`, each as long as `input`: the first
+/// `count` of the totals, the rest 0.
+///
+/// Activations short of a block of sixteen are widened from a copy padded with zeros, so a row's
+/// sixteen bytes from where its own short tail begins may run on into the next row's: each byte past
+/// the tail meets a zero. Only a row too near the end of `weights` for that is copied.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 #[allow(clippy::cast_ptr_alignment)] // Every load below tolerates any alignment.
-fn rows_native(rows: [&[i8]; SHARED], input: &[i8]) -> [i64; SHARED] {
+fn rows_native(weights: &[i8], first: usize, count: usize, input: &[i8]) -> [i64; SHARED] {
     use std::arch::x86_64::{
         __m128i, _mm_loadu_si128, _mm256_add_epi32, _mm256_cvtepi8_epi16, _mm256_madd_epi16, _mm256_setzero_si256,
     };
+    let k = input.len();
+    let row = |r: usize| &weights[(first + r) * k..][..k];
     let (blocks, tail) = input.as_chunks::<16>();
     let whole = blocks.len() * 16;
-    let row_blocks = rows.map(|row| row[..input.len()].as_chunks::<16>().0);
     let mut totals = [0i64; SHARED];
-    for first in (0..blocks.len()).step_by(PARTIAL / 16) {
+    for start in (0..blocks.len()).step_by(PARTIAL / 16) {
         // A lane gains 2^15 at most per block and there are 2^12 of them, so none comes near overflowing.
         let mut sums = [_mm256_setzero_si256(); SHARED];
-        for at in first..(first + PARTIAL / 16).min(blocks.len()) {
+        for (at, block) in blocks.iter().enumerate().skip(start).take(PARTIAL / 16) {
             // SAFETY: sixteen bytes of an array that long; these loads tolerate any alignment.
-            let x = _mm256_cvtepi8_epi16(unsafe { _mm_loadu_si128(blocks[at].as_ptr().cast::<__m128i>()) });
-            for (sum, row) in sums.iter_mut().zip(&row_blocks) {
-                // SAFETY: as above.
-                let w = unsafe { _mm_loadu_si128(row[at].as_ptr().cast::<__m128i>()) };
+            let x = _mm256_cvtepi8_epi16(unsafe { _mm_loadu_si128(block.as_ptr().cast::<__m128i>()) });
+            for (r, sum) in sums.iter_mut().enumerate().take(count) {
+                // SAFETY: bytes `at * 16` to `at * 16 + 16` of a row of `k >= whole` bytes; the load
+                // tolerates any alignment.
+                let w = unsafe { _mm_loadu_si128(row(r)[at * 16..].as_ptr().cast::<__m128i>()) };
                 *sum = _mm256_add_epi32(*sum, _mm256_madd_epi16(_mm256_cvtepi8_epi16(w), x));
             }
         }
-        for (total, sum) in totals.iter_mut().zip(sums) {
-            *total += lanes(sum);
+        for (total, sum) in totals.iter_mut().zip(across(sums)) {
+            *total += i64::from(sum);
         }
     }
-    for (total, row) in totals.iter_mut().zip(rows) {
-        *total += dot_body(&row[whole..], tail);
+    if !tail.is_empty() {
+        let mut padded = [0i8; 16];
+        padded[..tail.len()].copy_from_slice(tail);
+        // SAFETY: a local array of sixteen bytes; the load tolerates any alignment.
+        let x = _mm256_cvtepi8_epi16(unsafe { _mm_loadu_si128(padded.as_ptr().cast::<__m128i>()) });
+        // Fewer than sixteen products of at most 2^14 each: no lane comes near overflowing.
+        let mut sums = [_mm256_setzero_si256(); SHARED];
+        for (r, sum) in sums.iter_mut().enumerate().take(count) {
+            let at = (first + r) * k + whole;
+            let w = if at + 16 <= weights.len() {
+                // SAFETY: `at + 16 <= weights.len()`, checked above; the load tolerates any alignment.
+                unsafe { _mm_loadu_si128(weights[at..].as_ptr().cast::<__m128i>()) }
+            } else {
+                let mut copied = [0i8; 16];
+                copied[..tail.len()].copy_from_slice(&row(r)[whole..]);
+                // SAFETY: a local array of sixteen bytes; the load tolerates any alignment.
+                unsafe { _mm_loadu_si128(copied.as_ptr().cast::<__m128i>()) }
+            };
+            *sum = _mm256_madd_epi16(_mm256_cvtepi8_epi16(w), x);
+        }
+        for (total, sum) in totals.iter_mut().zip(across(sums)) {
+            *total += i64::from(sum);
+        }
     }
     totals
+}
+/// [`matvec_native`] for rows shorter than a block of sixteen, eight rows at a time: one widening of
+/// the activations, padded with zeros, for every row; a multiply-add of each row's sixteen bytes from
+/// its start, which may run on into the next row's, each byte past the row meeting a zero; and the eight
+/// rows' totals scaled together. A row too near the end of `weights` for sixteen bytes is copied.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::cast_ptr_alignment)] // Every load below tolerates any alignment.
+fn matvec_short_native(weights: &[i8], input: &[i8], scales: &[f64], input_scale: f64, out: &mut [f32]) {
+    use std::arch::x86_64::{__m128i, __m256i, _mm_loadu_si128, _mm256_cvtepi8_epi16, _mm256_madd_epi16};
+    let k = input.len();
+    // The activations after sixteen zeros: from byte 16 they are padded with zeros after, and from byte
+    // `k` with zeros before, ending where a row's last sixteen bytes end.
+    let mut padded = [0i8; 32];
+    padded[16..16 + k].copy_from_slice(input);
+    // SAFETY: sixteen bytes from 16 and from `k < 16` of a local array of 32; these loads tolerate any
+    // alignment.
+    let (x, x_end) = unsafe {
+        (
+            _mm256_cvtepi8_epi16(_mm_loadu_si128(padded[16..].as_ptr().cast::<__m128i>())),
+            _mm256_cvtepi8_epi16(_mm_loadu_si128(padded[k..].as_ptr().cast::<__m128i>())),
+        )
+    };
+    // Row `row`'s products, in lanes that each hold a sum of two, fewer than sixteen products of at most
+    // 2^14 each in all, so that every total fits an i32 exactly. A row with sixteen bytes from its start
+    // reads them; one at the end reads the sixteen ending where it does, against `x_end`.
+    let products = |row: usize| -> __m256i {
+        let at = row * k;
+        if at + 16 <= weights.len() {
+            // SAFETY: `at + 16 <= weights.len()`, checked above; the load tolerates any alignment.
+            _mm256_madd_epi16(
+                _mm256_cvtepi8_epi16(unsafe { _mm_loadu_si128(weights[at..].as_ptr().cast::<__m128i>()) }),
+                x,
+            )
+        } else if at + k >= 16 {
+            // SAFETY: bytes `at + k - 16` to `at + k <= weights.len()`; the load tolerates any alignment.
+            let w = unsafe { _mm_loadu_si128(weights[at + k - 16..].as_ptr().cast::<__m128i>()) };
+            _mm256_madd_epi16(_mm256_cvtepi8_epi16(w), x_end)
+        } else {
+            short_row_copied(&weights[at..at + k], x)
+        }
+    };
+    let mut first = 0;
+    while out.len() - first >= SHARED {
+        // Where the group's last row has sixteen bytes from its start, every row of it has: one check,
+        // and eight loads with no choice among them.
+        let sums: [__m256i; SHARED] = if (first + SHARED - 1) * k + 16 <= weights.len() {
+            std::array::from_fn(|r| {
+                // SAFETY: row `first + r` starts at most at `(first + SHARED - 1) * k`, and sixteen bytes
+                // from there are in `weights`, checked above; the load tolerates any alignment.
+                let w = unsafe { _mm_loadu_si128(weights[(first + r) * k..].as_ptr().cast::<__m128i>()) };
+                _mm256_madd_epi16(_mm256_cvtepi8_epi16(w), x)
+            })
+        } else {
+            std::array::from_fn(|r| products(first + r))
+        };
+        let each: &[f64; SHARED] = scales[first..first + SHARED].try_into().expect("eight scales");
+        out[first..first + SHARED].copy_from_slice(&scaled_eight(across_vector(sums), each, input_scale));
+        first += SHARED;
+    }
+    let count = out.len() - first;
+    if count > 0 {
+        let sums: [__m256i; SHARED] = std::array::from_fn(|r| {
+            if r < count { products(first + r) } else { std::arch::x86_64::_mm256_setzero_si256() }
+        });
+        let mut each = [0.0f64; SHARED];
+        each[..count].copy_from_slice(&scales[first..]);
+        out[first..].copy_from_slice(&scaled_eight(across_vector(sums), &each, input_scale)[..count]);
+    }
+}
+/// The products of a row of weights too short for sixteen bytes on either side of it: in a matrix of
+/// fewer than sixteen bytes in all, so out of the way of every other.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[cold]
+#[allow(clippy::cast_ptr_alignment)] // The load below tolerates any alignment.
+fn short_row_copied(row: &[i8], x: std::arch::x86_64::__m256i) -> std::arch::x86_64::__m256i {
+    use std::arch::x86_64::{__m128i, _mm_loadu_si128, _mm256_cvtepi8_epi16, _mm256_madd_epi16};
+    let mut copied = [0i8; 16];
+    copied[..row.len()].copy_from_slice(row);
+    // SAFETY: a local array of sixteen bytes; the load tolerates any alignment.
+    _mm256_madd_epi16(_mm256_cvtepi8_epi16(unsafe { _mm_loadu_si128(copied.as_ptr().cast::<__m128i>()) }), x)
+}
+/// Eight exact totals, each as [`scaled`] makes it: the total as an f64, times its scale times
+/// `input_scale`, in that order, and rounded once to f32, four at a time.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn scaled_eight(totals: std::arch::x86_64::__m256i, scales: &[f64; SHARED], input_scale: f64) -> [f32; SHARED] {
+    use std::arch::x86_64::{
+        _mm_storeu_ps, _mm256_castsi256_si128, _mm256_cvtepi32_pd, _mm256_cvtpd_ps, _mm256_extracti128_si256,
+        _mm256_loadu_pd, _mm256_mul_pd, _mm256_set1_pd,
+    };
+    let factor = _mm256_set1_pd(input_scale);
+    // SAFETY: four f64 of an array of eight from each start; these loads tolerate any alignment.
+    let (low_scales, high_scales) =
+        unsafe { (_mm256_loadu_pd(scales.as_ptr()), _mm256_loadu_pd(scales[4..].as_ptr())) };
+    let low = _mm256_mul_pd(_mm256_cvtepi32_pd(_mm256_castsi256_si128(totals)), _mm256_mul_pd(low_scales, factor));
+    let high =
+        _mm256_mul_pd(_mm256_cvtepi32_pd(_mm256_extracti128_si256::<1>(totals)), _mm256_mul_pd(high_scales, factor));
+    let mut out = [0.0f32; SHARED];
+    // SAFETY: four f32 of an array of eight from each start; these stores tolerate any alignment.
+    unsafe {
+        _mm_storeu_ps(out.as_mut_ptr(), _mm256_cvtpd_ps(low));
+        _mm_storeu_ps(out[4..].as_mut_ptr(), _mm256_cvtpd_ps(high));
+    }
+    out
+}
+/// The sum of each of eight vectors of eight i32 lanes, each of which fits one, in lane order.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn across_vector(sums: [std::arch::x86_64::__m256i; SHARED]) -> std::arch::x86_64::__m256i {
+    use std::arch::x86_64::{_mm256_add_epi32, _mm256_hadd_epi32, _mm256_permute2x128_si256};
+    let [s0, s1, s2, s3, s4, s5, s6, s7] = sums;
+    // Within each half: pairs, then quarters, so that lane `r` of a half holds that half's sum of row `r`.
+    let low = _mm256_hadd_epi32(_mm256_hadd_epi32(s0, s1), _mm256_hadd_epi32(s2, s3));
+    let high = _mm256_hadd_epi32(_mm256_hadd_epi32(s4, s5), _mm256_hadd_epi32(s6, s7));
+    _mm256_add_epi32(_mm256_permute2x128_si256::<0x20>(low, high), _mm256_permute2x128_si256::<0x31>(low, high))
+}
+/// [`across_vector`] as an array.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::cast_ptr_alignment)] // The store below tolerates any alignment.
+fn across(sums: [std::arch::x86_64::__m256i; SHARED]) -> [i32; SHARED] {
+    use std::arch::x86_64::{__m256i, _mm256_storeu_si256};
+    let mut out = [0i32; SHARED];
+    // SAFETY: thirty-two bytes of a local array of eight i32; the store tolerates any alignment.
+    unsafe { _mm256_storeu_si256(out.as_mut_ptr().cast::<__m256i>(), across_vector(sums)) };
+    out
 }
 /// The sum of eight i32 lanes that fits one.
 #[cfg(target_arch = "x86_64")]
@@ -286,7 +443,27 @@ fn lanes(sum: std::arch::x86_64::__m256i) -> i64 {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 fn matvec_i4_native(weights: &[u8], input: &[i8], groups: Groups<'_>, input_scale: f64, out: &mut [f32]) {
-    if input.len() < 64 || out.len() < SHARED_I4 {
+    if input.is_empty() {
+        out.fill(0.0);
+        return;
+    }
+    if input.len() <= 16 {
+        matvec_i4_short_native(weights, input, groups, input_scale, out);
+        return;
+    }
+    if input.len() < 64 {
+        for first in (0..out.len()).step_by(SHARED) {
+            let count = (out.len() - first).min(SHARED);
+            let mut each = [0.0f64; SHARED];
+            for (r, scale) in each.iter_mut().enumerate().take(count) {
+                *scale = groups.scales[(first + r) / groups.rows];
+            }
+            let results = scaled_eight(rows_i4_short(weights, first, count, input), &each, input_scale);
+            out[first..first + count].copy_from_slice(&results[..count]);
+        }
+        return;
+    }
+    if out.len() < SHARED_I4 {
         matvec_i4_body(|row, input| dot_i4_native(row, input), weights, input, groups, input_scale, out);
         return;
     }
@@ -307,6 +484,143 @@ fn matvec_i4_native(weights: &[u8], input: &[i8], groups: Groups<'_>, input_scal
         let total = dot_i4_native(&weights[at * stride..][..stride], input);
         out[at] = scaled(total, groups.scales[at / groups.rows], input_scale);
     }
+}
+/// [`matvec_i4_native`] for rows of at most sixteen activations, eight packed bytes, eight rows at a
+/// time: one widening of the activations, padded with zeros, for every row; each row's eight bytes from
+/// its start, which may run on into the next row's, each nibble past the row (its pad nibble among them)
+/// meeting a zero; and the eight rows' totals scaled together. A row too near the end of `weights` for
+/// eight bytes reads the eight that end where it does, against the activations moved to meet them.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::cast_ptr_alignment)] // Every load below tolerates any alignment.
+fn matvec_i4_short_native(weights: &[u8], input: &[i8], groups: Groups<'_>, input_scale: f64, out: &mut [f32]) {
+    use std::arch::x86_64::{
+        __m128i, __m256i, _mm_loadl_epi64, _mm_loadu_si128, _mm256_cvtepi8_epi16, _mm256_madd_epi16,
+        _mm256_setzero_si256,
+    };
+    let (k, stride) = (input.len(), input.len().div_ceil(2));
+    // The activations after sixteen zeros: from byte 16 they are padded with zeros after, and from byte
+    // `2 * stride` with zeros before, ending with the last nibble of a row's last eight bytes.
+    let mut padded = [0i8; 32];
+    padded[16..16 + k].copy_from_slice(input);
+    // SAFETY: sixteen bytes from 16 and from `2 * stride <= 16` of a local array of 32; these loads
+    // tolerate any alignment.
+    let (x, x_end) = unsafe {
+        (
+            _mm256_cvtepi8_epi16(_mm_loadu_si128(padded[16..].as_ptr().cast::<__m128i>())),
+            _mm256_cvtepi8_epi16(_mm_loadu_si128(padded[2 * stride..].as_ptr().cast::<__m128i>())),
+        )
+    };
+    // Eight packed bytes' nibbles times the activations they meet: fewer than sixteen products of at
+    // most 2^10, exact in an i32.
+    let products =
+        |bytes: __m128i, x: __m256i| -> __m256i { _mm256_madd_epi16(_mm256_cvtepi8_epi16(signed_nibbles(bytes)), x) };
+    let row_products = |row: usize| -> __m256i {
+        let at = row * stride;
+        if at + 8 <= weights.len() {
+            // SAFETY: `at + 8 <= weights.len()`, checked above; the load reads eight bytes and tolerates
+            // any alignment.
+            products(unsafe { _mm_loadl_epi64(weights[at..].as_ptr().cast::<__m128i>()) }, x)
+        } else if at + stride >= 8 {
+            // SAFETY: bytes `at + stride - 8` to `at + stride <= weights.len()`; the load reads eight
+            // bytes and tolerates any alignment.
+            products(unsafe { _mm_loadl_epi64(weights[at + stride - 8..].as_ptr().cast::<__m128i>()) }, x_end)
+        } else {
+            let mut copied = [0u8; 16];
+            copied[..stride].copy_from_slice(&weights[at..at + stride]);
+            // SAFETY: a local array of sixteen bytes; the load tolerates any alignment.
+            products(unsafe { _mm_loadu_si128(copied.as_ptr().cast::<__m128i>()) }, x)
+        }
+    };
+    // The group of each row, counted as the rows go rather than divided out for each.
+    let (mut group, mut left) = (0, groups.rows);
+    let mut first = 0;
+    while first < out.len() {
+        let count = (out.len() - first).min(SHARED);
+        let sums: [__m256i; SHARED] = if count == SHARED && (first + SHARED - 1) * stride + 8 <= weights.len() {
+            // Where the group's last row has eight bytes from its start, every row of it has.
+            std::array::from_fn(|r| {
+                // SAFETY: row `first + r` starts at most at `(first + SHARED - 1) * stride`, and eight
+                // bytes from there are in `weights`, checked above; the load reads eight bytes and
+                // tolerates any alignment.
+                products(unsafe { _mm_loadl_epi64(weights[(first + r) * stride..].as_ptr().cast::<__m128i>()) }, x)
+            })
+        } else {
+            std::array::from_fn(|r| if r < count { row_products(first + r) } else { _mm256_setzero_si256() })
+        };
+        // A run of rows at a time shares one scale: a group of four rows takes two runs, not eight steps.
+        let mut each = [0.0f64; SHARED];
+        let mut r = 0;
+        while r < count {
+            let run = left.min(count - r);
+            each[r..r + run].fill(groups.scales[group]);
+            (r, left) = (r + run, left - run);
+            if left == 0 {
+                (group, left) = (group + 1, groups.rows);
+            }
+        }
+        let results = scaled_eight(across_vector(sums), &each, input_scale);
+        if count == SHARED {
+            out[first..first + SHARED].copy_from_slice(&results);
+        } else {
+            out[first..first + count].copy_from_slice(&results[..count]);
+        }
+        first += count;
+    }
+}
+/// [`dot_i4_native`] of `count` rows of `weights` from row `first`, for fewer than 64 activations, each
+/// exact in an i32: the first `count` lanes of the totals, the rest 0.
+///
+/// Sixteen activations at a time are widened from a copy padded with zeros. Eight packed bytes become
+/// their sixteen nibbles in activation order, low nibble first, and a table gives each its sign. Eight
+/// bytes from where a row's own run begins may go on into the next row, or into its own pad nibble:
+/// each such nibble meets a zero. Only a row too near the end of `weights` for that is copied.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::cast_ptr_alignment)] // Every load below tolerates any alignment.
+fn rows_i4_short(weights: &[u8], first: usize, count: usize, input: &[i8]) -> std::arch::x86_64::__m256i {
+    use std::arch::x86_64::{
+        __m128i, _mm_loadl_epi64, _mm_loadu_si128, _mm256_add_epi32, _mm256_cvtepi8_epi16, _mm256_madd_epi16,
+        _mm256_setzero_si256,
+    };
+    let (k, stride) = (input.len(), input.len().div_ceil(2));
+    // Fewer than 64 products of at most 2^10 each: no lane comes near overflowing.
+    let mut sums = [_mm256_setzero_si256(); SHARED];
+    for (block, part) in input.chunks(16).enumerate() {
+        let mut padded = [0i8; 16];
+        padded[..part.len()].copy_from_slice(part);
+        // SAFETY: a local array of sixteen bytes; the load tolerates any alignment.
+        let x = _mm256_cvtepi8_epi16(unsafe { _mm_loadu_si128(padded.as_ptr().cast::<__m128i>()) });
+        for (r, sum) in sums.iter_mut().enumerate().take(count) {
+            let at = (first + r) * stride + block * 8;
+            let bytes = if at + 8 <= weights.len() {
+                // SAFETY: `at + 8 <= weights.len()`, checked above; the load reads eight bytes and
+                // tolerates any alignment.
+                unsafe { _mm_loadl_epi64(weights[at..].as_ptr().cast::<__m128i>()) }
+            } else {
+                let own = &weights[at..(first + r + 1) * stride];
+                let mut copied = [0u8; 16];
+                copied[..own.len()].copy_from_slice(own);
+                // SAFETY: a local array of sixteen bytes; the load tolerates any alignment.
+                unsafe { _mm_loadu_si128(copied.as_ptr().cast::<__m128i>()) }
+            };
+            *sum = _mm256_add_epi32(*sum, _mm256_madd_epi16(_mm256_cvtepi8_epi16(signed_nibbles(bytes)), x));
+        }
+    }
+    debug_assert!(k < 64);
+    across_vector(sums)
+}
+/// The low eight of `bytes` as their sixteen nibbles in activation order, low nibble first, each with
+/// its sign: 8 to 15 stand for -8 to -1.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn signed_nibbles(bytes: std::arch::x86_64::__m128i) -> std::arch::x86_64::__m128i {
+    use std::arch::x86_64::{
+        _mm_and_si128, _mm_set1_epi8, _mm_setr_epi8, _mm_shuffle_epi8, _mm_srli_epi16, _mm_unpacklo_epi8,
+    };
+    let mask = _mm_set1_epi8(0x0f);
+    let nibbles = _mm_unpacklo_epi8(_mm_and_si128(bytes, mask), _mm_and_si128(_mm_srli_epi16::<4>(bytes), mask));
+    _mm_shuffle_epi8(_mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, -8, -7, -6, -5, -4, -3, -2, -1), nibbles)
 }
 /// Rows of int4 weights one pass over the activations serves.
 #[cfg(target_arch = "x86_64")]
@@ -414,8 +728,18 @@ pub fn dot_i4_with(packed: &[u8], input: &[i8], isa: IntegerIsa) -> i64 {
     dispatch!(isa, dot_i4_native(packed, input), dot_i4_baseline(packed, input))
 }
 
+/// Whether `scale` is finite and positive and its product with `input_scale` is finite, for an
+/// `input_scale` already known to be finite and positive. Then that is a scale above zero, which no NaN
+/// is, whose product is at most the greatest f64: an infinite scale makes an infinite product. Two
+/// comparisons and a product, with no branch, where asking each for `is_finite` has the compiler
+/// classify each scale's bits.
+#[allow(clippy::needless_bitwise_bool)] // Both sides are cheap; no branch lets the scales' loop vectorize.
 fn valid_scale(scale: f64, input_scale: f64) -> bool {
-    scale.is_finite() && scale > 0.0 && (scale * input_scale).is_finite()
+    (scale > 0.0) & (scale * input_scale <= f64::MAX)
+}
+/// Whether every one of `scales` is a [`valid_scale`], each checked whatever the others are.
+fn valid_scales(scales: &[f64], input_scale: f64) -> bool {
+    scales.iter().fold(true, |valid, scale| valid & valid_scale(*scale, input_scale))
 }
 
 /// Matrix-vector product with one scale per weight row and one activation scale.
@@ -436,9 +760,8 @@ pub fn matvec_with(
         || input.len() > MAX_ELEMENTS
         || out.len().checked_mul(input.len()) != Some(weights.len())
         || scales.len() != out.len()
-        || !input_scale.is_finite()
-        || input_scale <= 0.0
-        || !scales.iter().all(|scale| valid_scale(*scale, input_scale))
+        || !valid_scale(input_scale, 1.0)
+        || !valid_scales(scales, input_scale)
     {
         return Err(error("invalid int8 matrix-vector dimensions or scales"));
     }
@@ -483,9 +806,8 @@ pub fn matvec_i4_with(
     if input.len() > MAX_ELEMENTS
         || out.len().checked_mul(stride) != Some(weights.len())
         || wanted_groups != Some(groups.scales.len())
-        || !input_scale.is_finite()
-        || input_scale <= 0.0
-        || !groups.scales.iter().all(|scale| valid_scale(*scale, input_scale))
+        || !valid_scale(input_scale, 1.0)
+        || !valid_scales(groups.scales, input_scale)
     {
         return Err(error("invalid int4 matrix-vector dimensions or scales"));
     }
@@ -570,16 +892,87 @@ mod tests {
             }
         }
     }
+    /// Short rows scale eight totals at a time, which must round as one row's [`scaled`] does: scales
+    /// with every bit of their fractions in use, an activation scale that is not a power of two, and
+    /// products that round, for every short length and every count of rows up to two groups and more.
+    #[test]
+    fn short_rows_scale_each_total_as_one_row_does() {
+        let mut next = generator(0x0dd5_ca1e_5eed_1234);
+        let mut sample = move || next();
+        for cols in 1..=20usize {
+            for rows in 1..=19usize {
+                let weights: Vec<i8> =
+                    (0..rows * cols).map(|_| i8::from_ne_bytes([sample().to_ne_bytes()[2]])).collect();
+                let nibbles: Vec<i8> = (0..rows * cols).map(|_| i8::try_from(sample() % 16).unwrap() - 8).collect();
+                let input: Vec<i8> = (0..cols).map(|_| i8::from_ne_bytes([sample().to_ne_bytes()[5]])).collect();
+                #[allow(clippy::cast_precision_loss)]
+                let scales: Vec<f64> =
+                    (0..rows).map(|_| (sample() >> 11) as f64 / 9_007_199_254_740_993.0 + 1e-3).collect();
+                let input_scale = 0.013_7;
+                let packed: Vec<u8> = nibbles.chunks(cols).flat_map(packed_i4).collect();
+                for isa in isas() {
+                    let mut out = vec![0.0f32; rows];
+                    matvec_with(&weights, &input, &scales, input_scale, &mut out, isa).unwrap();
+                    for (row, got) in out.iter().enumerate() {
+                        let exact = i64::try_from(oracle(&weights[row * cols..][..cols], &input)).unwrap();
+                        let want = scaled(exact, scales[row], input_scale);
+                        assert_eq!(got.to_bits(), want.to_bits(), "int8 {rows}x{cols} row {row} {isa:?}");
+                    }
+                    let groups = Groups { rows: 2, scales: &scales[..rows.div_ceil(2)] };
+                    matvec_i4_with(&packed, &input, groups, input_scale, &mut out, isa).unwrap();
+                    for (row, got) in out.iter().enumerate() {
+                        let exact = i64::try_from(oracle(&nibbles[row * cols..][..cols], &input)).unwrap();
+                        let want = scaled(exact, scales[row / 2], input_scale);
+                        assert_eq!(got.to_bits(), want.to_bits(), "int4 {rows}x{cols} row {row} {isa:?}");
+                    }
+                }
+            }
+        }
+    }
     /// The scales multiply each other first. Ordinary values can't show it, because an f64 rounding
     /// difference almost never survives conversion to f32, but scales that only fit once they have
-    /// met each other can.
+    /// met each other can. Rows shorter than sixteen and rows longer take different paths, on each set
+    /// of instructions.
     #[test]
     fn the_scales_multiply_each_other_first() {
-        let mut out = [f32::NAN];
-        matvec(&[-128], &[-128], &[1e305], 1e-305, &mut out).unwrap();
-        assert!((out[0] - 16384.0).abs() < 0.01, "applied one at a time this overflows: {}", out[0]);
-        matvec(&[-128], &[-128], &[1e-305], 1e-20, &mut out).unwrap();
-        assert_eq!(out[0], 0.0, "the product underflows to zero at f32, as it should");
+        for columns in [1usize, 17] {
+            let mut row = vec![0i8; columns];
+            row[0] = -128;
+            for isa in isas() {
+                let mut out = [f32::NAN];
+                matvec_with(&row, &row, &[1e305], 1e-305, &mut out, isa).unwrap();
+                assert!((out[0] - 16384.0).abs() < 0.01, "{columns} {isa:?}: one at a time overflows: {}", out[0]);
+                matvec_with(&row, &row, &[1e-305], 1e-20, &mut out, isa).unwrap();
+                assert_eq!(out[0], 0.0, "{columns} {isa:?}: the product underflows to zero at f32, as it should");
+            }
+        }
+    }
+    /// A scale of zero, one whose product with the activation scale overflows, and an activation scale of
+    /// zero are each refused, among valid scales and wherever they stand, with nothing written.
+    #[test]
+    fn a_zero_scale_or_an_overflowing_product_is_refused_and_writes_nothing() {
+        for bad in [0.0, -0.0, 1e300] {
+            for at in [0usize, 3, 8] {
+                let mut scales = [1.0f64; 9];
+                scales[at] = bad;
+                for isa in isas() {
+                    let mut out = [7.0f32; 9];
+                    assert!(matvec_with(&[1i8; 9], &[1], &scales, 1e10, &mut out, isa).is_err(), "{bad} at {at}");
+                    let groups = Groups { rows: 1, scales: &scales };
+                    assert!(
+                        matvec_i4_with(&[1u8; 9], &[1], groups, 1e10, &mut out, isa).is_err(),
+                        "int4 {bad} at {at}"
+                    );
+                    assert_eq!(out, [7.0; 9], "{bad} at {at}: nothing written");
+                }
+            }
+        }
+        for isa in isas() {
+            let mut out = [7.0f32];
+            assert!(matvec_with(&[1], &[1], &[1.0], 0.0, &mut out, isa).is_err());
+            assert!(matvec_i4_with(&[1], &[1], Groups { rows: 1, scales: &[1.0] }, 0.0, &mut out, isa).is_err());
+            assert_eq!(out, [7.0]);
+        }
     }
     /// Results a f32 can't tell from the exact product, for scales that aren't powers of two.
     #[test]
@@ -628,7 +1021,10 @@ mod tests {
     #[test]
     fn rows_that_share_a_pass_match_the_i128_oracle() {
         let mut next = generator(0x5eed_0f5a_11ed_4a55);
-        for cols in [1, 15, 16, 17, 63, 64, 65, 127, 128, 191, 255, 256, 257, 320, 1000] {
+        // Short rows, as a game's layers have, are a padded tail of their own: every length below a
+        // block, and a block and a tail.
+        let short = 1..=33;
+        for cols in short.chain([63, 64, 65, 127, 128, 191, 255, 256, 257, 320, 1000]) {
             for rows in 1..=19usize {
                 for extreme in [None, Some((-8i8, -128i8)), Some((7, -128)), Some((7, 127)), Some((-8, 127))] {
                     let mut value = |extreme: Option<i8>, low: i8, span: u64| {

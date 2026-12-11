@@ -1547,6 +1547,10 @@ compute.matvecInt4(out, packed, input, groupScales, 4, inputScale)
   `groupRows` that is not a whole number of at least one, or an `out` that shares a byte with an
   operand.
 
+Rows of fewer than sixteen weights, a game's layer, go eight at a time with their sums kept in
+registers. For one 8x12 layer from Luau, `matvecInt8` costs a little less than a `matmul` program's
+`runInto` and `matvecInt4` a little more; the f32 product reads four or eight times the weight memory.
+
 How weights are quantized is the script's: which scale a row takes, whether to clip, how an input is
 scaled. Nothing here quantizes, and nothing says how well a model survives it. For weights from a
 row's greatest magnitude and an input within one either way:
