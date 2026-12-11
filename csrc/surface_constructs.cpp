@@ -2194,14 +2194,39 @@ public:
         std::unordered_map<size_t, std::vector<size_t>> slicesByEnd; // By the end of what they slice.
         for (size_t k = 0; k < document.slices.size(); ++k) slicesByEnd[document.slices[k].source.end].push_back(k);
         std::sort(varargs.begin(), varargs.end());
+        // Where the walk below ends from a node, for a chain starting at `begin` (which slice it
+        // passes depends on that): the operators of one chain share the rest of its walk, so a
+        // long chain is walked once, not once per operator.
+        struct Reached
+        {
+            size_t begin;
+            Luau::AstExpr* top;
+            size_t end;
+            bool sliced;
+        };
+        std::unordered_map<const Luau::AstExpr*, Reached> reached;
+        std::vector<std::pair<const Luau::AstExpr*, size_t>> walked; // Each node with the slices passed before it.
         for (const Access& access : accesses)
         {
             Luau::AstExpr* top = access.node;
-            bool sliced = false;
             const size_t begin = map.begin(access.base->location.begin);
             size_t end = map.end(top->location.end);
+            size_t passed = 0;
+            bool slicedLater = false;
+            walked.clear();
             for (;;)
             {
+                if (top)
+                {
+                    if (auto known = reached.find(top); known != reached.end() && known->second.begin == begin)
+                    {
+                        top = known->second.top;
+                        end = known->second.end;
+                        slicedLater = known->second.sliced;
+                        break;
+                    }
+                    walked.emplace_back(top, passed);
+                }
                 if (auto it = chain.find(top); top && it != chain.end())
                     top = it->second;
                 else
@@ -2213,7 +2238,7 @@ public:
                     if (!slice) break;
                     // The lowered slice is a call of its own in Luau's tree, found by its range.
                     slice->loop = SIZE_MAX;
-                    sliced = true;
+                    ++passed;
                     end = slice->range.end;
                     auto next = bases.find({slice->range.begin, end});
                     top = next == bases.end() ? nullptr : next->second;
@@ -2221,6 +2246,9 @@ public:
                 }
                 end = map.end(top->location.end);
             }
+            for (const auto& [node, before] : walked)
+                reached[node] = {begin, top, end, passed > before || slicedLater};
+            const bool sliced = passed > 0 || slicedLater;
             Chain& whole = chains[{begin, end}];
             whole.top = top;
             whole.statement = top && statements.count(top) && top->is<Luau::AstExprCall>();
