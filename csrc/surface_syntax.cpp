@@ -20,20 +20,23 @@ namespace L3i::Surface
 {
 namespace
 {
-void shift(Range& range, size_t offset)
+// Calls `at` on each output position a site records.
+template <typename F>
+void positions(Range& range, const F& at)
 {
-    range.begin += offset;
-    range.end += offset;
+    at(range.begin);
+    at(range.end);
 }
 
-void shift(PatternSite& site, size_t offset)
+template <typename F>
+void positions(PatternSite& site, const F& at)
 {
-    shift(site.holder, offset);
+    positions(site.holder, at);
     if (site.boundary != SIZE_MAX)
-        site.boundary += offset;
+        at(site.boundary);
     for (auto* list : {&site.declarations, &site.targets, &site.reads, &site.probes})
         for (Range& range : *list)
-            shift(range, offset);
+            positions(range, at);
 }
 
 struct Text
@@ -47,6 +50,9 @@ struct Text
     std::vector<std::pair<size_t, PatternSite>> localSites;
     std::vector<std::pair<size_t, PatternSite>> parameterSites;
     Range anchor;
+    // Where the construct being written began: `apart` treats it as the start of the text, as a
+    // construct written into a fresh Text of its own would.
+    size_t floor = 0;
 
     size_t size() const { return text.size(); }
     void record(Segment segment)
@@ -74,59 +80,46 @@ struct Text
         record({begin, size(), anchor.begin, anchor.end, false});
         return *this;
     }
-    void append(const Text& value)
+    // How many sites of each kind are recorded: where a construct written in place starts.
+    struct Marks
     {
-        const size_t begin = size();
-        text += value.text;
-        for (auto segment : value.segments)
+        size_t sites, slices, locals, parameters;
+    };
+    Marks marks() const { return {sites.size(), sliceSites.size(), localSites.size(), parameterSites.size()}; }
+    // The sites recorded since `from` belong to a construct written in place from `floor`: a
+    // position one never set is 0, where a construct written into a Text of its own and copied
+    // in would have had it moved to where it began. Set or not, no position lies below `floor`.
+    void settle(Marks from, size_t floor)
+    {
+        if (floor == 0)
+            return;
+        const auto at = [floor](size_t& position) {
+            if (position == 0)
+                position = floor;
+        };
+        for (size_t k = from.sites; k < sites.size(); ++k)
         {
-            segment.begin += begin;
-            segment.end += begin;
-            record(segment);
-        }
-        for (auto site : value.sites)
-        {
-            shift(site.call, begin);
-            shift(site.projection, begin);
-            shift(site.key, begin);
-            shift(site.sink, begin);
-            shift(site.sinkOffset, begin);
+            ComprehensionSite& site = sites[k];
+            for (Range* range : {&site.call, &site.projection, &site.key, &site.sink, &site.sinkOffset})
+                positions(*range, at);
             for (auto& clause : site.clauses)
             {
-                shift(clause.binding, begin);
-                for (auto& binding : clause.bindings)
-                    shift(binding, begin);
-                shift(clause.expression, begin);
-                for (auto& argument : clause.rangeArguments)
-                    shift(argument, begin);
-                for (auto& argument : clause.zipArguments)
-                    shift(argument, begin);
-                shift(clause.sliceSource, begin);
-                shift(clause.sliceFirst, begin);
-                shift(clause.sliceLast, begin);
+                for (Range* range : {&clause.binding, &clause.expression, &clause.sliceSource, &clause.sliceFirst, &clause.sliceLast})
+                    positions(*range, at);
+                for (auto* list : {&clause.bindings, &clause.rangeArguments, &clause.zipArguments})
+                    for (Range& range : *list)
+                        positions(range, at);
                 for (auto& pattern : clause.patterns)
-                    shift(pattern, begin);
+                    positions(pattern, at);
             }
-            sites.push_back(std::move(site));
         }
-        for (auto [index, site] : value.localSites)
-        {
-            shift(site, begin);
-            localSites.emplace_back(index, std::move(site));
-        }
-        for (auto [index, site] : value.parameterSites)
-        {
-            shift(site, begin);
-            parameterSites.emplace_back(index, std::move(site));
-        }
-        for (auto site : value.sliceSites)
-        {
-            shift(site.call, begin);
-            shift(site.source, begin);
-            shift(site.first, begin);
-            shift(site.last, begin);
-            sliceSites.push_back(std::move(site));
-        }
+        for (size_t k = from.slices; k < sliceSites.size(); ++k)
+            for (Range* range : {&sliceSites[k].call, &sliceSites[k].source, &sliceSites[k].first, &sliceSites[k].last})
+                positions(*range, at);
+        for (size_t k = from.locals; k < localSites.size(); ++k)
+            positions(localSites[k].second, at);
+        for (size_t k = from.parameters; k < parameterSites.size(); ++k)
+            positions(parameterSites[k].second, at);
     }
     void copy(std::string_view source, Range range)
     {
@@ -134,6 +127,34 @@ struct Text
         text.append(source.data() + range.begin, range.end - range.begin);
         record({begin, size(), range.begin, range.end, true});
     }
+};
+
+// A construct written straight into the Text it is part of, as if into a fresh one: its anchor
+// starts empty, `apart` sees nothing before it, and the positions its sites leave unset are where
+// it began, as copied in they would be; anchor and floor are given back when it is done. Writing
+// in place spares a copy of the text and its sites at every level of nesting.
+class Nested
+{
+public:
+    explicit Nested(Text& out) : out(out), anchor(out.anchor), floor(out.floor), from(out.marks())
+    {
+        out.anchor = {};
+        out.floor = out.size();
+    }
+    ~Nested()
+    {
+        out.settle(from, out.floor);
+        out.anchor = anchor;
+        out.floor = floor;
+    }
+    Nested(const Nested&) = delete;
+    Nested& operator=(const Nested&) = delete;
+
+private:
+    Text& out;
+    Range anchor;
+    size_t floor;
+    Text::Marks from;
 };
 
 class Lowerer
@@ -230,7 +251,7 @@ public:
         {
             // Record patterns alone need no lowering-owned operations, so no prelude.
             preludeStatements = 0;
-            result.append(range({0, source.size()}));
+            range(result, {0, source.size()});
             return result;
         }
         result.anchor = !document.comprehensions.empty() ? document.comprehensions.front().range
@@ -335,15 +356,15 @@ public:
             result += "local " + operations + "_table_move = table.move ";
             ++preludeStatements;
         }
-        result.append(range({prefix, source.size()}));
+        range(result, {prefix, source.size()});
         return result;
     }
 
     size_t prelude() const { return preludeStatements; }
 
-    Text range(Range input)
+    void range(Text& result, Range input)
     {
-        Text result;
+        const Nested nested(result);
         size_t copied = input.begin;
         auto it = std::lower_bound(document.comprehensions.begin(), document.comprehensions.end(), input.begin,
             [](const Comprehension& node, size_t begin) { return node.open.begin < begin; });
@@ -370,7 +391,7 @@ public:
                 const Reducer reducer = !it->reducerPrefix.empty() && it->reducerPrefix.begin >= copied ? it->reducer : Reducer::None;
                 const size_t begin = sink ? it->sinkPrefix.begin : reducer != Reducer::None ? it->reducerPrefix.begin : count ? it->lengthPrefix.begin : it->range.begin;
                 copy(result, copied, begin, input, {begin, it->range.end});
-                result.append(comprehension(size_t(it - document.comprehensions.begin()), count, reducer));
+                comprehension(result, size_t(it - document.comprehensions.begin()), count, reducer);
                 copied = it->range.end;
                 ++it;
             }
@@ -390,31 +411,30 @@ public:
                     // reads a local holding its result as the table it is.
                     const std::string name = stem(sliceIt->range.begin) + "_slice_for";
                     copy(result, copied, sliceIt->loop, input);
-                    Text bound;
-                    bound.anchor = sliceIt->range;
-                    bound += "local " + name + " = ";
-                    bound.append(slice(index));
-                    bound += " ";
-                    result.append(bound);
+                    const Range outer = result.anchor;
+                    result.anchor = sliceIt->range;
+                    result += "local " + name + " = ";
+                    slice(result, index);
+                    result += " ";
+                    result.anchor = outer;
                     // Past the `for`: what ends right before it was written above.
                     result.copy(source, {sliceIt->loop, sliceIt->loop + 3});
                     copy(result, sliceIt->loop + 3, sliceIt->range.begin, input, sliceIt->range);
-                    Text read;
-                    read.anchor = sliceIt->range;
-                    read += name;
-                    result.append(read);
+                    result.anchor = sliceIt->range;
+                    result += name;
+                    result.anchor = outer;
                 }
                 else
                 {
                     copy(result, copied, sliceIt->range.begin, input, sliceIt->range);
-                    result.append(slice(index));
+                    slice(result, index);
                 }
                 copied = sliceIt->range.end;
                 ++sliceIt;
             }
         }
         copy(result, copied, input.end, input);
-        return result;
+        return;
     }
 
     // Copies source[from, to) and lowers the record pattern edits inside it. Comprehension and
@@ -540,7 +560,7 @@ private:
     static void apart(Text& out, char first)
     {
         const auto part = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; };
-        if (!out.text.empty() && part(out.text.back()) && part(first)) out += " ";
+        if (out.text.size() > out.floor && part(out.text.back()) && part(first)) out += " ";
     }
 
     // A pattern edit: the holder in place of the pattern, or the field reads after the value
@@ -673,7 +693,7 @@ private:
         if (original.empty())
             out += missing; // Tooling only: strict lowering never reaches a structural hole.
         else
-            out.append(range(original));
+            range(out, original);
         if (!suffix.empty())
         {
             out.anchor = {original.end, original.end};
@@ -747,11 +767,11 @@ private:
         }
     }
 
-    Text slice(size_t index)
+    void slice(Text& out, size_t index)
     {
         const Slice& node = document.slices[index];
         const std::string prefix = stem(node.range.begin) + "_slice";
-        Text out;
+        const Nested nested(out);
         out.anchor = node.range;
         SliceSite site;
         site.slice = index;
@@ -789,13 +809,13 @@ private:
             out += "return " + prefix + "_out end)" + call(node.varargs);
             site.call = {callBegin, out.size()};
             out.sliceSites.push_back(std::move(site));
-            return out;
+            return;
         }
         sliceChecks(out, prefix, node.source, node.first, node.last, true);
         out += "local " + prefix + "_len = 0 if " + prefix + "_kind == \"buffer\" then " + prefix + "_len = " + operations + "_buffer.len(" + prefix + "_src :: any) else " + prefix + "_len = #(" + prefix + "_src :: any) end if " + prefix + "_first < 1 then " + prefix + "_first = 1 end if " + prefix + "_last > " + prefix + "_len then " + prefix + "_last = " + prefix + "_len end local " + prefix + "_n = 0 if " + prefix + "_last >= " + prefix + "_first then " + prefix + "_n = " + prefix + "_last - " + prefix + "_first + 1 end if " + prefix + "_kind == \"buffer\" then local " + prefix + "_out = (" + operations + "_buffer.create(" + prefix + "_n) :: any) :: typeof(" + prefix + "_src) if " + prefix + "_n > 0 then " + operations + "_buffer.copy(" + prefix + "_out :: any, 0, " + prefix + "_src :: any, " + prefix + "_first - 1, " + prefix + "_n) end return " + prefix + "_out else local " + prefix + "_out = (" + operations + "_table_create(" + prefix + "_n) :: any) :: typeof(" + prefix + "_src) if " + prefix + "_n > 0 then " + operations + "_table_move(" + prefix + "_src :: any, " + prefix + "_first, " + prefix + "_last, 1, " + prefix + "_out :: any) end return " + prefix + "_out end end)" + call(node.varargs);
         site.call = {callBegin, out.size()};
         out.sliceSites.push_back(std::move(site));
-        return out;
+        return;
     }
 
     void projection(Text& out, const Comprehension& node, const std::string& name, ComprehensionSite& site,
@@ -1748,12 +1768,12 @@ private:
         }
     }
 
-    Text comprehension(size_t index, bool count, Reducer reducer)
+    void comprehension(Text& out, size_t index, bool count, Reducer reducer)
     {
         const Comprehension& node = document.comprehensions[index];
         const std::string name = stem(node.open.begin);
         const Pipeline pipeline = plan(node, name, count, reducer);
-        Text out;
+        const Nested nested(out);
         const bool sink = pipeline.consumer == Consumer::Sink;
         out.anchor = {sink ? node.sinkPrefix.begin : reducer != Reducer::None ? node.reducerPrefix.begin : count ? node.lengthPrefix.begin : node.range.begin, node.range.end};
         if (node.postfix)
@@ -1836,7 +1856,7 @@ private:
         if (node.postfix)
             out += "]";
         out.sites.push_back(std::move(site));
-        return out;
+        return;
     }
 };
 }
