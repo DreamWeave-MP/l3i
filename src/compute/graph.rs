@@ -600,7 +600,7 @@ impl Instruction {
             | Self::Transpose(a)
             | Self::Normalize(a, ..)
             | Self::SliceRows(a, _) => [Some(a), None, None],
-            Self::Keep(a, condition, other) => [Some(a), Some(condition), Some(other)],
+            Self::Keep(kept, condition, other) => [Some(kept), Some(condition), Some(other)],
         }
     }
     /// The values an elementwise operation reads, in order. Other instructions read none this way.
