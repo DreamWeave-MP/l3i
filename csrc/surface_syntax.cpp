@@ -275,7 +275,7 @@ public:
         {
             const Comprehension& node = document.comprehensions[index];
             const auto op = knownDataOp(node, plan(node, {}, fuse && !node.lengthPrefix.empty(), node.reducer), index);
-            if (!op) continue;
+            if (!op || op->copy) continue;
             data = true;
             if (op->consumer == Consumer::Sink) continue; // A bound call: no receiver.
             const auto layout = sliceLayout(node.clauses.front().sliceKind).value_or(SliceLayout{"u8", 1, 1});
@@ -946,9 +946,11 @@ private:
     // Below this many elements the receiver's unrolled native sum beats the bound call under
     // jit; above it the bound call's vectorized loop wins (dream.data, "What it costs").
     static constexpr size_t boundSumThreshold = 4096;
-    // Below this many elements the native loop beats the bound `data.scale` call (it costs about
-    // 120 ns; the loop 6 ns an element).
-    static constexpr size_t boundScaleThreshold = 16;
+    // From here the bound `data.scale` call takes about what the native loop takes, and a fraction
+    // of what the interpreted one does. Elements with gaps between them take the call longer.
+    static constexpr size_t boundScaleThreshold = 10, boundStridedScaleThreshold = 13;
+    // From here `buffer.copy` beats the loop.
+    static constexpr size_t copyThreshold = 4;
 
     struct KnownDataOp
     {
@@ -956,6 +958,7 @@ private:
         std::string comparison; // Data-plane comparison name; empty without a filter.
         std::string threshold;  // The literal or identifier, as written. A sink's factor.
         bool identifier = false; // The threshold is an identifier verified to be an outer local.
+        bool copy = false;       // A sink that `buffer.copy` fills: no data plane is needed.
     };
 
     static bool identifierName(std::string_view text)
@@ -1095,10 +1098,14 @@ private:
             break;
         case Consumer::Sink:
         {
-            // A buffer scaled into another of the same float layout. Integer kinds keep the loop.
+            // A buffer scaled into another of the same float layout, or copied as it is. A loop
+            // quiets a NaN of f32, as scaling by one does; of the other kinds it changes no bit.
             const auto from = sliceLayout(generator.sliceKind), to = sliceLayout(node.sinkKind);
-            if (node.clauses.size() != 1 || !from || !to || (from->kind != "f32" && from->kind != "f64") || from->name() != to->name() ||
-                !scaling(text(node.projection), name, op.threshold))
+            if (node.clauses.size() != 1 || !from || !to || from->name() != to->name()) return std::nullopt;
+            const bool copied = trim(text(node.projection)) == name;
+            if (copied && from->kind == "f32") op.threshold = "1";
+            else if (copied && from->contiguous() && to->contiguous()) op.copy = true;
+            else if (copied || (from->kind != "f32" && from->kind != "f64") || !scaling(text(node.projection), name, op.threshold))
                 return std::nullopt;
             break;
         }
@@ -1248,12 +1255,12 @@ private:
         // field offset is an argument, not part of the receiver.
         std::string receiver() const { return "_data_" + kind + (stride == size ? "" : "_" + std::to_string(stride)); }
         std::string name() const { return stride == size ? kind : kind + "@" + std::to_string(stride); }
-        // How many elements a buffer of `length` bytes holds: the last element's bytes must fit,
-        // so `(length - offset - size) // stride + 1`, or zero when even the first does not.
+        // How many elements a buffer of `length` bytes holds: the last element's bytes must fit.
+        // A field ends inside its stride, so a buffer without room for one divides to -1.
         std::string count(const std::string& length) const
         {
-            const std::string room = length + " - " + std::to_string(offset + size);
-            return "(if " + room + " < 0 then 0 else (" + room + ") // " + std::to_string(stride) + " + 1)";
+            if (stride == 1) return length;
+            return "(" + length + " - " + std::to_string(offset + size) + ") // " + std::to_string(stride) + " + 1";
         }
         // The byte position of element `index` (a generated expression, 1-based).
         std::string at(const std::string& index) const
@@ -1581,6 +1588,14 @@ private:
         const std::string offset = layout.contiguous() && layout.stride == 1 ? p + "_first - 1" : layout.at(p + "_first");
         const std::string span = p + "_src, " + offset + ", " + p + "_n";
         const std::string receiver = operations + layout.receiver() + ":";
+        if (op.copy)
+        {
+            const std::string bytes = p + "_n * " + std::to_string(layout.size);
+            out += "if " + p + "_n >= " + std::to_string(copyThreshold) + " and " + e.sink + "_at + " + bytes + " <= " + e.sink + "_len then " +
+                operations + "_buffer.copy(" + e.sink + ", " + e.sink + "_at, " + p + "_src, " + offset + ", " + bytes + ") " + e.cursor +
+                " = " + p + "_n ";
+            return;
+        }
         // An empty span after normalization may start past the buffer (`buf[300:400]` of 256
         // bytes); the loop runs zero times and the data plane is not consulted.
         out += "if " + operations + "_data" +
@@ -1591,9 +1606,11 @@ private:
             const std::string at = e.sink + "_at" + (e.sinkField ? " + " + std::to_string(e.sinkField) : "");
             // A NaN factor takes the loop too: which of two NaNs a multiply keeps is unspecified.
             if (op.identifier) out += " and " + op.threshold + " == " + op.threshold;
-            out += " and " + p + "_n >= " + std::to_string(boundScaleThreshold) + " and " + at + " + (" + p + "_n - 1) * " +
-                std::to_string(e.sinkStride) + " + " + std::to_string(e.sinkSize) + " <= " + e.sink + "_len then " + operations +
-                "_data.scale(" + p + "_src, \"" + layout.name() + "\", " + offset + ", " + p + "_n, " + op.threshold + ", " + e.sink +
+            const bool packed = e.sinkStride == e.sinkSize;
+            out += " and " + p + "_n >= " + std::to_string(layout.contiguous() ? boundScaleThreshold : boundStridedScaleThreshold) +
+                " and " + at + (packed ? " + " + p + "_n * " + std::to_string(e.sinkSize)
+                                       : " + (" + p + "_n - 1) * " + std::to_string(e.sinkStride) + " + " + std::to_string(e.sinkSize)) +
+                " <= " + e.sink + "_len then " + operations + "_data.scale(" + p + "_src, \"" + layout.name() + "\", " + offset + ", " + p + "_n, " + op.threshold + ", " + e.sink +
                 ", " + at + ") " + e.cursor + " = " + p + "_n ";
             return;
         }
@@ -1967,7 +1984,7 @@ void merge(std::vector<PatternSite>& sites, std::vector<std::pair<size_t, Patter
 }
 
 LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, const std::vector<Range>& bufferGenerators,
-    bool dynamicGenerators, const std::vector<size_t>& localFilters, bool estimated, bool constructs)
+    bool dynamicGenerators, const std::vector<size_t>& localFilters, bool estimated, bool constructs, const Bindings& bindings)
 {
     Candidates candidates;
     if (constructs) candidates = scanConstructs(source);
@@ -2028,7 +2045,8 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
         std::vector<std::pair<Range, Range>> calls;
         for (const SliceSite& site : text.sliceSites)
             calls.emplace_back(site.call, document.slices[site.slice].range);
-        locateConstructs(candidates, given, text.text, text.segments, calls, document);
+        locateConstructs(candidates, given, text.text, text.segments, calls, dynamicGenerators ? Rewrite::Compile : Rewrite::Types,
+            document, bindings);
 
         if (!fuseLength)
         {

@@ -261,6 +261,22 @@ struct Part
     size_t offset;
 };
 
+// Luau's libraries, in the order of `src/seal.rs`'s LIBRARIES: bit `i` of Bindings::libraries is
+// `libraryNames[i]`.
+inline constexpr const char* libraryNames[] = {"coroutine", "table", "os", "string", "bit32", "buffer", "utf8", "math", "debug", "vector", "class"};
+
+// What the environment a chunk runs in guarantees (`src/seal.rs`). L3i loads every chunk into a
+// sealed environment: a global never changes while the chunk runs, and reading one runs no code.
+// Only host initialization runs unsealed. Of Luau's libraries, `libraries` has a bit set for each
+// the environment holds as a frozen table: reading a member of one runs no code and cannot fail.
+// The default is a sealed environment with Luau's standard libraries (all but `class`), as a
+// runtime has by default.
+struct Bindings
+{
+    bool sealed = true;
+    unsigned libraries = (1u << 10) - 1;
+};
+
 // Generated text in place of `range` (an insertion when it is empty), attributed to `anchor`.
 // Insertions at one offset keep the order of their kinds.
 struct Rewrite

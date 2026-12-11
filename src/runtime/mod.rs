@@ -22,7 +22,7 @@ use std::time::Duration;
 use crate::error::{Error, Result};
 use crate::flags;
 use crate::raw::ffi;
-use crate::source::{CompileOptions, compile_raw};
+use crate::source::{CompileOptions, Environment, compile_raw};
 use crate::stack::{Frame, Stack, ValueView, same_vm};
 
 pub use call_scope::{CallContext, CallKind, CallScope};
@@ -580,11 +580,12 @@ impl Runtime {
         if !same_vm(frame.state(), self.state) {
             return Err(Error::logic("Frame belongs to a different Lua VM"));
         }
-        let bytecode = compile_raw(source, options)?;
         let name = CString::new(chunk_name).map_err(|_| Error::logic("Chunk name cannot contain NUL"))?;
-        if seal {
-            crate::seal::seal_globals(frame)?;
-        }
+        // Sealed before the compile, which then knows which of Luau's libraries the chunk finds;
+        // host initialization compiles for globals that may still change.
+        let environment =
+            if seal { Environment::Sealed(crate::seal::seal_globals(frame)?) } else { Environment::Initialization };
+        let bytecode = compile_raw(source, options, environment)?;
         // SAFETY: the frame's thread is live and in this VM; the bytecode slice and name
         // outlive the call. luau_load reports failure by status and leaves the message on top.
         let status =
@@ -609,10 +610,10 @@ impl Runtime {
         if !same_vm(frame.state(), self.state) {
             return Err(Error::logic("Frame belongs to a different Lua VM"));
         }
-        let bytecode = compile_raw(source, options)?;
         let name = CString::new(chunk_name).map_err(|_| Error::logic("Chunk name cannot contain NUL"))?;
         env.push_to(frame)?;
-        crate::seal::seal_top(frame)?;
+        let libraries = crate::seal::seal_top(frame)?;
+        let bytecode = compile_raw(source, options, Environment::Sealed(libraries))?;
         let env_view = env.push_to(frame)?;
         // SAFETY: the environment table is on the frame; luau_load reads it by index and the
         // frame owns the loaded chunk (or the error message).

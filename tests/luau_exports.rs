@@ -36,6 +36,21 @@ fn an_exported_variable_changes_only_while_its_module_loads() {
 }
 
 #[test]
+fn a_compound_assignment_reads_the_export_before_evaluating_the_rhs() {
+    for op in ["or", "??"] {
+        let module = format!(
+            "export local n = 1
+            local function mutate()
+                n = 10
+                return 2
+            end
+            n += (mutate() {op} 0) + 0"
+        );
+        assert_eq!(with_module(&module, "return tostring(chunk().n)").unwrap(), "3", "{module}");
+    }
+}
+
+#[test]
 fn misplaced_exports_are_errors_on_their_own_line() {
     for (source, expected) in [
         ("export local a = 1\nreturn a", "m:2: Exporting values is not compatible with top-level return"),

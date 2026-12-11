@@ -28,7 +28,7 @@ use crate::raw::protect::pop_error;
 use crate::raw::{ffi, trampoline};
 use crate::readonly;
 use crate::runtime::{CallContext, CallKind, INITIALIZATION_CONTEXT, Runtime};
-use crate::source::{CompileOptions, compile_raw};
+use crate::source::{CompileOptions, Environment, compile_raw};
 use crate::stack::{Frame, Scope};
 use crate::value::{Function, Table, Value};
 
@@ -126,6 +126,9 @@ pub struct Template {
     /// (`l3i_push_resolved_imports`): an array of `{value, name1[, name2[, name3]]}`. A clone keeps
     /// these, so it is made only where each path resolves the same in its environment.
     imports: Table,
+    /// The libraries the base environment held when it compiled: every environment it runs in
+    /// must hold them too (`src/seal.rs`).
+    libraries: crate::seal::Libraries,
     #[cfg(feature = "jit")]
     native: Option<crate::native_code::NativeCodeResult>,
 }
@@ -526,7 +529,6 @@ impl Sandbox {
             return Err(Error::runtime(format!("Binary Lua/Luau chunks are not supported: {chunk_name}")));
         }
         let name = CString::new(chunk_name).map_err(|_| Error::logic("Chunk name cannot contain NUL"))?;
-        let bytecode = compile_raw(source, &self.compile_options)?;
         // Everything the load needs from the runtime, the initialization context and the native
         // code generator, lives in the VM's shared block, so a thread of the VM is enough: a
         // `require` loader running inside a call has one and needs no handle to the `Runtime`.
@@ -542,7 +544,8 @@ impl Sandbox {
         scope.with_frame(|frame| {
             // The loader thread's globals are the base environment.
             self.base_env.push_to(frame)?;
-            crate::seal::seal_top(frame)?;
+            let libraries = crate::seal::seal_top(frame)?;
+            let bytecode = compile_raw(source, &self.compile_options, Environment::Sealed(libraries))?;
             let thread = self.loader_thread.push_to(frame)?;
             let state = frame.state();
             // SAFETY: the loader thread is pinned and belongs to this VM; luau_load leaves one
@@ -577,6 +580,7 @@ impl Sandbox {
             Ok(Template {
                 closure,
                 chunk_name: chunk_name.to_owned(),
+                libraries,
                 bytecode: bytecode.into(),
                 imports: Table::from_value(Value::store(frame.top_value())?)?,
                 #[cfg(feature = "jit")]
@@ -608,8 +612,10 @@ impl Sandbox {
         scope.with_frame(|frame| {
             // One protected call seals the destination, compares the imports the template
             // resolved when it loaded, which a clone keeps, with what they resolve to there now,
-            // and clones the template where they all agree. Cloning allocates, so it belongs in
-            // the protected call too. Where an import differs, the chunk is loaded anew instead.
+            // and clones the template where they all agree and the destination holds the
+            // libraries it was compiled for. Cloning allocates, so it belongs in the protected
+            // call too. Where an import differs, the chunk is loaded anew instead.
+            let mut libraries = crate::seal::Libraries::default();
             template.closure.push_to(frame)?;
             template.imports.push_to(frame)?;
             let operands = match env {
@@ -634,8 +640,8 @@ impl Sandbox {
                         ffi::luaL_errorL(state, c"an environment must be a table".as_ptr());
                     }
                     let dest = ffi::lua_gettop(state);
-                    crate::seal::seal(state, dest);
-                    if Template::imports_agree(state, first + 1, dest) {
+                    libraries = crate::seal::seal(state, dest);
+                    if libraries.holds(template.libraries) && Template::imports_agree(state, first + 1, dest) {
                         // The clone takes the thread's globals; a given environment replaces them.
                         ffi::lua_clonefunction(state, first);
                         if operands == 3 {
@@ -649,6 +655,13 @@ impl Sandbox {
                     ffi::lua_settop(state, first);
                     1
                 })?;
+            }
+            // The template's lowering took members of these libraries as stable.
+            if !libraries.holds(template.libraries) {
+                return Err(Error::runtime(format!(
+                    "{}: the environment lacks a Luau library the template was compiled for",
+                    template.chunk_name
+                )));
             }
             if frame.top_value().is_nil() {
                 return Self::load_anew(frame, template, env);
