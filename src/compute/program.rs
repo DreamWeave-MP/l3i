@@ -677,6 +677,14 @@ impl Small {
             Numeric::Fast => Isa::detect_fast(),
         };
         let last = stages.len().checked_sub(1)?;
+        // A row number that names no row fails a run at its stage, and an output a stage before it wrote
+        // would then not be as it was. `execute` holds every output but the last stage's until nothing
+        // more can fail, so such a program is left to it.
+        let numbered = |stage: &Stage| matches!(stage.work, Work::Gather { .. } | Work::Scatter { .. });
+        let written = stages.iter().position(|stage| !stage.emits.is_empty());
+        if written.is_some_and(|first| stages[first + 1..].iter().any(numbered)) {
+            return None;
+        }
         // The last stage each temporary is alive in: the one `execute` releases it after, or the last.
         let mut until = vec![last; stages.len()];
         for (index, stage) in stages.iter().enumerate() {

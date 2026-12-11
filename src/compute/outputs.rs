@@ -456,3 +456,43 @@ fn outputs_shared_among_workers_are_the_bits_one_thread_gives() {
     }
     assert_eq!(budget.used(), 0);
 }
+
+/// A row number that names no row fails the run with every output as it was, even one a stage before
+/// the failing one has made, every way a program runs.
+#[test]
+fn a_row_number_that_names_no_row_writes_no_output() {
+    use crate::compute::gather::NO_ROW;
+    let domain = domain();
+    let (t, numbers) = (slot(0, 4, 3, &domain), slot(1, 2, 1, &domain));
+    // The first output is made before the gather or the scatter, which a later stage reads.
+    let early = t.relu().unwrap();
+    let gathered = t.gather(&numbers).unwrap().add(&early.slice_rows(0, 2).unwrap()).unwrap();
+    let scattered = early.slice_rows(1, 2).unwrap().scatter_add(&numbers, 4).unwrap().add(&early).unwrap();
+    for numeric in [Numeric::Strict, Numeric::Fast] {
+        for outputs in [[&early, &gathered], [&gathered, &early], [&early, &scattered], [&scattered, &early]] {
+            let program = Expr::compile_each(&outputs, numeric).unwrap();
+            let values: Vec<f32> = (0..12).map(|i| i as f32 - 5.0).collect();
+            let budget = Budget::new(1 << 20);
+            for bad in [4.0, -1.0, 0.5, f32::NAN] {
+                let tensors = laid(&[(&values, 4, 3), (&[1.0, bad], 2, 1)], 1, false);
+                let views: Vec<View<'_>> = tensors.iter().map(Tensor::borrow).collect();
+                let refused = |ran: crate::Result<()>, how: &str| {
+                    assert!(ran.expect_err(how).to_string().contains(NO_ROW), "{how}");
+                };
+                let mut outs = untouched(&program);
+                refused(program.run_into_each(&views, &mut each(&mut outs), &budget, None), "by its own route");
+                assert!(outs.iter().flatten().all(|byte| *byte == 0x55), "{numeric:?} {bad}: an output was written");
+                for isa in isas() {
+                    refused(program.run_each_with(&views, &mut each(&mut outs), &budget, isa, CHUNK), "general");
+                    assert!(outs.iter().flatten().all(|byte| *byte == 0x55), "{isa:?} {bad}: an output was written");
+                }
+                let tensors: Vec<&Tensor> = tensors.iter().collect();
+                refused(program.run_each(&tensors, &budget, None).map(drop), "as tensors");
+                refused(program.run_reference_each(&views, &budget).map(drop), "the reference");
+            }
+            assert_eq!(budget.used(), 0);
+            // Numbers that name rows run every way to the same bits.
+            every_way(&outputs, &[(&values, 4, 3), (&[1.0, 3.0], 2, 1)], numeric);
+        }
+    }
+}

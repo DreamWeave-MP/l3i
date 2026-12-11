@@ -834,9 +834,9 @@ local mutations: { Mutation } = {
 	{ label = "stages: a product's kernel chosen for its sizes turned", file = "program.rs",
 	  old = "let how = Lone::how(m, k, n, isa)?;\n                    let (a, b) = (reading(place(*a)?, m * k * 4)", new = "let how = Lone::how(n, k, m, isa)?;\n                    let (a, b) = (reading(place(*a)?, m * k * 4)" },
 	{ label = "stages: a strict program's stages chosen as a fused one's", file = "program.rs",
-	  old = "let last = stages.len().checked_sub(1)?;\n        // The last stage each", new = "let last = stages.len().checked_sub(1)?;\n        let isa = if numeric == Numeric::Strict { Isa::detect_fast() } else { isa };\n        // The last stage each" },
+	  old = "        // The last stage each temporary is alive in", new = "        let isa = if numeric == Numeric::Strict { Isa::detect_fast() } else { isa };\n        // The last stage each temporary is alive in" },
 	{ label = "stages: a fused program's stages chosen as a strict one's", file = "program.rs",
-	  old = "let last = stages.len().checked_sub(1)?;\n        // The last stage each", new = "let last = stages.len().checked_sub(1)?;\n        let isa = if numeric == Numeric::Fast { Isa::detect() } else { isa };\n        // The last stage each" },
+	  old = "        // The last stage each temporary is alive in", new = "        let isa = if numeric == Numeric::Fast { Isa::detect() } else { isa };\n        // The last stage each temporary is alive in" },
 	{ label = "stages: the strict tiles and the fused ones swapped", file = "program.rs",
 	  old = "let tiles = if fused { &e.fast } else { &e.tiles };", new = "let tiles = if fused { &e.tiles } else { &e.fast };" },
 	{ label = "stages: a row taken for an operand of the output's shape", file = "program.rs",
@@ -2111,6 +2111,10 @@ local mutations: { Mutation } = {
 	  old = "                if p.single {\n                    let given", new = "                if true {\n                    let given" },
 	{ label = "outputs: run gives its tensors last first", file = "script.rs", integration = true,
 	  old = "for tensor in results {", new = "for tensor in results.into_iter().rev() {" },
+{ label = "outputs: a program that writes an output before a row number keeps its stages", file = "program.rs",
+	  old = "if written.is_some_and(|first| stages[first + 1..].iter().any(numbered)) {", new = "if written.is_some_and(|first| stages[first + 1..].iter().any(numbered)) && false {" },
+	{ label = "outputs: only a gather after an output leaves a program's stages", file = "program.rs",
+	  old = "let numbered = |stage: &Stage| matches!(stage.work, Work::Gather { .. } | Work::Scatter { .. });", new = "let numbered = |stage: &Stage| matches!(stage.work, Work::Gather { .. });" },
 }
 
 local function run(integration: boolean?): (boolean, string)
