@@ -622,22 +622,58 @@ private:
     // indexing, no record and no call; each read is attributed to its field. `lead` puts each
     // declaration's separator before it (insertions into copied source) instead of after it
     // (the comprehension emitter's convention).
-    void reads(Text& out, const Pattern& record, const std::string& from, PatternSite& site, bool lead,
+    void reads(Text& out, const Pattern& root, const std::string& rootFrom, PatternSite& site, bool lead,
         bool exported = false)
     {
         const Range saved = out.anchor;
-        bool read = false;
-        for (const PatternField& field : record.fields)
+        // One frame per record being read, innermost last: a nested record's reads follow its
+        // field's, before the next field of the enclosing record. Walked without recursion.
+        struct Frame
         {
+            const Pattern* record;
+            std::string from;
+            size_t next = 0;
+            bool read = false;
+        };
+        std::vector<Frame> open;
+        open.push_back({&root, rootFrom});
+        while (!open.empty())
+        {
+            Frame& frame = open.back();
+            const Pattern& record = *frame.record;
+            if (frame.next == record.fields.size())
+            {
+                if (recovery && !frame.read)
+                {
+                    // Tooling only: a record with no field yet still gets one read of its holder, so an
+                    // editor can complete its first field with Luau's own property completion. The name
+                    // extends the holder's stem, so it is hygienic and hidden; strict lowering never
+                    // emits it, and Analysis drops whatever it diagnoses.
+                    out.anchor = {record.open.end, record.open.end};
+                    const std::string probe = frame.from + "_probe";
+                    out += lead ? " local " : "local ";
+                    const size_t name = out.size();
+                    out += probe;
+                    site.declarations.push_back({name, out.size()});
+                    out += " = " + frame.from + ".";
+                    const size_t key = out.size();
+                    out += probe;
+                    site.probes.push_back({key, out.size()});
+                    out += lead ? ";" : " ";
+                }
+                open.pop_back();
+                continue;
+            }
+            const PatternField& field = record.fields[frame.next++];
             if (field.key.empty() || (!field.target.record && field.target.range.empty()))
                 continue; // Recovery: nothing to bind yet.
-            read = true;
+            frame.read = true;
             out.anchor = field.range;
             out += lead ? " " : "";
             if (exported && !field.target.record) out += "export ";
             out += "local ";
             const size_t name = out.size();
-            const std::string nested = field.target.record ? holder(field.target) : std::string();
+            std::string nested = field.target.record ? holder(field.target) : std::string();
             if (field.target.record)
                 out += nested;
             else
@@ -649,7 +685,7 @@ private:
             // The read is the key's: a missing field is diagnosed at its name, alias or not.
             out.anchor = field.key;
             const size_t read = out.size();
-            out += from + ".";
+            out += frame.from + ".";
             out.copy(source, field.key);
             site.reads.push_back({read, out.size()});
             out.anchor = field.range;
@@ -657,25 +693,7 @@ private:
             // with `(g)()`, would otherwise continue it as a call.
             out += lead ? ";" : " ";
             if (field.target.record)
-                reads(out, field.target, nested, site, lead, exported);
-        }
-        if (recovery && !read)
-        {
-            // Tooling only: a record with no field yet still gets one read of its holder, so an
-            // editor can complete its first field with Luau's own property completion. The name
-            // extends the holder's stem, so it is hygienic and hidden; strict lowering never
-            // emits it, and Analysis drops whatever it diagnoses.
-            out.anchor = {record.open.end, record.open.end};
-            const std::string probe = from + "_probe";
-            out += lead ? " local " : "local ";
-            const size_t name = out.size();
-            out += probe;
-            site.declarations.push_back({name, out.size()});
-            out += " = " + from + ".";
-            const size_t key = out.size();
-            out += probe;
-            site.probes.push_back({key, out.size()});
-            out += lead ? ";" : " ";
+                open.push_back({&field.target, std::move(nested)}); // `frame` is not used past here.
         }
         out.anchor = saved;
     }
@@ -1935,10 +1953,21 @@ void returnTypes(const Text& first, std::string_view source, Document& document)
     parsed.root->visit(&finder);
 }
 
-bool bindsName(const Pattern& pattern)
+bool bindsName(const Pattern& root)
 {
-    return std::any_of(pattern.fields.begin(), pattern.fields.end(),
-        [](const PatternField& field) { return !field.target.record || bindsName(field.target); });
+    // Walked without recursion: a field binds a name, or a nested record of it does.
+    std::vector<const Pattern*> pending{&root};
+    while (!pending.empty())
+    {
+        const Pattern* pattern = pending.back();
+        pending.pop_back();
+        for (const PatternField& field : pattern->fields)
+        {
+            if (!field.target.record) return true;
+            pending.push_back(&field.target);
+        }
+    }
+    return false;
 }
 
 // Luau owns where a declaration's value ends and where a function body starts. The first

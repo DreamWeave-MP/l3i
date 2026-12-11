@@ -859,3 +859,20 @@ fn semicolons_deep_in_a_clause_compile_in_linear_time() {
     let source = |n: usize| format!("local a = [for v in t => {}{{{}]\n", "(".repeat(n), "1;".repeat(n));
     crate::dialect::compiles_in_linear_time("semicolons in braces", &source(1_000), &source(8_000));
 }
+
+/// Record patterns nested to just under the limit are read and bound without recursion, in a
+/// declaration, a parameter and a comprehension clause.
+#[test]
+fn patterns_nested_to_the_limit_bind_through_every_level() {
+    let depth = 127;
+    let pattern = format!("{}x{}", "{n: ".repeat(depth), "}".repeat(depth));
+    let value = format!("{}7{}", "{n = ".repeat(depth), "}".repeat(depth));
+    let runtime = Runtime::new().unwrap();
+    for (form, source) in [
+        ("declaration", format!("local {pattern} = {value} return x")),
+        ("parameter", format!("local function f({pattern}) return x end return f({value})")),
+        ("clause", format!("return [for {pattern} in {{{value}}} => x][1]")),
+    ] {
+        assert_eq!(runtime.eval::<f64>(&source).unwrap_or_else(|error| panic!("{form}: {error}")), 7.0, "{form}");
+    }
+}

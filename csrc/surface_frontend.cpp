@@ -527,20 +527,43 @@ private:
 
     // A record pattern at `list[i] == '{'`, consumed through its `}`. Recovery stops at the
     // first token that cannot continue the pattern and leaves it to the enclosing construct.
+    // Nested records are read without recursion: one frame per record still open.
     Pattern recordPattern(const std::vector<Token>& list, size_t& i, size_t depth)
     {
-        Pattern pattern;
-        pattern.record = true;
-        pattern.open = pattern.range = list[i].range;
-        pattern.close = pointIn(list, ++i);
-        const size_t errorsBefore = document.errors.size();
-        if (depth >= maxDepth)
+        struct Frame
         {
-            // Fatal, like the comprehension nesting limit: one diagnostic, nothing further.
-            error(pattern.open, "record pattern nesting limit exceeded (128)");
-            stopped = true;
-            return pattern;
-        }
+            Pattern pattern;
+            PatternField field; // The field being read; while a nested record is, the one it is the target of.
+            size_t errorsBefore = 0;
+        };
+        enum class Step
+        {
+            Next,    // On to the frame's next field.
+            Descend, // The field's target is a record at `list[i]`.
+            Close,   // The frame's record is done.
+            Resume,  // `done` is the target of the top frame's field.
+        };
+        std::vector<Frame> open;
+        Pattern done;
+        // Opens the record at `list[i]`; at the nesting limit, `done` is what stands for it.
+        const auto begin = [&]() {
+            Frame frame;
+            Pattern& pattern = frame.pattern;
+            pattern.record = true;
+            pattern.open = pattern.range = list[i].range;
+            pattern.close = pointIn(list, ++i);
+            frame.errorsBefore = document.errors.size();
+            if (depth + open.size() >= maxDepth)
+            {
+                // Fatal, like the comprehension nesting limit: one diagnostic, nothing further.
+                error(pattern.open, "record pattern nesting limit exceeded (128)");
+                stopped = true;
+                done = std::move(pattern);
+                return false;
+            }
+            open.push_back(std::move(frame));
+            return true;
+        };
         // Past an unsupported form to the next ',' or '}' of this record, so one mistake is one
         // diagnostic; a statement keyword means the record was never closed.
         const auto resync = [&]() {
@@ -554,71 +577,10 @@ private:
                 else if ((t == ')' || t == ']' || t == '}') && nested > 0) --nested;
             }
         };
-        for (;;)
-        {
-            const int t = typeIn(list, i);
-            if (t == '}')
-            {
-                pattern.close = list[i++].range;
-                pattern.range.end = pattern.close.end;
-                break;
-            }
-            if (t != T::Name)
-            {
-                pattern.close = pointIn(list, i);
-                if (t == T::Dot3 || t == '[')
-                {
-                    error(list[i].range, t == T::Dot3 ? "rest patterns are not supported; a record pattern names every field it binds"
-                                                      : "computed keys are not supported in record patterns; fields are named, e.g. {name: binding}");
-                    if (!resync()) break;
-                    if (typeIn(list, i) == ',') pattern.range.end = list[i++].range.end;
-                    continue;
-                }
-                if (t == ',')
-                    error(list[i].range, "expected field name in record pattern");
-                else
-                    error(pattern.close, "expected '}' to close record pattern");
-                break;
-            }
-            PatternField field;
-            field.key = list[i++].range;
-            if (typeIn(list, i) == ':')
-            {
-                field.colon = list[i++].range;
-                const int target = typeIn(list, i);
-                if (target == T::Name)
-                    field.target.range = list[i++].range;
-                else if (target == '{')
-                {
-                    field.target = recordPattern(list, i, depth + 1);
-                    if (stopped)
-                    {
-                        pattern.fields.push_back(std::move(field));
-                        return pattern;
-                    }
-                }
-                else if (target == '[')
-                {
-                    field.target.range = pointIn(list, i);
-                    error(list[i].range, "indexed patterns are not supported; a field binds a name or a record pattern");
-                    field.range = {field.key.begin, field.colon.end};
-                    pattern.fields.push_back(std::move(field));
-                    if (!resync())
-                    {
-                        pattern.close = pointIn(list, i);
-                        break;
-                    }
-                    if (typeIn(list, i) == ',') pattern.range.end = list[i++].range.end;
-                    continue;
-                }
-                else
-                {
-                    field.target.range = pointIn(list, i);
-                    error(field.target.range, "expected binding name or record pattern after ':'");
-                }
-            }
-            else
-                field.target.range = field.key;
+        // The field read, with its target: what follows it.
+        const auto finishField = [&](Frame& frame) {
+            Pattern& pattern = frame.pattern;
+            PatternField& field = frame.field;
             field.range = {field.key.begin, field.target.range.empty() ? field.colon.end : field.target.range.end};
             pattern.range.end = field.range.end;
             pattern.fields.push_back(std::move(field));
@@ -629,38 +591,138 @@ private:
                 if (!resync())
                 {
                     pattern.close = pointIn(list, i);
-                    break;
+                    return Step::Close;
                 }
                 if (typeIn(list, i) == ',') pattern.range.end = list[i++].range.end;
-                continue;
+                return Step::Next;
             }
             if (next == ',')
             {
                 pattern.range.end = list[i++].range.end;
-                continue;
+                return Step::Next;
             }
             if (next != '}')
             {
                 pattern.close = pointIn(list, i);
                 error(pattern.close, next == T::Name || next == '{' ? "expected ',' or '}' in record pattern"
                                                                     : "expected '}' to close record pattern");
-                break;
+                return Step::Close;
+            }
+            return Step::Next;
+        };
+        // The frame's next field, or its `}`.
+        const auto readField = [&](Frame& frame) {
+            Pattern& pattern = frame.pattern;
+            const int t = typeIn(list, i);
+            if (t == '}')
+            {
+                pattern.close = list[i++].range;
+                pattern.range.end = pattern.close.end;
+                return Step::Close;
+            }
+            if (t != T::Name)
+            {
+                pattern.close = pointIn(list, i);
+                if (t == T::Dot3 || t == '[')
+                {
+                    error(list[i].range, t == T::Dot3 ? "rest patterns are not supported; a record pattern names every field it binds"
+                                                      : "computed keys are not supported in record patterns; fields are named, e.g. {name: binding}");
+                    if (!resync()) return Step::Close;
+                    if (typeIn(list, i) == ',') pattern.range.end = list[i++].range.end;
+                    return Step::Next;
+                }
+                if (t == ',')
+                    error(list[i].range, "expected field name in record pattern");
+                else
+                    error(pattern.close, "expected '}' to close record pattern");
+                return Step::Close;
+            }
+            PatternField& field = frame.field;
+            field = PatternField{};
+            field.key = list[i++].range;
+            if (typeIn(list, i) == ':')
+            {
+                field.colon = list[i++].range;
+                const int target = typeIn(list, i);
+                if (target == T::Name)
+                    field.target.range = list[i++].range;
+                else if (target == '{')
+                    return Step::Descend;
+                else if (target == '[')
+                {
+                    field.target.range = pointIn(list, i);
+                    error(list[i].range, "indexed patterns are not supported; a field binds a name or a record pattern");
+                    field.range = {field.key.begin, field.colon.end};
+                    pattern.fields.push_back(std::move(field));
+                    if (!resync())
+                    {
+                        pattern.close = pointIn(list, i);
+                        return Step::Close;
+                    }
+                    if (typeIn(list, i) == ',') pattern.range.end = list[i++].range.end;
+                    return Step::Next;
+                }
+                else
+                {
+                    field.target.range = pointIn(list, i);
+                    error(field.target.range, "expected binding name or record pattern after ':'");
+                }
+            }
+            else
+                field.target.range = field.key;
+            return finishField(frame);
+        };
+
+        if (!begin()) return done;
+        Step step = Step::Next;
+        for (;;)
+        {
+            if (step == Step::Next) step = readField(open.back());
+            if (step == Step::Descend) step = begin() ? Step::Next : Step::Resume;
+            if (step == Step::Close)
+            {
+                Frame& frame = open.back();
+                frame.pattern.complete = !frame.pattern.close.empty() && document.errors.size() == frame.errorsBefore;
+                done = std::move(frame.pattern);
+                open.pop_back();
+                if (open.empty()) return done;
+                step = Step::Resume;
+            }
+            if (step == Step::Resume)
+            {
+                Frame& frame = open.back();
+                frame.field.target = std::move(done);
+                if (!stopped)
+                {
+                    step = finishField(frame);
+                    continue;
+                }
+                // Past the limit nothing further is read: every open record ends as it stands.
+                frame.pattern.fields.push_back(std::move(frame.field));
+                done = std::move(frame.pattern);
+                open.pop_back();
+                if (open.empty()) return done;
             }
         }
-        pattern.complete = !pattern.close.empty() && document.errors.size() == errorsBefore;
-        return pattern;
     }
 
     // Every name one binding list introduces, in source order: plain names and record targets.
-    static void patternNames(const Pattern& pattern, std::vector<Range>& names)
+    // Walked without recursion.
+    static void patternNames(const Pattern& root, std::vector<Range>& names)
     {
-        if (!pattern.record)
+        std::vector<const Pattern*> pending{&root};
+        while (!pending.empty())
         {
-            if (!pattern.range.empty()) names.push_back(pattern.range);
-            return;
+            const Pattern* pattern = pending.back();
+            pending.pop_back();
+            if (!pattern->record)
+            {
+                if (!pattern->range.empty()) names.push_back(pattern->range);
+                continue;
+            }
+            for (auto field = pattern->fields.rbegin(); field != pattern->fields.rend(); ++field)
+                pending.push_back(&field->target);
         }
-        for (const PatternField& field : pattern.fields)
-            patternNames(field.target, names);
     }
 
     // One binding list may not introduce a name twice, through aliases and nesting included:
