@@ -1418,15 +1418,28 @@ public:
     }
 
     // The names of a local or a field path of one, or of a global; empty for anything else.
+    // Walked from the outside in, without recursion, and the text written once.
     std::string path(const Luau::AstExpr* node) const
     {
-        if (auto* local = node->as<Luau::AstExprLocal>()) return local->local->name.value;
-        if (auto* global = node->as<Luau::AstExprGlobal>()) return global->name.value;
-        auto* index = node->as<Luau::AstExprIndexName>();
-        if (!index || index->op != '.' || safe.count(node)) return "";
-        if (auto* global = index->expr->as<Luau::AstExprGlobal>(); global && layoutNamed(global->name.value)) return "";
-        const std::string base = path(index->expr);
-        return base.empty() ? base : base + "." + index->index.value;
+        std::vector<const char*> fields; // Outermost first.
+        while (auto* index = node->as<Luau::AstExprIndexName>())
+        {
+            if (index->op != '.' || safe.count(node)) return "";
+            if (auto* global = index->expr->as<Luau::AstExprGlobal>(); global && layoutNamed(global->name.value)) return "";
+            fields.push_back(index->index.value);
+            node = index->expr;
+        }
+        const char* root = nullptr;
+        if (auto* local = node->as<Luau::AstExprLocal>()) root = local->local->name.value;
+        else if (auto* global = node->as<Luau::AstExprGlobal>()) root = global->name.value;
+        if (!root) return "";
+        size_t size = strlen(root);
+        for (const char* field : fields) size += 1 + strlen(field);
+        std::string out;
+        out.reserve(size);
+        out += root;
+        for (auto field = fields.rbegin(); field != fields.rend(); ++field) (out += '.') += *field;
+        return out;
     }
 
     // Why an expression is not a pattern; null when it is one.
