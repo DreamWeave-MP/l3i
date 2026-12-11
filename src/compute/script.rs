@@ -6,17 +6,18 @@
 //! runtime in [`ComputeExtension::install`](crate::extension::Extension::install), which is where a
 //! runtime gets its own domain or joins the one the host shares between them.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::bind::{Call, ParamItem, StackResults, VarArgs};
 use crate::compute::kernels::Inline;
 use crate::compute::{
     AdamW, Budget, Domain, Executor, Expr, Limits, Map, Numeric, Pair, Program, Reduce, Shape, Tensor, View,
-    checkpoint, random,
+    checkpoint, quantized, random,
 };
 use crate::convert::{BufferView, Exact, FromView, NewBuffer};
 use crate::error::{Error, Result};
-use crate::extension::{Extension, ExtensionDescriptor, InstallContext, TagPolicy, UserdataBuilder};
+use crate::extension::{Extension, ExtensionDescriptor, InstallContext, ModuleInstaller, TagPolicy, UserdataBuilder};
 use crate::stack::{Scope, ValueView};
 use crate::userdata::{Owned, Userdata, push_owned};
 
@@ -296,6 +297,77 @@ fn load_tensors(call: &Call<'_>, budget: &Arc<Budget>, bytes: &BufferView<'_>) -
     frame.push(checkpoint::hex(&read.hash()).as_str())?;
     frame.release();
     Ok(StackResults)
+}
+
+/// A buffer's bytes as the signed bytes they are to the integer kernels.
+fn signed(bytes: &[u8]) -> &[i8] {
+    // SAFETY: i8 and u8 have one size and one alignment, and every byte is a value of each.
+    unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<i8>(), bytes.len()) }
+}
+
+/// A buffer of little-endian f64 as the scales it holds: where they lie when the bytes are aligned
+/// for them and this machine is little-endian, as a Luau buffer is on every machine this is built
+/// for, and as a copy otherwise.
+fn doubles(bytes: &[u8]) -> Result<Cow<'_, [f64]>> {
+    let (eights, odd) = bytes.as_chunks::<8>();
+    if !odd.is_empty() {
+        return Err(Error::runtime("an integer product's scales are a buffer of whole f64 elements"));
+    }
+    // SAFETY: every eight bytes are a value of f64, and `align_to` gives as its middle only what is
+    // aligned for one.
+    let (before, scales, after) = unsafe { bytes.align_to::<f64>() };
+    if cfg!(target_endian = "little") && before.is_empty() && after.is_empty() {
+        return Ok(Cow::Borrowed(scales));
+    }
+    let mut copied = Vec::new();
+    copied.try_reserve_exact(eights.len()).map_err(|_| Error::runtime("compute allocation failed"))?;
+    copied.extend(eights.iter().map(|eight| f64::from_le_bytes(*eight)));
+    Ok(Cow::Owned(copied))
+}
+
+/// A buffer of f32 as the elements an integer kernel writes.
+fn floats_mut(bytes: &mut [u8]) -> Result<&mut [f32]> {
+    if !bytes.len().is_multiple_of(4) {
+        return Err(Error::runtime("an integer product's output is a buffer of whole f32 elements"));
+    }
+    // SAFETY: every four bytes are a value of f32, and `align_to_mut` gives as its middle only what
+    // is aligned for one.
+    let (before, floats, after) = unsafe { bytes.align_to_mut::<f32>() };
+    if before.is_empty() && after.is_empty() {
+        Ok(floats)
+    } else {
+        Err(Error::runtime("an integer product's output is not aligned for f32"))
+    }
+}
+
+/// `compute.matvecInt8` and `compute.matvecInt4`: `product` writes `out`, a buffer of little-endian
+/// f32, from the weights, the input and the scales, or refuses having written nothing. The output
+/// shares no byte with an operand.
+fn integer_product(
+    out: &mut BufferView<'_>,
+    weights: &BufferView<'_>,
+    input: &BufferView<'_>,
+    scales: &BufferView<'_>,
+    product: impl FnOnce(&mut [f32], &[u8], &[i8], &[f64]) -> Result<()>,
+) -> Result<()> {
+    // SAFETY: no Lua runs and nothing else writes a buffer while these slices live: the kernels are
+    // arithmetic that calls nothing, and each view's slot keeps its buffer where it is. The output's
+    // bytes are read here only for where they lie.
+    let (weights, input, scales, target) = unsafe {
+        (weights.bytes_unchecked(), input.bytes_unchecked(), scales.bytes_unchecked(), out.bytes_unchecked())
+    };
+    if [weights, input, scales].iter().any(|operand| overlaps(operand, target)) {
+        return Err(Error::runtime("an integer product's output is not one of its operands"));
+    }
+    let scales = doubles(scales)?;
+    // SAFETY: as above, and the output was just shown to share no byte with any other slice here.
+    let floats = floats_mut(unsafe { out.bytes_mut_unchecked() })?;
+    product(floats, weights, signed(input), &scales)?;
+    // The kernels write this machine's f32, and a buffer holds little-endian ones.
+    for value in floats {
+        *value = f32::from_bits(value.to_bits().to_le());
+    }
+    Ok(())
 }
 
 /// The last counter a script is given: past 2^53 a number no longer holds every integer.
@@ -891,6 +963,56 @@ fn describe_program(d: &mut ExtensionDescriptor) {
         .doc("Runs a program of one output on tensors, writing to out. A call that raises leaves out as it was.");
 }
 
+/// The integer kernels over buffers: exact dot products, and products of a matrix and a vector.
+fn install_integer(module: &mut ModuleInstaller<'_>) -> Result<()> {
+    #[allow(clippy::cast_precision_loss)] // A sum of at most 2^30 products of at most 2^14 each.
+    module.function("dotInt8", |left: BufferView<'_>, right: BufferView<'_>| {
+        if left.len() != right.len() {
+            return Err(Error::runtime("dotInt8 takes two buffers of one length"));
+        }
+        // SAFETY: no Lua runs and nothing writes either buffer while these slices live.
+        let (left, right) = unsafe { (left.bytes_unchecked(), right.bytes_unchecked()) };
+        Ok(quantized::dot(signed(left), signed(right)) as f64)
+    })?;
+    #[allow(clippy::cast_precision_loss)] // As above.
+    module.function("dotInt4", |packed: BufferView<'_>, input: BufferView<'_>| {
+        if packed.len() != input.len().div_ceil(2) {
+            return Err(Error::runtime("dotInt4 takes a byte of weights for every two of input"));
+        }
+        // SAFETY: no Lua runs and nothing writes either buffer while these slices live.
+        let (packed, input) = unsafe { (packed.bytes_unchecked(), input.bytes_unchecked()) };
+        Ok(quantized::dot_i4(packed, signed(input)) as f64)
+    })?;
+    module.function(
+        "matvecInt8",
+        |mut out: BufferView<'_>,
+         weights: BufferView<'_>,
+         input: BufferView<'_>,
+         scales: BufferView<'_>,
+         input_scale: f64| {
+            integer_product(&mut out, &weights, &input, &scales, |out, weights, input, scales| {
+                quantized::matvec(signed(weights), input, scales, input_scale, out)
+            })
+        },
+    )?;
+    module.function(
+        "matvecInt4",
+        |mut out: BufferView<'_>,
+         weights: BufferView<'_>,
+         input: BufferView<'_>,
+         scales: BufferView<'_>,
+         group_rows: Exact<u64>,
+         input_scale: f64| {
+            // More rows than this machine addresses are more than any output has: one group.
+            let rows = usize::try_from(group_rows.0).unwrap_or(usize::MAX);
+            integer_product(&mut out, &weights, &input, &scales, |out, weights, input, scales| {
+                quantized::matvec_i4(weights, input, quantized::Groups { rows, scales }, input_scale, out)
+            })
+        },
+    )?;
+    Ok(())
+}
+
 impl Extension for ComputeExtension {
     fn id(&self) -> &'static str {
         EXTENSION_ID
@@ -924,6 +1046,18 @@ impl Extension for ComputeExtension {
             .installed("load")
             .signature("(bytes: buffer) -> ({ [string]: dream_compute_Tensor }, string)")
             .doc("The tensors of a checkpoint by name, each a copy charged until collected, and the checkpoint's hash. Raises, having made nothing, unless every byte is what its hash says and the layout holds.")
+            .installed("dotInt8")
+            .signature("(left: buffer, right: buffer) -> number")
+            .doc("The exact sum of the products of two buffers of signed bytes of one length.")
+            .installed("dotInt4")
+            .signature("(packed: buffer, input: buffer) -> number")
+            .doc("The exact sum of the products of signed four-bit weights, two to a byte with the low half first, and a buffer of signed bytes. A byte of weights for every two of input.")
+            .installed("matvecInt8")
+            .signature("(out: buffer, weights: buffer, input: buffer, scales: buffer, inputScale: number) -> ()")
+            .doc("A matrix of signed bytes, a row after a row, times a vector of signed bytes, into a buffer of f32. Each row's exact sum is multiplied by that row's scale, from a buffer of f64, times inputScale, and rounded once. Raises, having written nothing, unless the sizes agree and every scale is positive and finite.")
+            .installed("matvecInt4")
+            .signature("(out: buffer, weights: buffer, input: buffer, scales: buffer, groupRows: number, inputScale: number) -> ()")
+            .doc("As matvecInt8 for weights of four bits, two to a byte with the low half first and each row beginning a byte, with one scale for every groupRows rows, the last group as short as the rows leave it.")
             .installed("uniform")
             .signature("(out: buffer, seed: number, counter: number, least: number?, most: number?) -> number")
             .doc("Fills a buffer of little-endian f32 with values spread evenly from least, 0 unless given, up to most, 1 unless given, and gives the counter the next fill may begin at. The values are a function of the seed and the counter alone, the same on every machine: Philox4x32-10, a block of four elements to each counter.")
@@ -978,6 +1112,7 @@ impl Extension for ComputeExtension {
                 Ok::<_, Error>(Owned(ScriptTensor { tensor, budget: import_budget.clone() }))
             },
         )?;
+        install_integer(module)?;
         module.function("save", save_tensors)?;
         let load_budget = budget.clone();
         module
@@ -1011,7 +1146,54 @@ impl Extension for ComputeExtension {
 
 #[cfg(test)]
 mod tests {
-    use super::overlaps;
+    use super::{doubles, floats_mut, overlaps, signed};
+    use std::borrow::Cow;
+
+    /// What the integer kernels are handed from a script's buffers: signed bytes as they lie, scales
+    /// where they lie when they are aligned and as the same values when they are not, and an output
+    /// only of whole elements that are aligned.
+    #[test]
+    fn buffers_reach_the_integer_kernels_as_what_they_hold() {
+        assert_eq!(signed(&[0, 1, 127, 128, 255]), [0, 1, 127, -128, -1]);
+        let values = [0.5f64, -3.25, f64::MIN_POSITIVE, 1.0e300];
+        // Eight-aligned storage with a byte to spare before and after what is read.
+        let mut storage = [0u64; 6];
+        // SAFETY: any bytes are values of u8, and the length is the array's.
+        let bytes = unsafe { std::slice::from_raw_parts_mut(storage.as_mut_ptr().cast::<u8>(), 48) };
+        for start in [0usize, 1, 4, 8] {
+            for (nth, value) in values.iter().enumerate() {
+                bytes[start + nth * 8..][..8].copy_from_slice(&value.to_le_bytes());
+            }
+            let read = doubles(&bytes[start..start + 32]).unwrap();
+            assert_eq!(*read, values, "from {start}");
+            let borrowed = matches!(read, Cow::Borrowed(_));
+            assert_eq!(borrowed, cfg!(target_endian = "little") && start.is_multiple_of(8), "from {start}");
+        }
+        assert!(doubles(&bytes[..0]).unwrap().is_empty());
+        for odd in [1, 7, 9, 31] {
+            let message = doubles(&bytes[..odd]).unwrap_err().to_string();
+            assert!(message.contains("whole f64"), "{message}");
+        }
+        for (start, len, want) in [
+            (0usize, 8usize, None),
+            (4, 12, None),
+            (8, 0, None),
+            (0, 7, Some("whole f32")),
+            (0, 2, Some("whole f32")),
+            (1, 8, Some("not aligned")),
+            (2, 4, Some("not aligned")),
+            (3, 12, Some("not aligned")),
+        ] {
+            let got = floats_mut(&mut bytes[start..start + len]).map(|floats| floats.len());
+            match want {
+                None => assert_eq!(got.unwrap(), len / 4, "from {start}"),
+                Some(part) => assert!(got.unwrap_err().to_string().contains(part), "from {start} for {len}"),
+            }
+        }
+        // What is written through the elements is the buffer's bytes.
+        floats_mut(&mut bytes[8..16]).unwrap().copy_from_slice(&[1.5, -2.0]);
+        assert_eq!(bytes[8..16], [1.5f32.to_ne_bytes(), (-2.0f32).to_ne_bytes()].concat());
+    }
 
     /// Sub-ranges with different starts still count: start-address equality would miss these.
     #[test]

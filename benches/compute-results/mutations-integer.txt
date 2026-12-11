@@ -1,0 +1,40 @@
+# Planted bugs for the integer kernels' binding: the bytes and scales handed to the kernels, what the
+# calls refuse, and which argument is which (scripts/compute_mutate.jsl): labels containing "integer: ".
+#
+# The run, at 3c61304: of 18, 14 were caught by an assertion, one crashed and two survived, the other
+# being the control.
+#
+# The crash is "integer: dotInt8 takes buffers of two lengths". The kernel asserts that its operands are
+# of one length, and a panic inside a native call aborts the process, as the binder means it to. The bug
+# is caught, but by the process dying, not by a test failing.
+#
+# Both survivors were no bugs, and are gone from the script:
+#
+# "integer: scales out of line are read as if in line" dropped the check that nothing is left after the
+# aligned f64. Scales are refused unless they are whole f64, so once nothing is before the aligned part,
+# nothing can be after it.
+#
+# "integer: an output out of line is written short" took an output when either end was empty rather than
+# both. An output is refused unless it is whole f32, so the bytes before the aligned part and after it
+# add to four or to nothing: both ends are empty, or neither is.
+#
+# --- at 3c61304 ---
+1 [control: comment only, must survive] control survived, as it must
+2 [integer: signed bytes of an odd count lose their last] asserted: buffers_reach_the_integer_kernels_as_what_they_hold
+3 [integer: scales of a part of an element are let be] asserted: buffers_reach_the_integer_kernels_as_what_they_hold
+4 [integer: scales out of line are read as if in line] SURVIVED
+5 [integer: scales copied are read high byte first] asserted: buffers_reach_the_integer_kernels_as_what_they_hold
+6 [integer: scales copied are the first again] asserted: buffers_reach_the_integer_kernels_as_what_they_hold
+7 [integer: an output of a part of an element is let be] asserted: buffers_reach_the_integer_kernels_as_what_they_hold
+8 [integer: an output out of line is written short] SURVIVED
+9 [integer: the output may be the weights] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+10 [integer: the output may be the input] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+11 [integer: the output may be the scales] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+12 [integer: the weights are given as the input] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+13 [integer: dotInt8 takes buffers of two lengths] CRASHED: error_and_one_that_repeats_gets_the_answer ... ok
+14 [integer: dotInt8 is the left's sum with itself] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+15 [integer: dotInt4 takes a byte of weights for each of input] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+16 [integer: matvecInt8 scales by one] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+17 [integer: matvecInt4 takes a group a row longer] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+18 [integer: matvecInt4 takes groups of one row] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+of 18: 14 asserted, 0 rejected at compilation, 1 crashed, 2 survived, 1 control

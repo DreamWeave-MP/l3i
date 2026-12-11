@@ -209,6 +209,9 @@ const COMPUTE_SCRIPT: (&str, &str) = (
      local used: number = compute.used() + compute.limit()\n\
      local saved: buffer, hash: string = compute.save({ w = t, b = t })\n\
      local loaded: { [string]: typeof(t) }, same: string = compute.load(saved)\n\
+     local dots: number = compute.dotInt8(buffer.create(4), buffer.create(4)) + compute.dotInt4(buffer.create(2), buffer.create(4))\n\
+     compute.matvecInt8(buffer.create(8), buffer.create(8), buffer.create(4), buffer.create(16), 0.5)\n\
+     compute.matvecInt4(buffer.create(8), buffer.create(4), buffer.create(4), buffer.create(8), 2, 0.5)\n\
      local after: number = compute.uniform(buffer.create(16), 1, 0) + compute.uniform(buffer.create(16), 1, 0, -1, 1)\n\
      local later: number = compute.normal(buffer.create(16), 1, after) + compute.normal(buffer.create(16), 1, 0, 0, 2)\n\
      return { bytes, used }\n",

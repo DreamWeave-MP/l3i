@@ -1603,6 +1603,53 @@ fn overhead() {
             allocations as f64 / CALLS as f64
         );
     }
+    // A layer of 8x12 in whole numbers, int8 and int4 with a scale for every four rows, each output
+    // against its row's sum worked here in i64 and scaled and rounded the same way once.
+    {
+        use l3i::compute::quantized::{Groups, matvec, matvec_i4};
+        let weights: Vec<i8> = (0..96i32).map(|i| i8::try_from((i * 37 % 255) - 127).unwrap()).collect();
+        let nibbles: Vec<i8> = (0..96i32).map(|i| i8::try_from((i * 5 % 16) - 8).unwrap()).collect();
+        let packed: Vec<u8> =
+            nibbles.as_chunks::<2>().0.iter().map(|[low, high]| (*low as u8 & 15) | ((*high as u8) << 4)).collect();
+        let input: Vec<i8> = (0..12i32).map(|i| i8::try_from((i * 53 % 255) - 127).unwrap()).collect();
+        let scales: Vec<f64> = (0..8u32).map(|r| 0.001 + f64::from(r) / 997.0).collect();
+        let grouped = [0.003, 0.007];
+        let sum = |row: &[i8]| row.iter().zip(&input).map(|(w, x)| i64::from(*w) * i64::from(*x)).sum::<i64>();
+        let (mut bytes_written, mut nibbles_written) = ([0f32; 8], [0f32; 8]);
+        matvec(&weights, &input, &scales, 0.01, &mut bytes_written).unwrap();
+        matvec_i4(&packed, &input, Groups { rows: 4, scales: &grouped }, 0.01, &mut nibbles_written).unwrap();
+        for row in 0..8 {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+            let (by_bytes, by_nibbles) = (
+                (sum(&weights[row * 12..][..12]) as f64 * (scales[row] * 0.01)) as f32,
+                (sum(&nibbles[row * 12..][..12]) as f64 * (grouped[row / 4] * 0.01)) as f32,
+            );
+            assert_eq!((bytes_written[row], nibbles_written[row]), (by_bytes, by_nibbles), "row {row}");
+        }
+        let mut int8 = || {
+            for _ in 0..CALLS {
+                matvec(black_box(&weights), black_box(&input), &scales, 0.01, black_box(&mut bytes_written)).unwrap();
+            }
+        };
+        let mut int4 = || {
+            for _ in 0..CALLS {
+                let groups = Groups { rows: 4, scales: &grouped };
+                matvec_i4(black_box(&packed), black_box(&input), groups, 0.01, black_box(&mut nibbles_written))
+                    .unwrap();
+            }
+        };
+        let rows: [(&str, &mut dyn FnMut()); 2] = [("matvec_int8_8x12", &mut int8), ("matvec_int4_8x12", &mut int4)];
+        for (name, body) in rows {
+            let (c, i) = (median(&cycles, CALLS as f64, body), median(&instructions, CALLS as f64, body));
+            let before = crate::counting_alloc::ALLOCATIONS.load(Ordering::Relaxed);
+            body();
+            let allocations = crate::counting_alloc::ALLOCATIONS.load(Ordering::Relaxed) - before;
+            println!(
+                "{name:<22} cycles={c:<8.0} instructions={i:<8.0} allocations={:.1}",
+                allocations as f64 / CALLS as f64
+            );
+        }
+    }
     // A layer's checkpoint, its 12x12 weights and its bias of twelve: written, and read back to the
     // entries it was written from, which is every byte and the hash that is of them.
     {
@@ -1705,6 +1752,12 @@ fn overhead() {
              g.adam = compute.compile(entropy, aw, amw, asw, ab, amb, asb)
              g.held = { weights = compute.f32(g.small144, 12, 12), bias = compute.f32(g.small12, 1, 12) }
              g.saved = compute.save(g.held)
+             g.q8, g.q4, g.qx, g.qs, g.qg, g.q8out = buffer.create(96), buffer.create(48), buffer.create(12), buffer.create(64), buffer.create(16), buffer.create(32)
+             for i = 0, 95 do buffer.writei8(g.q8, i, (i * 37) % 255 - 127) end
+             for i = 0, 47 do buffer.writeu8(g.q4, i, (i * 29) % 256) end
+             for i = 0, 11 do buffer.writei8(g.qx, i, (i * 53) % 255 - 127) end
+             for r = 0, 7 do buffer.writef64(g.qs, r * 8, 0.001 + r / 997) end
+             buffer.writef64(g.qg, 0, 0.003) buffer.writef64(g.qg, 8, 0.007)
              s.g = g",
         )
         .unwrap();
@@ -1756,6 +1809,8 @@ fn overhead() {
         ("product dense argmax", "denseThree:runInto(p96, o96, o8, a96, a144, a12)"),
         ("descent step 8x12x12", "descent:runInto(o4, n144, n12, small96, classes, small144, small12)"),
         ("uniform 96", "compute.uniform(o96, 7, 3)"),
+        ("matvecInt8 8x12", "compute.matvecInt8(g.q8out, g.q8, g.qx, g.qs, 0.01)"),
+        ("matvecInt4 8x12", "compute.matvecInt4(g.q8out, g.q4, g.qx, g.qg, 4, 0.01)"),
         ("save layer", "compute.save(g.held)"),
         ("load layer", "compute.load(g.saved)"),
         ("normal 96", "compute.normal(o96, 7, 3)"),

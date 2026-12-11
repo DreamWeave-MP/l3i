@@ -104,7 +104,7 @@ Fast is level with all of them from LLVM's code alone. Strict being more than 3x
 
 ### Quantized
 
-Rust only: `l3i::compute::quantized` has no graph operation and no Luau binding, so no script reaches these kernels.
+`l3i::compute::quantized` has no graph operation. From Luau the kernels are `compute.dotInt8`, `dotInt4`, `matvecInt8` and `matvecInt4`, over buffers.
 
 Exact against an independent i128 oracle, at the extremes and past where a partial sum could overflow. There is no competing library in this table, so this compares our own contracts: `compute_int8`, elapsed, 1024x1024 on the i7.
 
@@ -117,6 +117,20 @@ Exact against an independent i128 oracle, at the extremes and past where a parti
 | f32 strict matvec, prepared | about 83 | 4 MiB, plus the packing |
 
 None of this says how well a real model survives quantizing, which isn't tested.
+
+At a game's sizes the integer kernels lose to f32. A layer of 8x12 (`compute-results/integer-calls.txt`,
+the lowest of five pinned rounds on a quiet machine):
+
+| Product of 8x12 by 12 | From Rust: cycles | instructions | From JSL, less the loop |
+|---|---:|---:|---:|
+| f32, `matmul` 8x12x1 | 95 | 328 | 338 |
+| int8, `matvecInt8` | 427 | 1,595 | 628 |
+| int4, `matvecInt4`, a scale for four rows | 335 | 1,173 | 561 |
+
+The kernels were written for rows a thousand wide, where they read a quarter or an eighth of the weight
+memory. For each row they set up a sum in vector registers, run it twelve elements, and add it across, and
+`matvec` checks every scale before it starts; at twelve elements that is most of the work. Where the cycles
+go was not tallied. Quantizing a layer this small saves its memory and costs time.
 
 ### What preparing costs
 
