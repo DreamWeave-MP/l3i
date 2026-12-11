@@ -1417,21 +1417,32 @@ public:
         return false;
     }
 
-    // The names of a local or a field path of one, or of a global; empty for anything else.
-    // Walked from the outside in, without recursion, and the text written once.
+    // The name a local or a field path of one, or a global, starts from; null for anything else.
+    // Walked from the outside in, without recursion; `fields`, where given, gets the fields
+    // outermost first.
+    const char* pathRoot(const Luau::AstExpr* node, std::vector<const char*>* fields) const
+    {
+        while (auto* index = node->as<Luau::AstExprIndexName>())
+        {
+            if (index->op != '.' || safe.count(node)) return nullptr;
+            if (auto* global = index->expr->as<Luau::AstExprGlobal>(); global && layoutNamed(global->name.value)) return nullptr;
+            if (fields) fields->push_back(index->index.value);
+            node = index->expr;
+        }
+        if (auto* local = node->as<Luau::AstExprLocal>()) return local->local->name.value;
+        if (auto* global = node->as<Luau::AstExprGlobal>()) return global->name.value;
+        return nullptr;
+    }
+
+    // Whether `node` has a path (`path` would be non-empty), without spelling it.
+    bool isPath(const Luau::AstExpr* node) const { return pathRoot(node, nullptr) != nullptr; }
+
+    // The names of a local or a field path of one, or of a global; empty for anything else. The
+    // text is written once.
     std::string path(const Luau::AstExpr* node) const
     {
         std::vector<const char*> fields; // Outermost first.
-        while (auto* index = node->as<Luau::AstExprIndexName>())
-        {
-            if (index->op != '.' || safe.count(node)) return "";
-            if (auto* global = index->expr->as<Luau::AstExprGlobal>(); global && layoutNamed(global->name.value)) return "";
-            fields.push_back(index->index.value);
-            node = index->expr;
-        }
-        const char* root = nullptr;
-        if (auto* local = node->as<Luau::AstExprLocal>()) root = local->local->name.value;
-        else if (auto* global = node->as<Luau::AstExprGlobal>()) root = global->name.value;
+        const char* root = pathRoot(node, &fields);
         if (!root) return "";
         size_t size = strlen(root);
         for (const char* field : fields) size += 1 + strlen(field);
@@ -1471,7 +1482,7 @@ public:
             auto* index = base->as<Luau::AstExprIndexName>();
             base = index ? index->expr : nullptr;
         }
-        return path(node).empty() ? "an expression" : nullptr;
+        return isPath(node) ? nullptr : "an expression";
     }
 
     struct Shadowed // The globals that a local hides where the visit is.
@@ -1519,7 +1530,8 @@ public:
         const auto* local = condition->as<Luau::AstExprLocal>();
         // What belongs to another function is read once, not for every pattern.
         const bool direct = local && !(runs && changes(local)) && !(local->upvalue && comparisons > 1);
-        const std::string names = path(condition);
+        // Only the text that types read spells the subject; compiled code names its local.
+        const std::string names = wanted == Rewrite::Compile ? std::string() : path(condition);
         const std::string named = local ? std::string(local->local->name.value) : std::string();
         // What is stock Luau on one line can be written twice in the text that types read.
         const std::string text = subject.begin < subject.end && subject.end <= source.size()
