@@ -261,42 +261,23 @@ impl ExportSummary {
         candidates: Vec<Candidate>,
         protos: &[Proto],
     ) -> ExportSummary {
-        let proto_of =
-            |c: &Candidate| protos.iter().find(|p| p.name == c.name && p.line == c.line && p.fingerprint.is_some());
-        // Start from every candidate whose prototype is known, and drop what cannot be copied
-        // until nothing more drops.
-        let mut eligible: Vec<bool> = candidates.iter().map(|c| proto_of(c).is_some()).collect();
-        loop {
-            let index_of = |name: &str| candidates.iter().position(|c| c.name == name);
-            let mut changed = false;
-            for (i, candidate) in candidates.iter().enumerate() {
-                if !eligible[i] {
-                    continue;
-                }
-                let proto = proto_of(candidate).expect("eligible candidates have a prototype");
-                let holds = |name: &str| proto.upvalues.iter().any(|upvalue| upvalue == name);
-                // A helper is reached only through the copies that call it, so it cannot bind values.
-                let binds = candidate.exported;
-                let ok = candidate.bound.iter().all(|name| binds && holds(name))
-                    && candidate.calls.iter().all(|name| {
-                        *name == candidate.name || index_of(name).is_some_and(|j| eligible[j]) || (binds && holds(name))
-                    });
-                if !ok {
-                    eligible[i] = false;
-                    changed = true;
-                }
-            }
-            // A copy follows the ones it calls: no cycles but a function calling itself.
-            if !changed && let Some(member) = cycle_member(&candidates, &eligible) {
-                eligible[member] = false;
-                changed = true;
-            }
-            if !changed {
-                break;
-            }
+        // Names and prototypes are looked up once each, by index (the first of a name, as a
+        // search from the start would find it).
+        let mut by_name: HashMap<&str, usize> = HashMap::with_capacity(candidates.len());
+        for (i, candidate) in candidates.iter().enumerate() {
+            by_name.entry(candidate.name.as_str()).or_insert(i);
         }
+        let mut by_place: HashMap<(&str, i64), &Proto> = HashMap::with_capacity(protos.len());
+        for proto in protos.iter().filter(|p| p.fingerprint.is_some()) {
+            by_place.entry((proto.name.as_str(), proto.line)).or_insert(proto);
+        }
+        let proto_of: Vec<Option<&Proto>> =
+            candidates.iter().map(|c| by_place.get(&(c.name.as_str(), c.line)).copied()).collect();
+        let index_of = |name: &str| by_name.get(name).copied();
 
-        let id = |name: &str| candidates.iter().position(|c| c.name == name).map(|i| i + 1);
+        let eligible = eligibility(&candidates, &proto_of, &by_name);
+
+        let id = |name: &str| index_of(name).map(|i| i + 1);
         let mut wire = String::new();
         for (name, value) in constants {
             let _ = writeln!(wire, "const {name} {value}");
@@ -305,7 +286,7 @@ impl ExportSummary {
             if !eligible[i] {
                 continue;
             }
-            let proto = proto_of(candidate).expect("eligible candidates have a prototype");
+            let proto = proto_of[i].expect("eligible candidates have a prototype");
             let upvalue = |name: &str| proto.upvalues.iter().position(|u| u == name);
             let _ = writeln!(
                 wire,
@@ -431,31 +412,127 @@ impl ExportSummary {
     }
 }
 
-/// A member of a cycle of eligible candidates calling each other, other than a function calling
-/// itself; `None` where there is none.
-fn cycle_member(candidates: &[Candidate], eligible: &[bool]) -> Option<usize> {
-    fn visit(at: usize, candidates: &[Candidate], eligible: &[bool], state: &mut [u8]) -> Option<usize> {
-        state[at] = 1;
-        for name in &candidates[at].calls {
-            let Some(next) = candidates.iter().position(|c| &c.name == name) else { continue };
-            if next == at || !eligible[next] {
+/// Which candidates may be copied. Each is first checked on its own, and lists the candidates it
+/// needs copied: a call it cannot make through a value it holds needs the callee's copy.
+/// `needed_by[j]` lists who needs `j`, so dropping `j` drops them in turn, each edge followed once.
+fn eligibility(candidates: &[Candidate], proto_of: &[Option<&Proto>], by_name: &HashMap<&str, usize>) -> Vec<bool> {
+    let index_of = |name: &str| by_name.get(name).copied();
+    let mut eligible = vec![false; candidates.len()];
+    let mut needed_by: Vec<Vec<usize>> = vec![Vec::new(); candidates.len()];
+    for (i, candidate) in candidates.iter().enumerate() {
+        let Some(proto) = proto_of[i] else { continue };
+        let holds = |name: &str| proto.upvalues.iter().any(|upvalue| upvalue == name);
+        // A helper is reached only through the copies that call it, so it cannot bind values.
+        let binds = candidate.exported;
+        eligible[i] = candidate.bound.iter().all(|name| binds && holds(name));
+        for name in &candidate.calls {
+            if *name == candidate.name || (binds && holds(name)) {
                 continue;
             }
-            if state[next] == 1 {
-                return Some(next);
-            }
-            if state[next] == 0
-                && let Some(found) = visit(next, candidates, eligible, state)
-            {
-                return Some(found);
+            match index_of(name) {
+                Some(j) => needed_by[j].push(i),
+                None => eligible[i] = false,
             }
         }
-        state[at] = 2;
-        None
     }
-    let mut state = vec![0u8; candidates.len()];
-    (0..candidates.len())
-        .find_map(|i| if eligible[i] && state[i] == 0 { visit(i, candidates, eligible, &mut state) } else { None })
+    let mut dropped: Vec<usize> = (0..candidates.len()).filter(|&i| !eligible[i]).collect();
+    let drop_dependents = |eligible: &mut [bool], dropped: &mut Vec<usize>| {
+        while let Some(j) = dropped.pop() {
+            for &i in &needed_by[j] {
+                if eligible[i] {
+                    eligible[i] = false;
+                    dropped.push(i);
+                }
+            }
+        }
+    };
+    drop_dependents(&mut eligible, &mut dropped);
+    // A copy follows the ones it calls: no cycles but a function calling itself. Dropping
+    // removes calls, so it makes no new cycle, and one pass settles it.
+    let calls: Vec<Vec<usize>> = candidates
+        .iter()
+        .enumerate()
+        .map(|(i, candidate)| {
+            if !eligible[i] {
+                return Vec::new();
+            }
+            candidate.calls.iter().filter_map(|name| index_of(name)).filter(|&j| j != i && eligible[j]).collect()
+        })
+        .collect();
+    for (i, on_cycle) in on_cycles(&calls).into_iter().enumerate() {
+        if on_cycle && eligible[i] {
+            eligible[i] = false;
+            dropped.push(i);
+        }
+    }
+    drop_dependents(&mut eligible, &mut dropped);
+    eligible
+}
+
+/// Which nodes of the graph `calls` (each node's successors, no self edges) lie on a cycle: the
+/// members of its strongly connected components of more than one node. Tarjan's algorithm on a
+/// stack of its own, so a long chain of calls takes no native stack; each edge is looked at once.
+fn on_cycles(calls: &[Vec<usize>]) -> Vec<bool> {
+    const UNSEEN: usize = usize::MAX;
+    struct Tarjan {
+        order: Vec<usize>, // When each node was reached.
+        low: Vec<usize>,   // The earliest-reached node still on the component stack it reaches.
+        stacked: Vec<bool>,
+        component: Vec<usize>,
+        walk: Vec<(usize, usize)>, // A node and its next successor.
+        next: usize,
+    }
+    impl Tarjan {
+        fn reach(&mut self, node: usize) {
+            self.order[node] = self.next;
+            self.low[node] = self.next;
+            self.next += 1;
+            self.stacked[node] = true;
+            self.component.push(node);
+            self.walk.push((node, 0));
+        }
+    }
+    let mut t = Tarjan {
+        order: vec![UNSEEN; calls.len()],
+        low: vec![0; calls.len()],
+        stacked: vec![false; calls.len()],
+        component: Vec::new(),
+        walk: Vec::new(),
+        next: 0,
+    };
+    let mut out = vec![false; calls.len()];
+    for root in 0..calls.len() {
+        if t.order[root] != UNSEEN {
+            continue;
+        }
+        t.reach(root);
+        while let Some(&(node, k)) = t.walk.last() {
+            if let Some(&successor) = calls[node].get(k) {
+                if let Some(top) = t.walk.last_mut() {
+                    top.1 += 1;
+                }
+                if t.order[successor] == UNSEEN {
+                    t.reach(successor);
+                } else if t.stacked[successor] {
+                    t.low[node] = t.low[node].min(t.order[successor]);
+                }
+                continue;
+            }
+            t.walk.pop();
+            if let Some(&(parent, _)) = t.walk.last() {
+                t.low[parent] = t.low[parent].min(t.low[node]);
+            }
+            if t.low[node] == t.order[node] {
+                let at = t.component.iter().rposition(|&member| member == node).expect("a reached node is stacked");
+                let cyclic = t.component.len() - at > 1;
+                for member in t.component.drain(at..) {
+                    t.stacked[member] = false;
+                    out[member] = cyclic;
+                }
+            }
+        }
+    }
+    out
 }
 
 fn read_protos(text: &str) -> Vec<Proto> {
@@ -1012,5 +1089,31 @@ unsafe fn read_path(state: *mut ffi::lua_State, env: c_int, path: &[u8], pin: bo
             }
         }
         stable
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::on_cycles;
+
+    #[test]
+    fn cycles_are_found_whole_and_nothing_else() {
+        assert_eq!(on_cycles(&[]), Vec::<bool>::new());
+        // 0 -> 1 -> 2 -> 0 is a cycle; 3 calls into it and 4 is called by it, neither on it.
+        let calls = vec![vec![1], vec![2, 4], vec![0], vec![0], vec![]];
+        assert_eq!(on_cycles(&calls), [true, true, true, false, false]);
+        // Two cycles joined one way only stay apart: 0 <-> 1 -> 2 <-> 3, and 4 alone.
+        let calls = vec![vec![1], vec![0, 2], vec![3], vec![2], vec![]];
+        assert_eq!(on_cycles(&calls), [true, true, true, true, false]);
+    }
+
+    /// A chain of calls longer than any native stack would hold frames for.
+    #[test]
+    fn a_long_chain_takes_no_native_stack() {
+        let n = 200_000;
+        let mut calls: Vec<Vec<usize>> = (0..n).map(|i| if i + 1 < n { vec![i + 1] } else { vec![] }).collect();
+        assert!(on_cycles(&calls).iter().all(|on| !on));
+        calls[n - 1].push(0);
+        assert!(on_cycles(&calls).iter().all(|on| *on));
     }
 }
