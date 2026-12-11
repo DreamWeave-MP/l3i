@@ -187,13 +187,19 @@ fn a_child_keeps_the_host_path_unless_its_environment_is_cleared() {
 #[cfg(unix)]
 #[test]
 fn a_child_still_running_at_the_execution_time_limit_is_killed() {
-    let limits = Limits { execution_time: Duration::from_millis(100), memory_bytes: 0 };
+    // The limit covers the follow-up run too, so it leaves a loaded runner time to spawn a shell;
+    // the child sleeps far longer, so being killed still shows.
+    let limits = Limits { execution_time: Duration::from_millis(1000), memory_bytes: 0 };
     let runtime = runtime_granting(&[SPAWN_CAPABILITY], limits);
     let started = Instant::now();
-    let error = runtime.exec("process.run('/bin/sleep', { '10' }) while true do end").unwrap_err();
+    let error = runtime.exec("process.run('/bin/sleep', { '30' }) while true do end").unwrap_err();
     assert!(matches!(error, l3i::Error::ExecutionTimeLimit(_)), "{error:?}");
-    assert!(started.elapsed() < Duration::from_secs(2), "the child outlived the limit: {:?}", started.elapsed());
-    runtime.exec("assert(process.run('/bin/sh', { '-c', 'exit 0' }).success)").unwrap();
+    assert!(started.elapsed() < Duration::from_secs(10), "the child outlived the limit: {:?}", started.elapsed());
+    runtime
+        .exec(
+            "local r = process.run('/bin/sh', { '-c', 'exit 0' }) assert(r and r.success, 'the runtime spawns again')",
+        )
+        .unwrap();
 }
 
 #[test]
