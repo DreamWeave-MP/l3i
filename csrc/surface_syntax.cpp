@@ -20,20 +20,23 @@ namespace L3i::Surface
 {
 namespace
 {
-void shift(Range& range, size_t offset)
+// Calls `at` on each output position a site records.
+template <typename F>
+void positions(Range& range, const F& at)
 {
-    range.begin += offset;
-    range.end += offset;
+    at(range.begin);
+    at(range.end);
 }
 
-void shift(PatternSite& site, size_t offset)
+template <typename F>
+void positions(PatternSite& site, const F& at)
 {
-    shift(site.holder, offset);
+    positions(site.holder, at);
     if (site.boundary != SIZE_MAX)
-        site.boundary += offset;
+        at(site.boundary);
     for (auto* list : {&site.declarations, &site.targets, &site.reads, &site.probes})
         for (Range& range : *list)
-            shift(range, offset);
+            positions(range, at);
 }
 
 struct Text
@@ -47,6 +50,9 @@ struct Text
     std::vector<std::pair<size_t, PatternSite>> localSites;
     std::vector<std::pair<size_t, PatternSite>> parameterSites;
     Range anchor;
+    // Where the construct being written began: `apart` treats it as the start of the text, as a
+    // construct written into a fresh Text of its own would.
+    size_t floor = 0;
 
     size_t size() const { return text.size(); }
     void record(Segment segment)
@@ -74,59 +80,46 @@ struct Text
         record({begin, size(), anchor.begin, anchor.end, false});
         return *this;
     }
-    void append(const Text& value)
+    // How many sites of each kind are recorded: where a construct written in place starts.
+    struct Marks
     {
-        const size_t begin = size();
-        text += value.text;
-        for (auto segment : value.segments)
+        size_t sites, slices, locals, parameters;
+    };
+    Marks marks() const { return {sites.size(), sliceSites.size(), localSites.size(), parameterSites.size()}; }
+    // The sites recorded since `from` belong to a construct written in place from `floor`: a
+    // position one never set is 0, where a construct written into a Text of its own and copied
+    // in would have had it moved to where it began. Set or not, no position lies below `floor`.
+    void settle(Marks from, size_t floor)
+    {
+        if (floor == 0)
+            return;
+        const auto at = [floor](size_t& position) {
+            if (position == 0)
+                position = floor;
+        };
+        for (size_t k = from.sites; k < sites.size(); ++k)
         {
-            segment.begin += begin;
-            segment.end += begin;
-            record(segment);
-        }
-        for (auto site : value.sites)
-        {
-            shift(site.call, begin);
-            shift(site.projection, begin);
-            shift(site.key, begin);
-            shift(site.sink, begin);
-            shift(site.sinkOffset, begin);
+            ComprehensionSite& site = sites[k];
+            for (Range* range : {&site.call, &site.projection, &site.key, &site.sink, &site.sinkOffset})
+                positions(*range, at);
             for (auto& clause : site.clauses)
             {
-                shift(clause.binding, begin);
-                for (auto& binding : clause.bindings)
-                    shift(binding, begin);
-                shift(clause.expression, begin);
-                for (auto& argument : clause.rangeArguments)
-                    shift(argument, begin);
-                for (auto& argument : clause.zipArguments)
-                    shift(argument, begin);
-                shift(clause.sliceSource, begin);
-                shift(clause.sliceFirst, begin);
-                shift(clause.sliceLast, begin);
+                for (Range* range : {&clause.binding, &clause.expression, &clause.sliceSource, &clause.sliceFirst, &clause.sliceLast})
+                    positions(*range, at);
+                for (auto* list : {&clause.bindings, &clause.rangeArguments, &clause.zipArguments})
+                    for (Range& range : *list)
+                        positions(range, at);
                 for (auto& pattern : clause.patterns)
-                    shift(pattern, begin);
+                    positions(pattern, at);
             }
-            sites.push_back(std::move(site));
         }
-        for (auto [index, site] : value.localSites)
-        {
-            shift(site, begin);
-            localSites.emplace_back(index, std::move(site));
-        }
-        for (auto [index, site] : value.parameterSites)
-        {
-            shift(site, begin);
-            parameterSites.emplace_back(index, std::move(site));
-        }
-        for (auto site : value.sliceSites)
-        {
-            shift(site.call, begin);
-            shift(site.source, begin);
-            shift(site.first, begin);
-            shift(site.last, begin);
-            sliceSites.push_back(std::move(site));
-        }
+        for (size_t k = from.slices; k < sliceSites.size(); ++k)
+            for (Range* range : {&sliceSites[k].call, &sliceSites[k].source, &sliceSites[k].first, &sliceSites[k].last})
+                positions(*range, at);
+        for (size_t k = from.locals; k < localSites.size(); ++k)
+            positions(localSites[k].second, at);
+        for (size_t k = from.parameters; k < parameterSites.size(); ++k)
+            positions(parameterSites[k].second, at);
     }
     void copy(std::string_view source, Range range)
     {
@@ -134,6 +127,34 @@ struct Text
         text.append(source.data() + range.begin, range.end - range.begin);
         record({begin, size(), range.begin, range.end, true});
     }
+};
+
+// A construct written straight into the Text it is part of, as if into a fresh one: its anchor
+// starts empty, `apart` sees nothing before it, and the positions its sites leave unset are where
+// it began, as copied in they would be; anchor and floor are given back when it is done. Writing
+// in place spares a copy of the text and its sites at every level of nesting.
+class Nested
+{
+public:
+    explicit Nested(Text& out) : out(out), anchor(out.anchor), floor(out.floor), from(out.marks())
+    {
+        out.anchor = {};
+        out.floor = out.size();
+    }
+    ~Nested()
+    {
+        out.settle(from, out.floor);
+        out.anchor = anchor;
+        out.floor = floor;
+    }
+    Nested(const Nested&) = delete;
+    Nested& operator=(const Nested&) = delete;
+
+private:
+    Text& out;
+    Range anchor;
+    size_t floor;
+    Text::Marks from;
 };
 
 class Lowerer
@@ -230,7 +251,7 @@ public:
         {
             // Record patterns alone need no lowering-owned operations, so no prelude.
             preludeStatements = 0;
-            result.append(range({0, source.size()}));
+            range(result, {0, source.size()});
             return result;
         }
         result.anchor = !document.comprehensions.empty() ? document.comprehensions.front().range
@@ -335,15 +356,15 @@ public:
             result += "local " + operations + "_table_move = table.move ";
             ++preludeStatements;
         }
-        result.append(range({prefix, source.size()}));
+        range(result, {prefix, source.size()});
         return result;
     }
 
     size_t prelude() const { return preludeStatements; }
 
-    Text range(Range input)
+    void range(Text& result, Range input)
     {
-        Text result;
+        const Nested nested(result);
         size_t copied = input.begin;
         auto it = std::lower_bound(document.comprehensions.begin(), document.comprehensions.end(), input.begin,
             [](const Comprehension& node, size_t begin) { return node.open.begin < begin; });
@@ -370,7 +391,7 @@ public:
                 const Reducer reducer = !it->reducerPrefix.empty() && it->reducerPrefix.begin >= copied ? it->reducer : Reducer::None;
                 const size_t begin = sink ? it->sinkPrefix.begin : reducer != Reducer::None ? it->reducerPrefix.begin : count ? it->lengthPrefix.begin : it->range.begin;
                 copy(result, copied, begin, input, {begin, it->range.end});
-                result.append(comprehension(size_t(it - document.comprehensions.begin()), count, reducer));
+                comprehension(result, size_t(it - document.comprehensions.begin()), count, reducer);
                 copied = it->range.end;
                 ++it;
             }
@@ -390,31 +411,30 @@ public:
                     // reads a local holding its result as the table it is.
                     const std::string name = stem(sliceIt->range.begin) + "_slice_for";
                     copy(result, copied, sliceIt->loop, input);
-                    Text bound;
-                    bound.anchor = sliceIt->range;
-                    bound += "local " + name + " = ";
-                    bound.append(slice(index));
-                    bound += " ";
-                    result.append(bound);
+                    const Range outer = result.anchor;
+                    result.anchor = sliceIt->range;
+                    result += "local " + name + " = ";
+                    slice(result, index);
+                    result += " ";
+                    result.anchor = outer;
                     // Past the `for`: what ends right before it was written above.
                     result.copy(source, {sliceIt->loop, sliceIt->loop + 3});
                     copy(result, sliceIt->loop + 3, sliceIt->range.begin, input, sliceIt->range);
-                    Text read;
-                    read.anchor = sliceIt->range;
-                    read += name;
-                    result.append(read);
+                    result.anchor = sliceIt->range;
+                    result += name;
+                    result.anchor = outer;
                 }
                 else
                 {
                     copy(result, copied, sliceIt->range.begin, input, sliceIt->range);
-                    result.append(slice(index));
+                    slice(result, index);
                 }
                 copied = sliceIt->range.end;
                 ++sliceIt;
             }
         }
         copy(result, copied, input.end, input);
-        return result;
+        return;
     }
 
     // Copies source[from, to) and lowers the record pattern edits inside it. Comprehension and
@@ -540,7 +560,7 @@ private:
     static void apart(Text& out, char first)
     {
         const auto part = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; };
-        if (!out.text.empty() && part(out.text.back()) && part(first)) out += " ";
+        if (out.text.size() > out.floor && part(out.text.back()) && part(first)) out += " ";
     }
 
     // A pattern edit: the holder in place of the pattern, or the field reads after the value
@@ -602,22 +622,58 @@ private:
     // indexing, no record and no call; each read is attributed to its field. `lead` puts each
     // declaration's separator before it (insertions into copied source) instead of after it
     // (the comprehension emitter's convention).
-    void reads(Text& out, const Pattern& record, const std::string& from, PatternSite& site, bool lead,
+    void reads(Text& out, const Pattern& root, const std::string& rootFrom, PatternSite& site, bool lead,
         bool exported = false)
     {
         const Range saved = out.anchor;
-        bool read = false;
-        for (const PatternField& field : record.fields)
+        // One frame per record being read, innermost last: a nested record's reads follow its
+        // field's, before the next field of the enclosing record. Walked without recursion.
+        struct Frame
         {
+            const Pattern* record;
+            std::string from;
+            size_t next = 0;
+            bool read = false;
+        };
+        std::vector<Frame> open;
+        open.push_back({&root, rootFrom});
+        while (!open.empty())
+        {
+            Frame& frame = open.back();
+            const Pattern& record = *frame.record;
+            if (frame.next == record.fields.size())
+            {
+                if (recovery && !frame.read)
+                {
+                    // Tooling only: a record with no field yet still gets one read of its holder, so an
+                    // editor can complete its first field with Luau's own property completion. The name
+                    // extends the holder's stem, so it is hygienic and hidden; strict lowering never
+                    // emits it, and Analysis drops whatever it diagnoses.
+                    out.anchor = {record.open.end, record.open.end};
+                    const std::string probe = frame.from + "_probe";
+                    out += lead ? " local " : "local ";
+                    const size_t name = out.size();
+                    out += probe;
+                    site.declarations.push_back({name, out.size()});
+                    out += " = " + frame.from + ".";
+                    const size_t key = out.size();
+                    out += probe;
+                    site.probes.push_back({key, out.size()});
+                    out += lead ? ";" : " ";
+                }
+                open.pop_back();
+                continue;
+            }
+            const PatternField& field = record.fields[frame.next++];
             if (field.key.empty() || (!field.target.record && field.target.range.empty()))
                 continue; // Recovery: nothing to bind yet.
-            read = true;
+            frame.read = true;
             out.anchor = field.range;
             out += lead ? " " : "";
             if (exported && !field.target.record) out += "export ";
             out += "local ";
             const size_t name = out.size();
-            const std::string nested = field.target.record ? holder(field.target) : std::string();
+            std::string nested = field.target.record ? holder(field.target) : std::string();
             if (field.target.record)
                 out += nested;
             else
@@ -629,7 +685,7 @@ private:
             // The read is the key's: a missing field is diagnosed at its name, alias or not.
             out.anchor = field.key;
             const size_t read = out.size();
-            out += from + ".";
+            out += frame.from + ".";
             out.copy(source, field.key);
             site.reads.push_back({read, out.size()});
             out.anchor = field.range;
@@ -637,25 +693,7 @@ private:
             // with `(g)()`, would otherwise continue it as a call.
             out += lead ? ";" : " ";
             if (field.target.record)
-                reads(out, field.target, nested, site, lead, exported);
-        }
-        if (recovery && !read)
-        {
-            // Tooling only: a record with no field yet still gets one read of its holder, so an
-            // editor can complete its first field with Luau's own property completion. The name
-            // extends the holder's stem, so it is hygienic and hidden; strict lowering never
-            // emits it, and Analysis drops whatever it diagnoses.
-            out.anchor = {record.open.end, record.open.end};
-            const std::string probe = from + "_probe";
-            out += lead ? " local " : "local ";
-            const size_t name = out.size();
-            out += probe;
-            site.declarations.push_back({name, out.size()});
-            out += " = " + from + ".";
-            const size_t key = out.size();
-            out += probe;
-            site.probes.push_back({key, out.size()});
-            out += lead ? ";" : " ";
+                open.push_back({&field.target, std::move(nested)}); // `frame` is not used past here.
         }
         out.anchor = saved;
     }
@@ -673,7 +711,7 @@ private:
         if (original.empty())
             out += missing; // Tooling only: strict lowering never reaches a structural hole.
         else
-            out.append(range(original));
+            range(out, original);
         if (!suffix.empty())
         {
             out.anchor = {original.end, original.end};
@@ -747,11 +785,11 @@ private:
         }
     }
 
-    Text slice(size_t index)
+    void slice(Text& out, size_t index)
     {
         const Slice& node = document.slices[index];
         const std::string prefix = stem(node.range.begin) + "_slice";
-        Text out;
+        const Nested nested(out);
         out.anchor = node.range;
         SliceSite site;
         site.slice = index;
@@ -789,13 +827,13 @@ private:
             out += "return " + prefix + "_out end)" + call(node.varargs);
             site.call = {callBegin, out.size()};
             out.sliceSites.push_back(std::move(site));
-            return out;
+            return;
         }
         sliceChecks(out, prefix, node.source, node.first, node.last, true);
         out += "local " + prefix + "_len = 0 if " + prefix + "_kind == \"buffer\" then " + prefix + "_len = " + operations + "_buffer.len(" + prefix + "_src :: any) else " + prefix + "_len = #(" + prefix + "_src :: any) end if " + prefix + "_first < 1 then " + prefix + "_first = 1 end if " + prefix + "_last > " + prefix + "_len then " + prefix + "_last = " + prefix + "_len end local " + prefix + "_n = 0 if " + prefix + "_last >= " + prefix + "_first then " + prefix + "_n = " + prefix + "_last - " + prefix + "_first + 1 end if " + prefix + "_kind == \"buffer\" then local " + prefix + "_out = (" + operations + "_buffer.create(" + prefix + "_n) :: any) :: typeof(" + prefix + "_src) if " + prefix + "_n > 0 then " + operations + "_buffer.copy(" + prefix + "_out :: any, 0, " + prefix + "_src :: any, " + prefix + "_first - 1, " + prefix + "_n) end return " + prefix + "_out else local " + prefix + "_out = (" + operations + "_table_create(" + prefix + "_n) :: any) :: typeof(" + prefix + "_src) if " + prefix + "_n > 0 then " + operations + "_table_move(" + prefix + "_src :: any, " + prefix + "_first, " + prefix + "_last, 1, " + prefix + "_out :: any) end return " + prefix + "_out end end)" + call(node.varargs);
         site.call = {callBegin, out.size()};
         out.sliceSites.push_back(std::move(site));
-        return out;
+        return;
     }
 
     void projection(Text& out, const Comprehension& node, const std::string& name, ComprehensionSite& site,
@@ -1650,101 +1688,110 @@ private:
         }
     }
 
-    // Stages `from` onward, then the step, then the closers: a recursive walk so that one
-
-    // stage may emit the rest of the pipeline under more than one representation.
-    void stages(Text& out, Emission& e, size_t from)
+    // The pipeline's loops and tests, nested, then the step inside them. Each stage writes its
+    // opener and leaves its closer, and what is inside, to a stack of work: a comprehension of many
+    // clauses nests as deep as it likes without taking the thread's stack, and Luau's parser then
+    // rejects one nested too deep. An untyped slice when compiling has a loop per representation,
+    // and what is inside is written in each.
+    void stages(Text& out, Emission& e, size_t first)
     {
-        if (from == e.pipeline.stages.size())
+        struct Work
         {
-            step(out, e);
-            return;
-        }
-        const Stage& stage = e.pipeline.stages[from];
-        const Clause& clause = e.node.clauses[stage.clause];
-        ClauseSite& site = e.site.clauses[stage.clause];
-        // Synthetic scaffolding of a clause is attributed to that clause; the loop closers to
-        // the closing bracket. Copied user expressions keep their own provenance.
-        out.anchor = clause.range;
-        if (!stage.generator)
+            enum Kind { Stage, Close, SecondLoop } kind;
+            size_t from = 0;
+            const char* text = nullptr; // A Close's.
+        };
+        std::vector<Work> work{{Work::Stage, first}};
+        const auto close = [&](const char* text) { work.push_back({Work::Close, 0, text}); };
+        const auto inner = [&](size_t from) { work.push_back({Work::Stage, from + 1}); };
+        while (!work.empty())
         {
-            out += "if ";
-            site.expression = expression(out, clause.expression, "true", clause.expressionSuffix);
-            out += " then ";
-            stages(out, e, from + 1);
-            out.anchor = e.node.close;
-            out += "end ";
-            return;
-        }
-        const auto typed = stage.kind == SourceKind::Slice ? sliceLayout(clause.sliceKind) : std::nullopt;
-        if (typed && e.sized)
-        {
-            // A typed slice reads a buffer as its layout: one loop, no representation dispatch,
-            // and the data plane when the pipeline is a known operation.
-            sliceSetup(out, stage, clause, site, e, false, false, &*typed);
-            const auto op = dynamicGenerators ? knownDataOp(e.node, e.pipeline, e.index) : std::nullopt;
-            if (op)
+            const Work next = work.back();
+            work.pop_back();
+            if (next.kind == Work::Close)
             {
-                dataOp(out, e, stage, *op, *typed);
-                out += "else ";
-                sliceLoop(out, stage, clause, site, false, &*typed);
-                stages(out, e, from + 1);
                 out.anchor = e.node.close;
-                out += "end end ";
+                out += next.text;
+                continue;
             }
-            else
+            const size_t from = next.from;
+            if (from == e.pipeline.stages.size())
             {
-                sliceLoop(out, stage, clause, site, false, &*typed);
-                stages(out, e, from + 1);
-                out.anchor = e.node.close;
-                out += "end ";
+                step(out, e);
+                continue;
             }
-            return;
-        }
-        if (stage.kind == SourceKind::Slice && e.sized && dynamicGenerators && !bufferGenerator(clause.sliceSource))
-        {
-            // Compilation has no types: dispatch on the runtime representation once, outside
-            // the loop, and traverse each representation with its own specialized loop.
-            sliceSetup(out, stage, clause, site, e, false, true);
-            out += "if " + stage.prefix + "_kind == \"buffer\" then ";
-            if (const auto op = knownDataOp(e.node, e.pipeline, e.index))
-            {
-                // JSL byte slices are u8 spans; the data plane computes this consumer over the
-                // normalized span exactly as the scalar loop would.
-                dataOp(out, e, stage, *op, SliceLayout{"u8", 1, 1});
-                out += "else ";
-                sliceLoop(out, stage, clause, site, true);
-                stages(out, e, from + 1);
-                out.anchor = e.node.close;
-                out += "end end else ";
-            }
-            else
-            {
-                sliceLoop(out, stage, clause, site, true);
-                stages(out, e, from + 1);
-                out.anchor = e.node.close;
-                out += "end else ";
-            }
-
+            const Stage& stage = e.pipeline.stages[from];
+            const Clause& clause = e.node.clauses[stage.clause];
+            ClauseSite& site = e.site.clauses[stage.clause];
+            // Synthetic scaffolding of a clause is attributed to that clause; the loop closers to
+            // the closing bracket. Copied user expressions keep their own provenance.
             out.anchor = clause.range;
-            sliceLoop(out, stage, clause, site, false);
-            stages(out, e, from + 1);
-            out.anchor = e.node.close;
-            out += "end end ";
-            return;
+            if (next.kind == Work::SecondLoop)
+            {
+                sliceLoop(out, stage, clause, site, false);
+                continue;
+            }
+            // Pushed in reverse: the last to run first.
+            if (!stage.generator)
+            {
+                out += "if ";
+                site.expression = expression(out, clause.expression, "true", clause.expressionSuffix);
+                out += " then ";
+                close("end ");
+                inner(from);
+                continue;
+            }
+            const auto typed = stage.kind == SourceKind::Slice ? sliceLayout(clause.sliceKind) : std::nullopt;
+            if (typed && e.sized)
+            {
+                // A typed slice reads a buffer as its layout: one loop, no representation dispatch,
+                // and the data plane when the pipeline is a known operation.
+                sliceSetup(out, stage, clause, site, e, false, false, &*typed);
+                const auto op = dynamicGenerators ? knownDataOp(e.node, e.pipeline, e.index) : std::nullopt;
+                if (op)
+                {
+                    dataOp(out, e, stage, *op, *typed);
+                    out += "else ";
+                }
+                sliceLoop(out, stage, clause, site, false, &*typed);
+                close(op ? "end end " : "end ");
+                inner(from);
+                continue;
+            }
+            if (stage.kind == SourceKind::Slice && e.sized && dynamicGenerators && !bufferGenerator(clause.sliceSource))
+            {
+                // Compilation has no types: dispatch on the runtime representation once, outside
+                // the loop, and traverse each representation with its own specialized loop.
+                sliceSetup(out, stage, clause, site, e, false, true);
+                out += "if " + stage.prefix + "_kind == \"buffer\" then ";
+                const auto op = knownDataOp(e.node, e.pipeline, e.index);
+                if (op)
+                {
+                    // JSL byte slices are u8 spans; the data plane computes this consumer over the
+                    // normalized span exactly as the scalar loop would.
+                    dataOp(out, e, stage, *op, SliceLayout{"u8", 1, 1});
+                    out += "else ";
+                }
+                sliceLoop(out, stage, clause, site, true);
+                close("end end ");
+                inner(from);
+                work.push_back({Work::SecondLoop, from});
+                close(op ? "end end else " : "end else ");
+                inner(from);
+                continue;
+            }
+            generator(out, stage, clause, site, e);
+            close("end ");
+            inner(from);
         }
-        generator(out, stage, clause, site, e);
-        stages(out, e, from + 1);
-        out.anchor = e.node.close;
-        out += "end ";
     }
 
-    Text comprehension(size_t index, bool count, Reducer reducer)
+    void comprehension(Text& out, size_t index, bool count, Reducer reducer)
     {
         const Comprehension& node = document.comprehensions[index];
         const std::string name = stem(node.open.begin);
         const Pipeline pipeline = plan(node, name, count, reducer);
-        Text out;
+        const Nested nested(out);
         const bool sink = pipeline.consumer == Consumer::Sink;
         out.anchor = {sink ? node.sinkPrefix.begin : reducer != Reducer::None ? node.reducerPrefix.begin : count ? node.lengthPrefix.begin : node.range.begin, node.range.end};
         if (node.postfix)
@@ -1827,7 +1874,7 @@ private:
         if (node.postfix)
             out += "]";
         out.sites.push_back(std::move(site));
-        return out;
+        return;
     }
 };
 }
@@ -1906,10 +1953,21 @@ void returnTypes(const Text& first, std::string_view source, Document& document)
     parsed.root->visit(&finder);
 }
 
-bool bindsName(const Pattern& pattern)
+bool bindsName(const Pattern& root)
 {
-    return std::any_of(pattern.fields.begin(), pattern.fields.end(),
-        [](const PatternField& field) { return !field.target.record || bindsName(field.target); });
+    // Walked without recursion: a field binds a name, or a nested record of it does.
+    std::vector<const Pattern*> pending{&root};
+    while (!pending.empty())
+    {
+        const Pattern* pattern = pending.back();
+        pending.pop_back();
+        for (const PatternField& field : pattern->fields)
+        {
+            if (!field.target.record) return true;
+            pending.push_back(&field.target);
+        }
+    }
+    return false;
 }
 
 // Luau owns where a declaration's value ends and where a function body starts. The first

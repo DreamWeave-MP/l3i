@@ -570,6 +570,71 @@ int main()
         assert(found);
     }
     {
+        // A chain of slices nests each in the next one's source: as deep as it is long, though
+        // no bracket holds another. Past 128 it is reported once, and what is deeper is not lowered.
+        const auto chain = [](size_t links) {
+            std::string s = "local x = t";
+            for (size_t i = 0; i < links; ++i) s += "[1:2]";
+            return parseSurface(s);
+        };
+        const auto fits = chain(128);
+        assert(fits.errors.empty() && fits.slices.size() == 128);
+        const auto deep = chain(1000);
+        assert(deep.errors.size() == 1 && deep.errors[0].message == "surface nesting limit exceeded (128)");
+        assert(deep.slices.size() == 128);
+        // Comprehensions and slices count together: each level is a slice of a comprehension
+        // whose projection is the level before, 200 deep in all, each kind only 100.
+        std::string s = "t";
+        for (size_t i = 0; i < 100; ++i) s = "[for x in t => " + s + "][1:2]";
+        const auto mixed = parseSurface("local y = " + s);
+        bool limited = false;
+        for (const auto& e : mixed.errors) limited |= e.message.find("nesting limit") != std::string::npos;
+        assert(limited);
+        // At the limit, one under and one over it.
+        for (const size_t links : {127, 128, 129})
+        {
+            const auto d = chain(links);
+            assert(d.errors.size() == (links > 128 ? 1u : 0u) && d.slices.size() == std::min<size_t>(links, 128));
+        }
+        // What is kept around a chain that is too deep is what it is without one: before the
+        // chain, after it, and between two of them.
+        const std::string before = "local a = [for x in t if x for y in x => y]\nlocal b = u[3:4, \"f32\"]\n";
+        const std::string after = "\nlocal c = [for z in range(1, 4) => z * 2]\nlocal d = v[5:6]";
+        const auto alone = parseSurface(before + "local x = t" + after);
+        std::string links;
+        for (size_t i = 0; i < 129; ++i) links += "[1:2]";
+        const std::string kept = before + "local x = t" + links + after;
+        const auto same = [](const Range a, const Range b, size_t shift) { return a.begin + shift == b.begin && a.end + shift == b.end; };
+        for (const std::string& source : {kept, before + "local x = t" + links + "\nlocal w = t" + links + after})
+        {
+            const auto d = parseSurface(source);
+            const size_t chains = source == kept ? 1 : 2;
+            assert(d.errors.size() == 1 && d.comprehensions.size() == 2 && d.slices.size() == alone.slices.size() + 128 * chains);
+            const size_t shift = source.size() - (before.size() + std::string("local x = t").size() + after.size());
+            for (size_t k = 0; k < 2; ++k)
+            {
+                const Comprehension& was = alone.comprehensions[k];
+                const Comprehension& is = d.comprehensions[k];
+                const size_t by = k == 0 ? 0 : shift;
+                assert(same(was.range, is.range, by) && same(was.projection, is.projection, by) && is.complete == was.complete);
+                assert(is.clauses.size() == was.clauses.size() && !is.clauses.empty());
+                for (size_t c = 0; c < was.clauses.size(); ++c)
+                    assert(is.clauses[c].bindings.size() == was.clauses[c].bindings.size() &&
+                        same(was.clauses[c].expression, is.clauses[c].expression, by));
+            }
+            assert(same(alone.slices.front().range, d.slices.front().range, 0) && same(alone.slices.front().kind, d.slices.front().kind, 0));
+            assert(same(alone.slices.back().range, d.slices.back().range, shift) && same(alone.slices.back().source, d.slices.back().source, shift));
+        }
+        // A chain that is too deep and never closes, and one inside an unfinished comprehension.
+        for (const std::string& source : {"local x = t" + links + "[1:", "local x = [for y in t" + links + " => y"})
+        {
+            const auto d = parseSurface(source);
+            bool reported = false;
+            for (const auto& e : d.errors) reported |= e.message == "surface nesting limit exceeded (128)";
+            assert(reported && d.slices.size() <= 128);
+        }
+    }
+    {
         // Parentheses in a clause are not comprehension nesting: stock Luau allows far more
         // than 128, and so does the frontend.
         std::string s = "[for x in " + std::string(140, '(') + "xs" + std::string(140, ')') + " => x]";

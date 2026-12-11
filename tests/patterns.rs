@@ -832,3 +832,47 @@ fn data_plane_availability_never_changes_a_pattern_pipeline() {
     let lowered = lowering_snapshot("return sum[for {x} in buf[1:n] => x]", LoweringMode::Compile).unwrap();
     assert!(!lowered.contains("_data"), "a record slot must not reach the data plane:\n{lowered}");
 }
+
+/// Each comprehension clause finds its own `for {` among the patterns once: many independent
+/// pattern comprehensions, nested ones, and statement loops beside them compile in linear time.
+#[test]
+fn many_loop_patterns_compile_in_linear_time() {
+    // Each in a block of its own: thousands of locals shadowing each other in one scope, each
+    // followed by a loop, compile in quadratic time in Luau's own compiler (plain Luau does too),
+    // which would be measured instead of the frontend.
+    for (name, line) in [
+        ("pattern comprehensions", "do local a = [for {x} in t => x] end\n"),
+        ("nested pattern comprehensions", "do local a = [for {x} in t => [for {y} in x => y]] end\n"),
+        (
+            "pattern comprehensions beside statement loops",
+            "do local a = [for {x} in t => x] end\nfor {y} in t do end\n",
+        ),
+    ] {
+        crate::dialect::compiles_in_linear_time(name, &line.repeat(500), &line.repeat(4_000));
+    }
+}
+
+/// A `;` inside many open braces of a clause: whether one is open is a count, not a search.
+#[test]
+fn semicolons_deep_in_a_clause_compile_in_linear_time() {
+    // The brace is the last bracket opened, so a search from the first one passes every other.
+    let source = |n: usize| format!("local a = [for v in t => {}{{{}]\n", "(".repeat(n), "1;".repeat(n));
+    crate::dialect::compiles_in_linear_time("semicolons in braces", &source(1_000), &source(8_000));
+}
+
+/// Record patterns nested to just under the limit are read and bound without recursion, in a
+/// declaration, a parameter and a comprehension clause.
+#[test]
+fn patterns_nested_to_the_limit_bind_through_every_level() {
+    let depth = 127;
+    let pattern = format!("{}x{}", "{n: ".repeat(depth), "}".repeat(depth));
+    let value = format!("{}7{}", "{n = ".repeat(depth), "}".repeat(depth));
+    let runtime = Runtime::new().unwrap();
+    for (form, source) in [
+        ("declaration", format!("local {pattern} = {value} return x")),
+        ("parameter", format!("local function f({pattern}) return x end return f({value})")),
+        ("clause", format!("return [for {pattern} in {{{value}}} => x][1]")),
+    ] {
+        assert_eq!(runtime.eval::<f64>(&source).unwrap_or_else(|error| panic!("{form}: {error}")), 7.0, "{form}");
+    }
+}

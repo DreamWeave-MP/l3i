@@ -1417,16 +1417,40 @@ public:
         return false;
     }
 
-    // The names of a local or a field path of one, or of a global; empty for anything else.
-    std::string path(const Luau::AstExpr* node) const
+    // The name a local or a field path of one, or a global, starts from; null for anything else.
+    // Walked from the outside in, without recursion; `fields`, where given, gets the fields
+    // outermost first.
+    const char* pathRoot(const Luau::AstExpr* node, std::vector<const char*>* fields) const
     {
+        while (auto* index = node->as<Luau::AstExprIndexName>())
+        {
+            if (index->op != '.' || safe.count(node)) return nullptr;
+            if (auto* global = index->expr->as<Luau::AstExprGlobal>(); global && layoutNamed(global->name.value)) return nullptr;
+            if (fields) fields->push_back(index->index.value);
+            node = index->expr;
+        }
         if (auto* local = node->as<Luau::AstExprLocal>()) return local->local->name.value;
         if (auto* global = node->as<Luau::AstExprGlobal>()) return global->name.value;
-        auto* index = node->as<Luau::AstExprIndexName>();
-        if (!index || index->op != '.' || safe.count(node)) return "";
-        if (auto* global = index->expr->as<Luau::AstExprGlobal>(); global && layoutNamed(global->name.value)) return "";
-        const std::string base = path(index->expr);
-        return base.empty() ? base : base + "." + index->index.value;
+        return nullptr;
+    }
+
+    // Whether `node` has a path (`path` would be non-empty), without spelling it.
+    bool isPath(const Luau::AstExpr* node) const { return pathRoot(node, nullptr) != nullptr; }
+
+    // The names of a local or a field path of one, or of a global; empty for anything else. The
+    // text is written once.
+    std::string path(const Luau::AstExpr* node) const
+    {
+        std::vector<const char*> fields; // Outermost first.
+        const char* root = pathRoot(node, &fields);
+        if (!root) return "";
+        size_t size = strlen(root);
+        for (const char* field : fields) size += 1 + strlen(field);
+        std::string out;
+        out.reserve(size);
+        out += root;
+        for (auto field = fields.rbegin(); field != fields.rend(); ++field) (out += '.') += *field;
+        return out;
     }
 
     // Why an expression is not a pattern; null when it is one.
@@ -1458,7 +1482,7 @@ public:
             auto* index = base->as<Luau::AstExprIndexName>();
             base = index ? index->expr : nullptr;
         }
-        return path(node).empty() ? "an expression" : nullptr;
+        return isPath(node) ? nullptr : "an expression";
     }
 
     struct Shadowed // The globals that a local hides where the visit is.
@@ -1506,7 +1530,8 @@ public:
         const auto* local = condition->as<Luau::AstExprLocal>();
         // What belongs to another function is read once, not for every pattern.
         const bool direct = local && !(runs && changes(local)) && !(local->upvalue && comparisons > 1);
-        const std::string names = path(condition);
+        // Only the text that types read spells the subject; compiled code names its local.
+        const std::string names = wanted == Rewrite::Compile ? std::string() : path(condition);
         const std::string named = local ? std::string(local->local->name.value) : std::string();
         // What is stock Luau on one line can be written twice in the text that types read.
         const std::string text = subject.begin < subject.end && subject.end <= source.size()
@@ -1937,10 +1962,13 @@ public:
             bool visit(Luau::AstExprFunction*) override { return false; }
             // `{x}` converts with tostring, which may run `__tostring`.
             bool visit(Luau::AstExprInterpString*) override { return !(found = true); }
+            // An operand proven numeric runs no code anywhere inside: it is not visited again, so
+            // a long sum is proven once, not once per operator.
             bool visit(Luau::AstExprUnary* unary) override
             {
-                if (unary->op != Luau::AstExprUnary::Op::Not && !self->numeric(unary->expr)) found = true;
-                return !found;
+                if (unary->op == Luau::AstExprUnary::Op::Not) return true;
+                if (!self->numeric(unary->expr)) found = true;
+                return false;
             }
             bool visit(Luau::AstExprBinary* binary) override
             {
@@ -1959,6 +1987,7 @@ public:
                     break;
                 default:
                     if (!self->numeric(binary->left) || !self->numeric(binary->right)) found = true;
+                    return false;
                 }
                 return !found;
             }
@@ -2177,14 +2206,39 @@ public:
         std::unordered_map<size_t, std::vector<size_t>> slicesByEnd; // By the end of what they slice.
         for (size_t k = 0; k < document.slices.size(); ++k) slicesByEnd[document.slices[k].source.end].push_back(k);
         std::sort(varargs.begin(), varargs.end());
+        // Where the walk below ends from a node, for a chain starting at `begin` (which slice it
+        // passes depends on that): the operators of one chain share the rest of its walk, so a
+        // long chain is walked once, not once per operator.
+        struct Reached
+        {
+            size_t begin;
+            Luau::AstExpr* top;
+            size_t end;
+            bool sliced;
+        };
+        std::unordered_map<const Luau::AstExpr*, Reached> reached;
+        std::vector<std::pair<const Luau::AstExpr*, size_t>> walked; // Each node with the slices passed before it.
         for (const Access& access : accesses)
         {
             Luau::AstExpr* top = access.node;
-            bool sliced = false;
             const size_t begin = map.begin(access.base->location.begin);
             size_t end = map.end(top->location.end);
+            size_t passed = 0;
+            bool slicedLater = false;
+            walked.clear();
             for (;;)
             {
+                if (top)
+                {
+                    if (auto known = reached.find(top); known != reached.end() && known->second.begin == begin)
+                    {
+                        top = known->second.top;
+                        end = known->second.end;
+                        slicedLater = known->second.sliced;
+                        break;
+                    }
+                    walked.emplace_back(top, passed);
+                }
                 if (auto it = chain.find(top); top && it != chain.end())
                     top = it->second;
                 else
@@ -2196,7 +2250,7 @@ public:
                     if (!slice) break;
                     // The lowered slice is a call of its own in Luau's tree, found by its range.
                     slice->loop = SIZE_MAX;
-                    sliced = true;
+                    ++passed;
                     end = slice->range.end;
                     auto next = bases.find({slice->range.begin, end});
                     top = next == bases.end() ? nullptr : next->second;
@@ -2204,6 +2258,9 @@ public:
                 }
                 end = map.end(top->location.end);
             }
+            for (const auto& [node, before] : walked)
+                reached[node] = {begin, top, end, passed > before || slicedLater};
+            const bool sliced = passed > 0 || slicedLater;
             Chain& whole = chains[{begin, end}];
             whole.top = top;
             whole.statement = top && statements.count(top) && top->is<Luau::AstExprCall>();
