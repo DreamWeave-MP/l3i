@@ -1711,6 +1711,14 @@ fn overhead() {
              g.heads, g.headsFast = both(slot(0, 8, 12):matmul(slot(1, 12, 4)))
              g.dense, g.denseFast = both(slot(0, 8, 12):matmul(slot(1, 12, 12)):add(slot(2, 1, 12)):relu())
              g.sub12 = slot(0, 1, 12):sub(slot(1, 1, 12)):compile()
+             -- The same layer as generated Luau, a loop for each step, checked against the kernels.
+             g.denseLowered, g.denseInputs = g.dense:native(), { g.a96, g.a144, g.a12 }
+             do
+              local by_luau, by_kernels = buffer.create(384), buffer.create(384)
+              g.denseLowered(g.denseInputs, by_luau)
+              g.dense:runInto(by_kernels, g.a96, g.a144, g.a12)
+              for i = 0, 95 do assert(buffer.readu32(by_luau, i * 4) == buffer.readu32(by_kernels, i * 4), i) end
+             end
              g.where12 = slot(0, 1, 12):where(slot(1, 1, 12), slot(2, 1, 12)):compile()
              g.sigmoid12 = slot(0, 1, 12):sigmoid():compile()
              g.denseSigmoid = slot(0, 8, 12):matmul(slot(1, 12, 12)):add(slot(2, 1, 12)):sigmoid():compile()
@@ -1786,6 +1794,7 @@ fn overhead() {
         ("1x12x8 runInto", "row:runInto(o8, a12, a96)"),
         ("8x12x4 runInto", "heads:runInto(o32, a96, a48)"),
         ("dense 8x12x12", "dense:runInto(o96, a96, a144, a12)"),
+        ("dense 8x12x12 lowered", "g.denseLowered(g.denseInputs, o96)"),
         ("8x12x1 fast", "columnFast:runInto(o8, a96, a12)"),
         ("1x12x8 fast", "rowFast:runInto(o8, a12, a96)"),
         ("8x12x4 fast", "headsFast:runInto(o32, a96, a48)"),
