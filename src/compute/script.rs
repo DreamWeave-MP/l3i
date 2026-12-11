@@ -1209,7 +1209,7 @@ impl Extension for ComputeExtension {
 
 #[cfg(test)]
 mod tests {
-    use super::{doubles, floats_mut, overlaps, signed};
+    use super::{doubles, floats, floats_mut, overlaps, signed};
     use std::borrow::Cow;
 
     /// What the integer kernels are handed from a script's buffers: signed bytes as they lie, scales
@@ -1233,6 +1233,18 @@ mod tests {
             assert_eq!(borrowed, cfg!(target_endian = "little") && start.is_multiple_of(8), "from {start}");
         }
         assert!(doubles(&bytes[..0]).unwrap().is_empty());
+        // A spectrum's samples, from every start: borrowed where aligned, the same values copied where not.
+        let samples = [0.5f32, -3.25, f32::MIN_POSITIVE, 1.0e30];
+        for start in [0usize, 1, 2, 3, 4] {
+            for (nth, value) in samples.iter().enumerate() {
+                bytes[start + nth * 4..][..4].copy_from_slice(&value.to_le_bytes());
+            }
+            let read = floats(&bytes[start..start + 16], "samples").unwrap();
+            assert_eq!(*read, samples, "from {start}");
+            let borrowed = matches!(read, Cow::Borrowed(_));
+            assert_eq!(borrowed, cfg!(target_endian = "little") && start.is_multiple_of(4), "from {start}");
+        }
+        assert!(floats(&bytes[..7], "samples").unwrap_err().to_string().contains("samples is a buffer of whole f32"));
         for odd in [1, 7, 9, 31] {
             let message = doubles(&bytes[..odd]).unwrap_err().to_string();
             assert!(message.contains("whole f64"), "{message}");

@@ -322,6 +322,24 @@ mod tests {
         assert_eq!((hash(&out), hash(&magnitude)), PINNED, "{:#x} {:#x}", hash(&out), hash(&magnitude));
     }
     // Pinned on x86-64; the same under QEMU on aarch64 is what says the bits are everywhere's.
+    #[cfg(feature = "compute-testing")]
+    #[test]
+    fn the_scratch_is_asked_for_and_a_refusal_writes_nothing() {
+        let mut asked = Vec::new();
+        let mut out = vec![9.0f32; 2 * bins(64)];
+        crate::compute::with_allocation_hook(
+            |bytes| {
+                asked.push(bytes);
+                false
+            },
+            || {
+                let message = rfft(&[1.0; 64], 64, &mut out).unwrap_err().to_string();
+                assert!(message.contains("allocation failed"), "{message}");
+            },
+        );
+        assert_eq!(asked, [64 * 24]);
+        assert!(out.iter().all(|x| *x == 9.0));
+    }
     const PINNED: (u64, u64) = (0x73f3_7c0b_22f0_6c1c, 0x639d_5acf_fc0b_09b1);
 
     #[test]
@@ -339,6 +357,12 @@ mod tests {
             let message = rfft(&samples, n, &mut out).unwrap_err().to_string();
             assert!(message.contains(want), "{n}: {message}");
             assert!(out.iter().all(|x| *x == 9.0));
+        }
+        // An output a bin short for each row, or a bin over.
+        for len in [8, 12, 18, 22] {
+            let mut out = vec![9.0f32; len];
+            let message = rfft(&[0.0; 16], 8, &mut out).unwrap_err().to_string();
+            assert!(message.contains("two f32 for each bin") && out.iter().all(|x| *x == 9.0), "{len}: {message}");
         }
         // No rows is no work.
         rfft(&[], 8, &mut []).unwrap();
