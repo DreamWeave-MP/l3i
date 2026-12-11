@@ -1327,8 +1327,8 @@ Where it has a corner, the rule picks a side:
 | `topRows` | no gradient: asking for one through it raises |
 
 `gather` passes each row's part back to the row it came from, by `scatterAdd`, and `scatterAdd`
-passes back by `gather`; a number that names no row makes that gradient NaN, as it makes the
-result. `rmsNorm` and `layerNorm` pass back through the f32 nearest to their epsilon. Where an
+passes back by `gather`; a number that names no row fails the run, as it fails a run of the
+value itself. `rmsNorm` and `layerNorm` pass back through the f32 nearest to their epsilon. Where an
 operand is a NaN or an infinity, the gradient is whatever the formula's arithmetic gives.
 
 There are no optimizers or losses here yet: a step is written out, as above.
