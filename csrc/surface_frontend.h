@@ -199,10 +199,18 @@ struct LocalElse
     Range end;   // `end`; empty when missing.
 };
 
-// One piece of a rewrite's text: as written, or after the name of the lowering's operations.
+// `a?.b`, `a?[k]`, `a?:m()`, `a ?? b` and `x ??= v`.
+struct NilOperator
+{
+    enum Kind { Name, Index, Method, Coalesce, Assign } kind;
+    Range token; // The `?`, `??` or `??=`.
+};
+
+// One piece of a rewrite's text: as written, after the name of the lowering's operations, or
+// after the generated name of the construct at `offset`.
 struct Part
 {
-    enum Kind { Literal, Operation } kind;
+    enum Kind { Literal, Operation, Stem } kind;
     std::string text;
     size_t offset;
 };
@@ -212,9 +220,13 @@ struct Part
 struct Rewrite
 {
     Range range;
-    enum Kind { Close, Raise, Open, Replace } kind; // `Raise` only compiles: types cannot see it.
+    enum Kind { Close, Split, Raise, Open, Replace } kind; // `Raise` only compiles: types cannot see it.
     Range anchor;
     std::vector<Part> parts;
+    // What an insertion and its partner enclose. Empty: it stands alone.
+    Range span{};
+    // The lowering it belongs to: types and the program may be told the same thing differently.
+    enum Policy { Both, Compile, Types } policy = Both;
 };
 
 struct Document
@@ -231,6 +243,7 @@ struct Document
     std::vector<ParameterPattern> parameters;
     // Constructs masked before this document was parsed (surface_constructs.h), and what lowers them.
     std::vector<LocalElse> localElses;
+    std::vector<NilOperator> nilOperators;
     std::vector<Rewrite> rewrites;
     // Original Comment/BlockComment/BrokenComment token ranges, in source order.
     // The no-surface fast path may leave this empty; stock parsing owns trivia

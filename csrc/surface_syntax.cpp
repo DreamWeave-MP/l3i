@@ -186,6 +186,7 @@ public:
         for (size_t k = 0; k < document.rewrites.size(); ++k)
         {
             const Rewrite& rewrite = document.rewrites[k];
+            if (rewrite.policy != Rewrite::Both && (rewrite.policy == Rewrite::Compile) != dynamicGenerators) continue;
             if (rewrite.kind == Rewrite::Raise && !dynamicGenerators) continue;
             raises = raises || rewrite.kind == Rewrite::Raise;
             edits.push_back({rewrite.range.begin, rewrite.range.end, false, false, k, false, 1 + int(rewrite.kind)});
@@ -357,7 +358,7 @@ public:
                 const bool sink = !it->sinkPrefix.empty() && it->sinkPrefix.begin >= copied;
                 const Reducer reducer = !it->reducerPrefix.empty() && it->reducerPrefix.begin >= copied ? it->reducer : Reducer::None;
                 const size_t begin = sink ? it->sinkPrefix.begin : reducer != Reducer::None ? it->reducerPrefix.begin : count ? it->lengthPrefix.begin : it->range.begin;
-                copy(result, copied, begin);
+                copy(result, copied, begin, input, {begin, it->range.end});
                 result.append(comprehension(size_t(it - document.comprehensions.begin()), count, reducer));
                 copied = it->range.end;
                 ++it;
@@ -377,14 +378,16 @@ public:
                     // a function literal called as the source against the iterator protocol, and
                     // reads a local holding its result as the table it is.
                     const std::string name = stem(sliceIt->range.begin) + "_slice_for";
-                    copy(result, copied, sliceIt->loop);
+                    copy(result, copied, sliceIt->loop, input);
                     Text bound;
                     bound.anchor = sliceIt->range;
                     bound += "local " + name + " = ";
                     bound.append(slice(index));
                     bound += " ";
                     result.append(bound);
-                    copy(result, sliceIt->loop, sliceIt->range.begin);
+                    // Past the `for`: what ends right before it was written above.
+                    result.copy(source, {sliceIt->loop, sliceIt->loop + 3});
+                    copy(result, sliceIt->loop + 3, sliceIt->range.begin, input, sliceIt->range);
                     Text read;
                     read.anchor = sliceIt->range;
                     read += name;
@@ -392,24 +395,34 @@ public:
                 }
                 else
                 {
-                    copy(result, copied, sliceIt->range.begin);
+                    copy(result, copied, sliceIt->range.begin, input, sliceIt->range);
                     result.append(slice(index));
                 }
                 copied = sliceIt->range.end;
                 ++sliceIt;
             }
         }
-        copy(result, copied, input.end);
+        copy(result, copied, input.end, input);
         return result;
     }
 
     // Copies source[from, to) and lowers the record pattern edits inside it. Comprehension and
     // slice ranges are never copied here, so an edit inside one is lowered by its own recursion.
-    void copy(Text& out, size_t from, size_t to)
+    // `input` is what is being lowered and `nested` the comprehension or slice that follows: an
+    // insertion that encloses part of one only is that one's, though they share an offset.
+    void copy(Text& out, size_t from, size_t to, Range input, Range nested = {})
     {
+        const auto inside = [](Range inner, Range outer) { return inner.begin >= outer.begin && inner.end <= outer.end; };
         auto it = std::lower_bound(edits.begin(), edits.end(), from, [](const Edit& edit, size_t at) { return edit.begin < at; });
         for (; it != edits.end() && it->end <= to; ++it)
         {
+            if (it->rewrite)
+            {
+                const Range span = document.rewrites[it->index].span;
+                if (!span.empty() && (!inside(span, input) ||
+                        (!nested.empty() && inside(span, nested) && span.end - span.begin < nested.end - nested.begin)))
+                    continue;
+            }
             out.copy(source, {from, it->begin});
             edit(out, *it);
             from = it->end;
@@ -526,9 +539,11 @@ private:
             bool begun = false;
             for (const Part& part : rewrite.parts)
             {
-                const std::string_view lead = part.kind == Part::Operation ? operations : part.text;
+                std::string named;
+                if (part.kind == Part::Stem) named = stem(part.offset);
+                const std::string_view lead = part.kind == Part::Operation ? operations : part.kind == Part::Stem ? named : part.text;
                 if (!begun && !lead.empty()) apart(out, lead.front());
-                if (part.kind == Part::Operation) out += operations;
+                if (part.kind != Part::Literal) out += lead;
                 out += part.text;
                 begun = begun || !lead.empty();
             }
@@ -1969,6 +1984,8 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
     const bool exportNames = std::any_of(document.locals.begin(), document.locals.end(),
         [](const LocalPattern& local) { return !local.exportName.empty(); });
     result.estimated = patterns && estimated && !exportNames && !constructs && known(document.locals) && known(document.parameters);
+    // Luau reads the masked source with the masks that take more room than the source gave them.
+    if (constructs) document.rewrites = candidates.masks;
     if (patterns && !result.estimated)
     {
         for (auto& local : document.locals) local.extract = SIZE_MAX;
@@ -1989,18 +2006,20 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
         const std::vector<size_t> noFilters;
         Lowerer first(structure, document, true, false, noBuffers, false, noFilters);
         const Text text = first.lower();
-        locateConstructs(candidates, text.text, text.segments, document);
+        std::vector<Rewrite> masks = std::move(document.rewrites);
+        document.rewrites.clear();
+        std::vector<std::pair<Range, Range>> calls;
+        for (const SliceSite& site : text.sliceSites)
+            calls.emplace_back(site.call, document.slices[site.slice].range);
+        locateConstructs(candidates, text.text, text.segments, calls, document);
+        if (!fuseLength) document.rewrites = std::move(masks);
         if (!recovery && !document.errors.empty())
         {
             result.source = std::string(source);
             result.document = std::move(document);
             return result;
         }
-        if (!fuseLength)
-        {
-            source = structure;
-            document.rewrites.clear();
-        }
+        if (!fuseLength) source = structure;
     }
     // Analysis types a comprehension that is a whole `return` value by the declared result of
     // the function it returns from; which function that is, Luau's parse of a first lowering says.

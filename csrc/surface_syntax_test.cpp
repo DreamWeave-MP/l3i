@@ -489,6 +489,8 @@ int main()
     // Constructs, as each reader lowers them, whole and cut short: run under the sanitizers.
     for (const std::string_view source : {
              "local a = f() else return end local b, c = g() else error('x') end return a",
+             "local t = f() t.a ?\?= 1 t?.b() local c = t?.x ?? t.y?.z[1]?:m(...) ?? 2 return t?.x",
+             "local xs = f() else return end local n = [for v in xs => v?.x ?? 1] return n?.y",
          })
         for (size_t size = 0; size <= source.size(); ++size)
             for (int reader = 0; reader < 8; ++reader)

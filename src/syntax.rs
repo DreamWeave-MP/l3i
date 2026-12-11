@@ -155,7 +155,7 @@ pub const TYPES: &[(&str, &str)] = &[
     ("dream_luau_Span", "{ line: number, column: number, endLine: number, endColumn: number }"),
     (
         "dream_luau_BinaryOp",
-        "\"+\" | \"-\" | \"*\" | \"/\" | \"//\" | \"%\" | \"^\" | \"..\" | \"~=\" | \"==\" | \"<\" | \"<=\" | \">\" | \">=\" | \"and\" | \"or\"",
+        "\"+\" | \"-\" | \"*\" | \"/\" | \"//\" | \"%\" | \"^\" | \"..\" | \"~=\" | \"==\" | \"<\" | \"<=\" | \">\" | \">=\" | \"and\" | \"or\" | \"??\"",
     ),
     ("dream_luau_Access", "\"read\" | \"write\" | \"readwrite\""),
     (
@@ -283,11 +283,11 @@ pub const TYPES: &[(&str, &str)] = &[
     ),
     (
         "dream_luau_ExprIndexName",
-        "{ kind: \"ExprIndexName\", line: number, column: number, endLine: number, endColumn: number, expr: dream_luau_Expr, index: string, indexLocation: dream_luau_Span, op: \".\" | \":\" }",
+        "{ kind: \"ExprIndexName\", line: number, column: number, endLine: number, endColumn: number, expr: dream_luau_Expr, index: string, indexLocation: dream_luau_Span, op: \".\" | \":\" | \"?.\" | \"?:\" }",
     ),
     (
         "dream_luau_ExprIndexExpr",
-        "{ kind: \"ExprIndexExpr\", line: number, column: number, endLine: number, endColumn: number, expr: dream_luau_Expr, index: dream_luau_Expr }",
+        "{ kind: \"ExprIndexExpr\", line: number, column: number, endLine: number, endColumn: number, expr: dream_luau_Expr, index: dream_luau_Expr, safe: boolean? }",
     ),
     (
         "dream_luau_ExprFunction",

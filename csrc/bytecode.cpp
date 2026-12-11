@@ -135,9 +135,16 @@ void throwStructural(const L3i::Surface::LoweredSource& lowered, std::string_vie
 
 Parsed parseForCompile(std::string_view source, Luau::AstNameTable& names, Luau::Allocator& allocator)
 {
+    if (L3i::Surface::surelyConstructs(source))
+    {
+        Parsed sure = lowerForCompile(source, false, names, allocator, true);
+        throwStructural(sure.lowered, source);
+        return sure;
+    }
     // One parse when it confirms the frontend's record pattern boundaries; otherwise the boundaries
     // are located and it is parsed again.
     Parsed parsed = lowerForCompile(source, true, names, allocator);
+
     // Not stock Luau with the older constructs: perhaps with the ones that only then exist.
     if ((!parsed.lowered.document.errors.empty() || !parsed.result.errors.empty()) && L3i::Surface::mayHaveConstructs(source))
         if (Parsed other = lowerForCompile(source, false, names, allocator, true); other.lowered.constructs)
