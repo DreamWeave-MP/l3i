@@ -495,8 +495,7 @@ fn matvec_i4_native(weights: &[u8], input: &[i8], groups: Groups<'_>, input_scal
 #[allow(clippy::cast_ptr_alignment)] // Every load below tolerates any alignment.
 fn matvec_i4_short_native(weights: &[u8], input: &[i8], groups: Groups<'_>, input_scale: f64, out: &mut [f32]) {
     use std::arch::x86_64::{
-        __m128i, __m256i, _mm_and_si128, _mm_loadl_epi64, _mm_loadu_si128, _mm_set1_epi8, _mm_setr_epi8,
-        _mm_shuffle_epi8, _mm_srli_epi16, _mm_unpacklo_epi8, _mm256_cvtepi8_epi16, _mm256_madd_epi16,
+        __m128i, __m256i, _mm_loadl_epi64, _mm_loadu_si128, _mm256_cvtepi8_epi16, _mm256_madd_epi16,
         _mm256_setzero_si256,
     };
     let (k, stride) = (input.len(), input.len().div_ceil(2));
@@ -512,14 +511,10 @@ fn matvec_i4_short_native(weights: &[u8], input: &[i8], groups: Groups<'_>, inpu
             _mm256_cvtepi8_epi16(_mm_loadu_si128(padded[2 * stride..].as_ptr().cast::<__m128i>())),
         )
     };
-    let signed = _mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, -8, -7, -6, -5, -4, -3, -2, -1);
-    let mask = _mm_set1_epi8(0x0f);
-    // Eight packed bytes as their sixteen nibbles in activation order, low first, each with its sign,
-    // times the activations they meet: fewer than sixteen products of at most 2^10, exact in an i32.
-    let products = |bytes: __m128i, x: __m256i| -> __m256i {
-        let nibbles = _mm_unpacklo_epi8(_mm_and_si128(bytes, mask), _mm_and_si128(_mm_srli_epi16::<4>(bytes), mask));
-        _mm256_madd_epi16(_mm256_cvtepi8_epi16(_mm_shuffle_epi8(signed, nibbles)), x)
-    };
+    // Eight packed bytes' nibbles times the activations they meet: fewer than sixteen products of at
+    // most 2^10, exact in an i32.
+    let products =
+        |bytes: __m128i, x: __m256i| -> __m256i { _mm256_madd_epi16(_mm256_cvtepi8_epi16(signed_nibbles(bytes)), x) };
     let row_products = |row: usize| -> __m256i {
         let at = row * stride;
         if at + 8 <= weights.len() {
@@ -585,12 +580,9 @@ fn matvec_i4_short_native(weights: &[u8], input: &[i8], groups: Groups<'_>, inpu
 #[allow(clippy::cast_ptr_alignment)] // Every load below tolerates any alignment.
 fn rows_i4_short(weights: &[u8], first: usize, count: usize, input: &[i8]) -> std::arch::x86_64::__m256i {
     use std::arch::x86_64::{
-        __m128i, _mm_and_si128, _mm_loadl_epi64, _mm_loadu_si128, _mm_set1_epi8, _mm_setr_epi8, _mm_shuffle_epi8,
-        _mm_srli_epi16, _mm_unpacklo_epi8, _mm256_add_epi32, _mm256_cvtepi8_epi16, _mm256_madd_epi16,
+        __m128i, _mm_loadl_epi64, _mm_loadu_si128, _mm256_add_epi32, _mm256_cvtepi8_epi16, _mm256_madd_epi16,
         _mm256_setzero_si256,
     };
-    let signed = _mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, -8, -7, -6, -5, -4, -3, -2, -1);
-    let mask = _mm_set1_epi8(0x0f);
     let (k, stride) = (input.len(), input.len().div_ceil(2));
     // Fewer than 64 products of at most 2^10 each: no lane comes near overflowing.
     let mut sums = [_mm256_setzero_si256(); SHARED];
@@ -612,14 +604,23 @@ fn rows_i4_short(weights: &[u8], first: usize, count: usize, input: &[i8]) -> st
                 // SAFETY: a local array of sixteen bytes; the load tolerates any alignment.
                 unsafe { _mm_loadu_si128(copied.as_ptr().cast::<__m128i>()) }
             };
-            let nibbles =
-                _mm_unpacklo_epi8(_mm_and_si128(bytes, mask), _mm_and_si128(_mm_srli_epi16::<4>(bytes), mask));
-            let w = _mm_shuffle_epi8(signed, nibbles);
-            *sum = _mm256_add_epi32(*sum, _mm256_madd_epi16(_mm256_cvtepi8_epi16(w), x));
+            *sum = _mm256_add_epi32(*sum, _mm256_madd_epi16(_mm256_cvtepi8_epi16(signed_nibbles(bytes)), x));
         }
     }
     debug_assert!(k < 64);
     across_vector(sums)
+}
+/// The low eight of `bytes` as their sixteen nibbles in activation order, low nibble first, each with
+/// its sign: 8 to 15 stand for -8 to -1.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn signed_nibbles(bytes: std::arch::x86_64::__m128i) -> std::arch::x86_64::__m128i {
+    use std::arch::x86_64::{
+        _mm_and_si128, _mm_set1_epi8, _mm_setr_epi8, _mm_shuffle_epi8, _mm_srli_epi16, _mm_unpacklo_epi8,
+    };
+    let mask = _mm_set1_epi8(0x0f);
+    let nibbles = _mm_unpacklo_epi8(_mm_and_si128(bytes, mask), _mm_and_si128(_mm_srli_epi16::<4>(bytes), mask));
+    _mm_shuffle_epi8(_mm_setr_epi8(0, 1, 2, 3, 4, 5, 6, 7, -8, -7, -6, -5, -4, -3, -2, -1), nibbles)
 }
 /// Rows of int4 weights one pass over the activations serves.
 #[cfg(target_arch = "x86_64")]
