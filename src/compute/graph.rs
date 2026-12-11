@@ -333,8 +333,8 @@ impl Expr {
     }
     /// The rows of this table that `indices` names, in the order it names them: one column of row
     /// numbers, counted from zero, and as many rows out as it has. A number that names no row, as a
-    /// NaN, a fraction, a negative or one past the last row does, gathers a row of NaNs. See
-    /// [`crate::compute::gather::named`].
+    /// NaN, a fraction, a negative or one past the last row does, fails the run, having written
+    /// nothing. See [`crate::compute::gather::named`].
     pub fn gather(&self, indices: &Self) -> Result<Self> {
         let (Shape::Matrix(rows, cols), Shape::Matrix(count, 1)) = (self.0.shape, indices.0.shape) else {
             return Err(error("gather takes a matrix and one column of row numbers"));
@@ -348,7 +348,7 @@ impl Expr {
     }
     /// A matrix of `rows` rows in which each row of these updates is added to the row `indices` names
     /// for it: from `+0`, one update after another in their own order, each addition rounded. If any
-    /// number names no row, every element is NaN.
+    /// number names no row, the run fails, having written nothing.
     pub fn scatter_add(&self, indices: &Self, rows: usize) -> Result<Self> {
         let (Shape::Matrix(count, cols), Shape::Matrix(numbered, 1)) = (self.0.shape, indices.0.shape) else {
             return Err(error("scatterAdd takes a matrix and one column of row numbers"));

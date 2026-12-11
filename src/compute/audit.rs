@@ -1044,7 +1044,17 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
                 assert_eq!(kept.is_some(), expected, "{label}");
             }
             let size = program.output_shape().elements().unwrap() * 4;
-            let filled = |slot: usize, shape: Shape| values(shape.elements().unwrap(), slot * 3 + 1, special);
+            // Row numbers name rows, of the product's or of the four scattered to: one that names none fails
+            // the run, which `rowwise` tests every way.
+            let moved = name.starts_with("a product's rows gathered") || name.starts_with("a product scattered");
+            let table = slots[0].dims().0.min(4);
+            let filled = |slot: usize, shape: Shape| {
+                let count = shape.elements().unwrap();
+                if moved && slot == 2 {
+                    return (0..count).map(|n| (n % table) as f32).collect();
+                }
+                values(count, slot * 3 + 1, special)
+            };
             let inputs: Vec<Tensor> =
                 slots.iter().enumerate().map(|(slot, shape)| whole(&filled(slot, *shape), *shape, slot % 4)).collect();
             let views: Vec<View<'_>> = inputs.iter().map(Tensor::borrow).collect();
