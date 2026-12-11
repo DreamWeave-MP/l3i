@@ -48,6 +48,33 @@ pub(super) fn every_way(program: &Program, inputs: &[(&[f32], usize, usize)]) ->
     expected
 }
 
+/// `program` run every way one runs, on inputs given as their values, rows and columns, each refusing
+/// them because a row number names no row: with the output as it was, and nothing left charged.
+fn refused_every_way(program: &Program, inputs: &[(&[f32], usize, usize)]) {
+    use crate::compute::gather::NO_ROW;
+    let budget = Budget::new(1 << 22);
+    let refused = |ran: crate::Result<()>, how: &str| {
+        let message = ran.expect_err(how).to_string();
+        assert!(message.contains(NO_ROW), "{how}: {message}");
+    };
+    let mut out = vec![0x55u8; program.output_shape().elements().unwrap() * 4];
+    for (spacing, transposed) in [(1, false), (2, false), (1, true), (3, true)] {
+        let tensors: Vec<Tensor> =
+            inputs.iter().map(|(values, rows, cols)| laid_out(values, *rows, *cols, spacing, transposed)).collect();
+        let views: Vec<View<'_>> = tensors.iter().map(Tensor::borrow).collect();
+        let how = format!("spaced {spacing}, turned {transposed}");
+        refused(program.run_reference(&views, &budget).map(drop), &format!("the reference, {how}"));
+        refused(program.run(&tensors.iter().collect::<Vec<_>>(), &budget).map(drop), &format!("run, {how}"));
+        refused(program.run_into(&views, &mut out, &budget), &format!("by its own route, {how}"));
+        assert!(out.iter().all(|byte| *byte == 0x55), "by its own route, {how}: the output was written");
+        for isa in isas() {
+            refused(program.run_with(&views, &mut out, &budget, isa, CHUNK), &format!("{how}, {isa:?}"));
+            assert!(out.iter().all(|byte| *byte == 0x55), "{how}, {isa:?}: the output was written");
+        }
+    }
+    assert_eq!(budget.used(), 0);
+}
+
 #[test]
 fn a_number_names_a_row_only_if_it_is_whole_and_the_table_has_it() {
     use crate::compute::gather::named;
@@ -71,26 +98,28 @@ fn a_number_names_a_row_only_if_it_is_whole_and_the_table_has_it() {
 }
 
 #[test]
-fn gather_copies_the_rows_its_numbers_name_and_gives_nans_for_the_rest() {
+fn gather_copies_the_rows_its_numbers_name_and_refuses_any_that_names_none() {
     let domain = domain();
     let above = f32::from_bits(4.0f32.to_bits() + 1);
-    let indices =
-        [3.0, 0.0, 0.0, 4.0, -0.0, 2.0, NAN, 1.5, -1.0, 5.0, INF, -INF, above, 1.0e30, f32::MIN_POSITIVE, 1.0];
+    let indices = [3.0, 0.0, 0.0, 4.0, -0.0, 2.0, 1.0];
     for cols in [1, 3, 8, 33] {
         let values = table(5, cols);
         let program = slot(0, 5, cols, &domain).gather(&slot(1, indices.len(), 1, &domain)).unwrap().compile().unwrap();
         assert_eq!(program.output_shape(), Shape::Matrix(indices.len(), cols));
         let gathered = every_way(&program, &[(&values, 5, cols), (&indices, indices.len(), 1)]);
         for (n, index) in indices.iter().enumerate() {
-            let named = [0.0, 1.0, 2.0, 3.0, 4.0].iter().position(|row| row == index);
+            let row = [0.0, 1.0, 2.0, 3.0, 4.0].iter().position(|row| row == index).unwrap();
             for col in 0..cols {
                 let got = gathered[n * cols + col];
-                match named {
-                    Some(row) => {
-                        assert_eq!(got.to_bits(), values[row * cols + col].to_bits(), "index {index} col {col}");
-                    }
-                    None => assert!(got.is_nan(), "index {index} col {col}: {got}"),
-                }
+                assert_eq!(got.to_bits(), values[row * cols + col].to_bits(), "index {index} col {col}");
+            }
+        }
+        // One number that names no row, wherever it is, and every way of running fails with nothing written.
+        for bad in [NAN, 1.5, -1.0, 5.0, INF, -INF, above, 1.0e30, f32::MIN_POSITIVE] {
+            for at in [0, 3, 6] {
+                let mut indices = indices;
+                indices[at] = bad;
+                refused_every_way(&program, &[(&values, 5, cols), (&indices, indices.len(), 1)]);
             }
         }
     }
@@ -106,15 +135,18 @@ fn gather_copies_the_rows_its_numbers_name_and_gives_nans_for_the_rest() {
         let bits: Vec<u32> = floats(&out).iter().map(|v| v.to_bits()).collect();
         assert_eq!(bits, [odd[2].to_bits(), odd[3].to_bits(), odd[0].to_bits(), odd[1].to_bits()]);
     }
-    // A table of no rows has none to name, no numbers gather no rows, and no columns are no elements.
+    // A table of no rows has none to name, no numbers gather no rows, and a result of no elements is
+    // no work, so its numbers are not read.
     let none = slot(0, 0, 3, &domain).gather(&slot(1, 2, 1, &domain)).unwrap().compile().unwrap();
-    assert!(every_way(&none, &[(&[], 0, 3), (&[0.0, 1.0], 2, 1)]).iter().all(|v| v.is_nan()));
+    refused_every_way(&none, &[(&[], 0, 3), (&[0.0, 1.0], 2, 1)]);
     let unasked = slot(0, 5, 3, &domain).gather(&slot(1, 0, 1, &domain)).unwrap().compile().unwrap();
     assert_eq!(every_way(&unasked, &[(&table(5, 3), 5, 3), (&[], 0, 1)]), []);
     let narrow = slot(0, 5, 0, &domain).gather(&slot(1, 2, 1, &domain)).unwrap().compile().unwrap();
     assert_eq!(every_way(&narrow, &[(&[], 5, 0), (&[0.0, 9.0], 2, 1)]), []);
     // No program runs a stage whose result has no elements, so the kernel is asked here: no columns are no rows to copy.
-    crate::compute::gather::gather(|_| 0.0, 5, 0, |_, _| unreachable!("no row has an element"), &mut []);
+    crate::compute::gather::gather(|_| 0.0, 2, 5, 0, |_, _| unreachable!("no row has an element"), &mut []).unwrap();
+    let refusal = crate::compute::gather::gather(|_| 9.0, 2, 5, 0, |_, _| unreachable!(), &mut []).unwrap_err();
+    assert!(refusal.to_string().contains(crate::compute::gather::NO_ROW));
 }
 
 #[test]
@@ -132,13 +164,12 @@ fn scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero() {
     assert_eq!(sums[2], 1.0, "added in any other order this is 0 or 2");
     // A row nothing is added to is +0, and one that only -0 is added to is +0 too: the sum starts there.
     assert!(sums[3].is_sign_positive() && sums[4].is_sign_positive() && sums[7].is_sign_positive());
-    // One number that names no row, wherever it is, and every element is NaN.
+    // One number that names no row, wherever it is, and every way of running fails with nothing written.
     for bad in [NAN, 4.0, -1.0, 2.5, INF] {
         for at in [0, 3, 6] {
             let mut indices = indices;
             indices[at] = bad;
-            let sums = every_way(&program, &[(&updates, 7, 2), (&indices, 7, 1)]);
-            assert!(sums.iter().all(|v| v.is_nan()), "{bad} at {at}");
+            refused_every_way(&program, &[(&updates, 7, 2), (&indices, 7, 1)]);
         }
     }
     // No updates leave every row +0, no rows have none to name, and no columns are no elements.
@@ -247,7 +278,7 @@ fn rows_moved_between_other_stages_keep_a_small_programs_route() {
     let domain = domain();
     let (steps, width, items) = (6, 4, 5);
     let (embedding, weights) = (table(items, width), table(width, 3));
-    let numbers = [4.0, 0.0, 2.0, 2.0, 9.0, 1.0];
+    let numbers = [4.0, 0.0, 2.0, 2.0, 3.0, 1.0];
     let (e, i, w) = (slot(0, items, width, &domain), slot(1, steps, 1, &domain), slot(2, width, 3, &domain));
     // A scorer's shape: rows looked up by number, a layer over them, and each row's softmax.
     let scored = e.gather(&i).unwrap().matmul(&w).unwrap().softmax().unwrap();
@@ -265,10 +296,10 @@ fn rows_moved_between_other_stages_keep_a_small_programs_route() {
             if numeric == Numeric::Strict {
                 let got = every_way(&program, &inputs);
                 assert_eq!(got.len(), program.output_shape().elements().unwrap());
-                // The fifth number names no row, so what is gathered for it is NaN all the way through,
-                // and nothing else is.
-                let nans = got.iter().filter(|v| v.is_nan()).count();
-                assert_eq!(nans, 3, "{name}: {got:?}");
+                // A fifth number that names no row fails the run between the other stages too.
+                let mut bad = numbers;
+                bad[4] = 9.0;
+                refused_every_way(&program, &[(&embedding, items, width), (&bad, steps, 1), (&weights, width, 3)]);
             }
             // Its own route allocates nothing and is charged what the general path is.
             let tensors: Vec<Tensor> = inputs.iter().map(|(v, r, c)| laid_out(v, *r, *c, 1, false)).collect();
@@ -295,7 +326,7 @@ fn rows_moved_between_other_stages_keep_a_small_programs_route() {
 #[test]
 fn rows_moved_alone_charge_nothing_and_count_each_element_once() {
     let limited = |work: usize| Domain::with_limits(16, 16, Limits { elements: 1 << 12, work });
-    let (t, n) = (table(6, 4), [5.0, 0.0, 3.0]);
+    let (t, n) = (table(6, 4), [4.0, 0.0, 3.0]);
     type Build = fn(&Arc<Domain>) -> crate::Result<Expr>;
     let cases: [(&str, Build, usize); 4] = [
         ("gather", |d| slot(0, 6, 4, d).gather(&slot(1, 3, 1, d)), 3 * 4),

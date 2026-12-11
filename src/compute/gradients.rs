@@ -618,3 +618,36 @@ fn a_small_network_trains_to_the_same_bits_everywhere() {
     let pinned = (0xa463_9751_ab42_f581_u64, 0x3f90_5a36_u32, 0x3d8d_1548_u32);
     assert_eq!((hash, first.to_bits(), last.to_bits()), pinned, "the weights' hash, the first loss and the last");
 }
+
+/// A gradient through `gather` or `scatterAdd` passes back by the other, and a row number that names
+/// no row fails the run of the gradient as it fails a run of the value, writing no output.
+#[test]
+fn a_gradient_through_a_row_number_that_names_no_row_fails_its_run() {
+    use crate::compute::gather::NO_ROW;
+    let domain = domain();
+    let (table, numbers) = (slot(0, 4, 3, &domain), slot(1, 3, 1, &domain));
+    let gathered = table.gather(&numbers).unwrap().sum_rows().unwrap().transpose().unwrap().sum_rows().unwrap();
+    let scattered = table.slice_rows(0, 3).unwrap().scatter_add(&numbers, 4).unwrap().mul(&table).unwrap();
+    let scattered = scattered.sum_rows().unwrap().transpose().unwrap().sum_rows().unwrap();
+    let values: Vec<f32> = (0..12).map(|i| i as f32 * 0.5 - 2.0).collect();
+    for (name, value) in [("gather", &gathered), ("scatterAdd", &scattered)] {
+        let gradient = value.gradient(&table).unwrap();
+        let program = Expr::compile_each(&[value, &gradient], Numeric::Strict).unwrap();
+        let budget = Budget::new(1 << 20);
+        for bad in [4.0, -1.0, 1.5, f32::NAN] {
+            let tensors = [
+                super::adversarial::laid_out(&values, 4, 3, 1, false),
+                super::adversarial::laid_out(&[2.0, bad, 0.0], 3, 1, 1, false),
+            ];
+            let views: Vec<View<'_>> = tensors.iter().map(Tensor::borrow).collect();
+            let mut outs: Vec<Vec<u8>> =
+                program.outputs().iter().map(|shape| vec![0x55u8; shape.elements().unwrap() * 4]).collect();
+            let mut each: Vec<&mut [u8]> = outs.iter_mut().map(Vec::as_mut_slice).collect();
+            let message = program.run_into_each(&views, &mut each, &budget, None).unwrap_err().to_string();
+            assert!(message.contains(NO_ROW), "{name} {bad}: {message}");
+            assert!(outs.iter().flatten().all(|byte| *byte == 0x55), "{name} {bad}: an output was written");
+        }
+        // Numbers that name rows give the gradient every way alike.
+        every_way(&[value, &gradient], &[(&values, 4, 3), (&[2.0, 0.0, 2.0], 3, 1)], Numeric::Strict);
+    }
+}
