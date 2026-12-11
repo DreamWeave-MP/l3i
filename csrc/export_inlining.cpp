@@ -741,6 +741,10 @@ std::string splice(Luau::ParseResult& result, Luau::AstNameTable& names, Luau::A
     std::string used;
     std::unordered_map<size_t, std::vector<Luau::AstStat*>> inserted; // After each site's index.
     Replace replace;
+    std::vector<size_t> order;                   // A site's copies, each after the ones it calls.
+    std::vector<char> state;                     // By function: 1 while on the walk, 2 once placed.
+    std::vector<size_t> touched;                 // The functions `state` marks.
+    std::vector<std::pair<size_t, size_t>> walk; // A function and its next callee.
     for (size_t k = 0; k < sites.size() && locals < kLocalBudget; ++k)
     {
         const Site& site = sites[k];
@@ -751,10 +755,15 @@ std::string splice(Luau::ParseResult& result, Luau::AstNameTable& names, Luau::A
 
         // The copies, each after the ones it calls: a depth-first walk on a stack of its own, which
         // counts the locals each copy takes as it is reached and stops once the site cannot fit.
-        std::vector<size_t> order;
-        std::vector<char> state(module.functions.size(), 0); // 1 while on the walk, 2 once placed.
-        std::vector<std::pair<size_t, size_t>> walk;          // A function and its next callee.
-        size_t added = 1;                                     // The module's own local.
+        // The walk's vectors are kept across sites: each resets only the entries the last one touched.
+        for (size_t f : touched)
+            state[f] = 0;
+        touched.clear();
+        order.clear();
+        walk.clear();
+        if (state.size() < module.functions.size())
+            state.resize(module.functions.size(), 0);
+        size_t added = 1; // The module's own local.
         bool fits = true;
         const auto reach = [&](size_t f) {
             if (state[f] == 2)
@@ -762,6 +771,7 @@ std::string splice(Luau::ParseResult& result, Luau::AstNameTable& names, Luau::A
             if (state[f] == 1) // A cycle: summaries have none, but a copy cannot follow its own caller.
                 return false;
             state[f] = 1;
+            touched.push_back(f);
             added += 1 + module.functions[f].bound.size() + module.functions[f].callBound.size();
             if (locals + added > kLocalBudget)
                 return false;
@@ -815,7 +825,6 @@ std::string splice(Luau::ParseResult& result, Luau::AstNameTable& names, Luau::A
         std::vector<Luau::AstLocal*> vars{site.stat->vars.data[0]};
         std::unordered_map<std::string, Luau::AstLocal*> copies; // By id.
         std::vector<Luau::AstStat*> statements;
-        const std::set<size_t> copied(order.begin(), order.end());
         bool parsed = true;
         // Each kind of line in a section of its own, in this order, so the guard reads a kind
         // without passing the others; within a kind, the order of `order`.
@@ -826,7 +835,7 @@ std::string splice(Luau::ParseResult& result, Luau::AstNameTable& names, Luau::A
             fLines += function.exported ? "f " + function.id + " e " + function.name + "\n" : "f " + function.id + " h\n";
             vLines += "v " + function.id + " " + function.fingerprint + " " + function.nups + " " + function.nparams + " " + function.vararg + "\n";
             for (const auto& [upvalue, child] : function.edges)
-                if (auto dep = module.byId.find(child); dep != module.byId.end() && copied.count(dep->second))
+                if (auto dep = module.byId.find(child); dep != module.byId.end() && state[dep->second] == 2)
                     uLines += "u " + function.id + " " + upvalue + " " + child + "\n";
             for (const auto& path : function.paths)
                 pLines += "p " + function.id + " " + path + "\n";
