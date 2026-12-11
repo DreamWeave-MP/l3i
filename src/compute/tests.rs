@@ -1000,7 +1000,7 @@ fn row_sum_composes_with_fusion_and_preserves_empty_rows() {
             .collect();
         assert_same(&read(&program.run(&[&input], &budget).unwrap()), &expected, "row sum");
         assert_same(&read(&program.run_reference(&[input.borrow()], &budget).unwrap()), &expected, "reference row sum");
-        assert!(program.native_source().is_err());
+        assert!(program.native_source().is_ok(), "the generated Luau has row sums");
     }
 }
 

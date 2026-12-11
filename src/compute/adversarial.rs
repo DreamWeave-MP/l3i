@@ -66,7 +66,8 @@ fn transpose_copies_bits_across_layouts_and_composes() {
             assert_eq!(product[i * 3 + j], product[j * 3 + i]);
         }
     }
-    assert!(gram.native_source().is_err(), "lowering refuses what it cannot express");
+    assert!(gram.native_source().is_ok(), "the generated Luau has products");
+    assert!(gram.shader_source("integer-exact").is_err(), "the shader has none");
     assert_eq!(budget.used(), 0);
 }
 
@@ -717,12 +718,18 @@ fn row_reductions_keep_their_rules_for_special_values_and_refuse_what_has_no_ans
     for operation in [Reduce::Max, Reduce::Min, Reduce::LogSumExp, Reduce::Top(2)] {
         assert!(slot(1, EXACT_COLUMNS + 1).reduce(operation).is_ok(), "these count no columns");
     }
-    // Neither generated source has a row stage: both refuse a reduction rather than lower around it,
-    // even one of a single column, whose result has its input's shape.
+    // The shader has no row stage: it refuses a reduction rather than lower around it, even one of a
+    // single column, whose result has its input's shape. The generated Luau has every reduction but the
+    // one that takes an exponential, which it refuses by name.
     for operation in Reduce::PLAIN.into_iter().chain([Reduce::Top(1)]) {
         let program = slot(4, 1).reduce(operation).unwrap().compile().unwrap();
-        for source in [program.native_source(), program.shader_source("integer-exact")] {
-            assert!(refused(source.map(|_| slot(1, 1))).contains("elementwise"), "{operation:?}");
+        let shader = program.shader_source("integer-exact");
+        assert!(refused(shader.map(|_| slot(1, 1))).contains("elementwise"), "{operation:?}");
+        let native = program.native_source();
+        if operation == Reduce::LogSumExp {
+            assert!(refused(native.map(|_| slot(1, 1))).contains("does not lower logSumExp"));
+        } else {
+            assert!(native.is_ok(), "{operation:?}");
         }
     }
 }

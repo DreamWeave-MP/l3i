@@ -296,6 +296,7 @@ fn run() -> l3i::Result<()> {
     runtime.exec(include_str!("compute/random.jsl"))?;
     runtime.exec(include_str!("compute/checkpoint.jsl"))?;
     runtime.exec(include_str!("compute/quantized.jsl"))?;
+    runtime.exec(include_str!("compute/lowering.jsl"))?;
     #[cfg(feature = "jit")]
     assert!(runtime.native_code().unwrap().execution_stats(&runtime.stack()).regular_blocks_executed > 0);
     runtime.collect_garbage();

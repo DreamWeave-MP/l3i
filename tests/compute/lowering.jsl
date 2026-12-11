@@ -1,0 +1,133 @@
+-- Generated Luau for programs with products, row stages and row moves: each against the strict
+-- reference, bit for bit for every number, on values that tell neighbours apart, special values and
+-- ties among them. A NaN's payload is not promised. What takes an exponential is refused by name.
+local specials={0,-0,1,-1,0.5,-2.5,1/3,1e-38,-1e-38,3.4e38,-3.4e38,math.huge,-math.huge,0/0,7,7,-7,0.1}
+local state=7
+local function draw()
+ state=(state*1103515245+12345)%2147483648
+ return state
+end
+local function filled(rows,cols,special)
+ local bytes=buffer.create(rows*cols*4)
+ for i=0,rows*cols-1 do
+  local value
+  if special and draw()%3==0 then value=specials[draw()%#specials+1] else value=(draw()%2001-1000)/37 end
+  buffer.writef32(bytes,i*4,value)
+ end
+ return bytes
+end
+local function numbers(rows,cols,count)
+ local bytes=buffer.create(rows*cols*4)
+ for i=0,rows*cols-1 do buffer.writef32(bytes,i*4,draw()%count) end
+ return bytes
+end
+local function same(got,want,name)
+ assert(buffer.len(got)==buffer.len(want),name)
+ for i=0,buffer.len(want)//4-1 do
+  local g,w=buffer.readf32(got,i*4),buffer.readf32(want,i*4)
+  if not (g~=g and w~=w) then
+   assert(buffer.readu32(got,i*4)==buffer.readu32(want,i*4),`{name}: element {i} is {g}, not {w}`)
+  end
+ end
+end
+-- Runs `expression` on `inputs`, each a buffer and its shape, by the reference and by the generated
+-- Luau, and compares them.
+local function check(name,expression,inputs)
+ local program=expression:compile()
+ local tensors,buffers={},{}
+ for i,input in inputs do
+  tensors[i]=compute.f32(input[1],input[2],input[3])
+  buffers[i]=input[1]
+ end
+ local want=program:runReference(table.unpack(tensors)):read()
+ local out=buffer.create(buffer.len(want))
+ buffer.fill(out,0,0xa5)
+ program:native()(buffers,out)
+ same(out,want,name)
+ -- And again, into an output that held what the first call wrote: nothing is read from it.
+ program:native()(buffers,out)
+ same(out,want,name.." again")
+ -- The kernels give the same bits.
+ same(program:run(table.unpack(tensors)):read(),want,name.." by the kernels")
+end
+local slot=compute.slot
+
+for round=1,6 do
+ local special=round>3
+ local a,b=filled(5,7,special),filled(7,4,special)
+ local x,w=slot(0,5,7),slot(1,7,4)
+ check("matmul",x:matmul(w),{{a,5,7},{b,7,4}})
+ local bias=filled(1,4,special)
+ check("dense",x:matmul(w):add(slot(2,1,4)):relu(),{{a,5,7},{b,7,4},{bias,1,4}})
+ check("dense of a column",slot(0,8,12):matmul(slot(1,12,1)),{{filled(8,12,special),8,12},{filled(12,1,special),12,1}})
+ check("dense of a row",slot(0,1,12):matmul(slot(1,12,8)),{{filled(1,12,special),1,12},{filled(12,8,special),12,8}})
+ check("matmulEach",slot(0,6,3):matmulEach(slot(1,6,2),2),{{filled(6,3,special),6,3},{filled(6,2,special),6,2}})
+ check("squaredDistances",slot(0,4,3):squaredDistances(slot(1,5,3)),{{filled(4,3,special),4,3},{filled(5,3,special),5,3}})
+ check("sumRows",x:sumRows(),{{a,5,7}})
+ check("maxRows",x:maxRows(),{{a,5,7}})
+ check("minRows",x:minRows(),{{a,5,7}})
+ check("meanRows",x:meanRows(),{{a,5,7}})
+ check("argmaxRows",x:argmaxRows(),{{a,5,7}})
+ check("argminRows",x:argminRows(),{{a,5,7}})
+ check("topRows",x:topRows(3),{{a,5,7}})
+ check("topRows of all",x:topRows(7),{{a,5,7}})
+ check("transpose",x:transpose(),{{a,5,7}})
+ check("sliceRows",x:sliceRows(1,3),{{a,5,7}})
+ check("concatRows",x:concatRows(slot(1,2,7)),{{a,5,7},{filled(2,7,special),2,7}})
+ -- Row numbers, some of them no row's.
+ local picks=numbers(6,1,7)
+ buffer.writef32(picks,4,0.5) buffer.writef32(picks,8,-0)
+ if special then buffer.writef32(picks,12,0/0) end
+ check("gather",x:gather(slot(1,6,1)),{{a,5,7},{picks,6,1}})
+ local valid=numbers(6,1,5)
+ check("scatterAdd",slot(0,6,7):scatterAdd(slot(1,6,1),5),{{filled(6,7,special),6,7},{valid,6,1}})
+ check("scatterAdd past the rows",slot(0,6,7):scatterAdd(slot(1,6,1),4),{{filled(6,7,special),6,7},{numbers(6,1,6),6,1}})
+ -- Elementwise steps between stages, repeating a smaller value.
+ check("a row repeated",x:sumRows():mul(x):sub(slot(1,1,7)):where(x,x:abs()),{{a,5,7},{filled(1,7,special),1,7}})
+ check("a column repeated",x:add(x:maxRows()):clamp(-3,3):sqrt(),{{a,5,7}})
+ check("a long chain",x:matmul(w):transpose():matmul(x:matmul(w)):sumRows():div(compute.constant(3)):rsqrt(),{{a,5,7},{b,7,4}})
+end
+
+-- Ties and special values in a row: the first of equal elements, NaN ahead of any number, -0 and +0.
+do
+ local ties=buffer.create(4*6*4)
+ local rows={{1,3,3,2,3,0},{0/0,1,0/0,5,5,-1},{-0,0,-0,0,-1,-1},{-math.huge,-math.huge,-math.huge,-math.huge,-math.huge,-math.huge}}
+ for r,row in rows do for c,v in row do buffer.writef32(ties,((r-1)*6+c-1)*4,v) end end
+ local t=slot(0,4,6)
+ for _,case in {{"argmax ties",t:argmaxRows()},{"argmin ties",t:argminRows()},{"top ties",t:topRows(6)},
+  {"max ties",t:maxRows()},{"min ties",t:minRows()},{"sum ties",t:sumRows()},{"mean ties",t:meanRows()}} do
+  check(case[1],case[2],{{ties,4,6}})
+ end
+end
+
+-- Steps of nothing and of one.
+check("a product of no inner columns",slot(0,3,0):matmul(slot(1,0,2)),{{buffer.create(0),3,0},{buffer.create(0),0,2}})
+check("no rows",slot(0,0,4):matmul(slot(1,4,2)),{{buffer.create(0),0,4},{filled(4,2),4,2}})
+check("one element",slot(0,1,1):matmul(slot(1,1,1)):topRows(1),{{filled(1,1,true),1,1},{filled(1,1,true),1,1}})
+
+-- Refused by name: what takes an exponential or a logarithm, and programs of several outputs.
+do
+ local x=slot(0,3,4)
+ for _,case in {{"softmax",x:softmax()},{"logSumExp",x:logSumExpRows()},{"normalize",x:rmsNorm(1e-5)},
+  {"normalize",x:layerNorm(1e-5)},{"exp",x:matmul(slot(1,4,2)):exp()}} do
+  local ok,refusal=pcall(function() return case[2]:compile():native() end)
+  assert(not ok and string.find(tostring(refusal),"does not lower "..case[1],1,true),tostring(refusal))
+ end
+ local ok,refusal=pcall(function() return compute.compile(x:sumRows(),x:maxRows()):native() end)
+ assert(not ok and string.find(tostring(refusal),"one output",1,true),tostring(refusal))
+end
+
+-- The generated function checks what it is given before it writes.
+do
+ local program=slot(0,2,3):matmul(slot(1,3,2)):compile()
+ local f=program:native()
+ local out=buffer.create(16)
+ assert(not pcall(f,{buffer.create(24),buffer.create(20)},out))
+ assert(not pcall(f,{buffer.create(24),buffer.create(24)},buffer.create(12)))
+ local square=slot(0,2,2):matmul(slot(1,2,2)):compile():native()
+ local shared=buffer.create(16)
+ assert(not pcall(square,{shared,buffer.create(16)},shared))
+ square({buffer.create(16),buffer.create(16)},shared)
+end
+
+print("lowering: products, row stages and moves against the reference, ties, empty steps and the refusals verified")

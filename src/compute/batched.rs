@@ -310,12 +310,13 @@ fn pairs_are_refused_where_their_shapes_do_not_pair() {
     let other = Domain::new(16, 16);
     refused(a.squared_distances(&slot(1, 2, 4, &other)), "cross-domain");
     refused(a.matmul_each(&slot(1, 12, 5, &other), 3), "cross-domain");
-    // Neither generated source has a product or a row's sum: both refuse, even where the result has its input's shape.
+    // The generated Luau has products (`tests/compute/lowering.jsl` runs it); the shader refuses them,
+    // even where the result has its input's shape.
     let same = slot(0, 3, 3, &domain);
     for graph in [same.squared_distances(&same).unwrap(), same.matmul_each(&same, 1).unwrap()] {
         let program = graph.compile().unwrap();
-        for source in [program.native_source(), program.shader_source("integer-exact")] {
-            assert!(source.expect_err("refused").to_string().contains("elementwise"), "{}", program.dump());
-        }
+        assert!(program.native_source().is_ok(), "{}", program.dump());
+        let refusal = program.shader_source("integer-exact").expect_err("refused").to_string();
+        assert!(refusal.contains("elementwise"), "{}", program.dump());
     }
 }
