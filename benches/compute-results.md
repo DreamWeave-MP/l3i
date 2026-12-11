@@ -499,6 +499,23 @@ A checkpoint is written when a model is, not in a step, so none of this is on a 
 Planted bugs for checkpoints (`compute-results/mutations-checkpoint.txt`): of 57, 55 were caught by an
 assertion, one crashed and none survived, the other being the control. The crash reads a name without
 checking that it is UTF-8; the standard library's debug check of that aborts the test binary first.
+### What generated Luau costs
+
+The dense layer of 8x12 by 12x12 with a bias and `relu`, as `native_source` writes it for a program with a
+product, a loop for each step, against the same program run by the kernels from JSL
+(`compute-results/lowering-calls.txt`, the lowest of five pinned rounds on a quiet machine):
+
+| Dense 8x12x12, from JSL, with the loop | cycles | instructions |
+|---|---:|---:|
+| the kernels, `dense:runInto` | 1,116 | 3,107 |
+| the generated Luau, as native code (`jit`) | 45,234 | 99,529 |
+| the generated Luau, interpreted | 245,376 | 925,585 |
+
+The generated source is for a machine or a check that has no kernels, not for speed: as native code it
+takes about forty times as long as the kernels. Every element of every step is written to a buffer and
+read back, each read works out its place in f64, and each product and each sum is rounded through a
+vector. What would bring it closer (one loop for a step and the elementwise steps after it, places
+counted by adding, not multiplying) is not written. Its bits are the strict reference's either way.
 
 ### What applications spend
 
