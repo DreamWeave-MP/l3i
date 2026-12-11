@@ -113,6 +113,7 @@ impl Program {
                 continue;
             }
             let (rows, cols) = step.shape.dims();
+            refuse_unnamed(step.op, &values, rows, cols)?;
             let mut output = budget.allocate(step.shape.elements()? * 4)?;
             let value = |id: usize| values[id].borrow();
             for row in 0..rows {
@@ -209,18 +210,15 @@ fn moved(op: Instruction, values: &[Tensor], rows: usize, row: usize, col: usize
     Some(match op {
         Instruction::Gather(table, indices) => {
             let table = value(table);
+            // Every number was found to name a row before the step began.
             numbered(value(indices).at(row, 0), table.shape.dims().0).map_or(f32::NAN, |from| table.at(from, col))
         }
         Instruction::ScatterAdd(updates, indices) => {
             let (updates, indices) = (value(updates), value(indices));
             let count = updates.shape.dims().0;
             let to = |n: usize| numbered(indices.at(n, 0), rows);
-            if (0..count).any(|n| to(n).is_none()) {
-                f32::NAN
-            } else {
-                let here = (0..count).filter(|n| to(*n) == Some(row));
-                here.fold(0.0f32, |sum, n| sum + updates.at(n, col))
-            }
+            let here = (0..count).filter(|n| to(*n) == Some(row));
+            here.fold(0.0f32, |sum, n| sum + updates.at(n, col))
         }
         Instruction::ConcatRows(above, below) => {
             let above = value(above);
@@ -230,6 +228,25 @@ fn moved(op: Instruction, values: &[Tensor], rows: usize, row: usize, col: usize
         Instruction::SliceRows(a, first) => value(a).at(first + row, col),
         _ => return None,
     })
+}
+
+/// A refusal if `op` moves rows by number and one of its numbers names no row, found by counting, as
+/// `numbered` finds a row. A result of no elements is no work, as the kernels have it, so its
+/// numbers are not read.
+fn refuse_unnamed(op: Instruction, values: &[Tensor], rows: usize, cols: usize) -> Result<()> {
+    let numbers = match op {
+        _ if rows * cols == 0 => None,
+        Instruction::Gather(table, indices) => Some((indices, values[table].borrow().shape.dims().0)),
+        Instruction::ScatterAdd(_, indices) => Some((indices, rows)),
+        _ => None,
+    };
+    if let Some((indices, named)) = numbers {
+        let indices = values[indices].borrow();
+        if (0..indices.shape.dims().0).any(|n| numbered(indices.at(n, 0), named).is_none()) {
+            return Err(crate::compute::error(crate::compute::gather::NO_ROW));
+        }
+    }
+    Ok(())
 }
 
 /// The row of `rows` that has the number `index`, found by counting up to it.
