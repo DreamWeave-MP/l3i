@@ -106,6 +106,10 @@ enum Op {
     ConcatRows(Expr, Expr),
     /// A matrix and the first of its rows that is kept.
     SliceRows(Expr, usize),
+    /// Left matrices one above another, right matrices one above another, and how many of each.
+    MatMulEach(Expr, Expr, usize),
+    /// Rows, and the rows each is measured to.
+    Distances(Expr, Expr),
 }
 /// What each row of a matrix reduces to, other than its sum: one column, but for [`Self::Top`], which
 /// keeps as many as it names. What each computes is in [`crate::compute::reduction`].
@@ -379,6 +383,51 @@ impl Expr {
         let shape = Shape::Matrix(count, cols);
         Self::new(shape, Op::SliceRows(self.clone(), first), 1 + self.0.depth, self.0.lease.domain.clone())
     }
+    /// `count` products in one. This value is `count` left matrices one above another, `rhs` is as
+    /// many right matrices one above another, and the result is their products one above another: the
+    /// first left matrix by the first right, the second by the second. Each is the product
+    /// [`Self::matmul`] gives of its pair, to the bit under [`Numeric::Strict`].
+    pub fn matmul_each(&self, rhs: &Self, count: usize) -> Result<Self> {
+        let (Shape::Matrix(left, inner), Shape::Matrix(right, cols)) = (self.0.shape, rhs.0.shape) else {
+            return Err(error("matmulEach takes two matrices"));
+        };
+        if count == 0 {
+            return Err(error("matmulEach takes at least one product"));
+        }
+        if !left.is_multiple_of(count) || !right.is_multiple_of(count) {
+            return Err(error("matmulEach takes rows that divide evenly among its products"));
+        }
+        if right / count != inner {
+            return Err(error("matmulEach inner dimensions differ"));
+        }
+        let shape = Shape::Matrix(left, cols);
+        shape
+            .elements()?
+            .checked_mul(inner)
+            .filter(|n| *n <= self.0.lease.domain.limits.work)
+            .ok_or_else(|| error("matmulEach work budget exceeded"))?;
+        self.binary(rhs, shape, Op::MatMulEach(self.clone(), rhs.clone(), count))
+    }
+    /// The squared distance from each row of this matrix to each row of `other`, which has as many
+    /// columns: a row for each row here and a column for each row there. Each is the sum over the
+    /// columns, in increasing order from `+0`, of the square of the two elements' difference, with the
+    /// difference, the square and each addition rounded to f32: the bits `sub`, `mul` by itself and
+    /// `sum_rows` give of the two rows, under either numerical mode.
+    pub fn squared_distances(&self, other: &Self) -> Result<Self> {
+        let (Shape::Matrix(rows, cols), Shape::Matrix(others, same)) = (self.0.shape, other.0.shape) else {
+            return Err(error("squaredDistances takes two matrices"));
+        };
+        if cols != same {
+            return Err(error("squaredDistances takes matrices of as many columns as each other"));
+        }
+        let shape = Shape::Matrix(rows, others);
+        shape
+            .elements()?
+            .checked_mul(cols)
+            .filter(|n| *n <= self.0.lease.domain.limits.work)
+            .ok_or_else(|| error("squaredDistances work budget exceeded"))?;
+        self.binary(other, shape, Op::Distances(self.clone(), other.clone()))
+    }
     /// Validates the DAG into a [`Program`]. The result retains no node and no input data.
     pub fn compile(&self) -> Result<Program> {
         self.compile_with(Numeric::Strict)
@@ -412,6 +461,10 @@ impl Expr {
                     Instruction::ConcatRows(visit(above, ids, steps)?, visit(below, ids, steps)?)
                 }
                 Op::SliceRows(a, first) => Instruction::SliceRows(visit(a, ids, steps)?, *first),
+                Op::MatMulEach(a, b, count) => {
+                    Instruction::MatMulEach(visit(a, ids, steps)?, visit(b, ids, steps)?, *count)
+                }
+                Op::Distances(a, b) => Instruction::Distances(visit(a, ids, steps)?, visit(b, ids, steps)?),
                 Op::Relu(a) => Instruction::Relu(visit(a, ids, steps)?),
                 Op::Pair(operation, a, b) => {
                     Instruction::Pair(*operation, visit(a, ids, steps)?, visit(b, ids, steps)?)
@@ -465,6 +518,11 @@ pub enum Instruction {
     ConcatRows(usize, usize),
     /// A value and the first of its rows that is kept. The step's shape has how many are.
     SliceRows(usize, usize),
+    /// Left matrices one above another in one value, right matrices in another, and how many of each:
+    /// their products, one above another.
+    MatMulEach(usize, usize, usize),
+    /// The squared distance from each row of one value to each row of another.
+    Distances(usize, usize),
 }
 impl Instruction {
     /// The values an elementwise operation reads, in order. Other instructions read none this way.
@@ -484,7 +542,9 @@ impl Instruction {
             | Self::Gather(..)
             | Self::ScatterAdd(..)
             | Self::ConcatRows(..)
-            | Self::SliceRows(..) => [None; 3],
+            | Self::SliceRows(..)
+            | Self::MatMulEach(..)
+            | Self::Distances(..) => [None; 3],
         }
     }
 }

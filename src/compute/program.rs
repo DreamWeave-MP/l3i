@@ -9,7 +9,7 @@ use crate::compute::graph::{Instruction, Lease, Map, Pair, Reduce, Step};
 use crate::compute::kernels::{self, CHUNK, Element, Isa, Rows, Source};
 use crate::compute::storage::{Aligned, Unwritten};
 use crate::compute::storage::{Allocation, PreparedSide};
-use crate::compute::{Budget, Executor, Shape, Tensor, View, error, gather, math, reduction};
+use crate::compute::{Budget, Executor, Shape, Tensor, View, distance, error, gather, math, reduction};
 use std::fmt::Write;
 use std::sync::{Arc, Mutex};
 
@@ -229,6 +229,21 @@ enum Work {
         first: usize,
         from: usize,
     },
+    /// `count` products of `inner` terms an element, one above another in `shape`.
+    Each {
+        a: Value,
+        b: Value,
+        shape: Shape,
+        inner: usize,
+        count: usize,
+    },
+    /// `cols` is how many columns the rows of either side have.
+    Distances {
+        x: Value,
+        y: Value,
+        shape: Shape,
+        cols: usize,
+    },
 }
 impl Work {
     fn shape(&self) -> Shape {
@@ -242,6 +257,8 @@ impl Work {
             | Self::Scatter { shape, .. }
             | Self::Stack { shape, .. }
             | Self::Slice { shape, .. }
+            | Self::Each { shape, .. }
+            | Self::Distances { shape, .. }
             | Self::MatMul { shape, .. } => *shape,
         }
     }
@@ -265,7 +282,9 @@ impl Work {
             Self::MatMul { a, b, .. }
             | Self::Gather { table: a, indices: b, .. }
             | Self::Scatter { updates: a, indices: b, .. }
-            | Self::Stack { above: a, below: b, .. } => {
+            | Self::Stack { above: a, below: b, .. }
+            | Self::Each { a, b, .. }
+            | Self::Distances { x: a, y: b, .. } => {
                 read(*a);
                 read(*b);
             }
@@ -553,6 +572,22 @@ enum Does {
         skip: usize,
         all: usize,
     },
+    /// `count` products of `sizes`, one after another in each place.
+    Products {
+        a: Place,
+        b: Place,
+        sizes: (usize, usize, usize),
+        how: How,
+        count: usize,
+    },
+    /// The squared distances from `rows` rows to `others`, each of `cols` columns.
+    Apart {
+        x: Place,
+        y: Place,
+        rows: usize,
+        others: usize,
+        cols: usize,
+    },
     /// Each row of `cols` columns through `operation`, with `scratch` bytes of the arena at `at` for a
     /// row's own arithmetic.
     Rows {
@@ -794,6 +829,18 @@ impl Small {
                     let all = from * row;
                     Does::Part { source: reading(place(*source)?, all), skip: first * row, all }
                 }
+                Work::Each { a, b, shape, inner, count } => {
+                    let (rows, n) = shape.dims();
+                    let (m, k) = (rows / count, *inner);
+                    let how = Lone::how(m, k, n, isa)?;
+                    let (a, b) = (reading(place(*a)?, rows * k * 4), reading(place(*b)?, count * k * n * 4));
+                    Does::Products { a, b, sizes: (m, k, n), how, count: *count }
+                }
+                Work::Distances { x, y, shape, cols } => {
+                    let (rows, others) = shape.dims();
+                    let (x, y) = (reading(place(*x)?, rows * cols * 4), reading(place(*y)?, others * cols * 4));
+                    Does::Apart { x, y, rows, others, cols: *cols }
+                }
                 Work::RowMap { source, shape, operation } => {
                     let cols = shape.dims().1;
                     // An f64 for each of a softmax row's columns, as `execute` holds and charges.
@@ -863,6 +910,7 @@ impl Small {
     /// Every stage in turn, its temporaries in `arena`. Only the last writes `out`, so a stage that
     /// refuses its data, a row number that names no row, leaves `out` as it was.
     #[inline(never)]
+    #[allow(clippy::too_many_lines)] // An arm for each kind of stage, each borrowing the same places.
     fn stages(&self, inputs: &[View<'_>], out: &mut [u8], arena: &mut [u8]) -> Result<()> {
         let (base, len) = (arena.as_mut_ptr(), arena.len());
         // Bytes of the arena to read. Every range `of` laid out is inside it, which is checked here.
@@ -947,6 +995,15 @@ impl Small {
                 Does::Part { source, skip, all } => {
                     let part = &from(*source, *all)[skip / 4..][..step.bytes / 4];
                     target.as_chunks_mut::<4>().0.copy_from_slice(part);
+                }
+                Does::Products { a, b, sizes, how, count } => {
+                    let (m, k, n) = *sizes;
+                    let (left, right) = (from(*a, count * m * k * 4), from(*b, count * k * n * 4));
+                    each_product(left, right, *sizes, target, |a, b, out| how.product(self.isa, a, b, *sizes, out));
+                }
+                Does::Apart { x, y, rows, others, cols } => {
+                    let (x, y) = (from(*x, rows * cols * 4), from(*y, others * cols * 4));
+                    distance::squared_distances(x, y, *cols, target.as_chunks_mut::<4>().0, self.isa);
                 }
                 Does::Rows { source, cols, operation, at, scratch } => {
                     // SAFETY: any eight bytes are an f64, and `align_to_mut` gives only whole, aligned ones.
@@ -1540,6 +1597,21 @@ impl Program {
                     first,
                     from: steps[a].shape.dims().0,
                 }
+            } else if let Instruction::MatMulEach(a, b, count) = steps[id].op {
+                Work::Each {
+                    a: boundary[a].expect("operand materialized"),
+                    b: boundary[b].expect("operand materialized"),
+                    shape: steps[id].shape,
+                    inner: steps[a].shape.dims().1,
+                    count,
+                }
+            } else if let Instruction::Distances(a, b) = steps[id].op {
+                Work::Distances {
+                    x: boundary[a].expect("operand materialized"),
+                    y: boundary[b].expect("operand materialized"),
+                    shape: steps[id].shape,
+                    cols: steps[a].shape.dims().1,
+                }
             } else if let Instruction::Reduce(operation, a) = steps[id].op {
                 Work::Reduce {
                     source: boundary[a].expect("operand materialized"),
@@ -1593,7 +1665,9 @@ impl Program {
                     (*shape, columns.saturating_mul(6))
                 }
                 Work::Reduce { shape, columns, .. } => (*shape, *columns),
-                Work::MatMul { shape, inner, .. } => (*shape, *inner),
+                Work::MatMul { shape, inner, .. } | Work::Each { shape, inner, .. } => (*shape, *inner),
+                // Each column of each pair of rows, once.
+                Work::Distances { shape, cols, .. } => (*shape, *cols),
                 // Each element of the result written once.
                 Work::Gather { shape, .. }
                 | Work::Scatter { shape, .. }
@@ -1744,6 +1818,12 @@ impl Program {
                 }
                 Work::Slice { source, shape, first, .. } => {
                     writeln!(text, "stage {index}: slice_rows {shape:?} {source:?} from {first}").unwrap();
+                }
+                Work::Each { a, b, shape, count, .. } => {
+                    writeln!(text, "stage {index}: matmul_each {count} {shape:?} {a:?} {b:?}").unwrap();
+                }
+                Work::Distances { x, y, shape, .. } => {
+                    writeln!(text, "stage {index}: squared_distances {shape:?} {x:?} {y:?}").unwrap();
                 }
                 Work::Transpose { source, shape } => {
                     writeln!(text, "stage {index}: transpose {shape:?} {source:?}").unwrap();
@@ -2031,6 +2111,25 @@ impl Program {
                     let part = View { shape: *shape, offset: input.offset + skipped, prepared: None, ..input };
                     Source::bind(part, *shape).materialize(target);
                 }
+                Work::Each { a, b, shape, inner, count } => {
+                    let (rows, n) = shape.dims();
+                    let (m, k) = (rows / count, *inner);
+                    let (a, b) = (contiguous(view_of(*a), budget)?, contiguous(view_of(*b), budget)?);
+                    let (left, right) = (a.elements(), b.elements());
+                    let needed = kernels::matmul_scratch(m, k, n, isa);
+                    let _charge = charge(budget, needed)?;
+                    kernels::with_scratch(needed, |scratch| {
+                        each_product(left, right, (m, k, n), target, |a, b, out| {
+                            let operands = kernels::Operands { a, b, k, n, stride: n, left: None, right: None };
+                            kernels::matmul(&operands, out, scratch, isa);
+                        });
+                    })?;
+                }
+                Work::Distances { x, y, cols, .. } => {
+                    let (x, y) = (contiguous(view_of(*x), budget)?, contiguous(view_of(*y), budget)?);
+                    let (distances, _) = target.as_chunks_mut::<4>();
+                    distance::squared_distances(x.elements(), y.elements(), *cols, distances, isa);
+                }
                 Work::Reduce { source, operation, columns, .. } => {
                     let input = view_of(*source);
                     let (outputs, _) = target.as_chunks_mut::<4>();
@@ -2277,6 +2376,27 @@ fn pack_among(
 
 /// A charge for what a stage needs beyond its output, which small stages often don't: then the
 /// budget's shared counters aren't touched at all.
+/// As many products of these sizes as `out` holds, each by `product`: the left matrices one after
+/// another in `a`, the right in `b`. No terms leave each element the `+0` its sum starts from, and no
+/// kernel is asked for that. A product of no rows or no columns is no bytes, and nothing is a piece of
+/// those.
+#[inline(always)]
+pub(super) fn each_product(
+    left: &[Element],
+    right: &[Element],
+    (m, k, n): (usize, usize, usize),
+    out: &mut [u8],
+    mut product: impl FnMut(&[Element], &[Element], &mut [u8]),
+) {
+    if k == 0 {
+        out.fill(0);
+        return;
+    }
+    for (item, out) in out.chunks_exact_mut((m * n * 4).max(1)).enumerate() {
+        product(&left[item * m * k..][..m * k], &right[item * k * n..][..k * n], out);
+    }
+}
+
 fn charge(budget: &Budget, bytes: usize) -> Result<Option<crate::compute::storage::Charge<'_>>> {
     if bytes == 0 { Ok(None) } else { budget.charge(bytes).map(Some) }
 }
@@ -2324,6 +2444,8 @@ fn materialization_boundaries(steps: &[Step]) -> Vec<bool> {
             materialized[a] = true;
         }
         if let Instruction::MatMul(a, b)
+        | Instruction::MatMulEach(a, b, _)
+        | Instruction::Distances(a, b)
         | Instruction::Gather(a, b)
         | Instruction::ScatterAdd(a, b)
         | Instruction::ConcatRows(a, b) = step.op
@@ -2336,6 +2458,8 @@ fn materialization_boundaries(steps: &[Step]) -> Vec<bool> {
         if matches!(
             step.op,
             Instruction::MatMul(..)
+                | Instruction::MatMulEach(..)
+                | Instruction::Distances(..)
                 | Instruction::Gather(..)
                 | Instruction::ScatterAdd(..)
                 | Instruction::ConcatRows(..)

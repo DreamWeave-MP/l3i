@@ -71,6 +71,8 @@ fn element(op: Instruction, read: impl Fn(usize) -> f32) -> Option<f32> {
         Instruction::Keep(a, condition, other) => kept(read(a), read(condition), read(other)),
         Instruction::Slot(_)
         | Instruction::MatMul(..)
+        | Instruction::MatMulEach(..)
+        | Instruction::Distances(..)
         | Instruction::Gather(..)
         | Instruction::ScatterAdd(..)
         | Instruction::ConcatRows(..)
@@ -203,8 +205,9 @@ impl Program {
 }
 
 /// The row kernels' f64 accumulation contract, one element at a time.
-/// One element of what an instruction that moves whole rows gives, of a result of `rows` rows, and
-/// `None` for any other instruction.
+/// One element of what an instruction that reads whole rows gives, of a result of `rows` rows: one
+/// that moves them, multiplies the matrices they make up or measures them from each other. `None` for
+/// any other instruction.
 fn moved(op: Instruction, values: &[Tensor], rows: usize, row: usize, col: usize) -> Option<f32> {
     let value = |id: usize| values[id].borrow();
     Some(match op {
@@ -226,6 +229,26 @@ fn moved(op: Instruction, values: &[Tensor], rows: usize, row: usize, col: usize
             if row < over { above.at(row, col) } else { value(below).at(row - over, col) }
         }
         Instruction::SliceRows(a, first) => value(a).at(first + row, col),
+        Instruction::MatMulEach(a, b, count) => {
+            let (a, b) = (value(a), value(b));
+            let inner = a.shape.dims().1;
+            // The product this row is in, and so the first of the right side's rows it meets.
+            let first = row / (rows / count) * inner;
+            let mut sum = 0.0f32;
+            for k in 0..inner {
+                sum += a.at(row, k) * b.at(first + k, col);
+            }
+            sum
+        }
+        Instruction::Distances(a, b) => {
+            let (a, b) = (value(a), value(b));
+            let mut sum = 0.0f32;
+            for k in 0..a.shape.dims().1 {
+                let apart = a.at(row, k) - b.at(col, k);
+                sum += apart * apart;
+            }
+            sum
+        }
         _ => return None,
     })
 }

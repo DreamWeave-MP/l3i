@@ -284,6 +284,39 @@ for a table of no columns, which no program reaches, and a test now asks the ker
 nothing a caller can see and were left out of the list: a factor of 0 that the work tally takes for 1,
 and two that differ only for a stage with no rows to give, which is not run or reads nothing.
 
+### What many products and distances cost
+
+From Rust, on the branch that adds `matmulEach` and `squaredDistances`: cycles, the lowest of five pinned
+rounds, and instructions (`compute-results/batched-calls.txt`). Each result is checked against plain loops
+in f64 before it is timed.
+
+| Program | Cycles | Instructions | Allocations |
+|---|---:|---:|---:|
+| `matmulEach` of 8 products 4x4x4 | 327 | 1,322 | 0 |
+| `squaredDistances` of 8 rows of 12 from 4 | 580 | 2,010 | 0 |
+| the same, then `argminRows` | 947 | 3,235 | 0 |
+| `squaredDistances` of 8 rows of 8 from 2,000, then `minRows` | 102,347 | 338,182 | 3 |
+
+From JSL, with the loop's 108: `matmulEach` of the eight products 677, where one 4x4x4 product by `runInto`
+is 378, and the nearest of four rows to each of eight 1,347.
+
+Eight products in one stage are about 41 cycles each, and one call from JSL where eight calls were 3,024.
+A distance of twelve columns is about 18 cycles among 32, and one of eight columns 6.4 among 16,000. The
+kernel turns each group of eight rows of the second operand on the stack once, a column at a time, and
+measures every row of the first from the turned group, eight distances to a vector: that is what the
+compiler makes vectors of. Measuring eight rows where they lie, a column gathered at a time, was about 957
+cycles for the 32 distances, a figure taken while another build ran. Rows wider than 64 columns are
+measured where they lie.
+
+The largest of these is not a small program: its 16,000 distances are 64,000 bytes, past what a program
+keeps on the stack, so it takes the general path and its three allocations.
+
+Planted bugs for these operations (`compute-results/mutations-pairs.txt`): of 44, 42 were caught by an
+assertion as written. One let distances that an elementwise stage reads go without a stage of their own,
+which no test asked for, and the test of pairs between other stages now takes the distances' roots. One
+let a batch of products of no rows be cut into pieces of no bytes, which no program reaches, and a test
+now asks what cuts them itself.
+
 ### What applications spend
 
 JessQL's own bench suite under `jess run --profile`, at JessQL 0.1.6: the hottest lines are row-table

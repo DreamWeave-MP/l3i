@@ -10,10 +10,10 @@ use std::sync::Arc;
 const NAN: f32 = f32::NAN;
 const INF: f32 = f32::INFINITY;
 
-fn domain() -> Arc<Domain> {
+pub(super) fn domain() -> Arc<Domain> {
     Domain::new(1 << 12, 1 << 12)
 }
-fn slot(id: usize, rows: usize, cols: usize, domain: &Arc<Domain>) -> Expr {
+pub(super) fn slot(id: usize, rows: usize, cols: usize, domain: &Arc<Domain>) -> Expr {
     Expr::slot(id, Shape::Matrix(rows, cols), domain.clone()).unwrap()
 }
 /// `rows` rows of `cols` columns, each element telling its row and its column apart from every other.
@@ -24,7 +24,7 @@ fn table(rows: usize, cols: usize) -> Vec<f32> {
 /// `program` run every way one runs, on inputs given as their values, rows and columns: the
 /// reference, its own route over inputs lying whole, and every strict instantiation's general path
 /// over each layout. All agree to the bit, a NaN with any NaN, and that result is returned.
-fn every_way(program: &Program, inputs: &[(&[f32], usize, usize)]) -> Vec<f32> {
+pub(super) fn every_way(program: &Program, inputs: &[(&[f32], usize, usize)]) -> Vec<f32> {
     let budget = Budget::new(1 << 22);
     let laid = |spacing: usize, transposed: bool| -> Vec<Tensor> {
         inputs.iter().map(|(values, rows, cols)| laid_out(values, *rows, *cols, spacing, transposed)).collect()

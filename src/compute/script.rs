@@ -417,6 +417,21 @@ fn describe_rows(expression: &mut UserdataBuilder<'_, ScriptExpression>) {
         })
         .signature("(self, first: number, count: number): dream_compute_Expression")
         .doc("This many of the matrix's rows from the row numbered first, counted from 0.");
+    expression
+        .method(
+            "matmulEach",
+            |a: &ScriptExpression, call: &Call<'_>, b: &ScriptExpression, count: Exact<usize>| {
+                a.derive(call, || a.expression.matmul_each(&b.expression, count.0))
+            },
+        )
+        .signature("(self, other: dream_compute_Expression, count: number): dream_compute_Expression")
+        .doc("This many products in one stage: this matrix is that many left matrices one above another, other as many right matrices, and the result their products one above another.");
+    expression
+        .method("squaredDistances", |a: &ScriptExpression, call: &Call<'_>, b: &ScriptExpression| {
+            a.derive(call, || a.expression.squared_distances(&b.expression))
+        })
+        .signature("(self, other: dream_compute_Expression): dream_compute_Expression")
+        .doc("The squared distance from each row of this matrix to each row of other: a row for each row here, a column for each row there.");
 }
 
 /// The elementwise operations beyond `add`, `mul` and `relu`.
