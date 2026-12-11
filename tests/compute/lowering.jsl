@@ -50,6 +50,26 @@ local function check(name,expression,inputs)
  -- The kernels give the same bits.
  same(program:run(table.unpack(tensors)):read(),want,name.." by the kernels")
 end
+-- Runs `expression` on `inputs` by the reference, the generated Luau and the kernels, each of which
+-- fails because a row number names no row, the generated Luau's output as it was.
+local function fails(name,expression,inputs,elements)
+ local program=expression:compile()
+ local tensors,buffers={},{}
+ for i,input in inputs do
+  tensors[i]=compute.f32(input[1],input[2],input[3])
+  buffers[i]=input[1]
+ end
+ local function refused(run,how)
+  local ok,message=pcall(run)
+  assert(not ok and string.find(tostring(message),"a row number names no row",1,true),`{name} {how}: {message}`)
+ end
+ refused(function() program:runReference(table.unpack(tensors)) end,"by the reference")
+ refused(function() program:run(table.unpack(tensors)) end,"by the kernels")
+ local out=buffer.create(elements*4)
+ buffer.fill(out,0,0xa5)
+ refused(function() program:native()(buffers,out) end,"by the generated Luau")
+ for i=0,buffer.len(out)-1 do assert(buffer.readu8(out,i)==0xa5,`{name}: the generated Luau wrote its output`) end
+end
 local slot=compute.slot
 
 for round=1,6 do
@@ -74,14 +94,22 @@ for round=1,6 do
  check("transpose",x:transpose(),{{a,5,7}})
  check("sliceRows",x:sliceRows(1,3),{{a,5,7}})
  check("concatRows",x:concatRows(slot(1,2,7)),{{a,5,7},{filled(2,7,special),2,7}})
- -- Row numbers, some of them no row's.
- local picks=numbers(6,1,7)
- buffer.writef32(picks,4,0.5) buffer.writef32(picks,8,-0)
- if special then buffer.writef32(picks,12,0/0) end
+ -- Row numbers, -0 among them; and each kind of number that names no row, which fails the run.
+ local picks=numbers(6,1,5)
+ buffer.writef32(picks,8,-0)
  check("gather",x:gather(slot(1,6,1)),{{a,5,7},{picks,6,1}})
  local valid=numbers(6,1,5)
  check("scatterAdd",slot(0,6,7):scatterAdd(slot(1,6,1),5),{{filled(6,7,special),6,7},{valid,6,1}})
- check("scatterAdd past the rows",slot(0,6,7):scatterAdd(slot(1,6,1),4),{{filled(6,7,special),6,7},{numbers(6,1,6),6,1}})
+ for _,bad in {0.5,-1,5,0/0,math.huge} do
+  local wrong=numbers(6,1,5)
+  buffer.writef32(wrong,(round-1)%6*4,bad)
+  fails(`gather by {bad}`,x:gather(slot(1,6,1)),{{a,5,7},{wrong,6,1}},42)
+  fails(`scatterAdd by {bad}`,slot(0,6,7):scatterAdd(slot(1,6,1),5),{{filled(6,7,special),6,7},{wrong,6,1}},35)
+  fails(`gather by {bad} between stages`,x:gather(slot(1,6,1)):matmul(slot(2,7,4)):relu(),{{a,5,7},{wrong,6,1},{b,7,4}},24)
+ end
+ local past=numbers(6,1,4)
+ buffer.writef32(past,(round-1)%6*4,4)
+ fails("scatterAdd past the rows",slot(0,6,7):scatterAdd(slot(1,6,1),4),{{filled(6,7,special),6,7},{past,6,1}},28)
  -- Elementwise steps between stages, repeating a smaller value.
  check("a row repeated",x:sumRows():mul(x):sub(slot(1,1,7)):where(x,x:abs()),{{a,5,7},{filled(1,7,special),1,7}})
  check("a column repeated",x:add(x:maxRows()):clamp(-3,3):sqrt(),{{a,5,7}})
