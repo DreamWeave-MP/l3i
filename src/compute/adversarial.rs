@@ -719,18 +719,12 @@ fn row_reductions_keep_their_rules_for_special_values_and_refuse_what_has_no_ans
         assert!(slot(1, EXACT_COLUMNS + 1).reduce(operation).is_ok(), "these count no columns");
     }
     // The shader has no row stage: it refuses a reduction rather than lower around it, even one of a
-    // single column, whose result has its input's shape. The generated Luau has every reduction but the
-    // one that takes an exponential, which it refuses by name.
+    // single column, whose result has its input's shape. The generated Luau has every reduction.
     for operation in Reduce::PLAIN.into_iter().chain([Reduce::Top(1)]) {
         let program = slot(4, 1).reduce(operation).unwrap().compile().unwrap();
         let shader = program.shader_source("integer-exact");
         assert!(refused(shader.map(|_| slot(1, 1))).contains("elementwise"), "{operation:?}");
-        let native = program.native_source();
-        if operation == Reduce::LogSumExp {
-            assert!(refused(native.map(|_| slot(1, 1))).contains("does not lower logSumExp"));
-        } else {
-            assert!(native.is_ok(), "{operation:?}");
-        }
+        assert!(program.native_source().is_ok(), "{operation:?}");
     }
 }
 

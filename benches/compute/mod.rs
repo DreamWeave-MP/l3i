@@ -1764,6 +1764,34 @@ fn overhead() {
              g.where12 = slot(0, 1, 12):where(slot(1, 1, 12), slot(2, 1, 12)):compile()
              g.sigmoid12 = slot(0, 1, 12):sigmoid():compile()
              g.denseSigmoid = slot(0, 8, 12):matmul(slot(1, 12, 12)):add(slot(2, 1, 12)):sigmoid():compile()
+             g.softmax96 = slot(0, 8, 12):softmax():compile()
+             -- Exponentials as generated Luau: the same bits as the kernels, and those within the
+             -- documented bound of the value worked in f64.
+             g.denseSigmoidLowered, g.softmaxLowered = g.denseSigmoid:native(), g.softmax96:native()
+             do
+              local by_luau, by_kernels, layer = buffer.create(384), buffer.create(384), buffer.create(384)
+              g.denseSigmoidLowered(g.denseInputs, by_luau)
+              g.denseSigmoid:runInto(by_kernels, g.a96, g.a144, g.a12)
+              g.dense:runInto(layer, g.a96, g.a144, g.a12)
+              for i = 0, 95 do
+               assert(buffer.readu32(by_luau, i * 4) == buffer.readu32(by_kernels, i * 4), i)
+               local exact = 1 / (1 + math.exp(-buffer.readf32(layer, i * 4)))
+               assert(math.abs(buffer.readf32(by_kernels, i * 4) - exact) <= 2 ^ -24 * exact, i)
+              end
+              g.softmaxLowered({ g.a96 }, by_luau)
+              g.softmax96:runInto(by_kernels, g.a96)
+              for r = 0, 7 do
+               local total, greatest = 0, -math.huge
+               for c = 0, 11 do greatest = math.max(greatest, buffer.readf32(g.a96, (r * 12 + c) * 4)) end
+               for c = 0, 11 do total += math.exp(buffer.readf32(g.a96, (r * 12 + c) * 4) - greatest) end
+               for c = 0, 11 do
+                local i = r * 12 + c
+                assert(buffer.readu32(by_luau, i * 4) == buffer.readu32(by_kernels, i * 4), i)
+                local exact = math.exp(buffer.readf32(g.a96, i * 4) - greatest) / total
+                assert(math.abs(buffer.readf32(by_kernels, i * 4) - exact) <= 2 ^ -23 * exact, i)
+               end
+              end
+             end
              g.argmax12 = slot(0, 1, 12):argmaxRows():compile()
              g.logSumExp12 = slot(0, 1, 12):logSumExpRows():compile()
              g.top12 = slot(0, 1, 12):topRows(3):compile()
@@ -1847,6 +1875,9 @@ fn overhead() {
         ("where 1x12 runInto", "where12:runInto(o12, a12, a12, a12)"),
         ("sigmoid 1x12 runInto", "sigmoid12:runInto(o12, a12)"),
         ("dense sigmoid 8x12x12", "denseSigmoid:runInto(o96, a96, a144, a12)"),
+        ("dense sigmoid lowered", "g.denseSigmoidLowered(g.denseInputs, o96)"),
+        ("softmax 8x12 runInto", "g.softmax96:runInto(o96, a96)"),
+        ("softmax 8x12 lowered", "g.softmaxLowered({ g.a96 }, o96)"),
         ("argmax 1x12 runInto", "argmax12:runInto(o1, a12)"),
         ("logSumExp 1x12 runInto", "logSumExp12:runInto(o1, a12)"),
         ("top3 1x12 runInto", "top12:runInto(o3, a12)"),

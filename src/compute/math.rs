@@ -15,10 +15,17 @@ use crate::compute::graph::{Map, Pair};
 
 /// The most an approximated operation's result differs from the exact value, in f32 ulps of it.
 pub const ULPS: f64 = 0.500_001;
-const INV_LN2: f64 = std::f64::consts::LOG2_E;
+pub(crate) const INV_LN2: f64 = std::f64::consts::LOG2_E;
 /// `ln(2)` in two parts, the first with enough trailing zeros that a multiple of it is exact.
-const LN2_HI: f64 = 6.931_471_803_691_238e-1;
-const LN2_LO: f64 = 1.908_214_929_270_587_7e-10;
+pub(crate) const LN2_HI: f64 = 6.931_471_803_691_238e-1;
+pub(crate) const LN2_LO: f64 = 1.908_214_929_270_587_7e-10;
+/// Adding 1.5 * 2^52 rounds to an integer, kept in the low mantissa bits.
+pub(crate) const SHIFT: f64 = 6_755_399_441_055_744.0;
+/// The high word of the square root of a half, with the low word zero: where [`log_wide`] halves a
+/// fraction.
+pub(crate) const HALF_ROOT: u64 = 0x3fe6_a09e_0000_0000;
+/// The square root of two over pi, of [`gelu`].
+pub(crate) const GELU_ROOT: f64 = 0.797_884_560_802_865_4;
 
 /// `x`, or the nearer of `-limit` and `limit` where it is beyond them. NaN stays NaN.
 #[inline(always)]
@@ -40,8 +47,6 @@ fn bounded(x: f64, limit: f64) -> f64 {
 /// do not depend on this.
 #[inline(always)]
 fn exp_parts(x: f64) -> (f64, f64) {
-    // Adding 1.5 * 2^52 rounds to an integer, kept in the low mantissa bits.
-    const SHIFT: f64 = 6_755_399_441_055_744.0;
     let rounded = x * INV_LN2 + SHIFT;
     let k = rounded - SHIFT;
     let r = x - k * LN2_HI - k * LN2_LO;
@@ -77,8 +82,6 @@ pub fn exp(x: f32) -> f32 {
 #[inline(always)]
 #[must_use]
 pub fn log_wide(wide: f64) -> f64 {
-    /// The high word of the square root of a half, and one.
-    const HALF_ROOT: u64 = 0x3fe6_a09e_0000_0000;
     const ONE: u64 = 0x3ff0_0000_0000_0000;
     // Adding the distance from the root of a half to one carries into the exponent exactly when the
     // mantissa is the root of two or more, which is when `m` is to be halved and `e` raised.
@@ -153,10 +156,8 @@ pub fn silu(x: f32) -> f32 {
 #[inline(always)]
 #[must_use]
 pub fn gelu(x: f32) -> f32 {
-    /// The square root of two over pi.
-    const ROOT: f64 = 0.797_884_560_802_865_4;
     let wide = f64::from(x);
-    let w = -2.0 * ROOT * (wide + 0.044_715 * (wide * wide * wide));
+    let w = -2.0 * GELU_ROOT * (wide + 0.044_715 * (wide * wide * wide));
     let (tail, scale) = exp_parts(bounded(w, 120.0));
     (if w > 120.0 { -0.0 } else { wide / (1.0 + scale * (1.0 + tail)) }) as f32
 }

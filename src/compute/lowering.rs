@@ -27,12 +27,128 @@ fn extreme(a: &str, b: &str, lesser: bool) -> String {
     )
 }
 
+/// Luau functions for the exponential, the logarithm and what is made of them: those of
+/// [`crate::compute::math`] and [`crate::compute::reduction::exp_nonpositive`], the same f64
+/// operations in the same order, so that each gives the kernels' bits once rounded to f32. Luau's own
+/// `math.exp` and `math.log` would give the host's. Two steps are spelled differently and give the
+/// same values:
+/// - `2^k` is `math.ldexp(1, k)`, where the kernels build its bits. Every `k` reached here is from
+///   -174 to 174, where both are exact.
+/// - The logarithm takes its fraction and exponent from `math.frexp`, a fraction from a half to one,
+///   and doubles a fraction under the root of a half the kernels split at, lowering the exponent. That
+///   is the fraction and exponent the kernels' bit arithmetic makes.
+///
+/// A NaN leaves before `math.ldexp`, which would take it for an integer. The constants are printed
+/// from the kernels' own.
+fn transcendentals() -> String {
+    use crate::compute::math::{GELU_ROOT, HALF_ROOT, INV_LN2, LN2_HI, LN2_LO, SHIFT};
+    use crate::compute::reduction::EXP_CUTOFF;
+    format!(
+        "local INV_LN2, LN2_HI, LN2_LO, SHIFT = {INV_LN2:?}, {LN2_HI:?}, {LN2_LO:?}, {SHIFT:?}
+local HALF_ROOT, GELU_ROOT, EXP_CUTOFF = {:?}, {GELU_ROOT:?}, {EXP_CUTOFF:?}
+local function l3i_bounded(x: number, limit: number): number
+if x > limit then return limit elseif x < -limit then return -limit else return x end
+end
+local function l3i_exp_parts(x: number): (number, number)
+if x ~= x then return x, 1 end
+local rounded = x*INV_LN2 + SHIFT
+local k = rounded - SHIFT
+local r = x - k*LN2_HI - k*LN2_LO
+local r2 = r*r
+local r4 = r2*r2
+local low = (1/2 + r*(1/6)) + r2*(1/24 + r*(1/120))
+local middle = (1/720 + r*(1/5040)) + r2*(1/40320 + r*(1/362880))
+local high = (1/3628800 + r*(1/39916800)) + r2*(1/479001600 + r*(1/6227020800))
+return r + r2*(low + r4*(middle + r4*high)), math.ldexp(1, k)
+end
+local function l3i_exp_nonpositive(x: number): number
+if x < EXP_CUTOFF then return 0 end
+local tail, scale = l3i_exp_parts(x)
+return (1 + tail)*scale
+end
+local function l3i_log_wide(wide: number): number
+local m, e = math.frexp(wide)
+if m < HALF_ROOT then m *= 2 e -= 1 end
+local s = (m - 1)/(m + 1)
+local z = s*s
+local z2 = z*z
+local z4 = z2*z2
+local low = (1/3 + z*(1/5)) + z2*(1/7 + z*(1/9))
+local middle = (1/11 + z*(1/13)) + z2*(1/15 + z*(1/17))
+local high = 1/19 + z*(1/21)
+local series = low + z4*(middle + z4*high)
+local of_mantissa = 2*s + 2*s*(z*series)
+return e*LN2_HI + (of_mantissa + e*LN2_LO)
+end
+local function l3i_exp(x: number): number
+local tail, scale = l3i_exp_parts(l3i_bounded(x, 104))
+return scale*(1 + tail)
+end
+local function l3i_log(x: number): number
+if x > 0 then
+if x == math.huge then return x end
+return l3i_log_wide(x)
+elseif x == 0 then
+return -math.huge
+end
+return 0/0
+end
+local function l3i_sigmoid(x: number): number
+local tail, scale = l3i_exp_parts(l3i_bounded(-x, 104))
+return 1/(1 + scale*(1 + tail))
+end
+local function l3i_tanh(x: number): number
+local tail, scale = l3i_exp_parts(2*l3i_bounded(x, 20))
+local t = scale*tail + (scale - 1)
+if x == 0 then return x end
+return t/(t + 2)
+end
+local function l3i_silu(x: number): number
+local tail, scale = l3i_exp_parts(l3i_bounded(-x, 120))
+if x < -120 then return -0.0 end
+return x/(1 + scale*(1 + tail))
+end
+local function l3i_gelu(x: number): number
+local w = -2*GELU_ROOT*(x + 0.044715*(x*x*x))
+local tail, scale = l3i_exp_parts(l3i_bounded(w, 120))
+if w > 120 then return -0.0 end
+return x/(1 + scale*(1 + tail))
+end
+",
+        f64::from_bits(HALF_ROOT)
+    )
+}
+
+/// Luau that adds `term`, an expression of `k`, for `k` from 0 to `count - 1` into `target` as
+/// [`crate::compute::reference`]'s `lane_sum` does: four totals in f64, the term for `k` in total
+/// `k % 4`, and then the four in order.
+fn lane_sum(lines: &mut String, target: &str, count: usize, term: &str) {
+    writeln!(
+        lines,
+        "local {target}: number\ndo\nlocal l0, l1, l2, l3 = 0, 0, 0, 0\nfor k = 0, {} do\nlocal e: number = {term}\n\
+         local lane = k % 4\nif lane == 0 then l0 += e elseif lane == 1 then l1 += e elseif lane == 2 then l2 += e else l3 += e end\n\
+         end\n{target} = l0 + l1 + l2 + l3\nend",
+        i64::try_from(count).expect("bounded") - 1
+    )
+    .unwrap();
+}
+
 /// The refusal of an operation the shader's integer-exact mode has no exact lowering for.
 fn unlowered(name: &str) -> String {
     format!("shader integer-exact mode does not lower {name}")
 }
 
 impl Program {
+    /// Whether a step takes an exponential or a logarithm, so that the source needs
+    /// [`transcendentals`].
+    fn transcendental(&self) -> bool {
+        self.steps.iter().any(|step| match step.op {
+            Instruction::Map(operation, _) => operation.approximates(),
+            Instruction::Softmax(_) | Instruction::Reduce(Reduce::LogSumExp, _) => true,
+            _ => false,
+        })
+    }
+
     fn elementwise_slots(&self) -> Result<(Shape, usize)> {
         // The loop writes one value for each element, which is the last step's.
         let [shape] = *self.outputs() else { return Err(error("backend supports one output only")) };
@@ -94,9 +210,10 @@ impl Program {
                 let root = rounded(source, format!("r{id}"), format!("math.sqrt({})", operand(a)));
                 rounded(source, format!("t{id}"), format!("1/{root}"))
             }
-            // Luau's own math library would give the host's bits, not the kernels'.
-            Instruction::Map(operation, _) => {
-                return Err(error(&format!("generated Luau does not lower {}", operation.name())));
+            // This module's own, as the kernels have: Luau's math library would give the host's bits.
+            Instruction::Map(operation, a) => {
+                debug_assert!(operation.approximates());
+                rounded(source, format!("t{id}"), format!("l3i_{}({})", operation.name(), operand(a)))
             }
             Instruction::Clamp(a, least, most) => {
                 writeln!(source, "local m{id}: number = {}", extreme(&operand(a), &literal(least), false)).unwrap();
@@ -115,7 +232,11 @@ impl Program {
     /// strict reference's, and a NaN is a NaN, though not always with the reference's payload.
     pub fn native_source(&self) -> Result<String> {
         let Ok((_, n)) = self.elementwise_slots() else { return self.staged_source() };
-        let mut source = String::from("--!native\nreturn function(inputs, output: buffer)\n");
+        let mut source = String::from("--!native\n");
+        if self.transcendental() {
+            source.push_str(&transcendentals());
+        }
+        source.push_str("return function(inputs, output: buffer)\n");
         writeln!(source, "assert(buffer.len(output) == {})", n * 4).unwrap();
         for slot in 0..self.slots.len() {
             writeln!(
@@ -144,13 +265,17 @@ impl Program {
     /// next begins; the last writes to `output`. Products and sums of rows add in the reference's order,
     /// one rounding to f32 after each product and each sum, so a program gives the strict reference's
     /// bits. The buffers between steps are made once, when the source is loaded, and so a function it
-    /// returns is not to be called again while it runs. A step that takes an exponential or a
-    /// logarithm is refused by name: Luau's would give the host's bits.
+    /// returns is not to be called again while it runs. An exponential or a logarithm is this module's
+    /// own, worked in f64 step for step as the kernels work it (see [`transcendentals`]), so softmax,
+    /// `logSumExpRows`, the norms and the six approximations give the reference's bits too.
     #[allow(clippy::too_many_lines)] // One arm for each instruction, as the reference has.
     fn staged_source(&self) -> Result<String> {
         let [shape] = *self.outputs() else { return Err(error("backend supports one output only")) };
         let last = self.steps.len() - 1;
         let mut head = String::from("--!native\n");
+        if self.transcendental() {
+            head.push_str(&transcendentals());
+        }
         let mut body = String::from("return function(inputs, output: buffer)\n");
         writeln!(body, "assert(buffer.len(output) == {})", shape.elements()? * 4).unwrap();
         for (slot, slot_shape) in self.slots.iter().enumerate() {
@@ -201,7 +326,6 @@ impl Program {
             }
             let target = if id == last { "output".to_string() } else { format!("b{id}") };
             let mut lines = String::new();
-            let unlowered = |name: &str| error(&format!("generated Luau does not lower {name}"));
             // A sum of `count` terms, from zero and in order, each added and rounded to f32.
             let sum = |lines: &mut String, count: usize, term: &str| {
                 writeln!(lines, "local s: number = 0\nfor k = 0, {} do", i64::try_from(count).expect("bounded") - 1)
@@ -263,7 +387,32 @@ impl Program {
                             writeln!(lines, "local mean: vector = vector.create({total}/{width},0,0)").unwrap();
                             "mean.x".to_string()
                         }
-                        Reduce::LogSumExp => return Err(unlowered("logSumExp")),
+                        Reduce::LogSumExp => {
+                            // The greatest element, as maxRows has it; an infinity or a NaN is the result.
+                            writeln!(
+                                lines,
+                                "local top: number = {}\nfor k = 1, {last} do",
+                                read(a, "r", "0"),
+                                last = width - 1
+                            )
+                            .unwrap();
+                            writeln!(
+                                lines,
+                                "local x: number = {}\ntop = {}\nend",
+                                read(a, "r", "k"),
+                                extreme("top", "x", false)
+                            )
+                            .unwrap();
+                            let term = format!("l3i_exp_nonpositive({} - top)", read(a, "r", "k"));
+                            writeln!(
+                                lines,
+                                "local l: number = top\nif top == top and top ~= math.huge and top ~= -math.huge then"
+                            )
+                            .unwrap();
+                            lane_sum(&mut lines, "total", width, &term);
+                            writeln!(lines, "l = top + l3i_log_wide(total)\nend").unwrap();
+                            "l".to_string()
+                        }
                         Reduce::ArgMax | Reduce::ArgMin | Reduce::Top(_) => {
                             ranks = true;
                             let greatest = !matches!(operation, Reduce::ArgMin);
@@ -313,8 +462,46 @@ impl Program {
                     .unwrap();
                     "s".to_string()
                 }
-                Instruction::Softmax(_) => return Err(unlowered("softmax")),
-                Instruction::Normalize(..) => return Err(unlowered("normalize")),
+                Instruction::Softmax(a) => {
+                    let width = shapes[a].dims().1;
+                    // What the row decides, worked once, at its first column.
+                    writeln!(body, "local nan{id}, positive{id}, top{id}, total{id} = false, 0, -math.huge, 0")
+                        .unwrap();
+                    writeln!(
+                        lines,
+                        "if c == 0 then\nnan{id}, positive{id}, top{id} = false, 0, -math.huge\nfor k = 0, {} do\n\
+                         local x: number = {}\nif x ~= x then nan{id} = true end\n\
+                         if x == math.huge then positive{id} += 1 end\nif x > top{id} then top{id} = x end\nend",
+                        width - 1,
+                        read(a, "r", "k")
+                    )
+                    .unwrap();
+                    writeln!(lines, "if not nan{id} and positive{id} == 0 and top{id} ~= -math.huge then").unwrap();
+                    lane_sum(
+                        &mut lines,
+                        "sum",
+                        width,
+                        &format!("l3i_exp_nonpositive({} - top{id})", read(a, "r", "k")),
+                    );
+                    writeln!(lines, "total{id} = sum\nend\nend\nlocal v: number = {}", read(a, "r", "c")).unwrap();
+                    format!(
+                        "if nan{id} then 0/0 elseif positive{id} ~= 0 then (if v == math.huge then 1/positive{id} else 0) \
+                         elseif top{id} == -math.huge then 0 else l3i_exp_nonpositive(v - top{id})/total{id}"
+                    )
+                }
+                Instruction::Normalize(a, epsilon, center) => {
+                    let width = shapes[a].dims().1;
+                    writeln!(body, "local mean{id}, root{id} = 0, 0").unwrap();
+                    writeln!(lines, "if c == 0 then").unwrap();
+                    if center {
+                        lane_sum(&mut lines, "sum", width, &read(a, "r", "k"));
+                        writeln!(lines, "mean{id} = sum/{width}").unwrap();
+                    }
+                    let term = format!("({} - mean{id})*({} - mean{id})", read(a, "r", "k"), read(a, "r", "k"));
+                    lane_sum(&mut lines, "variance", width, &term);
+                    writeln!(lines, "root{id} = math.sqrt(variance/{width} + {epsilon:?})\nend").unwrap();
+                    format!("({} - mean{id})/root{id}", read(a, "r", "c"))
+                }
                 op => Self::elementwise_value(op, id, &|a| read(a, "r", "c"), &mut lines)?
                     .expect("every other instruction is elementwise"),
             };

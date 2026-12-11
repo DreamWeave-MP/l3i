@@ -2859,8 +2859,60 @@ local mutations: { Mutation } = {
 	  old = "writeln!(body, \"assert(buffer.len(output) == {})\", shape.elements()? * 4).unwrap();", new = "let _ = shape.elements()?;" },
 	{ label = "lowering: an input may be the output", file = "lowering.rs", integration = true,
 	  old = "\"local s{slot}: buffer = inputs[{}]\\nassert(buffer.len(s{slot}) == {} and s{slot} ~= output)\",\n                slot + 1,\n                slot_shape.elements()? * 4", new = "\"local s{slot}: buffer = inputs[{}]\\nassert(buffer.len(s{slot}) == {})\",\n                slot + 1,\n                slot_shape.elements()? * 4" },
-	{ label = "lowering: softmax is lowered as a sum", file = "lowering.rs", integration = true,
-	  old = "Instruction::Softmax(_) => return Err(unlowered(\"softmax\")),", new = "Instruction::Softmax(a) => {\n                    let term = format!(\"local p: vector = vector.create({},0,0)\", read(a, \"r\", \"k\"));\n                    sum(&mut lines, shapes[a].dims().1, &term)\n                }" },
+	-- Exponentials and logarithms as the kernels work them.
+	{ label = "lowering: 2^k is one power too many", file = "lowering.rs", integration = true,
+	  old = "high)), math.ldexp(1, k)", new = "high)), math.ldexp(1, k + 1)" },
+	{ label = "lowering: the exponential's series stops at the fifth power", file = "lowering.rs", integration = true,
+	  old = "return r + r2*(low + r4*(middle + r4*high)), math.ldexp", new = "return r + r2*low, math.ldexp" },
+	{ label = "lowering: the exponential's reduction drops the low part of ln 2", file = "lowering.rs", integration = true,
+	  old = "local r = x - k*LN2_HI - k*LN2_LO", new = "local r = x - k*LN2_HI" },
+	{ label = "lowering: the exponential's cutoff is at half its place", file = "lowering.rs", integration = true,
+	  old = "if x < EXP_CUTOFF then return 0 end", new = "if x < EXP_CUTOFF / 2 then return 0 end" },
+	{ label = "lowering: the logarithm never doubles its fraction", file = "lowering.rs", integration = true,
+	  old = "if m < HALF_ROOT then", new = "if m < 0.5 then" },
+	{ label = "lowering: the logarithm's exponent loses the low part of ln 2", file = "lowering.rs", integration = true,
+	  old = "return e*LN2_HI + (of_mantissa + e*LN2_LO)", new = "return e*LN2_HI + of_mantissa" },
+	{ label = "lowering: the logarithm of infinity is computed", file = "lowering.rs", integration = true,
+	  old = "if x == math.huge then return x end\
+", new = "" },
+	{ label = "lowering: the logarithm of zero is NaN", file = "lowering.rs", integration = true,
+	  old = "elseif x == 0 then\
+return -math.huge", new = "elseif x == 0 then\
+return 0/0" },
+	{ label = "lowering: tanh of a zero is computed", file = "lowering.rs", integration = true,
+	  old = "if x == 0 then return x end\
+return t/(t + 2)", new = "return t/(t + 2)" },
+	{ label = "lowering: silu far below zero is +0", file = "lowering.rs", integration = true,
+	  old = "if x < -120 then return -0.0 end", new = "if x < -120 then return 0 end" },
+	{ label = "lowering: gelu's cubic is a square", file = "lowering.rs", integration = true,
+	  old = "0.044715*(x*x*x)", new = "0.044715*(x*x)" },
+	{ label = "lowering: sigmoid's argument is not negated", file = "lowering.rs", integration = true,
+	  old = "l3i_exp_parts(l3i_bounded(-x, 104))\
+return 1/", new = "l3i_exp_parts(l3i_bounded(x, 104))\
+return 1/" },
+	{ label = "lowering: a sum in lanes is one total", file = "lowering.rs", integration = true,
+	  old = "local lane = k % 4", new = "local lane = 0" },
+	{ label = "lowering: lanes are added last first", file = "lowering.rs", integration = true,
+	  old = "{target} = l0 + l1 + l2 + l3", new = "{target} = l3 + l2 + l1 + l0" },
+	{ label = "lowering: a softmax of infinities gives each one all", file = "lowering.rs", integration = true,
+	  old = "(if v == math.huge then 1/positive{id} else 0)", new = "(if v == math.huge then 1 else 0)" },
+	{ label = "lowering: a softmax overlooks a NaN", file = "lowering.rs", integration = true,
+	  old = "if x ~= x then nan{id} = true end\\n", new = "" },
+	{ label = "lowering: a softmax works out the first row only", file = "lowering.rs", integration = true,
+	  old = "\"if c == 0 then\\nnan{id}", new = "\"if c == 0 and r == 0 then\\nnan{id}" },
+	{ label = "lowering: a norm forgets its epsilon", file = "lowering.rs", integration = true,
+	  old = "math.sqrt(variance/{width} + {epsilon:?})", new = "math.sqrt(variance/{width})" },
+	{ label = "lowering: rmsNorm centers and layerNorm does not", file = "lowering.rs", integration = true,
+	  old = "if center {\
+                        lane_sum(&mut lines, \"sum\"", new = "if !center {\
+                        lane_sum(&mut lines, \"sum\"" },
+	{ label = "lowering: a log of a sum of exponentials works out an infinity", file = "lowering.rs", integration = true,
+	  old = "if top == top and top ~= math.huge and top ~= -math.huge then", new = "if top == top then" },
+	{ label = "lowering: a softmax carries no exponential", file = "lowering.rs", integration = true,
+	  old = "Instruction::Softmax(_) | Instruction::Reduce(Reduce::LogSumExp, _) => true,", new = "Instruction::Softmax(_) | Instruction::Reduce(Reduce::LogSumExp, _) => false," },
+	{ label = "lowering: an approximation is Luau's own", file = "lowering.rs", integration = true,
+	  old = "format!(\"l3i_{}({})\", operation.name(), operand(a))", new = "format!(\"math.{}({})\", operation.name(), operand(a))" },
+
 	{ label = "lowering: a step of an elementwise program takes the staged path", file = "lowering.rs", integration = true,
 	  old = "let Ok((_, n)) = self.elementwise_slots() else { return self.staged_source() };", new = "if true { return self.staged_source(); }\n        let Ok((_, n)) = self.elementwise_slots() else { return self.staged_source() };" },
 	-- Spectra: the module's sine and cosine, the symmetries that reach them, the transform's checks and
