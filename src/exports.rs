@@ -36,6 +36,7 @@
 //! bytecode still matches what the host's loader resolves now. The guard is the last line: an
 //! importer whose summaries are stale raises at its `require` rather than running stale copies.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::c_int;
 use std::fmt::{self, Write as _};
 use std::sync::Arc;
@@ -52,6 +53,29 @@ pub const GUARD_GLOBAL: &str = "__l3i_exports";
 /// The summary format; part of every hash and key.
 const FORMAT: &str = "l3i-export-summary 1";
 
+/// [`SummaryHash`] taken part by part, each length-prefixed, so parts are hashed where they lie.
+struct SummaryHasher(u128);
+
+impl Default for SummaryHasher {
+    fn default() -> Self {
+        SummaryHasher(0x6c62_272e_07bb_0142_62b8_2175_6295_c58d)
+    }
+}
+
+impl SummaryHasher {
+    fn part(mut self, part: &[u8]) -> Self {
+        for byte in (part.len() as u64).to_le_bytes().iter().chain(part) {
+            self.0 ^= u128::from(*byte);
+            self.0 = self.0.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+        }
+        self
+    }
+
+    fn finish(self) -> SummaryHash {
+        SummaryHash(self.0)
+    }
+}
+
 /// A 128-bit hash (FNV-1a): of a summary, a source revision, or a cache key. Not cryptographic:
 /// it tells versions apart, it does not resist someone making two collide.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -59,14 +83,7 @@ pub struct SummaryHash(u128);
 
 impl SummaryHash {
     fn of(parts: &[&[u8]]) -> SummaryHash {
-        let mut hash: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
-        for part in parts {
-            for byte in (part.len() as u64).to_le_bytes().iter().chain(part.iter()) {
-                hash ^= u128::from(*byte);
-                hash = hash.wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
-            }
-        }
-        SummaryHash(hash)
+        parts.iter().fold(SummaryHasher::default(), |hasher, part| hasher.part(part)).finish()
     }
 
     /// The hash as 16 bytes, for storing.
@@ -524,10 +541,9 @@ fn import_wire(options: &CompileOptions, imports: &[(&str, &ExportSummary)]) -> 
     if options.coverage_level > 0 || imports.is_empty() {
         return Ok(None);
     }
-    for (i, (specifier, _)) in imports.iter().enumerate() {
-        if imports[..i].iter().any(|(earlier, _)| earlier == specifier) {
-            return Err(Error::runtime(format!("the module '{specifier}' is listed twice among the imports")));
-        }
+    let mut seen = HashSet::with_capacity(imports.len());
+    if let Some((specifier, _)) = imports.iter().find(|(specifier, _)| !seen.insert(*specifier)) {
+        return Err(Error::runtime(format!("the module '{specifier}' is listed twice among the imports")));
     }
     Ok(Some(imports.iter().fold(String::new(), |mut wire, (specifier, summary)| {
         let _ = write!(wire, "module {} {}\n{}", hex(specifier), summary.hash(), summary.inner.wire);
@@ -553,15 +569,14 @@ pub fn compile_with_exports(
     if bytecode.first() == Some(&0) {
         return Err(Error::runtime(String::from_utf8_lossy(&bytecode[1..]).into_owned()));
     }
-    // One hex specifier a line: a specifier may hold any byte.
+    // One hex specifier a line: a specifier may hold any byte. Specifiers are unique (checked
+    // above), so each is found by name.
+    let by_specifier: HashMap<&str, &ExportSummary> = imports.iter().copied().collect();
     let uses = used
         .lines()
         .filter_map(unhex)
         .filter_map(|specifier| {
-            imports
-                .iter()
-                .find(|(name, _)| *name == specifier)
-                .map(|(name, summary)| SummaryUse { specifier: (*name).to_owned(), hash: summary.hash() })
+            by_specifier.get(specifier.as_str()).map(|summary| SummaryUse { specifier, hash: summary.hash() })
         })
         .collect();
     Ok(SpecializedChunk { bytecode, uses })
@@ -597,20 +612,17 @@ pub fn cache_key(source: &str, options: &CompileOptions, imports: &[(&str, &Expo
         return None;
     }
     let options = format!("{} {}", options.debug_level, options_text(options));
-    let hashes: Vec<[u8; 16]> = imports.iter().map(|(_, summary)| summary.hash().to_bytes()).collect();
-    // Borrowed, not copied: the source is often the largest part.
-    let mut parts: Vec<&[u8]> = Vec::with_capacity(5 + 2 * imports.len());
-    parts.extend([
-        FORMAT.as_bytes(),
-        env!("CARGO_PKG_VERSION").as_bytes(),
-        crate::LUAU_VERSION.as_bytes(),
-        options.as_bytes(),
-        source.as_bytes(),
-    ]);
-    for ((specifier, _), hash) in imports.iter().zip(&hashes) {
-        parts.extend([specifier.as_bytes(), hash.as_slice()]);
+    // Each part hashed where it lies: nothing is copied, the source included.
+    let mut hasher = SummaryHasher::default()
+        .part(FORMAT.as_bytes())
+        .part(env!("CARGO_PKG_VERSION").as_bytes())
+        .part(crate::LUAU_VERSION.as_bytes())
+        .part(options.as_bytes())
+        .part(source.as_bytes());
+    for (specifier, summary) in imports {
+        hasher = hasher.part(specifier.as_bytes()).part(&summary.hash().to_bytes());
     }
-    Some(SummaryHash::of(&parts))
+    Some(hasher.finish())
 }
 
 /// Installs the guard importers compiled with summaries call ([`GUARD_GLOBAL`]).
@@ -838,11 +850,17 @@ unsafe fn check_module(state: *mut ffi::lua_State) -> Result<c_int> {
             slots.push((id, ffi::lua_gettop(state)));
         }
         if !known {
+            // Each holder's edges found by binary search, in the token's order; each function
+            // placed once.
+            let mut edges = site.edges.clone();
+            edges.sort_by_key(|(id, _, _)| *id);
+            let mut placed: HashSet<&str> = slots.iter().map(|(id, _)| *id).collect();
             let mut at = 0;
             while at < slots.len() {
                 let (holder, index) = slots[at];
-                for (id, upvalue, child) in &site.edges {
-                    if *id != holder || slots.iter().any(|(s, _)| s == child) {
+                let from = edges.partition_point(|(id, _, _)| *id < holder);
+                for (_, upvalue, child) in edges[from..].iter().take_while(|(id, _, _)| *id == holder) {
+                    if !placed.insert(child) {
                         continue;
                     }
                     ffi::lua_getupvalue(state, index, upvalue + 1);
