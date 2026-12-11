@@ -749,39 +749,56 @@ std::string splice(Luau::ParseResult& result, Luau::AstNameTable& names, Luau::A
         if (uses.calls.empty() && uses.reads.empty())
             continue;
 
-        // The copies, each after the ones it calls.
+        // The copies, each after the ones it calls: a depth-first walk on a stack of its own, which
+        // counts the locals each copy takes as it is reached and stops once the site cannot fit.
         std::vector<size_t> order;
-        std::vector<int> state(module.functions.size(), 0);
-        bool acyclic = true;
-        std::function<void(size_t)> visit = [&](size_t f) {
+        std::vector<char> state(module.functions.size(), 0); // 1 while on the walk, 2 once placed.
+        std::vector<std::pair<size_t, size_t>> walk;          // A function and its next callee.
+        size_t added = 1;                                     // The module's own local.
+        bool fits = true;
+        const auto reach = [&](size_t f) {
             if (state[f] == 2)
-                return;
-            if (state[f] == 1)
-            {
-                acyclic = false;
-                return;
-            }
+                return true;
+            if (state[f] == 1) // A cycle: summaries have none, but a copy cannot follow its own caller.
+                return false;
             state[f] = 1;
-            for (const auto& [name, id] : module.functions[f].callCopies)
-                if (auto dep = module.byId.find(id); dep != module.byId.end() && dep->second != f)
-                    visit(dep->second);
-            state[f] = 2;
-            order.push_back(f);
+            added += 1 + module.functions[f].bound.size() + module.functions[f].callBound.size();
+            if (locals + added > kLocalBudget)
+                return false;
+            walk.push_back({f, 0});
+            return true;
         };
-        for (Luau::AstExprCall* call : uses.calls)
-            visit(module.exports.at(call->func->as<Luau::AstExprIndexName>()->index.value));
-        size_t added = order.size() + 1;
+        for (size_t c = 0; fits && c < uses.calls.size(); ++c)
+        {
+            fits = reach(module.exports.at(uses.calls[c]->func->as<Luau::AstExprIndexName>()->index.value));
+            while (fits && !walk.empty())
+            {
+                const size_t f = walk.back().first;
+                const auto& callees = module.functions[f].callCopies;
+                if (walk.back().second == callees.size())
+                {
+                    state[f] = 2;
+                    order.push_back(f);
+                    walk.pop_back();
+                    continue;
+                }
+                const std::string& id = callees[walk.back().second++].second;
+                if (auto dep = module.byId.find(id); dep != module.byId.end() && dep->second != f)
+                    fits = reach(dep->second);
+            }
+        }
+        if (!fits)
+            continue;
         // A global the importer assigns can read differently in its environment than in the module's.
         bool stable = true;
         for (size_t f : order)
         {
-            added += module.functions[f].bound.size() + module.functions[f].callBound.size();
             std::string path;
             for (const auto& encoded : module.functions[f].paths)
                 if (unhex(encoded, path) && assigned.globals.count(path.substr(0, path.find('.'))))
                     stable = false;
         }
-        if (!acyclic || !stable || locals + added > kLocalBudget)
+        if (!stable)
             continue;
         locals += added;
 
