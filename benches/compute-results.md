@@ -482,6 +482,10 @@ so worked it twice; it takes the last 32 bytes of what it wrote and is 14,421.
 
 A checkpoint is written when a model is, not in a step, so none of this is on a path that is hot.
 
+Planted bugs for checkpoints (`compute-results/mutations-checkpoint.txt`): of 57, 55 were caught by an
+assertion, one crashed and none survived, the other being the control. The crash reads a name without
+checking that it is UTF-8; the standard library's debug check of that aborts the test binary first.
+
 ### What applications spend
 
 JessQL's own bench suite under `jess run --profile`, at JessQL 0.1.6: the hottest lines are row-table
