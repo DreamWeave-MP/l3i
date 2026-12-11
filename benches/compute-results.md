@@ -520,6 +520,28 @@ read back, each read works out its place in f64, and each product and each sum i
 vector. What would bring it closer (one loop for a step and the elementwise steps after it, places
 counted by adding, not multiplying) is not written. Its bits are the strict reference's either way.
 
+Exponentials and logarithms lower too, by this module's own polynomials written into the source in f64
+(`compute-results/lowering-exp-calls.txt`, the lowest of five pinned rounds; another session's tests ran
+on the machine through them, so these are noisy, though the lowest agree with quieter rounds of the rows
+measured before). Before it times, the bench checks each lowered result bit for bit against the kernels,
+and the kernels within an ulp of the value worked in f64:
+
+| From JSL, with the loop | the kernels: cycles | lowered, `jit`: cycles | lowered, interpreted: cycles |
+|---|---:|---:|---:|
+| dense 8x12x12 with a bias and `sigmoid` | 2,119 | 59,438 | 286,354 |
+| `softmax` of 8x12 | 2,236 | 38,252 | 125,226 |
+
+As native code the lowered sigmoid layer takes about 28 times the kernels' time and the softmax about
+17 times: each exponential is a call to a Luau function of some forty f64 operations, and each row of a
+softmax is read three times. From Rust the kernels' rows did not move (`dense_sigmoid_8x12x12` 1,657
+cycles). The source is for a machine or a check without the kernels; its bits are the reference's.
+
+Planted bugs for exponentials and logarithms in generated Luau (`compute-results/mutations-lowering-exp.txt`):
+of 22, 20 were caught by an assertion as written. The two survivors changed the order of a sum in f64,
+which no row tested made show at f32; a row whose lanes hold 1e20, -1e20 and 1 now tells it, and both are
+caught. Planted bugs for the refusal of a row number that names no row in the generated Luau and in a
+program of several outputs (`compute-results/mutations-row-refusal.txt`): of 10, all 10 were caught.
+
 Planted bugs for the staged lowering and the program as data (`compute-results/mutations-lowering.txt`):
 of 41, 36 were caught by an assertion, two did not compile and two survived. One survivor was a test
 missing (an output too long) and one no bug (an output that is an input never reaches the staged source);
