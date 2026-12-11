@@ -1421,8 +1421,15 @@ private:
                 if (text[j] != '\n' && text[j] != '\r') text[j] = ' ';
             text[pattern.begin - r.begin] = '_';
         };
-        for (const LocalPattern& local : document.locals) mask(local.pattern.range);
-        for (const ParameterPattern& parameter : document.parameters) mask(parameter.pattern.range);
+        // Both lists are in source order (scanPatterns fills them in one forward pass), so only
+        // those starting inside the prefix are looked at.
+        const auto maskWithin = [&](const auto& list) {
+            auto at = std::lower_bound(list.begin(), list.end(), r.begin,
+                [](const auto& item, size_t offset) { return item.pattern.range.begin < offset; });
+            for (; at != list.end() && at->pattern.range.begin < r.end; ++at) mask(at->pattern.range);
+        };
+        maskWithin(document.locals);
+        maskWithin(document.parameters);
         // Opaque placeholders ONLY for stock validation, never returned source.
         auto it = std::lower_bound(document.comprehensions.begin(), document.comprehensions.end(), r.begin,
             [](const Comprehension& c, size_t offset) { return c.open.begin < offset; });
