@@ -1558,6 +1558,42 @@ buffer.writei8(weights, row * cols + col, math.round(w / scale))
 buffer.writei8(input, col, math.round(x * 127))        -- and inputScale is 1 / 127
 ```
 
+### Spectra
+
+The spectrum of a series of samples: which frequencies it is made of, and how strongly. A row of
+samples is any series taken at even steps, of time or of distance, and each row of a buffer is a
+transform of its own. Like the integer kernels, these are over buffers, and nothing is charged or
+kept. This is arithmetic only: reading or playing sound is the host's.
+
+```luau
+-- 4 rows of 1024 samples: 4 rows of 513 complex bins, then 4 rows of 513 magnitudes.
+local bins = buffer.create(4 * 513 * 8)
+compute.rfft(bins, samples, 1024)
+local levels = buffer.create(4 * 513 * 4)
+compute.magnitudes(levels, bins)
+```
+
+| Call | Gives |
+|---|---|
+| `compute.rfft(out, samples, n?)` | each row of `n` samples (all of them if `n` is left out) as `n/2 + 1` complex bins, real and imaginary parts interleaved |
+| `compute.magnitudes(out, spectrum)` | the magnitude of each complex bin |
+
+- `n` is a power of two from 2 to 2^20. A row of `n` gives `n/2 + 1` bins, from 0 to Nyquist, each
+  its own.
+- The transform is unnormalized, with `e^(-2πi·k·t/n)`. An impulse is 1 in every bin, a constant
+  `c` is `n·c` at bin 0, a cosine on bin `k` is `n/2` there, and alternating signs are `n` at Nyquist.
+  These are the conventions of `@jess/tensor`'s GPU spectrum, which gives the magnitudes alone, so
+  the two agree within that one's bound.
+- There is no window: multiply the samples by one before the transform.
+- The same samples give the same bits on every machine. The transform is worked in f64, its sines
+  and cosines are this module's own fixed polynomials, and each output is rounded once to f32. A bin
+  is within about `(log2 n + 2)` units of f64 rounding of the exact transform, times the sum of the
+  row's magnitudes, and then rounded.
+- A magnitude is `sqrt(re² + im²)` worked in f64 and rounded once, so an impulse of any size, `1e20` or
+  `1e-30`, comes back as itself.
+- A call raises, having written nothing, unless the sizes agree and the output shares no byte with the
+  input. A call keeps scratch of `24·n` bytes while it runs, which is not charged.
+
 ### What is not bound
 
 - **Lowering.** `Program::native_source` and `Program::shader_source` give generated Luau and Jess

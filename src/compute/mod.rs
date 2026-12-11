@@ -26,6 +26,7 @@ pub mod program;
 pub mod random;
 #[cfg(feature = "compute-testing")]
 pub mod reference;
+pub mod spectral;
 pub mod storage;
 
 #[cfg(all(test, feature = "compute-testing"))]

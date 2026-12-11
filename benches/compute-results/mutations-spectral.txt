@@ -1,0 +1,58 @@
+# Planted bugs for spectra (scripts/compute_mutate.jsl): labels containing "spectral: ", for the module's
+# sine and cosine, the symmetries that reach them, the transform's checks and butterflies, magnitudes,
+# and the binding.
+#
+# The run at 20f2dde: of 32, 28 were caught by an assertion and three survived, the other being the
+# control. Each survivor was a test missing, and each is caught at 6595889 (run below):
+#
+# - "an output of a bin short is taken": the refusals tried outputs far too short, never one a bin short
+#   a row, which the kernel would fill a row less of. Outputs a bin short and a bin over are now refused.
+# - "the scratch is not asked for": no test refused the spectrum's allocation. One now does, and checks
+#   that the call asked for 24 bytes a sample and wrote nothing.
+# - "an input copied is read high byte first": every script buffer is aligned, so the copy for samples
+#   out of line never ran. The binding's unit test now reads samples from every start.
+#
+# None survives at 6595889.
+
+## 20f2dde
+1 [control: comment only, must survive] control survived, as it must
+2 [spectral: the sine leaves its last term out] asserted: a_spectrum_is_the_same_bits_everywhere a_transform_is_the_slow_one_within_its_rounding the_twiddles_are_the_circle_to_a_unit_in_the_last_place
+3 [spectral: the cosine leaves its last term out] asserted: a_spectrum_is_the_same_bits_everywhere a_transform_is_the_slow_one_within_its_rounding the_twiddles_are_the_circle_to_a_unit_in_the_last_place
+4 [spectral: the sine's terms do not alternate] asserted: a_spectrum_is_the_same_bits_everywhere a_transform_is_the_slow_one_within_its_rounding rows_are_frames_and_each_is_its_own the_twiddles_are_the_circle_to_a_unit_in_the_last_place the_shapes_jess_checks_come_out_exactly
+5 [spectral: the cosine's terms are the sine's] asserted: a_spectrum_is_the_same_bits_everywhere a_transform_is_the_slow_one_within_its_rounding rows_are_frames_and_each_is_its_own the_shapes_jess_checks_come_out_exactly the_twiddles_are_the_circle_to_a_unit_in_the_last_place
+6 [spectral: the sine is not times the angle] asserted: a_spectrum_is_the_same_bits_everywhere a_transform_is_the_slow_one_within_its_rounding rows_are_frames_and_each_is_its_own the_shapes_jess_checks_come_out_exactly the_twiddles_are_the_circle_to_a_unit_in_the_last_place
+7 [spectral: half a turn is a whole one] asserted: the_twiddles_are_the_circle_to_a_unit_in_the_last_place
+8 [spectral: past a quarter the sine and cosine are not exchanged] asserted: a_transform_is_the_slow_one_within_its_rounding rows_are_frames_and_each_is_its_own a_spectrum_is_the_same_bits_everywhere the_shapes_jess_checks_come_out_exactly the_twiddles_are_the_circle_to_a_unit_in_the_last_place
+9 [spectral: a quarter is no turn] asserted: a_spectrum_is_the_same_bits_everywhere a_transform_is_the_slow_one_within_its_rounding rows_are_frames_and_each_is_its_own the_shapes_jess_checks_come_out_exactly the_twiddles_are_the_circle_to_a_unit_in_the_last_place
+10 [spectral: an eighth is not on the diagonal] asserted: a_spectrum_is_the_same_bits_everywhere a_transform_is_the_slow_one_within_its_rounding rows_are_frames_and_each_is_its_own the_shapes_jess_checks_come_out_exactly the_twiddles_are_the_circle_to_a_unit_in_the_last_place
+11 [spectral: past an eighth the sine and cosine are not exchanged] asserted: a_spectrum_is_the_same_bits_everywhere a_transform_is_the_slow_one_within_its_rounding rows_are_frames_and_each_is_its_own the_twiddles_are_the_circle_to_a_unit_in_the_last_place the_shapes_jess_checks_come_out_exactly
+12 [spectral: the angle is half a turn's] asserted: a_spectrum_is_the_same_bits_everywhere a_transform_is_the_slow_one_within_its_rounding the_shapes_jess_checks_come_out_exactly the_twiddles_are_the_circle_to_a_unit_in_the_last_place
+13 [spectral: a length that is no power of two is taken] asserted: what_does_not_fit_is_refused_with_nothing_written
+14 [spectral: a length of one is taken] asserted: what_does_not_fit_is_refused_with_nothing_written
+15 [spectral: samples that are not whole rows are taken] asserted: what_does_not_fit_is_refused_with_nothing_written
+16 [spectral: an output of a bin short is taken] SURVIVED
+17 [spectral: the scratch is not asked for] SURVIVED
+18 [spectral: samples are not bit-reversed] asserted: a_transform_is_the_slow_one_within_its_rounding a_spectrum_is_the_same_bits_everywhere the_shapes_jess_checks_come_out_exactly
+19 [spectral: an imaginary part is left from the row before] asserted: rows_are_frames_and_each_is_its_own
+20 [spectral: the twiddle turns the other way] asserted: a_spectrum_is_the_same_bits_everywhere a_transform_is_the_slow_one_within_its_rounding
+21 [spectral: a twiddle's stride is a half's] asserted: a_spectrum_is_the_same_bits_everywhere a_transform_is_the_slow_one_within_its_rounding rows_are_frames_and_each_is_its_own the_shapes_jess_checks_come_out_exactly
+22 [spectral: a product's real part adds] asserted: a_spectrum_is_the_same_bits_everywhere a_transform_is_the_slow_one_within_its_rounding rows_are_frames_and_each_is_its_own the_shapes_jess_checks_come_out_exactly
+23 [spectral: a butterfly's lower half adds] asserted: a_spectrum_is_the_same_bits_everywhere a_transform_is_the_slow_one_within_its_rounding rows_are_frames_and_each_is_its_own the_shapes_jess_checks_come_out_exactly
+24 [spectral: the last stage is not worked] asserted: a_spectrum_is_the_same_bits_everywhere a_transform_is_the_slow_one_within_its_rounding rows_are_frames_and_each_is_its_own the_shapes_jess_checks_come_out_exactly
+25 [spectral: a bin's parts are exchanged] asserted: a_spectrum_is_the_same_bits_everywhere a_transform_is_the_slow_one_within_its_rounding the_shapes_jess_checks_come_out_exactly
+26 [spectral: a magnitude is a power] asserted: a_spectrum_is_the_same_bits_everywhere the_shapes_jess_checks_come_out_exactly
+27 [spectral: a magnitude is worked in f32] asserted: a_spectrum_is_the_same_bits_everywhere the_shapes_jess_checks_come_out_exactly
+28 [spectral: magnitudes take a part of a pair] asserted: what_does_not_fit_is_refused_with_nothing_written
+29 [spectral: rfft by script takes the whole buffer whatever its length] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+30 [spectral: the spectrum's output may be its input] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+31 [spectral: an input of a part of an element is read] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+32 [spectral: an input copied is read high byte first] SURVIVED
+of 32: 28 asserted, 0 rejected at compilation, 0 crashed, 3 survived, 1 control
+exit 0
+
+## 6595889
+1 [control: comment only, must survive] control survived, as it must
+2 [spectral: an output of a bin short is taken] asserted: what_does_not_fit_is_refused_with_nothing_written
+3 [spectral: the scratch is not asked for] asserted: the_scratch_is_asked_for_and_a_refusal_writes_nothing
+4 [spectral: an input copied is read high byte first] asserted: buffers_reach_the_integer_kernels_as_what_they_hold
+of 4: 3 asserted, 0 rejected at compilation, 0 crashed, 0 survived, 1 control

@@ -525,6 +525,24 @@ of 41, 36 were caught by an assertion, two did not compile and two survived. One
 missing (an output too long) and one no bug (an output that is an input never reaches the staged source);
 the two that did not compile were rewritten, and with a test that tells the one loop from the staged
 source, none survives.
+### What a spectrum costs
+
+A row of 1,024 samples and the magnitudes of its 513 bins (`compute-results/spectral-calls.txt`, the
+lowest of five pinned rounds on a quiet machine):
+
+| Call | From Rust: cycles | instructions | allocations | From JSL, less the loop |
+|---|---:|---:|---:|---:|
+| `rfft`, 1,024 samples | 107,433 | 318,558 | 1 | 107,891 |
+| `magnitudes`, 513 bins | 1,569 | 3,497 | 0 | 1,789 |
+
+The transform is a plain radix-2 FFT in f64, one butterfly at a time with its indices checked: 5,120
+butterflies at about 21 cycles each. Its twiddles are worked once a call, which is the one allocation.
+Nothing was done to make it fast: vectors, a real-input half-length transform, or twiddles kept between
+calls would each take a share. The clock was not recorded, so no time in seconds is given.
+
+Planted bugs for spectra (`compute-results/mutations-spectral.txt`): of 32, 28 were caught by an
+assertion and three survived, the other being the control. Each survivor was a test missing (an output a
+bin short, the scratch's allocation refused, samples out of line); with those tests none survives.
 
 ### What applications spend
 

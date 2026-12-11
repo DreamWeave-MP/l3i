@@ -1603,6 +1603,48 @@ fn overhead() {
             allocations as f64 / CALLS as f64
         );
     }
+    // A row of 1,024 samples: its spectrum, each bin within its bound of the transform worked the slow
+    // way in f64, and the magnitudes of its 513 bins.
+    {
+        use l3i::compute::spectral::{bins, magnitudes, rfft};
+        #[allow(clippy::cast_possible_truncation)]
+        let samples: Vec<f32> = (0..1024u32).map(|t| (f64::from(t) * 0.37).sin() as f32 * 0.5).collect();
+        let mut spectrum = vec![0.0f32; 2 * bins(1024)];
+        let mut levels = vec![0.0f32; bins(1024)];
+        rfft(&samples, 1024, &mut spectrum).unwrap();
+        magnitudes(&spectrum, &mut levels).unwrap();
+        let scale: f64 = samples.iter().map(|x| f64::from(x.abs())).sum();
+        for k in [0usize, 1, 60, 61, 511, 512] {
+            let (re, im) = samples.iter().enumerate().fold((0.0f64, 0.0f64), |(re, im), (t, x)| {
+                let angle = -std::f64::consts::TAU * f64::from(u32::try_from(k * t % 1024).unwrap()) / 1024.0;
+                (re + f64::from(*x) * angle.cos(), im + f64::from(*x) * angle.sin())
+            });
+            let bound = scale * 12.0 * f64::EPSILON * 4.0 + re.hypot(im) * f64::from(f32::EPSILON);
+            assert!((f64::from(spectrum[2 * k]) - re).abs() <= bound, "bin {k}");
+            assert!((f64::from(spectrum[2 * k + 1]) - im).abs() <= bound, "bin {k}");
+            assert!((f64::from(levels[k]) - re.hypot(im)).abs() <= 2.0 * bound, "bin {k}");
+        }
+        let mut scratch = spectrum.clone();
+        let mut transform = || {
+            for _ in 0..CALLS / 20 {
+                rfft(black_box(&samples), 1024, black_box(&mut scratch)).unwrap();
+            }
+        };
+        let mut magnitude = || {
+            for _ in 0..CALLS {
+                magnitudes(black_box(&spectrum), black_box(&mut levels)).unwrap();
+            }
+        };
+        let rows: [(&str, &mut dyn FnMut(), f64); 2] =
+            [("rfft_1024", &mut transform, CALLS as f64 / 20.0), ("magnitudes_513", &mut magnitude, CALLS as f64)];
+        for (name, body, calls) in rows {
+            let (c, i) = (median(&cycles, calls, body), median(&instructions, calls, body));
+            let before = crate::counting_alloc::ALLOCATIONS.load(Ordering::Relaxed);
+            body();
+            let allocations = crate::counting_alloc::ALLOCATIONS.load(Ordering::Relaxed) - before;
+            println!("{name:<22} cycles={c:<8.0} instructions={i:<8.0} allocations={:.1}", allocations as f64 / calls);
+        }
+    }
     // A layer of 8x12 in whole numbers, int8 and int4 with a scale for every four rows, each output
     // against its row's sum worked here in i64 and scaled and rounded the same way once.
     {
@@ -1766,6 +1808,8 @@ fn overhead() {
              for i = 0, 11 do buffer.writei8(g.qx, i, (i * 53) % 255 - 127) end
              for r = 0, 7 do buffer.writef64(g.qs, r * 8, 0.001 + r / 997) end
              buffer.writef64(g.qg, 0, 0.003) buffer.writef64(g.qg, 8, 0.007)
+             g.samples, g.bins, g.levels = buffer.create(4096), buffer.create(513 * 8), buffer.create(513 * 4)
+             for t = 0, 1023 do buffer.writef32(g.samples, t * 4, math.sin(t * 0.37) * 0.5) end
              s.g = g",
         )
         .unwrap();
@@ -1818,6 +1862,8 @@ fn overhead() {
         ("product dense argmax", "denseThree:runInto(p96, o96, o8, a96, a144, a12)"),
         ("descent step 8x12x12", "descent:runInto(o4, n144, n12, small96, classes, small144, small12)"),
         ("uniform 96", "compute.uniform(o96, 7, 3)"),
+        ("rfft 1024", "compute.rfft(g.bins, g.samples)"),
+        ("magnitudes 513", "compute.magnitudes(g.levels, g.bins)"),
         ("matvecInt8 8x12", "compute.matvecInt8(g.q8out, g.q8, g.qx, g.qs, 0.01)"),
         ("matvecInt4 8x12", "compute.matvecInt4(g.q8out, g.q4, g.qx, g.qg, 4, 0.01)"),
         ("save layer", "compute.save(g.held)"),
