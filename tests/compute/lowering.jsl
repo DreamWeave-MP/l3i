@@ -1,6 +1,7 @@
 -- Generated Luau for programs with products, row stages and row moves: each against the strict
 -- reference, bit for bit for every number, on values that tell neighbours apart, special values and
--- ties among them. A NaN's payload is not promised. What takes an exponential is refused by name.
+-- ties among them. A NaN's payload is not promised. What takes an exponential or a logarithm is
+-- worked as the kernels work it, and has their bits too.
 local specials={0,-0,1,-1,0.5,-2.5,1/3,1e-38,-1e-38,3.4e38,-3.4e38,math.huge,-math.huge,0/0,7,7,-7,0.1}
 local state=7
 local function draw()
@@ -110,6 +111,20 @@ for round=1,6 do
  local past=numbers(6,1,4)
  buffer.writef32(past,(round-1)%6*4,4)
  fails("scatterAdd past the rows",slot(0,6,7):scatterAdd(slot(1,6,1),4),{{filled(6,7,special),6,7},{past,6,1}},28)
+ -- Exponentials and logarithms, in rows and between stages, and spread out to reach their cutoffs.
+ check("softmax",x:softmax(),{{a,5,7}})
+ check("softmax of a product",x:matmul(w):softmax(),{{a,5,7},{b,7,4}})
+ check("softmax spread out",x:scale(9):softmax(),{{a,5,7}})
+ check("logSumExpRows",x:logSumExpRows(),{{a,5,7}})
+ check("logSumExpRows spread out",x:scale(9):logSumExpRows(),{{a,5,7}})
+ check("rmsNorm",x:rmsNorm(1e-5),{{a,5,7}})
+ check("layerNorm",x:layerNorm(1e-5),{{a,5,7}})
+ check("layerNorm of a product",x:matmul(w):layerNorm(0.25),{{a,5,7},{b,7,4}})
+ for _,name in {"exp","log","sigmoid","tanh","silu","gelu"} do
+  check(name,(x:matmul(w) :: any)[name](x:matmul(w)),{{a,5,7},{b,7,4}})
+  check(name.." spread out",(x:scale(5) :: any)[name](x:scale(5)):sumRows(),{{a,5,7}})
+ end
+ check("a cross-entropy",x:logSumExpRows():sub(x:maxRows()):add(x:softmax():sumRows()),{{a,5,7}})
  -- Elementwise steps between stages, repeating a smaller value.
  check("a row repeated",x:sumRows():mul(x):sub(slot(1,1,7)):where(x,x:abs()),{{a,5,7},{filled(1,7,special),1,7}})
  check("a column repeated",x:add(x:maxRows()):clamp(-3,3):sqrt(),{{a,5,7}})
@@ -133,14 +148,35 @@ check("a product of no inner columns",slot(0,3,0):matmul(slot(1,0,2)),{{buffer.c
 check("no rows",slot(0,0,4):matmul(slot(1,4,2)),{{buffer.create(0),0,4},{filled(4,2),4,2}})
 check("one element",slot(0,1,1):matmul(slot(1,1,1)):topRows(1),{{filled(1,1,true),1,1},{filled(1,1,true),1,1}})
 
--- Refused by name: what takes an exponential or a logarithm, and programs of several outputs.
+-- Rows a softmax, a log of a sum of exponentials and a norm decide before any arithmetic: a NaN, one
+-- infinity or two, nothing but -inf, both zeros, elements past the exponential's cutoff and a
+-- single column.
+do
+ local rows={{0/0,1,2,3},{math.huge,1,math.huge,-math.huge},{-math.huge,-math.huge,-math.huge,-math.huge},
+  {-0,0,-0,0},{0,-200,-104,-103.9},{3.4e38,-3.4e38,1e-38,-1e-45},{1,1,1,1},{-math.huge,5,-math.huge,5}}
+ local bytes=buffer.create(#rows*16)
+ for r,row in rows do for c,value in row do buffer.writef32(bytes,((r-1)*4+c-1)*4,value) end end
+ local x=slot(0,#rows,4)
+ for name,expression in {softmax=x:softmax(),logSumExpRows=x:logSumExpRows(),rmsNorm=x:rmsNorm(1e-5),
+  layerNorm=x:layerNorm(1e-5),layerNormOfATinyEpsilon=x:layerNorm(1e-45)} do
+  check(`{name} of special rows`,expression,{{bytes,#rows,4}})
+ end
+ -- A sum in f64 goes by four lanes, the column's number over four choosing its lane, and then the
+ -- lanes in order: with 1e20 in lane 0, -1e20 in lane 1 and 1 in lane 2, the mean of this row is an
+ -- eighth, where a sum from the first column to the last, or of the lanes last first, makes it 0.
+ local wide=buffer.create(32)
+ buffer.writef32(wide,0,1e20) buffer.writef32(wide,20,-1e20) buffer.writef32(wide,8,1)
+ local eight=slot(0,1,8)
+ check("layerNorm of a row whose sum goes by lanes",eight:layerNorm(1e-5),{{wide,1,8}})
+ check("the mean a layerNorm takes",eight:layerNorm(1e-5):sumRows(),{{wide,1,8}})
+ local column=slot(0,#rows*4,1)
+ check("softmax of one column",column:softmax(),{{bytes,#rows*4,1}})
+ check("logSumExpRows of one column",column:logSumExpRows(),{{bytes,#rows*4,1}})
+end
+
+-- Refused by name: programs of several outputs.
 do
  local x=slot(0,3,4)
- for _,case in {{"softmax",x:softmax()},{"logSumExp",x:logSumExpRows()},{"normalize",x:rmsNorm(1e-5)},
-  {"normalize",x:layerNorm(1e-5)},{"exp",x:matmul(slot(1,4,2)):exp()}} do
-  local ok,refusal=pcall(function() return case[2]:compile():native() end)
-  assert(not ok and string.find(tostring(refusal),"does not lower "..case[1],1,true),tostring(refusal))
- end
  local ok,refusal=pcall(function() return compute.compile(x:sumRows(),x:maxRows()):native() end)
  assert(not ok and string.find(tostring(refusal),"one output",1,true),tostring(refusal))
 end

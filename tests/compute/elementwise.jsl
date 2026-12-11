@@ -23,27 +23,21 @@ local cases={
  {'max with a constant',x:max(compute.constant(0)),1},
  {'chain',x:sub(y):abs():sqrt():min(z):clamp(0,2):where(x,y):max(x:div(z)):rsqrt(),3},
 }
--- The exponential, the logarithm and what is made of them have the kernels' own bits, which Luau's
--- math library does not: the generated loop refuses them by name.
+-- The exponential, the logarithm and what is made of them have the kernels' own bits in the
+-- generated loop too, which works them as the kernels do rather than by Luau's math library.
 local approximated={'exp','log','sigmoid','tanh','silu','gelu'}
 for _,name in approximated do
- table.insert(cases,{name,(x :: any)[name](x),1,true})
- table.insert(cases,{name..' of a sum',(x:add(y) :: any)[name](x:add(y)):mul(z),3,true})
+ table.insert(cases,{name,(x :: any)[name](x),1})
+ table.insert(cases,{name..' of a sum',(x:add(y) :: any)[name](x:add(y)):mul(z),3})
 end
 local inputs={a,b,c}
 local out,direct=buffer.create(m*4),buffer.create(m*4)
 for _,case in cases do
- local name,expression,arity,unlowered=case[1],case[2],case[3],case[4]
+ local name,expression,arity=case[1],case[2],case[3]
  local program=expression:compile()
  local given,tensors={},{}
  for i=1,arity do given[i]=inputs[i]; tensors[i]=compute.f32(inputs[i],1,m) end
- if unlowered then
-  local ok,refusal=pcall(function() return program:native() end)
-  assert(not ok and string.find(tostring(refusal),'does not lower',1,true),name)
-  program:runInto(out,table.unpack(given))
- else
-  program:native()(given,out)
- end
+ program:native()(given,out)
  program:runInto(direct,table.unpack(given))
  local expected=program:runReference(table.unpack(tensors)):read()
  local fast=expression:compileFast():run(table.unpack(tensors)):read()
@@ -55,6 +49,37 @@ for _,case in cases do
     `{name}: {label} at {i}: {value} for {want}`)
   end
  end
+end
+
+-- The six approximations over a sweep of every 65,521st bit pattern and every pattern in a window
+-- around each cutoff and around one: the generated loop gives the kernels' bits.
+do
+ local patterns={}
+ for p=0,4294967295,65521 do table.insert(patterns,p) end
+ local f=buffer.create(4)
+ local function around(value,count)
+  buffer.writef32(f,0,value)
+  local at=buffer.readu32(f,0)
+  for d=-count,count do table.insert(patterns,(at+d)%4294967296) end
+ end
+ for _,edge in {104,103.97,88.72,20,17.33,9.01,10.8,120,108.7,1,0.5,2,1e-38,1e-45} do
+  around(edge,400) around(-edge,400)
+ end
+ local count=#patterns
+ local values,lowered,kernels=buffer.create(count*4),buffer.create(count*4),buffer.create(count*4)
+ for i,p in patterns do buffer.writeu32(values,(i-1)*4,p) end
+ local v=compute.slot(0,1,count)
+ for _,name in {'exp','log','sigmoid','tanh','silu','gelu'} do
+  local program=(v :: any)[name](v):compile()
+  program:native()({values},lowered)
+  program:runInto(kernels,values)
+  for i=0,count-1 do
+   local got,want=buffer.readf32(lowered,i*4),buffer.readf32(kernels,i*4)
+   assert((got~=got and want~=want) or buffer.readu32(lowered,i*4)==buffer.readu32(kernels,i*4),
+    `{name} of {buffer.readf32(values,i*4)}: {got}, not {want}`)
+  end
+ end
+ print(`elementwise: the six approximations lowered over {count} bit patterns`)
 end
 
 -- What each method computes, on values a person can check.

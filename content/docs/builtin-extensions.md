@@ -1602,14 +1602,14 @@ compute.magnitudes(levels, bins)
     program over slots of one shape it is one loop. For any other it is a loop for each step,
     each writing its whole value before the next: `matmul`, `matmulEach`, `squaredDistances`,
     `sumRows`, `maxRows`, `minRows`, `meanRows`, `argmaxRows`, `argminRows`, `topRows`,
-    `transpose`, `sliceRows`, `concatRows`, `gather`, `scatterAdd` and every exact elementwise
-    operation, a smaller value repeating as it does in the kernels. Every number has the strict
-    reference's bits: sums go in the reference's order with one rounding to f32 after each product
-    and each sum, and a NaN is a NaN, though not always with the same payload. It refuses by name
-    what takes an exponential or a logarithm, which Luau's math library would give the host's bits
-    for: `softmax`, `logSumExpRows`, `rmsNorm`, `layerNorm` and the six approximations. The
-    buffers between steps are made when the source is loaded, so the function is not to be called
-    again from within itself.
+    `transpose`, `sliceRows`, `concatRows`, `gather`, `scatterAdd`, `softmax`, `logSumExpRows`,
+    `rmsNorm`, `layerNorm` and every elementwise operation, a smaller value repeating as it does in
+    the kernels. Every number has the strict reference's bits: sums go in the reference's order with
+    one rounding to f32 after each product and each sum, and a NaN is a NaN, though not always with
+    the same payload. An exponential or a logarithm is worked in f64 by the same fixed polynomials
+    and the same order of operations as the kernels, written into the source, and never by Luau's
+    `math.exp` or `math.log`, whose bits are the host's. The buffers between steps are made when
+    the source is loaded, so the function is not to be called again from within itself.
   - The shader's exact mode is for elementwise programs over slots of one shape. It has `add`,
     `sub`, `mul` and `relu`, and refuses the others by name.
   - A backend with kernels of its own takes a program as data instead: `Program::steps` gives each
