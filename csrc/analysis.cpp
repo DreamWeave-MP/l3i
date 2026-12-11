@@ -286,6 +286,8 @@ namespace
         };
         if (!node.projection.empty() && copiedExpression(inner->projection))
             return false;
+        if (!node.key.empty() && copiedExpression(inner->key))
+            return false;
         if (!node.sinkDestination.empty() && copiedExpression(inner->sink))
             return false;
         if (!node.sinkOffset.empty() && copiedExpression(inner->sinkOffset))
@@ -746,8 +748,11 @@ namespace
         }
         // Without an arrow, the cursor can still belong to a copied source or
         // filter (notably 'record.'). Do not move it to the projection hole.
-        if (!expressionHole && !node.arrow.empty() && node.projection.empty() && at <= node.projection.begin &&
-            trivia(snapshot, node.arrow.end, at))
+        const bool keyed = node.reducer == L3i::Surface::Reducer::Keyed;
+        if (!expressionHole && keyed && !node.arrow.empty() && node.key.empty() && trivia(snapshot, node.arrow.end, at))
+            result.generated = lowered.map.generatedPoint(inner->key.begin);
+        else if (!expressionHole && !node.arrow.empty() && node.projection.empty() && at <= node.projection.begin &&
+            (keyed ? at > node.key.end && !trivia(snapshot, node.key.end, at) : trivia(snapshot, node.arrow.end, at)))
             result.generated = lowered.map.generatedPoint(inner->projection.begin);
         if (!result.keyword && node.arrow.empty() && !node.clauses.empty())
         {
@@ -757,11 +762,11 @@ namespace
                 result.keyword = "=>";
                 // Whitespace after a complete expression is a separator slot,
                 // while the token end itself retains stock expression completion.
-                if (at > last.expression.end && node.projection.empty())
-                    result.generated = lowered.map.generatedPoint(inner->projection.begin);
+                if (at > last.expression.end && node.projection.empty() && node.key.empty())
+                    result.generated = lowered.map.generatedPoint(keyed ? inner->key.begin : inner->projection.begin);
             }
         }
-        if (!result.keyword && node.close.empty() && !node.arrow.empty() &&
+        if (!result.keyword && node.close.empty() && !node.arrow.empty() && !(keyed && node.projection.empty()) &&
             at <= node.close.begin && trivia(snapshot, node.projection.end, at) && completeExpression(snapshot, node.projection))
             result.keyword = "]";
         return result;

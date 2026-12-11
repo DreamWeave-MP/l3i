@@ -684,6 +684,8 @@ std::string dumpImpl(std::string_view source, bool recovery, bool fuseLength, bo
         out += "\n--site " + std::to_string(site.comprehension);
         dumpRange(out, "call", site.call);
         dumpRange(out, "projection", site.projection);
+        if (!site.key.empty())
+            dumpRange(out, "key", site.key);
         for (const auto& clause : site.clauses)
         {
             out += "\n--clause";

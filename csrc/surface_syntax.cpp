@@ -88,6 +88,7 @@ struct Text
         {
             shift(site.call, begin);
             shift(site.projection, begin);
+            shift(site.key, begin);
             shift(site.sink, begin);
             shift(site.sinkOffset, begin);
             for (auto& clause : site.clauses)
@@ -781,9 +782,10 @@ private:
 
     // What the pipeline feeds. Materialize builds the dense result; Count and Sum accumulate
     // a number from 0; Min and Max keep the least/greatest projection by Luau ordering and
-    // reject an empty pipeline; Any and All return at the first deciding projection.
+    // reject an empty pipeline; Any and All return at the first deciding projection, First at the
+    // first one of all; Keyed stores each value at its key in a new table.
     // Sink writes accepted projections into a caller-owned table and evaluates to it.
-    enum class Consumer { Materialize, Count, Sum, Min, Max, Any, All, Sink };
+    enum class Consumer { Materialize, Count, Sum, Min, Max, Any, All, First, Keyed, Sink };
 
     static Consumer consumerOf(bool count, Reducer reducer, bool sink)
     {
@@ -795,6 +797,8 @@ private:
         case Reducer::Max: return Consumer::Max;
         case Reducer::Any: return Consumer::Any;
         case Reducer::All: return Consumer::All;
+        case Reducer::First: return Consumer::First;
+        case Reducer::Keyed: return Consumer::Keyed;
         case Reducer::None: break;
         }
         return count ? Consumer::Count : Consumer::Materialize;
@@ -809,7 +813,9 @@ private:
         case Consumer::Min: return "_min";
         case Consumer::Max: return "_max";
         case Consumer::Any:
-        case Consumer::All: return "";
+        case Consumer::All:
+        case Consumer::First:
+        case Consumer::Keyed: return "";
         case Consumer::Materialize:
         case Consumer::Count:
         case Consumer::Sink: break;
@@ -1024,6 +1030,8 @@ private:
             break;
         }
         case Consumer::Materialize:
+        case Consumer::First:
+        case Consumer::Keyed:
             return std::nullopt;
         }
         if (!op.threshold.empty() && !numberLiteral(op.threshold))
@@ -1147,6 +1155,8 @@ private:
             // names the element type; it never runs, as analysis never does.
             out += "local " + e.output + " = (" + (size.empty() ? "{}" : operations + "_table_create(" + size + ")") +
                 " :: any) :: (" + e.type + ") if not " + e.output + " then return (nil :: any) end ";
+        else if (e.pipeline.consumer == Consumer::Keyed)
+            out += "local " + e.output + " = {} ";
         else if (!e.scalar)
             out += "local " + e.output + " = " + (size.empty() ? "{} " : operations + "_table_create(" + size + ") :: typeof({}) ");
         if (e.needsCursor)
@@ -1365,11 +1375,26 @@ private:
             out += consumer == Consumer::Any ? ") then return true end " : ") then return false end ";
             return;
         }
+        const std::string value = e.name + "_value", key = e.name + "_key";
+        const bool keyed = e.pipeline.consumer == Consumer::Keyed;
+        if (keyed)
+        {
+            out.anchor = e.node.key;
+            out += "local " + key + " = ";
+            e.site.key = expression(out, e.node.key, "(nil :: any)", e.node.keySuffix);
+            out += " ";
+        }
         projection(out, e.node, e.name, e.site, e.type.empty() ? std::string() : "typeof(" + e.output + "[1])");
-        const std::string value = e.name + "_value";
+        if (keyed && !(dynamicGenerators && e.node.keyNeverNil))
+        {
+            out.anchor = e.node.key;
+            out += "if " + key + " == nil then " + operations + "_error(\"JSL keyed reducer produced a nil key\") end ";
+            out.anchor = e.node.projection;
+        }
         // The result is private to the wrapper and lost when the guard raises, so compiled code
         // stores first: the value is then in its table slot's path and the check is cheap. A
-        // sink's destination is the caller's, so its guard comes before the write.
+        // sink's destination is the caller's, so its guard comes before the write, and a keyed
+        // store raises for a NaN key, which a nil value comes before.
         const bool storeFirst = dynamicGenerators && e.pipeline.consumer == Consumer::Materialize;
         if (!storeFirst) nilGuard(out, e.node, e.name);
         switch (e.pipeline.consumer)
@@ -1414,6 +1439,13 @@ private:
         case Consumer::All:
             out += "if not " + value + " then return false end ";
             return;
+        case Consumer::First:
+            // Inside a block: a `return` must end its own.
+            out += "do return " + value + " end ";
+            return;
+        case Consumer::Keyed:
+            out += e.output + "[" + key + "] = " + value + " ";
+            return;
         }
     }
 
@@ -1427,7 +1459,12 @@ private:
         switch (e.pipeline.consumer)
         {
         case Consumer::Materialize:
+        case Consumer::Keyed:
             out += "return " + e.output + " end)" + args;
+            return;
+        case Consumer::First:
+            // Typed `never`, so the result is the projection's type and not optional.
+            out += "return (" + operations + "_error(\"JSL first reducer received no elements\") :: never) end)" + args;
             return;
         case Consumer::Count:
         case Consumer::Sum:
@@ -1648,10 +1685,11 @@ private:
         const Consumer consumer = pipeline.consumer;
         Emission e(node, pipeline, site, name, name + "_out", name + accumulator(consumer), index);
         e.type = type;
-        e.scalar = consumer != Consumer::Materialize;
+        e.scalar = consumer != Consumer::Materialize && consumer != Consumer::Keyed;
         e.sized = single && first != SourceKind::Range;
         e.directIndex = single && node.clauses.size() == 1 && first != SourceKind::Range && first != SourceKind::Slice;
-        e.needsCursor = (consumer != Consumer::Any && consumer != Consumer::All) && (e.scalar || !e.directIndex);
+        e.needsCursor = consumer != Consumer::Any && consumer != Consumer::All && consumer != Consumer::First &&
+            consumer != Consumer::Keyed && (e.scalar || !e.directIndex);
         if (consumer == Consumer::Min || consumer == Consumer::Max)
             e.seed = "nil";
         if (sink && node.sinkKind.empty())

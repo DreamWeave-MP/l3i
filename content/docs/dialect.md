@@ -127,9 +127,9 @@ by accident.
 
 ### Reducers
 
-Five names consume a comprehension when written immediately before its `[for`, with whitespace
+Seven names consume a comprehension when written immediately before its `[for`, with whitespace
 or comments allowed between and never after a `.` or `:`. Like the intrinsics they are syntax,
-not bindings. Each lowers to one traversal with no result table.
+not bindings. Each lowers to one traversal; only `keyed` makes a table.
 
 | Reducer | Result | Empty pipeline | Per accepted projection |
 |---|---|---|---|
@@ -138,6 +138,8 @@ not bindings. Each lowers to one traversal with no result table.
 | `max[...]` | first greatest projection | error `JSL max reducer received no elements` | `if acc == nil or value > acc then acc = value end` |
 | `any[...]` | boolean | `false` | `if value then return true end` |
 | `all[...]` | boolean | `true` | `if not value then return false end` |
+| `first[...]` | first projection | error `JSL first reducer received no elements` | `return value` |
+| `keyed[... => key, value]` | new table | `{}` | `out[key] = value` |
 
 `sum` is a numeric reducer and Luau's arithmetic is the authority: there is no additive identity
 protocol and no second type system. `min` and `max` order with Luau's `<` and `>`, so strings
@@ -145,7 +147,11 @@ and `__lt` metamethods work, mixed operands raise the ordinary comparison error,
 arrives first stays, and ties keep the first. The empty case is an error because the language has
 no silent nil result; if you want a seeded minimum, write the loop.
 
-**`any` and `all` short-circuit.** They stop at the first deciding projection and leave every
+`keyed` takes exactly two expressions, evaluated key first. A nil key raises
+`JSL keyed reducer produced a nil key`, a nil value raises the projection's error, and a key seen
+twice keeps the last value. It makes a new table only: `into(...)` does not take keys.
+
+**`any`, `all` and `first` short-circuit.** They stop at the first deciding projection and leave every
 nesting level at once, so later generators, filters and projections do not run. Code that relies
 on those effects must not use them. The projection must still not be `nil`.
 
@@ -401,7 +407,7 @@ Every comprehension is planned as ordered stages feeding one consumer:
 
 ```text
 Stage    = Generator { kind: Plain | Enumerate | Range | Zip | Slice } | Filter
-Consumer = Materialize | Count | Sum | Min | Max | Any | All | Sink
+Consumer = Materialize | Count | Sum | Min | Max | Any | All | First | Keyed | Sink
 ```
 
 One recursive emitter walks the plan: each generator evaluates its source once and opens a loop,
