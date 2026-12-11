@@ -538,6 +538,10 @@ butterflies at about 21 cycles each. Its twiddles are worked once a call, which 
 Nothing was done to make it fast: vectors, a real-input half-length transform, or twiddles kept between
 calls would each take a share. The clock was not recorded, so no time in seconds is given.
 
+Planted bugs for spectra (`compute-results/mutations-spectral.txt`): of 32, 28 were caught by an
+assertion and three survived, the other being the control. Each survivor was a test missing (an output a
+bin short, the scratch's allocation refused, samples out of line); with those tests none survives.
+
 ### What applications spend
 
 JessQL's own bench suite under `jess run --profile`, at JessQL 0.1.6: the hottest lines are row-table
