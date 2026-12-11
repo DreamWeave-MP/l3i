@@ -1937,10 +1937,13 @@ public:
             bool visit(Luau::AstExprFunction*) override { return false; }
             // `{x}` converts with tostring, which may run `__tostring`.
             bool visit(Luau::AstExprInterpString*) override { return !(found = true); }
+            // An operand proven numeric runs no code anywhere inside: it is not visited again, so
+            // a long sum is proven once, not once per operator.
             bool visit(Luau::AstExprUnary* unary) override
             {
-                if (unary->op != Luau::AstExprUnary::Op::Not && !self->numeric(unary->expr)) found = true;
-                return !found;
+                if (unary->op == Luau::AstExprUnary::Op::Not) return true;
+                if (!self->numeric(unary->expr)) found = true;
+                return false;
             }
             bool visit(Luau::AstExprBinary* binary) override
             {
@@ -1959,6 +1962,7 @@ public:
                     break;
                 default:
                     if (!self->numeric(binary->left) || !self->numeric(binary->right)) found = true;
+                    return false;
                 }
                 return !found;
             }
