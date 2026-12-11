@@ -1,7 +1,7 @@
 ==== dense
 return [for x in xs => x * 2]
 ----
-local __l3i_comp_29_error = error local __l3i_comp_29_buffer = buffer local __l3i_comp_29_table_create = table.create return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_29_table_create(__l3i_comp_7_g0_len) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = x * 2 if __l3i_comp_7_value == nil then __l3i_comp_29_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value end return __l3i_comp_7_out end)()
+local __l3i_comp_29_error = error local __l3i_comp_29_buffer = buffer local __l3i_comp_29_table_create = table.create return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_29_table_create(__l3i_comp_7_g0_len) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = x * 2 __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_29_error("L3i comprehension projection produced nil; filter nil explicitly") end end return __l3i_comp_7_out end)()
 --prelude 3
 --segment 0 118 7 29 synthetic
 --segment 118 125 0 7 copied
@@ -20,7 +20,7 @@ local __l3i_comp_29_error = error local __l3i_comp_29_buffer = buffer local __l3
 ==== dense_annotated_local
 local items: { Item } = [for x in xs => { id = x }]
 ----
-local __l3i_comp_51_error = error local __l3i_comp_51_buffer = buffer local __l3i_comp_51_table_create = table.create local items: { Item } = (function() local __l3i_comp_24_g0_src = xs local __l3i_comp_24_g0_len = #__l3i_comp_24_g0_src local __l3i_comp_24_out = __l3i_comp_51_table_create(__l3i_comp_24_g0_len) :: typeof({}) for __l3i_comp_24_g0_i = 1, __l3i_comp_24_g0_len do local x = __l3i_comp_24_g0_src[__l3i_comp_24_g0_i] local __l3i_comp_24_value = { id = x } if __l3i_comp_24_value == nil then __l3i_comp_51_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_24_out[__l3i_comp_24_g0_i] = __l3i_comp_24_value end return __l3i_comp_24_out end)()
+local __l3i_comp_51_error = error local __l3i_comp_51_buffer = buffer local __l3i_comp_51_table_create = table.create local items: { Item } = (function() local __l3i_comp_24_g0_src = xs local __l3i_comp_24_g0_len = #__l3i_comp_24_g0_src local __l3i_comp_24_out = __l3i_comp_51_table_create(__l3i_comp_24_g0_len) :: typeof({}) for __l3i_comp_24_g0_i = 1, __l3i_comp_24_g0_len do local x = __l3i_comp_24_g0_src[__l3i_comp_24_g0_i] local __l3i_comp_24_value = { id = x } __l3i_comp_24_out[__l3i_comp_24_g0_i] = __l3i_comp_24_value end return __l3i_comp_24_out end)()
 --prelude 3
 --segment 0 118 24 51 synthetic
 --segment 118 142 0 24 copied
@@ -32,14 +32,14 @@ local __l3i_comp_51_error = error local __l3i_comp_51_buffer = buffer local __l3
 --segment 385 429 34 36 synthetic
 --segment 429 457 40 50 synthetic
 --segment 457 467 40 50 copied
---segment 467 655 40 50 synthetic
---segment 655 690 50 51 synthetic
---site 0 call=142,690 projection=457,467
+--segment 467 528 40 50 synthetic
+--segment 528 563 50 51 synthetic
+--site 0 call=142,563 projection=457,467
 --clause binding=384,385 expression=183,185
 ==== dense_annotated_local_range
 local items: Table = [for i in range(1, n) => { i, 'a' }]
 ----
-local __l3i_comp_57_error = error local __l3i_comp_57_buffer = buffer local items: Table = (function() local __l3i_comp_21_out = {} local __l3i_comp_21_n = 0 local __l3i_comp_21_g0_r0 = 1 local __l3i_comp_21_g0_r1 = n local __l3i_comp_21_g0_r2 = 1 if __l3i_comp_21_g0_r2 == 0 then __l3i_comp_57_error("JSL range step must not be zero") end for i = __l3i_comp_21_g0_r0, __l3i_comp_21_g0_r1, __l3i_comp_21_g0_r2 do local __l3i_comp_21_value = { i, 'a' } if __l3i_comp_21_value == nil then __l3i_comp_57_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_21_n += 1 __l3i_comp_21_out[__l3i_comp_21_n] = __l3i_comp_21_value end return __l3i_comp_21_out end)()
+local __l3i_comp_57_error = error local __l3i_comp_57_buffer = buffer local items: Table = (function() local __l3i_comp_21_out = {} local __l3i_comp_21_n = 0 local __l3i_comp_21_g0_r0 = 1 local __l3i_comp_21_g0_r1 = n local __l3i_comp_21_g0_r2 = 1 if __l3i_comp_21_g0_r2 == 0 then __l3i_comp_57_error("JSL range step must not be zero") end for i = __l3i_comp_21_g0_r0, __l3i_comp_21_g0_r1, __l3i_comp_21_g0_r2 do local __l3i_comp_21_value = { i, 'a' } __l3i_comp_21_n += 1 __l3i_comp_21_out[__l3i_comp_21_n] = __l3i_comp_21_value end return __l3i_comp_21_out end)()
 --prelude 2
 --segment 0 70 21 57 synthetic
 --segment 70 91 0 21 copied
@@ -53,14 +53,14 @@ local __l3i_comp_57_error = error local __l3i_comp_57_buffer = buffer local item
 --segment 345 413 40 41 synthetic
 --segment 413 441 46 56 synthetic
 --segment 441 451 46 56 copied
---segment 451 657 46 56 synthetic
---segment 657 692 56 57 synthetic
---site 0 call=91,692 projection=441,451
+--segment 451 530 46 56 synthetic
+--segment 530 565 56 57 synthetic
+--site 0 call=91,565 projection=441,451
 --clause binding=344,345 expression=91,91 range=186,187 range=216,217
 ==== dense_annotated_local_not_whole
 local items: { number } = [for x in xs => x] or {}
 ----
-local __l3i_comp_50_error = error local __l3i_comp_50_buffer = buffer local __l3i_comp_50_table_create = table.create local items: { number } = (function() local __l3i_comp_26_g0_src = xs local __l3i_comp_26_g0_len = #__l3i_comp_26_g0_src local __l3i_comp_26_out = __l3i_comp_50_table_create(__l3i_comp_26_g0_len) :: typeof({}) for __l3i_comp_26_g0_i = 1, __l3i_comp_26_g0_len do local x = __l3i_comp_26_g0_src[__l3i_comp_26_g0_i] local __l3i_comp_26_value = x if __l3i_comp_26_value == nil then __l3i_comp_50_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_26_out[__l3i_comp_26_g0_i] = __l3i_comp_26_value end return __l3i_comp_26_out end)() or {}
+local __l3i_comp_50_error = error local __l3i_comp_50_buffer = buffer local __l3i_comp_50_table_create = table.create local items: { number } = (function() local __l3i_comp_26_g0_src = xs local __l3i_comp_26_g0_len = #__l3i_comp_26_g0_src local __l3i_comp_26_out = __l3i_comp_50_table_create(__l3i_comp_26_g0_len) :: typeof({}) for __l3i_comp_26_g0_i = 1, __l3i_comp_26_g0_len do local x = __l3i_comp_26_g0_src[__l3i_comp_26_g0_i] local __l3i_comp_26_value = x __l3i_comp_26_out[__l3i_comp_26_g0_i] = __l3i_comp_26_value if __l3i_comp_26_value == nil then __l3i_comp_50_error("L3i comprehension projection produced nil; filter nil explicitly") end end return __l3i_comp_26_out end)() or {}
 --prelude 3
 --segment 0 118 26 44 synthetic
 --segment 118 144 0 26 copied
@@ -80,7 +80,7 @@ local __l3i_comp_50_error = error local __l3i_comp_50_buffer = buffer local __l3
 ==== dense_annotated_two_locals
 local a: { number }, b = [for x in xs => x], 1
 ----
-local __l3i_comp_46_error = error local __l3i_comp_46_buffer = buffer local __l3i_comp_46_table_create = table.create local a: { number }, b = (function() local __l3i_comp_25_g0_src = xs local __l3i_comp_25_g0_len = #__l3i_comp_25_g0_src local __l3i_comp_25_out = __l3i_comp_46_table_create(__l3i_comp_25_g0_len) :: typeof({}) for __l3i_comp_25_g0_i = 1, __l3i_comp_25_g0_len do local x = __l3i_comp_25_g0_src[__l3i_comp_25_g0_i] local __l3i_comp_25_value = x if __l3i_comp_25_value == nil then __l3i_comp_46_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_25_out[__l3i_comp_25_g0_i] = __l3i_comp_25_value end return __l3i_comp_25_out end)(), 1
+local __l3i_comp_46_error = error local __l3i_comp_46_buffer = buffer local __l3i_comp_46_table_create = table.create local a: { number }, b = (function() local __l3i_comp_25_g0_src = xs local __l3i_comp_25_g0_len = #__l3i_comp_25_g0_src local __l3i_comp_25_out = __l3i_comp_46_table_create(__l3i_comp_25_g0_len) :: typeof({}) for __l3i_comp_25_g0_i = 1, __l3i_comp_25_g0_len do local x = __l3i_comp_25_g0_src[__l3i_comp_25_g0_i] local __l3i_comp_25_value = x __l3i_comp_25_out[__l3i_comp_25_g0_i] = __l3i_comp_25_value if __l3i_comp_25_value == nil then __l3i_comp_46_error("L3i comprehension projection produced nil; filter nil explicitly") end end return __l3i_comp_25_out end)(), 1
 --prelude 3
 --segment 0 118 25 43 synthetic
 --segment 118 143 0 25 copied
@@ -103,7 +103,7 @@ local function f(xs): { Item }
 end
 ----
 local __l3i_comp_73_error = error local __l3i_comp_73_buffer = buffer local __l3i_comp_73_table_create = table.create local function f(xs): { Item }
-    return (function() local __l3i_comp_42_g0_src = xs local __l3i_comp_42_g0_len = #__l3i_comp_42_g0_src local __l3i_comp_42_out = __l3i_comp_73_table_create(__l3i_comp_42_g0_len) :: typeof({}) for __l3i_comp_42_g0_i = 1, __l3i_comp_42_g0_len do local x = __l3i_comp_42_g0_src[__l3i_comp_42_g0_i] local __l3i_comp_42_value = { id = x } if __l3i_comp_42_value == nil then __l3i_comp_73_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_42_out[__l3i_comp_42_g0_i] = __l3i_comp_42_value end return __l3i_comp_42_out end)()
+    return (function() local __l3i_comp_42_g0_src = xs local __l3i_comp_42_g0_len = #__l3i_comp_42_g0_src local __l3i_comp_42_out = __l3i_comp_73_table_create(__l3i_comp_42_g0_len) :: typeof({}) for __l3i_comp_42_g0_i = 1, __l3i_comp_42_g0_len do local x = __l3i_comp_42_g0_src[__l3i_comp_42_g0_i] local __l3i_comp_42_value = { id = x } __l3i_comp_42_out[__l3i_comp_42_g0_i] = __l3i_comp_42_value end return __l3i_comp_42_out end)()
 end
 --prelude 3
 --segment 0 118 42 69 synthetic
@@ -116,10 +116,10 @@ end
 --segment 403 447 52 54 synthetic
 --segment 447 475 58 68 synthetic
 --segment 475 485 58 68 copied
---segment 485 673 58 68 synthetic
---segment 673 708 68 69 synthetic
---segment 708 712 69 73 copied
---site 0 call=160,708 projection=475,485
+--segment 485 546 58 68 synthetic
+--segment 546 581 68 69 synthetic
+--segment 581 585 69 73 copied
+--site 0 call=160,581 projection=475,485
 --clause binding=402,403 expression=201,203
 ==== dense_returned_undeclared
 local function f(xs)
@@ -127,7 +127,7 @@ local function f(xs)
 end
 ----
 local __l3i_comp_54_error = error local __l3i_comp_54_buffer = buffer local __l3i_comp_54_table_create = table.create local function f(xs)
-    return (function() local __l3i_comp_32_g0_src = xs local __l3i_comp_32_g0_len = #__l3i_comp_32_g0_src local __l3i_comp_32_out = __l3i_comp_54_table_create(__l3i_comp_32_g0_len) :: typeof({}) for __l3i_comp_32_g0_i = 1, __l3i_comp_32_g0_len do local x = __l3i_comp_32_g0_src[__l3i_comp_32_g0_i] local __l3i_comp_32_value = x if __l3i_comp_32_value == nil then __l3i_comp_54_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_32_out[__l3i_comp_32_g0_i] = __l3i_comp_32_value end return __l3i_comp_32_out end)()
+    return (function() local __l3i_comp_32_g0_src = xs local __l3i_comp_32_g0_len = #__l3i_comp_32_g0_src local __l3i_comp_32_out = __l3i_comp_54_table_create(__l3i_comp_32_g0_len) :: typeof({}) for __l3i_comp_32_g0_i = 1, __l3i_comp_32_g0_len do local x = __l3i_comp_32_g0_src[__l3i_comp_32_g0_i] local __l3i_comp_32_value = x __l3i_comp_32_out[__l3i_comp_32_g0_i] = __l3i_comp_32_value if __l3i_comp_32_value == nil then __l3i_comp_54_error("L3i comprehension projection produced nil; filter nil explicitly") end end return __l3i_comp_32_out end)()
 end
 --prelude 3
 --segment 0 118 32 50 synthetic
@@ -148,7 +148,7 @@ end
 ==== filtered
 return [for x in xs if p(x) => f(x)]
 ----
-local __l3i_comp_36_error = error local __l3i_comp_36_buffer = buffer local __l3i_comp_36_table_create = table.create return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_36_table_create(__l3i_comp_7_g0_len) :: typeof({}) local __l3i_comp_7_n = 0 for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] if p(x) then local __l3i_comp_7_value = f(x) if __l3i_comp_7_value == nil then __l3i_comp_36_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
+local __l3i_comp_36_error = error local __l3i_comp_36_buffer = buffer local __l3i_comp_36_table_create = table.create return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_36_table_create(__l3i_comp_7_g0_len) :: typeof({}) local __l3i_comp_7_n = 0 for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] if p(x) then local __l3i_comp_7_value = f(x) __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_36_error("L3i comprehension projection produced nil; filter nil explicitly") end end end return __l3i_comp_7_out end)()
 --prelude 3
 --segment 0 118 7 36 synthetic
 --segment 118 125 0 7 copied
@@ -171,7 +171,7 @@ local __l3i_comp_36_error = error local __l3i_comp_36_buffer = buffer local __l3
 ==== two_filters
 return [for x in xs if p(x) if q(x) => f(x)]
 ----
-local __l3i_comp_44_error = error local __l3i_comp_44_buffer = buffer local __l3i_comp_44_table_create = table.create return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_44_table_create(__l3i_comp_7_g0_len) :: typeof({}) local __l3i_comp_7_n = 0 for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] if p(x) then if q(x) then local __l3i_comp_7_value = f(x) if __l3i_comp_7_value == nil then __l3i_comp_44_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end end return __l3i_comp_7_out end)()
+local __l3i_comp_44_error = error local __l3i_comp_44_buffer = buffer local __l3i_comp_44_table_create = table.create return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_44_table_create(__l3i_comp_7_g0_len) :: typeof({}) local __l3i_comp_7_n = 0 for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] if p(x) then if q(x) then local __l3i_comp_7_value = f(x) __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_44_error("L3i comprehension projection produced nil; filter nil explicitly") end end end end return __l3i_comp_7_out end)()
 --prelude 3
 --segment 0 118 7 44 synthetic
 --segment 118 125 0 7 copied
@@ -473,7 +473,7 @@ local __l3i_comp_33_error = error local __l3i_comp_33_typeof = typeof local __l3
 ==== any_nested
 return any[for x in xs for y in ys => x == y]
 ----
-local __l3i_comp_45_error = error local __l3i_comp_45_buffer = buffer return (function() local __l3i_comp_10_g0_src = xs local __l3i_comp_10_g0_len = #__l3i_comp_10_g0_src for __l3i_comp_10_g0_i = 1, __l3i_comp_10_g0_len do local x = __l3i_comp_10_g0_src[__l3i_comp_10_g0_i] local __l3i_comp_10_g1_src = ys local __l3i_comp_10_g1_len = #__l3i_comp_10_g1_src for __l3i_comp_10_g1_i = 1, __l3i_comp_10_g1_len do local y = __l3i_comp_10_g1_src[__l3i_comp_10_g1_i] local __l3i_comp_10_value = x == y if __l3i_comp_10_value == nil then __l3i_comp_45_error("L3i comprehension projection produced nil; filter nil explicitly") end if __l3i_comp_10_value then return true end end end return false end)()
+local __l3i_comp_45_error = error local __l3i_comp_45_buffer = buffer return (function() local __l3i_comp_10_g0_src = xs local __l3i_comp_10_g0_len = #__l3i_comp_10_g0_src for __l3i_comp_10_g0_i = 1, __l3i_comp_10_g0_len do local x = __l3i_comp_10_g0_src[__l3i_comp_10_g0_i] local __l3i_comp_10_g1_src = ys local __l3i_comp_10_g1_len = #__l3i_comp_10_g1_src for __l3i_comp_10_g1_i = 1, __l3i_comp_10_g1_len do local y = __l3i_comp_10_g1_src[__l3i_comp_10_g1_i] if (x == y) then return true end end end return false end)()
 --prelude 2
 --segment 0 70 10 45 synthetic
 --segment 70 77 0 7 copied
@@ -488,17 +488,17 @@ local __l3i_comp_45_error = error local __l3i_comp_45_buffer = buffer return (fu
 --segment 306 416 32 34 synthetic
 --segment 416 417 27 28 copied
 --segment 417 461 32 34 synthetic
---segment 461 489 38 44 synthetic
---segment 489 495 38 44 copied
---segment 495 667 38 44 synthetic
---segment 667 694 44 45 synthetic
---site 0 call=77,694 projection=489,495
+--segment 461 465 38 44 synthetic
+--segment 465 471 38 44 copied
+--segment 471 494 38 44 synthetic
+--segment 494 521 44 45 synthetic
+--site 0 call=77,521 projection=465,471
 --clause binding=230,231 expression=118,120
 --clause binding=416,417 expression=304,306
 ==== all_zip
 return all[for a, b in zipStrict(xs, ys) => a <= b]
 ----
-local __l3i_comp_51_error = error local __l3i_comp_51_buffer = buffer return (function() local __l3i_comp_10_g0_src0 = xs local __l3i_comp_10_g0_len0 = #__l3i_comp_10_g0_src0 local __l3i_comp_10_g0_src1 = ys local __l3i_comp_10_g0_len1 = #__l3i_comp_10_g0_src1 local __l3i_comp_10_g0_n = __l3i_comp_10_g0_len0 if __l3i_comp_10_g0_len1 < __l3i_comp_10_g0_n then __l3i_comp_10_g0_n = __l3i_comp_10_g0_len1 end if __l3i_comp_10_g0_len1 ~= __l3i_comp_10_g0_len0 then __l3i_comp_51_error("JSL zipStrict inputs must have equal lengths") end for __l3i_comp_10_g0_i = 1, __l3i_comp_10_g0_n do local a, b = __l3i_comp_10_g0_src0[__l3i_comp_10_g0_i], __l3i_comp_10_g0_src1[__l3i_comp_10_g0_i] local __l3i_comp_10_value = a <= b if __l3i_comp_10_value == nil then __l3i_comp_51_error("L3i comprehension projection produced nil; filter nil explicitly") end if not __l3i_comp_10_value then return false end end return true end)()
+local __l3i_comp_51_error = error local __l3i_comp_51_buffer = buffer return (function() local __l3i_comp_10_g0_src0 = xs local __l3i_comp_10_g0_len0 = #__l3i_comp_10_g0_src0 local __l3i_comp_10_g0_src1 = ys local __l3i_comp_10_g0_len1 = #__l3i_comp_10_g0_src1 local __l3i_comp_10_g0_n = __l3i_comp_10_g0_len0 if __l3i_comp_10_g0_len1 < __l3i_comp_10_g0_n then __l3i_comp_10_g0_n = __l3i_comp_10_g0_len1 end if __l3i_comp_10_g0_len1 ~= __l3i_comp_10_g0_len0 then __l3i_comp_51_error("JSL zipStrict inputs must have equal lengths") end for __l3i_comp_10_g0_i = 1, __l3i_comp_10_g0_n do local a, b = __l3i_comp_10_g0_src0[__l3i_comp_10_g0_i], __l3i_comp_10_g0_src1[__l3i_comp_10_g0_i] if not (a <= b) then return false end end return true end)()
 --prelude 2
 --segment 0 70 10 51 synthetic
 --segment 70 77 0 7 copied
@@ -512,11 +512,11 @@ local __l3i_comp_51_error = error local __l3i_comp_51_buffer = buffer return (fu
 --segment 592 594 37 39 synthetic
 --segment 594 595 18 19 copied
 --segment 595 683 37 39 synthetic
---segment 683 711 44 50 synthetic
---segment 711 717 44 50 copied
---segment 717 894 44 50 synthetic
---segment 894 916 50 51 synthetic
---site 0 call=77,916 projection=711,717
+--segment 683 691 44 50 synthetic
+--segment 691 697 44 50 copied
+--segment 697 721 44 50 synthetic
+--segment 721 743 50 51 synthetic
+--site 0 call=77,743 projection=691,697
 --clause binding=591,592 binding=594,595 expression=77,77 zip=119,121 zip=205,207
 ==== member_min_is_not_a_reducer
 return math.min[for x in xs => x]
@@ -1101,7 +1101,7 @@ local __l3i_comp_44_error = error local __l3i_comp_44_typeof = typeof local __l3
 ==== data_any
 return any[for x in buf[a:b] => x > 200]
 ----
-local __l3i_comp_40_error = error local __l3i_comp_40_typeof = typeof local __l3i_comp_40_data = __l3i_data local __l3i_comp_40_data_u8: dream_data_Kind_u8 = if __l3i_comp_40_data then __l3i_comp_40_data.u8() else nil local __l3i_comp_40_buffer = buffer return (function() local __l3i_comp_10_g0_src = buf local __l3i_comp_10_g0_first = a local __l3i_comp_10_g0_last = b local __l3i_comp_10_g0_kind = __l3i_comp_40_typeof(__l3i_comp_10_g0_src) if __l3i_comp_10_g0_kind ~= "table" and __l3i_comp_10_g0_kind ~= "buffer" then __l3i_comp_40_error("JSL slice source must be a table or buffer") end if __l3i_comp_40_typeof(__l3i_comp_10_g0_first) ~= "number" or __l3i_comp_10_g0_first % 1 ~= 0 then __l3i_comp_40_error("JSL slice first bound must be a finite integer") end if __l3i_comp_40_typeof(__l3i_comp_10_g0_last) ~= "number" or __l3i_comp_10_g0_last % 1 ~= 0 then __l3i_comp_40_error("JSL slice last bound must be a finite integer") end local __l3i_comp_10_g0_len = 0 if __l3i_comp_10_g0_kind == "buffer" then __l3i_comp_10_g0_len = __l3i_comp_40_buffer.len(__l3i_comp_10_g0_src) else __l3i_comp_10_g0_len = #__l3i_comp_10_g0_src end if __l3i_comp_10_g0_first < 1 then __l3i_comp_10_g0_first = 1 end if __l3i_comp_10_g0_last > __l3i_comp_10_g0_len then __l3i_comp_10_g0_last = __l3i_comp_10_g0_len end local __l3i_comp_10_g0_n = 0 if __l3i_comp_10_g0_last >= __l3i_comp_10_g0_first then __l3i_comp_10_g0_n = __l3i_comp_10_g0_last - __l3i_comp_10_g0_first + 1 end if __l3i_comp_10_g0_kind == "buffer" then if __l3i_comp_40_data then if __l3i_comp_10_g0_n > 0 then return __l3i_comp_40_data_u8:anyGt(__l3i_comp_10_g0_src, __l3i_comp_10_g0_first - 1, __l3i_comp_10_g0_n, 200) end else for __l3i_comp_10_g0_i = __l3i_comp_10_g0_first, __l3i_comp_10_g0_last do local x = __l3i_comp_40_buffer.readu8(__l3i_comp_10_g0_src, __l3i_comp_10_g0_i - 1) local __l3i_comp_10_value = x > 200 if __l3i_comp_10_value == nil then __l3i_comp_40_error("L3i comprehension projection produced nil; filter nil explicitly") end if __l3i_comp_10_value then return true end end end else for __l3i_comp_10_g0_i = __l3i_comp_10_g0_first, __l3i_comp_10_g0_last do local x = __l3i_comp_10_g0_src[__l3i_comp_10_g0_i] local __l3i_comp_10_value = x > 200 if __l3i_comp_10_value == nil then __l3i_comp_40_error("L3i comprehension projection produced nil; filter nil explicitly") end if __l3i_comp_10_value then return true end end end return false end)()
+local __l3i_comp_40_error = error local __l3i_comp_40_typeof = typeof local __l3i_comp_40_data = __l3i_data local __l3i_comp_40_data_u8: dream_data_Kind_u8 = if __l3i_comp_40_data then __l3i_comp_40_data.u8() else nil local __l3i_comp_40_buffer = buffer return (function() local __l3i_comp_10_g0_src = buf local __l3i_comp_10_g0_first = a local __l3i_comp_10_g0_last = b local __l3i_comp_10_g0_kind = __l3i_comp_40_typeof(__l3i_comp_10_g0_src) if __l3i_comp_10_g0_kind ~= "table" and __l3i_comp_10_g0_kind ~= "buffer" then __l3i_comp_40_error("JSL slice source must be a table or buffer") end if __l3i_comp_40_typeof(__l3i_comp_10_g0_first) ~= "number" or __l3i_comp_10_g0_first % 1 ~= 0 then __l3i_comp_40_error("JSL slice first bound must be a finite integer") end if __l3i_comp_40_typeof(__l3i_comp_10_g0_last) ~= "number" or __l3i_comp_10_g0_last % 1 ~= 0 then __l3i_comp_40_error("JSL slice last bound must be a finite integer") end local __l3i_comp_10_g0_len = 0 if __l3i_comp_10_g0_kind == "buffer" then __l3i_comp_10_g0_len = __l3i_comp_40_buffer.len(__l3i_comp_10_g0_src) else __l3i_comp_10_g0_len = #__l3i_comp_10_g0_src end if __l3i_comp_10_g0_first < 1 then __l3i_comp_10_g0_first = 1 end if __l3i_comp_10_g0_last > __l3i_comp_10_g0_len then __l3i_comp_10_g0_last = __l3i_comp_10_g0_len end local __l3i_comp_10_g0_n = 0 if __l3i_comp_10_g0_last >= __l3i_comp_10_g0_first then __l3i_comp_10_g0_n = __l3i_comp_10_g0_last - __l3i_comp_10_g0_first + 1 end if __l3i_comp_10_g0_kind == "buffer" then if __l3i_comp_40_data then if __l3i_comp_10_g0_n > 0 then return __l3i_comp_40_data_u8:anyGt(__l3i_comp_10_g0_src, __l3i_comp_10_g0_first - 1, __l3i_comp_10_g0_n, 200) end else for __l3i_comp_10_g0_i = __l3i_comp_10_g0_first, __l3i_comp_10_g0_last do local x = __l3i_comp_40_buffer.readu8(__l3i_comp_10_g0_src, __l3i_comp_10_g0_i - 1) if (x > 200) then return true end end end else for __l3i_comp_10_g0_i = __l3i_comp_10_g0_first, __l3i_comp_10_g0_last do local x = __l3i_comp_10_g0_src[__l3i_comp_10_g0_i] if (x > 200) then return true end end end return false end)()
 --prelude 5
 --segment 0 254 10 40 synthetic
 --segment 254 261 0 7 copied
@@ -1118,25 +1118,25 @@ local __l3i_comp_40_error = error local __l3i_comp_40_typeof = typeof local __l3
 --segment 767 1763 26 27 synthetic
 --segment 1763 1764 15 16 copied
 --segment 1764 1841 26 27 synthetic
---segment 1841 1869 32 39 synthetic
---segment 1869 1876 32 39 copied
---segment 1876 2048 32 39 synthetic
---segment 2048 2061 39 40 synthetic
---segment 2061 2141 11 28 synthetic
---segment 2141 2142 15 16 copied
---segment 2142 2186 11 28 synthetic
---segment 2186 2214 32 39 synthetic
---segment 2214 2221 32 39 copied
---segment 2221 2393 32 39 synthetic
---segment 2393 2420 39 40 synthetic
---site 0 call=261,2420 projection=2214,2221
---clause binding=1763,1764 binding=2141,2142 expression=261,261 sliceSource=302,305 sliceFirst=337,338 sliceLast=369,370
+--segment 1841 1845 32 39 synthetic
+--segment 1845 1852 32 39 copied
+--segment 1852 1875 32 39 synthetic
+--segment 1875 1888 39 40 synthetic
+--segment 1888 1968 11 28 synthetic
+--segment 1968 1969 15 16 copied
+--segment 1969 2013 11 28 synthetic
+--segment 2013 2017 32 39 synthetic
+--segment 2017 2024 32 39 copied
+--segment 2024 2047 32 39 synthetic
+--segment 2047 2074 39 40 synthetic
+--site 0 call=261,2074 projection=2017,2024
+--clause binding=1763,1764 binding=1968,1969 expression=261,261 sliceSource=302,305 sliceFirst=337,338 sliceLast=369,370
 ==== data_all_local
 local limit = 250
 return all[for x in buf[a:b] => x <= limit]
 ----
 local __l3i_comp_61_error = error local __l3i_comp_61_typeof = typeof local __l3i_comp_61_data = __l3i_data local __l3i_comp_61_data_u8: dream_data_Kind_u8 = if __l3i_comp_61_data then __l3i_comp_61_data.u8() else nil local __l3i_comp_61_buffer = buffer local limit = 250
-return (function() local __l3i_comp_28_g0_src = buf local __l3i_comp_28_g0_first = a local __l3i_comp_28_g0_last = b local __l3i_comp_28_g0_kind = __l3i_comp_61_typeof(__l3i_comp_28_g0_src) if __l3i_comp_28_g0_kind ~= "table" and __l3i_comp_28_g0_kind ~= "buffer" then __l3i_comp_61_error("JSL slice source must be a table or buffer") end if __l3i_comp_61_typeof(__l3i_comp_28_g0_first) ~= "number" or __l3i_comp_28_g0_first % 1 ~= 0 then __l3i_comp_61_error("JSL slice first bound must be a finite integer") end if __l3i_comp_61_typeof(__l3i_comp_28_g0_last) ~= "number" or __l3i_comp_28_g0_last % 1 ~= 0 then __l3i_comp_61_error("JSL slice last bound must be a finite integer") end local __l3i_comp_28_g0_len = 0 if __l3i_comp_28_g0_kind == "buffer" then __l3i_comp_28_g0_len = __l3i_comp_61_buffer.len(__l3i_comp_28_g0_src) else __l3i_comp_28_g0_len = #__l3i_comp_28_g0_src end if __l3i_comp_28_g0_first < 1 then __l3i_comp_28_g0_first = 1 end if __l3i_comp_28_g0_last > __l3i_comp_28_g0_len then __l3i_comp_28_g0_last = __l3i_comp_28_g0_len end local __l3i_comp_28_g0_n = 0 if __l3i_comp_28_g0_last >= __l3i_comp_28_g0_first then __l3i_comp_28_g0_n = __l3i_comp_28_g0_last - __l3i_comp_28_g0_first + 1 end if __l3i_comp_28_g0_kind == "buffer" then if __l3i_comp_61_data and __l3i_comp_61_typeof(limit) == "number" then if __l3i_comp_28_g0_n > 0 then return __l3i_comp_61_data_u8:allLe(__l3i_comp_28_g0_src, __l3i_comp_28_g0_first - 1, __l3i_comp_28_g0_n, limit) end else for __l3i_comp_28_g0_i = __l3i_comp_28_g0_first, __l3i_comp_28_g0_last do local x = __l3i_comp_61_buffer.readu8(__l3i_comp_28_g0_src, __l3i_comp_28_g0_i - 1) local __l3i_comp_28_value = x <= limit if __l3i_comp_28_value == nil then __l3i_comp_61_error("L3i comprehension projection produced nil; filter nil explicitly") end if not __l3i_comp_28_value then return false end end end else for __l3i_comp_28_g0_i = __l3i_comp_28_g0_first, __l3i_comp_28_g0_last do local x = __l3i_comp_28_g0_src[__l3i_comp_28_g0_i] local __l3i_comp_28_value = x <= limit if __l3i_comp_28_value == nil then __l3i_comp_61_error("L3i comprehension projection produced nil; filter nil explicitly") end if not __l3i_comp_28_value then return false end end end return true end)()
+return (function() local __l3i_comp_28_g0_src = buf local __l3i_comp_28_g0_first = a local __l3i_comp_28_g0_last = b local __l3i_comp_28_g0_kind = __l3i_comp_61_typeof(__l3i_comp_28_g0_src) if __l3i_comp_28_g0_kind ~= "table" and __l3i_comp_28_g0_kind ~= "buffer" then __l3i_comp_61_error("JSL slice source must be a table or buffer") end if __l3i_comp_61_typeof(__l3i_comp_28_g0_first) ~= "number" or __l3i_comp_28_g0_first % 1 ~= 0 then __l3i_comp_61_error("JSL slice first bound must be a finite integer") end if __l3i_comp_61_typeof(__l3i_comp_28_g0_last) ~= "number" or __l3i_comp_28_g0_last % 1 ~= 0 then __l3i_comp_61_error("JSL slice last bound must be a finite integer") end local __l3i_comp_28_g0_len = 0 if __l3i_comp_28_g0_kind == "buffer" then __l3i_comp_28_g0_len = __l3i_comp_61_buffer.len(__l3i_comp_28_g0_src) else __l3i_comp_28_g0_len = #__l3i_comp_28_g0_src end if __l3i_comp_28_g0_first < 1 then __l3i_comp_28_g0_first = 1 end if __l3i_comp_28_g0_last > __l3i_comp_28_g0_len then __l3i_comp_28_g0_last = __l3i_comp_28_g0_len end local __l3i_comp_28_g0_n = 0 if __l3i_comp_28_g0_last >= __l3i_comp_28_g0_first then __l3i_comp_28_g0_n = __l3i_comp_28_g0_last - __l3i_comp_28_g0_first + 1 end if __l3i_comp_28_g0_kind == "buffer" then if __l3i_comp_61_data and __l3i_comp_61_typeof(limit) == "number" then if __l3i_comp_28_g0_n > 0 then return __l3i_comp_61_data_u8:allLe(__l3i_comp_28_g0_src, __l3i_comp_28_g0_first - 1, __l3i_comp_28_g0_n, limit) end else for __l3i_comp_28_g0_i = __l3i_comp_28_g0_first, __l3i_comp_28_g0_last do local x = __l3i_comp_61_buffer.readu8(__l3i_comp_28_g0_src, __l3i_comp_28_g0_i - 1) if not (x <= limit) then return false end end end else for __l3i_comp_28_g0_i = __l3i_comp_28_g0_first, __l3i_comp_28_g0_last do local x = __l3i_comp_28_g0_src[__l3i_comp_28_g0_i] if not (x <= limit) then return false end end end return true end)()
 --prelude 5
 --segment 0 254 28 61 synthetic
 --segment 254 279 0 25 copied
@@ -1153,23 +1153,23 @@ return (function() local __l3i_comp_28_g0_src = buf local __l3i_comp_28_g0_first
 --segment 785 1827 44 45 synthetic
 --segment 1827 1828 33 34 copied
 --segment 1828 1905 44 45 synthetic
---segment 1905 1933 50 60 synthetic
---segment 1933 1943 50 60 copied
---segment 1943 2120 50 60 synthetic
---segment 2120 2133 60 61 synthetic
---segment 2133 2213 29 46 synthetic
---segment 2213 2214 33 34 copied
---segment 2214 2258 29 46 synthetic
---segment 2258 2286 50 60 synthetic
---segment 2286 2296 50 60 copied
---segment 2296 2473 50 60 synthetic
---segment 2473 2499 60 61 synthetic
---site 0 call=279,2499 projection=2286,2296
---clause binding=1827,1828 binding=2213,2214 expression=279,279 sliceSource=320,323 sliceFirst=355,356 sliceLast=387,388
+--segment 1905 1913 50 60 synthetic
+--segment 1913 1923 50 60 copied
+--segment 1923 1947 50 60 synthetic
+--segment 1947 1960 60 61 synthetic
+--segment 1960 2040 29 46 synthetic
+--segment 2040 2041 33 34 copied
+--segment 2041 2085 29 46 synthetic
+--segment 2085 2093 50 60 synthetic
+--segment 2093 2103 50 60 copied
+--segment 2103 2127 50 60 synthetic
+--segment 2127 2153 60 61 synthetic
+--site 0 call=279,2153 projection=2093,2103
+--clause binding=1827,1828 binding=2040,2041 expression=279,279 sliceSource=320,323 sliceFirst=355,356 sliceLast=387,388
 ==== data_any_with_filter_is_scalar
 return any[for x in buf[a:b] if x > 1 => x > 200]
 ----
-local __l3i_comp_49_error = error local __l3i_comp_49_typeof = typeof local __l3i_comp_49_buffer = buffer return (function() local __l3i_comp_10_g0_src = buf local __l3i_comp_10_g0_first = a local __l3i_comp_10_g0_last = b local __l3i_comp_10_g0_kind = __l3i_comp_49_typeof(__l3i_comp_10_g0_src) if __l3i_comp_10_g0_kind ~= "table" and __l3i_comp_10_g0_kind ~= "buffer" then __l3i_comp_49_error("JSL slice source must be a table or buffer") end if __l3i_comp_49_typeof(__l3i_comp_10_g0_first) ~= "number" or __l3i_comp_10_g0_first % 1 ~= 0 then __l3i_comp_49_error("JSL slice first bound must be a finite integer") end if __l3i_comp_49_typeof(__l3i_comp_10_g0_last) ~= "number" or __l3i_comp_10_g0_last % 1 ~= 0 then __l3i_comp_49_error("JSL slice last bound must be a finite integer") end local __l3i_comp_10_g0_len = 0 if __l3i_comp_10_g0_kind == "buffer" then __l3i_comp_10_g0_len = __l3i_comp_49_buffer.len(__l3i_comp_10_g0_src) else __l3i_comp_10_g0_len = #__l3i_comp_10_g0_src end if __l3i_comp_10_g0_first < 1 then __l3i_comp_10_g0_first = 1 end if __l3i_comp_10_g0_last > __l3i_comp_10_g0_len then __l3i_comp_10_g0_last = __l3i_comp_10_g0_len end local __l3i_comp_10_g0_n = 0 if __l3i_comp_10_g0_last >= __l3i_comp_10_g0_first then __l3i_comp_10_g0_n = __l3i_comp_10_g0_last - __l3i_comp_10_g0_first + 1 end if __l3i_comp_10_g0_kind == "buffer" then for __l3i_comp_10_g0_i = __l3i_comp_10_g0_first, __l3i_comp_10_g0_last do local x = __l3i_comp_49_buffer.readu8(__l3i_comp_10_g0_src, __l3i_comp_10_g0_i - 1) if x > 1 then local __l3i_comp_10_value = x > 200 if __l3i_comp_10_value == nil then __l3i_comp_49_error("L3i comprehension projection produced nil; filter nil explicitly") end if __l3i_comp_10_value then return true end end end else for __l3i_comp_10_g0_i = __l3i_comp_10_g0_first, __l3i_comp_10_g0_last do local x = __l3i_comp_10_g0_src[__l3i_comp_10_g0_i] if x > 1 then local __l3i_comp_10_value = x > 200 if __l3i_comp_10_value == nil then __l3i_comp_49_error("L3i comprehension projection produced nil; filter nil explicitly") end if __l3i_comp_10_value then return true end end end end return false end)()
+local __l3i_comp_49_error = error local __l3i_comp_49_typeof = typeof local __l3i_comp_49_buffer = buffer return (function() local __l3i_comp_10_g0_src = buf local __l3i_comp_10_g0_first = a local __l3i_comp_10_g0_last = b local __l3i_comp_10_g0_kind = __l3i_comp_49_typeof(__l3i_comp_10_g0_src) if __l3i_comp_10_g0_kind ~= "table" and __l3i_comp_10_g0_kind ~= "buffer" then __l3i_comp_49_error("JSL slice source must be a table or buffer") end if __l3i_comp_49_typeof(__l3i_comp_10_g0_first) ~= "number" or __l3i_comp_10_g0_first % 1 ~= 0 then __l3i_comp_49_error("JSL slice first bound must be a finite integer") end if __l3i_comp_49_typeof(__l3i_comp_10_g0_last) ~= "number" or __l3i_comp_10_g0_last % 1 ~= 0 then __l3i_comp_49_error("JSL slice last bound must be a finite integer") end local __l3i_comp_10_g0_len = 0 if __l3i_comp_10_g0_kind == "buffer" then __l3i_comp_10_g0_len = __l3i_comp_49_buffer.len(__l3i_comp_10_g0_src) else __l3i_comp_10_g0_len = #__l3i_comp_10_g0_src end if __l3i_comp_10_g0_first < 1 then __l3i_comp_10_g0_first = 1 end if __l3i_comp_10_g0_last > __l3i_comp_10_g0_len then __l3i_comp_10_g0_last = __l3i_comp_10_g0_len end local __l3i_comp_10_g0_n = 0 if __l3i_comp_10_g0_last >= __l3i_comp_10_g0_first then __l3i_comp_10_g0_n = __l3i_comp_10_g0_last - __l3i_comp_10_g0_first + 1 end if __l3i_comp_10_g0_kind == "buffer" then for __l3i_comp_10_g0_i = __l3i_comp_10_g0_first, __l3i_comp_10_g0_last do local x = __l3i_comp_49_buffer.readu8(__l3i_comp_10_g0_src, __l3i_comp_10_g0_i - 1) if x > 1 then if (x > 200) then return true end end end else for __l3i_comp_10_g0_i = __l3i_comp_10_g0_first, __l3i_comp_10_g0_last do local x = __l3i_comp_10_g0_src[__l3i_comp_10_g0_i] if x > 1 then if (x > 200) then return true end end end end return false end)()
 --prelude 3
 --segment 0 106 10 49 synthetic
 --segment 106 113 0 7 copied
@@ -1189,23 +1189,23 @@ local __l3i_comp_49_error = error local __l3i_comp_49_typeof = typeof local __l3
 --segment 1516 1519 29 37 synthetic
 --segment 1519 1524 32 37 copied
 --segment 1524 1530 32 37 synthetic
---segment 1530 1558 41 48 synthetic
---segment 1558 1565 41 48 copied
---segment 1565 1737 41 48 synthetic
---segment 1737 1750 48 49 synthetic
---segment 1750 1830 11 28 synthetic
---segment 1830 1831 15 16 copied
---segment 1831 1875 11 28 synthetic
---segment 1875 1878 29 37 synthetic
---segment 1878 1883 32 37 copied
---segment 1883 1889 32 37 synthetic
---segment 1889 1917 41 48 synthetic
---segment 1917 1924 41 48 copied
---segment 1924 2096 41 48 synthetic
---segment 2096 2127 48 49 synthetic
---site 0 call=113,2127 projection=1917,1924
---clause binding=1438,1439 binding=1830,1831 expression=113,113 sliceSource=154,157 sliceFirst=189,190 sliceLast=221,222
---clause binding=113,113 expression=1878,1883
+--segment 1530 1534 41 48 synthetic
+--segment 1534 1541 41 48 copied
+--segment 1541 1564 41 48 synthetic
+--segment 1564 1577 48 49 synthetic
+--segment 1577 1657 11 28 synthetic
+--segment 1657 1658 15 16 copied
+--segment 1658 1702 11 28 synthetic
+--segment 1702 1705 29 37 synthetic
+--segment 1705 1710 32 37 copied
+--segment 1710 1716 32 37 synthetic
+--segment 1716 1720 41 48 synthetic
+--segment 1720 1727 41 48 copied
+--segment 1727 1750 41 48 synthetic
+--segment 1750 1781 48 49 synthetic
+--site 0 call=113,1781 projection=1720,1727
+--clause binding=1438,1439 binding=1657,1658 expression=113,113 sliceSource=154,157 sliceFirst=189,190 sliceLast=221,222
+--clause binding=113,113 expression=1705,1710
 ==== data_all_projection_is_scalar
 return all[for x in buf[a:b] => x]
 ----
@@ -1242,7 +1242,7 @@ local __l3i_comp_34_error = error local __l3i_comp_34_typeof = typeof local __l3
 ==== typed_slice_generator
 return [for v in samples[a:b, "f32"] => v * 2]
 ----
-local __l3i_comp_46_error = error local __l3i_comp_46_typeof = typeof local __l3i_comp_46_buffer = buffer local __l3i_comp_46_table_create = table.create return (function() local __l3i_comp_7_g0_src = samples local __l3i_comp_7_g0_first = a local __l3i_comp_7_g0_last = b if __l3i_comp_46_typeof(__l3i_comp_7_g0_src) ~= "buffer" then __l3i_comp_46_error("JSL typed slice source must be a buffer") end if __l3i_comp_46_typeof(__l3i_comp_7_g0_first) ~= "number" or __l3i_comp_7_g0_first % 1 ~= 0 then __l3i_comp_46_error("JSL slice first bound must be a finite integer") end if __l3i_comp_46_typeof(__l3i_comp_7_g0_last) ~= "number" or __l3i_comp_7_g0_last % 1 ~= 0 then __l3i_comp_46_error("JSL slice last bound must be a finite integer") end local __l3i_comp_7_g0_len = (if __l3i_comp_46_buffer.len(__l3i_comp_7_g0_src) - 4 < 0 then 0 else (__l3i_comp_46_buffer.len(__l3i_comp_7_g0_src) - 4) // 4 + 1) if __l3i_comp_7_g0_first < 1 then __l3i_comp_7_g0_first = 1 end if __l3i_comp_7_g0_last > __l3i_comp_7_g0_len then __l3i_comp_7_g0_last = __l3i_comp_7_g0_len end local __l3i_comp_7_g0_n = 0 if __l3i_comp_7_g0_last >= __l3i_comp_7_g0_first then __l3i_comp_7_g0_n = __l3i_comp_7_g0_last - __l3i_comp_7_g0_first + 1 end local __l3i_comp_7_out = __l3i_comp_46_table_create(__l3i_comp_7_g0_n) :: typeof({}) local __l3i_comp_7_n = 0 for __l3i_comp_7_g0_i = __l3i_comp_7_g0_first, __l3i_comp_7_g0_last do local v = __l3i_comp_46_buffer.readf32(__l3i_comp_7_g0_src, (__l3i_comp_7_g0_i - 1) * 4) local __l3i_comp_7_value = v * 2 if __l3i_comp_7_value == nil then __l3i_comp_46_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end return __l3i_comp_7_out end)()
+local __l3i_comp_46_error = error local __l3i_comp_46_typeof = typeof local __l3i_comp_46_buffer = buffer local __l3i_comp_46_table_create = table.create return (function() local __l3i_comp_7_g0_src = samples local __l3i_comp_7_g0_first = a local __l3i_comp_7_g0_last = b if __l3i_comp_46_typeof(__l3i_comp_7_g0_src) ~= "buffer" then __l3i_comp_46_error("JSL typed slice source must be a buffer") end if __l3i_comp_46_typeof(__l3i_comp_7_g0_first) ~= "number" or __l3i_comp_7_g0_first % 1 ~= 0 then __l3i_comp_46_error("JSL slice first bound must be a finite integer") end if __l3i_comp_46_typeof(__l3i_comp_7_g0_last) ~= "number" or __l3i_comp_7_g0_last % 1 ~= 0 then __l3i_comp_46_error("JSL slice last bound must be a finite integer") end local __l3i_comp_7_g0_len = (if __l3i_comp_46_buffer.len(__l3i_comp_7_g0_src) - 4 < 0 then 0 else (__l3i_comp_46_buffer.len(__l3i_comp_7_g0_src) - 4) // 4 + 1) if __l3i_comp_7_g0_first < 1 then __l3i_comp_7_g0_first = 1 end if __l3i_comp_7_g0_last > __l3i_comp_7_g0_len then __l3i_comp_7_g0_last = __l3i_comp_7_g0_len end local __l3i_comp_7_g0_n = 0 if __l3i_comp_7_g0_last >= __l3i_comp_7_g0_first then __l3i_comp_7_g0_n = __l3i_comp_7_g0_last - __l3i_comp_7_g0_first + 1 end local __l3i_comp_7_out = __l3i_comp_46_table_create(__l3i_comp_7_g0_n) :: typeof({}) local __l3i_comp_7_n = 0 for __l3i_comp_7_g0_i = __l3i_comp_7_g0_first, __l3i_comp_7_g0_last do local v = __l3i_comp_46_buffer.readf32(__l3i_comp_7_g0_src, (__l3i_comp_7_g0_i - 1) * 4) local __l3i_comp_7_value = v * 2 __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end return __l3i_comp_7_out end)()
 --prelude 4
 --segment 0 154 7 46 synthetic
 --segment 154 161 0 7 copied
@@ -1261,14 +1261,14 @@ local __l3i_comp_46_error = error local __l3i_comp_46_typeof = typeof local __l3
 --segment 1407 1489 27 28 synthetic
 --segment 1489 1516 40 45 synthetic
 --segment 1516 1521 40 45 copied
---segment 1521 1722 40 45 synthetic
---segment 1722 1756 45 46 synthetic
---site 0 call=161,1756 projection=1516,1521
+--segment 1521 1596 40 45 synthetic
+--segment 1596 1630 45 46 synthetic
+--site 0 call=161,1630 projection=1516,1521
 --clause binding=1406,1407 expression=161,161 sliceSource=201,208 sliceFirst=239,240 sliceLast=270,271
 ==== typed_slice_strided_sum
 return sum[for vy in bodies[1:n, "f32@16"] => vy]
 ----
-local __l3i_comp_49_error = error local __l3i_comp_49_typeof = typeof local __l3i_comp_49_data = __l3i_data local __l3i_comp_49_data_f32_16: dream_data_Kind_f32 = if __l3i_comp_49_data then __l3i_comp_49_data.f32(16) else nil local __l3i_comp_49_buffer = buffer return (function() local __l3i_comp_10_g0_src = bodies local __l3i_comp_10_g0_first = 1 local __l3i_comp_10_g0_last = n if __l3i_comp_49_typeof(__l3i_comp_10_g0_src) ~= "buffer" then __l3i_comp_49_error("JSL typed slice source must be a buffer") end if __l3i_comp_49_typeof(__l3i_comp_10_g0_last) ~= "number" or __l3i_comp_10_g0_last % 1 ~= 0 then __l3i_comp_49_error("JSL slice last bound must be a finite integer") end local __l3i_comp_10_g0_len = (if __l3i_comp_49_buffer.len(__l3i_comp_10_g0_src) - 4 < 0 then 0 else (__l3i_comp_49_buffer.len(__l3i_comp_10_g0_src) - 4) // 16 + 1) if __l3i_comp_10_g0_first < 1 then __l3i_comp_10_g0_first = 1 end if __l3i_comp_10_g0_last > __l3i_comp_10_g0_len then __l3i_comp_10_g0_last = __l3i_comp_10_g0_len end local __l3i_comp_10_g0_n = 0 if __l3i_comp_10_g0_last >= __l3i_comp_10_g0_first then __l3i_comp_10_g0_n = __l3i_comp_10_g0_last - __l3i_comp_10_g0_first + 1 end local __l3i_comp_10_sum = 0 if __l3i_comp_49_data then if __l3i_comp_10_g0_n > 0 then if __l3i_comp_10_g0_n > 4096 then __l3i_comp_10_sum = __l3i_comp_49_data.sum(__l3i_comp_10_g0_src, "f32@16", (__l3i_comp_10_g0_first - 1) * 16, __l3i_comp_10_g0_n) else __l3i_comp_10_sum = __l3i_comp_49_data_f32_16:sum(__l3i_comp_10_g0_src, (__l3i_comp_10_g0_first - 1) * 16, __l3i_comp_10_g0_n) end end else for __l3i_comp_10_g0_i = __l3i_comp_10_g0_first, __l3i_comp_10_g0_last do local vy = __l3i_comp_49_buffer.readf32(__l3i_comp_10_g0_src, (__l3i_comp_10_g0_i - 1) * 16) local __l3i_comp_10_value = vy if __l3i_comp_10_value == nil then __l3i_comp_49_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_10_sum += __l3i_comp_10_value end end return __l3i_comp_10_sum end)()
+local __l3i_comp_49_error = error local __l3i_comp_49_typeof = typeof local __l3i_comp_49_data = __l3i_data local __l3i_comp_49_data_f32_16: dream_data_Kind_f32 = if __l3i_comp_49_data then __l3i_comp_49_data.f32(16) else nil local __l3i_comp_49_buffer = buffer return (function() local __l3i_comp_10_g0_src = bodies local __l3i_comp_10_g0_first = 1 local __l3i_comp_10_g0_last = n if __l3i_comp_49_typeof(__l3i_comp_10_g0_src) ~= "buffer" then __l3i_comp_49_error("JSL typed slice source must be a buffer") end if __l3i_comp_49_typeof(__l3i_comp_10_g0_last) ~= "number" or __l3i_comp_10_g0_last % 1 ~= 0 then __l3i_comp_49_error("JSL slice last bound must be a finite integer") end local __l3i_comp_10_g0_len = (if __l3i_comp_49_buffer.len(__l3i_comp_10_g0_src) - 4 < 0 then 0 else (__l3i_comp_49_buffer.len(__l3i_comp_10_g0_src) - 4) // 16 + 1) if __l3i_comp_10_g0_first < 1 then __l3i_comp_10_g0_first = 1 end if __l3i_comp_10_g0_last > __l3i_comp_10_g0_len then __l3i_comp_10_g0_last = __l3i_comp_10_g0_len end local __l3i_comp_10_g0_n = 0 if __l3i_comp_10_g0_last >= __l3i_comp_10_g0_first then __l3i_comp_10_g0_n = __l3i_comp_10_g0_last - __l3i_comp_10_g0_first + 1 end local __l3i_comp_10_sum = 0 if __l3i_comp_49_data then if __l3i_comp_10_g0_n > 0 then if __l3i_comp_10_g0_n > 4096 then __l3i_comp_10_sum = __l3i_comp_49_data.sum(__l3i_comp_10_g0_src, "f32@16", (__l3i_comp_10_g0_first - 1) * 16, __l3i_comp_10_g0_n) else __l3i_comp_10_sum = __l3i_comp_49_data_f32_16:sum(__l3i_comp_10_g0_src, (__l3i_comp_10_g0_first - 1) * 16, __l3i_comp_10_g0_n) end end else for __l3i_comp_10_g0_i = __l3i_comp_10_g0_first, __l3i_comp_10_g0_last do local vy = __l3i_comp_49_buffer.readf32(__l3i_comp_10_g0_src, (__l3i_comp_10_g0_i - 1) * 16) local __l3i_comp_10_value = vy __l3i_comp_10_sum += __l3i_comp_10_value end end return __l3i_comp_10_sum end)()
 --prelude 5
 --segment 0 262 10 49 synthetic
 --segment 262 269 0 7 copied
@@ -1286,16 +1286,16 @@ local __l3i_comp_49_error = error local __l3i_comp_49_typeof = typeof local __l3
 --segment 1653 1738 30 31 synthetic
 --segment 1738 1766 46 48 synthetic
 --segment 1766 1768 46 48 copied
---segment 1768 1937 46 48 synthetic
---segment 1937 1976 48 49 synthetic
---site 0 call=269,1976 projection=1766,1768
+--segment 1768 1810 46 48 synthetic
+--segment 1810 1849 48 49 synthetic
+--site 0 call=269,1849 projection=1766,1768
 --clause binding=1651,1653 expression=269,269 sliceSource=310,316 sliceFirst=348,349 sliceLast=380,381
 ==== typed_slice_count_local
 local limit = 0.5
 return #[for v in samples[a:b, "f32"] if v > limit => v]
 ----
 local __l3i_comp_74_error = error local __l3i_comp_74_typeof = typeof local __l3i_comp_74_data = __l3i_data local __l3i_comp_74_data_f32: dream_data_Kind_f32 = if __l3i_comp_74_data then __l3i_comp_74_data.f32() else nil local __l3i_comp_74_buffer = buffer local limit = 0.5
-return (function() local __l3i_comp_26_g0_src = samples local __l3i_comp_26_g0_first = a local __l3i_comp_26_g0_last = b if __l3i_comp_74_typeof(__l3i_comp_26_g0_src) ~= "buffer" then __l3i_comp_74_error("JSL typed slice source must be a buffer") end if __l3i_comp_74_typeof(__l3i_comp_26_g0_first) ~= "number" or __l3i_comp_26_g0_first % 1 ~= 0 then __l3i_comp_74_error("JSL slice first bound must be a finite integer") end if __l3i_comp_74_typeof(__l3i_comp_26_g0_last) ~= "number" or __l3i_comp_26_g0_last % 1 ~= 0 then __l3i_comp_74_error("JSL slice last bound must be a finite integer") end local __l3i_comp_26_g0_len = (if __l3i_comp_74_buffer.len(__l3i_comp_26_g0_src) - 4 < 0 then 0 else (__l3i_comp_74_buffer.len(__l3i_comp_26_g0_src) - 4) // 4 + 1) if __l3i_comp_26_g0_first < 1 then __l3i_comp_26_g0_first = 1 end if __l3i_comp_26_g0_last > __l3i_comp_26_g0_len then __l3i_comp_26_g0_last = __l3i_comp_26_g0_len end local __l3i_comp_26_g0_n = 0 if __l3i_comp_26_g0_last >= __l3i_comp_26_g0_first then __l3i_comp_26_g0_n = __l3i_comp_26_g0_last - __l3i_comp_26_g0_first + 1 end local __l3i_comp_26_n = 0 if __l3i_comp_74_data and __l3i_comp_74_typeof(limit) == "number" then if __l3i_comp_26_g0_n > 0 then __l3i_comp_26_n = __l3i_comp_74_data_f32:countGt(__l3i_comp_26_g0_src, (__l3i_comp_26_g0_first - 1) * 4, __l3i_comp_26_g0_n, limit) end else for __l3i_comp_26_g0_i = __l3i_comp_26_g0_first, __l3i_comp_26_g0_last do local v = __l3i_comp_74_buffer.readf32(__l3i_comp_26_g0_src, (__l3i_comp_26_g0_i - 1) * 4) if v > limit then local __l3i_comp_26_value = v if __l3i_comp_26_value == nil then __l3i_comp_74_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_26_n += 1 end end end return __l3i_comp_26_n end)()
+return (function() local __l3i_comp_26_g0_src = samples local __l3i_comp_26_g0_first = a local __l3i_comp_26_g0_last = b if __l3i_comp_74_typeof(__l3i_comp_26_g0_src) ~= "buffer" then __l3i_comp_74_error("JSL typed slice source must be a buffer") end if __l3i_comp_74_typeof(__l3i_comp_26_g0_first) ~= "number" or __l3i_comp_26_g0_first % 1 ~= 0 then __l3i_comp_74_error("JSL slice first bound must be a finite integer") end if __l3i_comp_74_typeof(__l3i_comp_26_g0_last) ~= "number" or __l3i_comp_26_g0_last % 1 ~= 0 then __l3i_comp_74_error("JSL slice last bound must be a finite integer") end local __l3i_comp_26_g0_len = (if __l3i_comp_74_buffer.len(__l3i_comp_26_g0_src) - 4 < 0 then 0 else (__l3i_comp_74_buffer.len(__l3i_comp_26_g0_src) - 4) // 4 + 1) if __l3i_comp_26_g0_first < 1 then __l3i_comp_26_g0_first = 1 end if __l3i_comp_26_g0_last > __l3i_comp_26_g0_len then __l3i_comp_26_g0_last = __l3i_comp_26_g0_len end local __l3i_comp_26_g0_n = 0 if __l3i_comp_26_g0_last >= __l3i_comp_26_g0_first then __l3i_comp_26_g0_n = __l3i_comp_26_g0_last - __l3i_comp_26_g0_first + 1 end local __l3i_comp_26_n = 0 if __l3i_comp_74_data and __l3i_comp_74_typeof(limit) == "number" then if __l3i_comp_26_g0_n > 0 then __l3i_comp_26_n = __l3i_comp_74_data_f32:countGt(__l3i_comp_26_g0_src, (__l3i_comp_26_g0_first - 1) * 4, __l3i_comp_26_g0_n, limit) end else for __l3i_comp_26_g0_i = __l3i_comp_26_g0_first, __l3i_comp_26_g0_last do local v = __l3i_comp_74_buffer.readf32(__l3i_comp_26_g0_src, (__l3i_comp_26_g0_i - 1) * 4) if v > limit then local __l3i_comp_26_value = v __l3i_comp_26_n += 1 end end end return __l3i_comp_26_n end)()
 --prelude 5
 --segment 0 257 26 74 synthetic
 --segment 257 282 0 25 copied
@@ -1317,15 +1317,15 @@ return (function() local __l3i_comp_26_g0_src = samples local __l3i_comp_26_g0_f
 --segment 1809 1815 59 68 synthetic
 --segment 1815 1843 72 73 synthetic
 --segment 1843 1844 72 73 copied
---segment 1844 1993 72 73 synthetic
---segment 1993 2034 73 74 synthetic
---site 0 call=282,2034 projection=1843,1844
+--segment 1844 1866 72 73 synthetic
+--segment 1866 1907 73 74 synthetic
+--site 0 call=282,1907 projection=1843,1844
 --clause binding=1712,1713 expression=282,282 sliceSource=323,330 sliceFirst=362,363 sliceLast=394,395
 --clause binding=282,282 expression=1800,1809
 ==== typed_slice_any
 return any[for id in ids[1:n, "u32"] => id == 7]
 ----
-local __l3i_comp_48_error = error local __l3i_comp_48_typeof = typeof local __l3i_comp_48_data = __l3i_data local __l3i_comp_48_data_u32: dream_data_Kind_u32 = if __l3i_comp_48_data then __l3i_comp_48_data.u32() else nil local __l3i_comp_48_buffer = buffer return (function() local __l3i_comp_10_g0_src = ids local __l3i_comp_10_g0_first = 1 local __l3i_comp_10_g0_last = n if __l3i_comp_48_typeof(__l3i_comp_10_g0_src) ~= "buffer" then __l3i_comp_48_error("JSL typed slice source must be a buffer") end if __l3i_comp_48_typeof(__l3i_comp_10_g0_last) ~= "number" or __l3i_comp_10_g0_last % 1 ~= 0 then __l3i_comp_48_error("JSL slice last bound must be a finite integer") end local __l3i_comp_10_g0_len = (if __l3i_comp_48_buffer.len(__l3i_comp_10_g0_src) - 4 < 0 then 0 else (__l3i_comp_48_buffer.len(__l3i_comp_10_g0_src) - 4) // 4 + 1) if __l3i_comp_10_g0_first < 1 then __l3i_comp_10_g0_first = 1 end if __l3i_comp_10_g0_last > __l3i_comp_10_g0_len then __l3i_comp_10_g0_last = __l3i_comp_10_g0_len end local __l3i_comp_10_g0_n = 0 if __l3i_comp_10_g0_last >= __l3i_comp_10_g0_first then __l3i_comp_10_g0_n = __l3i_comp_10_g0_last - __l3i_comp_10_g0_first + 1 end if __l3i_comp_48_data then if __l3i_comp_10_g0_n > 0 then return __l3i_comp_48_data_u32:anyEq(__l3i_comp_10_g0_src, (__l3i_comp_10_g0_first - 1) * 4, __l3i_comp_10_g0_n, 7) end else for __l3i_comp_10_g0_i = __l3i_comp_10_g0_first, __l3i_comp_10_g0_last do local id = __l3i_comp_48_buffer.readu32(__l3i_comp_10_g0_src, (__l3i_comp_10_g0_i - 1) * 4) local __l3i_comp_10_value = id == 7 if __l3i_comp_10_value == nil then __l3i_comp_48_error("L3i comprehension projection produced nil; filter nil explicitly") end if __l3i_comp_10_value then return true end end end return false end)()
+local __l3i_comp_48_error = error local __l3i_comp_48_typeof = typeof local __l3i_comp_48_data = __l3i_data local __l3i_comp_48_data_u32: dream_data_Kind_u32 = if __l3i_comp_48_data then __l3i_comp_48_data.u32() else nil local __l3i_comp_48_buffer = buffer return (function() local __l3i_comp_10_g0_src = ids local __l3i_comp_10_g0_first = 1 local __l3i_comp_10_g0_last = n if __l3i_comp_48_typeof(__l3i_comp_10_g0_src) ~= "buffer" then __l3i_comp_48_error("JSL typed slice source must be a buffer") end if __l3i_comp_48_typeof(__l3i_comp_10_g0_last) ~= "number" or __l3i_comp_10_g0_last % 1 ~= 0 then __l3i_comp_48_error("JSL slice last bound must be a finite integer") end local __l3i_comp_10_g0_len = (if __l3i_comp_48_buffer.len(__l3i_comp_10_g0_src) - 4 < 0 then 0 else (__l3i_comp_48_buffer.len(__l3i_comp_10_g0_src) - 4) // 4 + 1) if __l3i_comp_10_g0_first < 1 then __l3i_comp_10_g0_first = 1 end if __l3i_comp_10_g0_last > __l3i_comp_10_g0_len then __l3i_comp_10_g0_last = __l3i_comp_10_g0_len end local __l3i_comp_10_g0_n = 0 if __l3i_comp_10_g0_last >= __l3i_comp_10_g0_first then __l3i_comp_10_g0_n = __l3i_comp_10_g0_last - __l3i_comp_10_g0_first + 1 end if __l3i_comp_48_data then if __l3i_comp_10_g0_n > 0 then return __l3i_comp_48_data_u32:anyEq(__l3i_comp_10_g0_src, (__l3i_comp_10_g0_first - 1) * 4, __l3i_comp_10_g0_n, 7) end else for __l3i_comp_10_g0_i = __l3i_comp_10_g0_first, __l3i_comp_10_g0_last do local id = __l3i_comp_48_buffer.readu32(__l3i_comp_10_g0_src, (__l3i_comp_10_g0_i - 1) * 4) if (id == 7) then return true end end end return false end)()
 --prelude 5
 --segment 0 257 10 48 synthetic
 --segment 257 264 0 7 copied
@@ -1341,16 +1341,16 @@ local __l3i_comp_48_error = error local __l3i_comp_48_typeof = typeof local __l3
 --segment 504 1429 27 28 synthetic
 --segment 1429 1431 15 17 copied
 --segment 1431 1515 27 28 synthetic
---segment 1515 1543 40 47 synthetic
---segment 1543 1550 40 47 copied
---segment 1550 1722 40 47 synthetic
---segment 1722 1749 47 48 synthetic
---site 0 call=264,1749 projection=1543,1550
+--segment 1515 1519 40 47 synthetic
+--segment 1519 1526 40 47 copied
+--segment 1526 1549 40 47 synthetic
+--segment 1549 1576 47 48 synthetic
+--site 0 call=264,1576 projection=1519,1526
 --clause binding=1429,1431 expression=264,264 sliceSource=305,308 sliceFirst=340,341 sliceLast=372,373
 ==== typed_slice_nested
 return [for row in rows for v in row.data[1:4, "i16"] => v]
 ----
-local __l3i_comp_59_error = error local __l3i_comp_59_typeof = typeof local __l3i_comp_59_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = rows local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local row = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_g1_src = row.data local __l3i_comp_7_g1_first = 1 local __l3i_comp_7_g1_last = 4 if __l3i_comp_59_typeof(__l3i_comp_7_g1_src) ~= "buffer" then __l3i_comp_59_error("JSL typed slice source must be a buffer") end local __l3i_comp_7_g1_len = (if __l3i_comp_59_buffer.len(__l3i_comp_7_g1_src) - 2 < 0 then 0 else (__l3i_comp_59_buffer.len(__l3i_comp_7_g1_src) - 2) // 2 + 1) if __l3i_comp_7_g1_first < 1 then __l3i_comp_7_g1_first = 1 end if __l3i_comp_7_g1_last > __l3i_comp_7_g1_len then __l3i_comp_7_g1_last = __l3i_comp_7_g1_len end for __l3i_comp_7_g1_i = __l3i_comp_7_g1_first, __l3i_comp_7_g1_last do local v = __l3i_comp_59_buffer.readi16(__l3i_comp_7_g1_src, (__l3i_comp_7_g1_i - 1) * 2) local __l3i_comp_7_value = v if __l3i_comp_7_value == nil then __l3i_comp_59_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
+local __l3i_comp_59_error = error local __l3i_comp_59_typeof = typeof local __l3i_comp_59_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = rows local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local row = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_g1_src = row.data local __l3i_comp_7_g1_first = 1 local __l3i_comp_7_g1_last = 4 if __l3i_comp_59_typeof(__l3i_comp_7_g1_src) ~= "buffer" then __l3i_comp_59_error("JSL typed slice source must be a buffer") end local __l3i_comp_7_g1_len = (if __l3i_comp_59_buffer.len(__l3i_comp_7_g1_src) - 2 < 0 then 0 else (__l3i_comp_59_buffer.len(__l3i_comp_7_g1_src) - 2) // 2 + 1) if __l3i_comp_7_g1_first < 1 then __l3i_comp_7_g1_first = 1 end if __l3i_comp_7_g1_last > __l3i_comp_7_g1_len then __l3i_comp_7_g1_last = __l3i_comp_7_g1_len end for __l3i_comp_7_g1_i = __l3i_comp_7_g1_first, __l3i_comp_7_g1_last do local v = __l3i_comp_59_buffer.readi16(__l3i_comp_7_g1_src, (__l3i_comp_7_g1_i - 1) * 2) local __l3i_comp_7_value = v __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
 --prelude 3
 --segment 0 106 7 59 synthetic
 --segment 106 113 0 7 copied
@@ -1372,9 +1372,9 @@ local __l3i_comp_59_error = error local __l3i_comp_59_typeof = typeof local __l3
 --segment 990 1072 33 41 synthetic
 --segment 1072 1099 57 58 synthetic
 --segment 1099 1100 57 58 copied
---segment 1100 1301 57 58 synthetic
---segment 1301 1339 58 59 synthetic
---site 0 call=113,1339 projection=1099,1100
+--segment 1100 1175 57 58 synthetic
+--segment 1175 1213 58 59 synthetic
+--site 0 call=113,1213 projection=1099,1100
 --clause binding=316,319 expression=206,210
 --clause binding=989,990 expression=113,113 sliceSource=389,397 sliceFirst=428,429 sliceLast=459,460
 ==== typed_slice_standalone
@@ -1595,7 +1595,7 @@ local __l3i_comp_45_error = error local __l3i_comp_45_typeof = typeof local __l3
 ==== sink_range
 into(out)[for i in range(1, n) => i]
 ----
-local __l3i_comp_36_error = error local __l3i_comp_36_typeof = typeof local __l3i_comp_36_rawequal = rawequal local __l3i_comp_36_buffer = buffer (function() local __l3i_comp_9_into = out if __l3i_comp_36_typeof(__l3i_comp_9_into) ~= "table" then __l3i_comp_36_error("JSL sink destination must be a table") end local __l3i_comp_9_into_len = #__l3i_comp_9_into local __l3i_comp_9_n = 0 local __l3i_comp_9_g0_r0 = 1 local __l3i_comp_9_g0_r1 = n local __l3i_comp_9_g0_r2 = 1 if __l3i_comp_9_g0_r2 == 0 then __l3i_comp_36_error("JSL range step must not be zero") end for i = __l3i_comp_9_g0_r0, __l3i_comp_9_g0_r1, __l3i_comp_9_g0_r2 do local __l3i_comp_9_value = i if __l3i_comp_9_value == nil then __l3i_comp_36_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_9_n += 1 __l3i_comp_9_into[__l3i_comp_9_n] = __l3i_comp_9_value end for __l3i_comp_9_i = __l3i_comp_9_n + 1, __l3i_comp_9_into_len do __l3i_comp_9_into[__l3i_comp_9_i] = nil end return __l3i_comp_9_into end)()
+local __l3i_comp_36_error = error local __l3i_comp_36_typeof = typeof local __l3i_comp_36_rawequal = rawequal local __l3i_comp_36_buffer = buffer (function() local __l3i_comp_9_into = out if __l3i_comp_36_typeof(__l3i_comp_9_into) ~= "table" then __l3i_comp_36_error("JSL sink destination must be a table") end local __l3i_comp_9_into_len = #__l3i_comp_9_into local __l3i_comp_9_n = 0 local __l3i_comp_9_g0_r0 = 1 local __l3i_comp_9_g0_r1 = n local __l3i_comp_9_g0_r2 = 1 if __l3i_comp_9_g0_r2 == 0 then __l3i_comp_36_error("JSL range step must not be zero") end for i = __l3i_comp_9_g0_r0, __l3i_comp_9_g0_r1, __l3i_comp_9_g0_r2 do local __l3i_comp_9_value = i __l3i_comp_9_n += 1 __l3i_comp_9_into[__l3i_comp_9_n] = __l3i_comp_9_value end for __l3i_comp_9_i = __l3i_comp_9_n + 1, __l3i_comp_9_into_len do __l3i_comp_9_into[__l3i_comp_9_i] = nil end return __l3i_comp_9_into end)()
 --prelude 4
 --segment 0 146 9 36 synthetic
 --segment 146 158 0 36 synthetic
@@ -1611,9 +1611,9 @@ local __l3i_comp_36_error = error local __l3i_comp_36_typeof = typeof local __l3
 --segment 568 633 28 29 synthetic
 --segment 633 660 34 35 synthetic
 --segment 660 661 34 35 copied
---segment 661 863 34 35 synthetic
---segment 863 1008 35 36 synthetic
---site 0 call=146,1008 projection=660,661
+--segment 661 737 34 35 synthetic
+--segment 737 882 35 36 synthetic
+--site 0 call=146,882 projection=660,661
 --clause binding=567,568 expression=146,146 range=412,413 range=441,442
 ==== sink_slice
 into(out)[for x in xs[a:b] => x]
@@ -1753,7 +1753,7 @@ local __l3i_comp_55_error = error local __l3i_comp_55_typeof = typeof local __l3
 ==== sink_destination_with_comprehension
 into([for i in range(1, n) => 0])[for x in xs => x]
 ----
-local __l3i_comp_51_error = error local __l3i_comp_51_typeof = typeof local __l3i_comp_51_rawequal = rawequal local __l3i_comp_51_buffer = buffer (function() local __l3i_comp_33_into = (function() local __l3i_comp_5_out = {} local __l3i_comp_5_n = 0 local __l3i_comp_5_g0_r0 = 1 local __l3i_comp_5_g0_r1 = n local __l3i_comp_5_g0_r2 = 1 if __l3i_comp_5_g0_r2 == 0 then __l3i_comp_51_error("JSL range step must not be zero") end for i = __l3i_comp_5_g0_r0, __l3i_comp_5_g0_r1, __l3i_comp_5_g0_r2 do local __l3i_comp_5_value = 0 if __l3i_comp_5_value == nil then __l3i_comp_51_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_5_n += 1 __l3i_comp_5_out[__l3i_comp_5_n] = __l3i_comp_5_value end return __l3i_comp_5_out end)() if __l3i_comp_51_typeof(__l3i_comp_33_into) ~= "table" then __l3i_comp_51_error("JSL sink destination must be a table") end local __l3i_comp_33_into_len = #__l3i_comp_33_into local __l3i_comp_33_g0_src = xs local __l3i_comp_33_g0_len = #__l3i_comp_33_g0_src if __l3i_comp_51_rawequal(__l3i_comp_33_g0_src, __l3i_comp_33_into) then __l3i_comp_51_error("JSL sink destination must not be a pipeline source") end local __l3i_comp_33_n = 0 for __l3i_comp_33_g0_i = 1, __l3i_comp_33_g0_len do local x = __l3i_comp_33_g0_src[__l3i_comp_33_g0_i] local __l3i_comp_33_value = x if __l3i_comp_33_value == nil then __l3i_comp_51_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_33_n += 1 __l3i_comp_33_into[__l3i_comp_33_n] = __l3i_comp_33_value end for __l3i_comp_33_i = __l3i_comp_33_n + 1, __l3i_comp_33_into_len do __l3i_comp_33_into[__l3i_comp_33_i] = nil end return __l3i_comp_33_into end)()
+local __l3i_comp_51_error = error local __l3i_comp_51_typeof = typeof local __l3i_comp_51_rawequal = rawequal local __l3i_comp_51_buffer = buffer (function() local __l3i_comp_33_into = (function() local __l3i_comp_5_out = {} local __l3i_comp_5_n = 0 local __l3i_comp_5_g0_r0 = 1 local __l3i_comp_5_g0_r1 = n local __l3i_comp_5_g0_r2 = 1 if __l3i_comp_5_g0_r2 == 0 then __l3i_comp_51_error("JSL range step must not be zero") end for i = __l3i_comp_5_g0_r0, __l3i_comp_5_g0_r1, __l3i_comp_5_g0_r2 do local __l3i_comp_5_value = 0 __l3i_comp_5_n += 1 __l3i_comp_5_out[__l3i_comp_5_n] = __l3i_comp_5_value end return __l3i_comp_5_out end)() if __l3i_comp_51_typeof(__l3i_comp_33_into) ~= "table" then __l3i_comp_51_error("JSL sink destination must be a table") end local __l3i_comp_33_into_len = #__l3i_comp_33_into local __l3i_comp_33_g0_src = xs local __l3i_comp_33_g0_len = #__l3i_comp_33_g0_src if __l3i_comp_51_rawequal(__l3i_comp_33_g0_src, __l3i_comp_33_into) then __l3i_comp_51_error("JSL sink destination must not be a pipeline source") end local __l3i_comp_33_n = 0 for __l3i_comp_33_g0_i = 1, __l3i_comp_33_g0_len do local x = __l3i_comp_33_g0_src[__l3i_comp_33_g0_i] local __l3i_comp_33_value = x if __l3i_comp_33_value == nil then __l3i_comp_51_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_33_n += 1 __l3i_comp_33_into[__l3i_comp_33_n] = __l3i_comp_33_value end for __l3i_comp_33_i = __l3i_comp_33_n + 1, __l3i_comp_33_into_len do __l3i_comp_33_into[__l3i_comp_33_i] = nil end return __l3i_comp_33_into end)()
 --prelude 4
 --segment 0 146 5 32 synthetic
 --segment 146 158 0 51 synthetic
@@ -1767,26 +1767,26 @@ local __l3i_comp_51_error = error local __l3i_comp_51_typeof = typeof local __l3
 --segment 433 498 24 25 synthetic
 --segment 498 525 30 31 synthetic
 --segment 525 526 30 31 copied
---segment 526 727 30 31 synthetic
---segment 727 761 31 32 synthetic
---segment 761 937 5 32 synthetic
---segment 937 966 34 45 synthetic
---segment 966 968 43 45 copied
---segment 968 1255 43 45 synthetic
---segment 1255 1256 38 39 copied
---segment 1256 1300 43 45 synthetic
---segment 1300 1328 49 50 synthetic
---segment 1328 1329 49 50 copied
---segment 1329 1536 49 50 synthetic
---segment 1536 1687 50 51 synthetic
---site 0 call=185,761 projection=525,526
+--segment 526 601 30 31 synthetic
+--segment 601 635 31 32 synthetic
+--segment 635 811 5 32 synthetic
+--segment 811 840 34 45 synthetic
+--segment 840 842 43 45 copied
+--segment 842 1129 43 45 synthetic
+--segment 1129 1130 38 39 copied
+--segment 1130 1174 43 45 synthetic
+--segment 1174 1202 49 50 synthetic
+--segment 1202 1203 49 50 copied
+--segment 1203 1410 49 50 synthetic
+--segment 1410 1561 50 51 synthetic
+--site 0 call=185,635 projection=525,526
 --clause binding=432,433 expression=185,185 range=277,278 range=306,307
---site 1 call=146,1687 projection=1328,1329
---clause binding=1255,1256 expression=966,968
+--site 1 call=146,1561 projection=1202,1203
+--clause binding=1129,1130 expression=840,842
 ==== sink_inside_comprehension
 return [for row in rows => into(row.out)[for x in row => x]]
 ----
-local __l3i_comp_60_error = error local __l3i_comp_60_typeof = typeof local __l3i_comp_60_rawequal = rawequal local __l3i_comp_60_buffer = buffer local __l3i_comp_60_table_create = table.create return (function() local __l3i_comp_7_g0_src = rows local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_60_table_create(__l3i_comp_7_g0_len) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local row = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = (function() local __l3i_comp_40_into = row.out if __l3i_comp_60_typeof(__l3i_comp_40_into) ~= "table" then __l3i_comp_60_error("JSL sink destination must be a table") end local __l3i_comp_40_into_len = #__l3i_comp_40_into local __l3i_comp_40_g0_src = row local __l3i_comp_40_g0_len = #__l3i_comp_40_g0_src if __l3i_comp_60_rawequal(__l3i_comp_40_g0_src, __l3i_comp_40_into) then __l3i_comp_60_error("JSL sink destination must not be a pipeline source") end local __l3i_comp_40_n = 0 for __l3i_comp_40_g0_i = 1, __l3i_comp_40_g0_len do local x = __l3i_comp_40_g0_src[__l3i_comp_40_g0_i] local __l3i_comp_40_value = x if __l3i_comp_40_value == nil then __l3i_comp_60_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_40_n += 1 __l3i_comp_40_into[__l3i_comp_40_n] = __l3i_comp_40_value end for __l3i_comp_40_i = __l3i_comp_40_n + 1, __l3i_comp_40_into_len do __l3i_comp_40_into[__l3i_comp_40_i] = nil end return __l3i_comp_40_into end)() if __l3i_comp_7_value == nil then __l3i_comp_60_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value end return __l3i_comp_7_out end)()
+local __l3i_comp_60_error = error local __l3i_comp_60_typeof = typeof local __l3i_comp_60_rawequal = rawequal local __l3i_comp_60_buffer = buffer local __l3i_comp_60_table_create = table.create return (function() local __l3i_comp_7_g0_src = rows local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_60_table_create(__l3i_comp_7_g0_len) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local row = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = (function() local __l3i_comp_40_into = row.out if __l3i_comp_60_typeof(__l3i_comp_40_into) ~= "table" then __l3i_comp_60_error("JSL sink destination must be a table") end local __l3i_comp_40_into_len = #__l3i_comp_40_into local __l3i_comp_40_g0_src = row local __l3i_comp_40_g0_len = #__l3i_comp_40_g0_src if __l3i_comp_60_rawequal(__l3i_comp_40_g0_src, __l3i_comp_40_into) then __l3i_comp_60_error("JSL sink destination must not be a pipeline source") end local __l3i_comp_40_n = 0 for __l3i_comp_40_g0_i = 1, __l3i_comp_40_g0_len do local x = __l3i_comp_40_g0_src[__l3i_comp_40_g0_i] local __l3i_comp_40_value = x if __l3i_comp_40_value == nil then __l3i_comp_60_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_40_n += 1 __l3i_comp_40_into[__l3i_comp_40_n] = __l3i_comp_40_value end for __l3i_comp_40_i = __l3i_comp_40_n + 1, __l3i_comp_40_into_len do __l3i_comp_40_into[__l3i_comp_40_i] = nil end return __l3i_comp_40_into end)() __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value end return __l3i_comp_7_out end)()
 --prelude 5
 --segment 0 194 7 60 synthetic
 --segment 194 201 0 7 copied
@@ -1809,11 +1809,11 @@ local __l3i_comp_60_error = error local __l3i_comp_60_typeof = typeof local __l3
 --segment 1124 1125 57 58 copied
 --segment 1125 1332 57 58 synthetic
 --segment 1332 1483 58 59 synthetic
---segment 1483 1667 27 59 synthetic
---segment 1667 1701 59 60 synthetic
+--segment 1483 1541 27 59 synthetic
+--segment 1541 1575 59 60 synthetic
 --site 1 call=510,1483 projection=1124,1125
 --clause binding=1051,1052 expression=761,764
---site 0 call=201,1701 projection=510,1483
+--site 0 call=201,1575 projection=510,1483
 --clause binding=438,441 expression=241,245
 ==== sink_length
 return #into(out)[for x in xs => x]
@@ -2176,7 +2176,7 @@ return into(out)[for x in
 ==== range
 return [for i in range(1, n) => i]
 ----
-local __l3i_comp_34_error = error local __l3i_comp_34_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_r0 = 1 local __l3i_comp_7_g0_r1 = n local __l3i_comp_7_g0_r2 = 1 if __l3i_comp_7_g0_r2 == 0 then __l3i_comp_34_error("JSL range step must not be zero") end for i = __l3i_comp_7_g0_r0, __l3i_comp_7_g0_r1, __l3i_comp_7_g0_r2 do local __l3i_comp_7_value = i if __l3i_comp_7_value == nil then __l3i_comp_34_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end return __l3i_comp_7_out end)()
+local __l3i_comp_34_error = error local __l3i_comp_34_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_r0 = 1 local __l3i_comp_7_g0_r1 = n local __l3i_comp_7_g0_r2 = 1 if __l3i_comp_7_g0_r2 == 0 then __l3i_comp_34_error("JSL range step must not be zero") end for i = __l3i_comp_7_g0_r0, __l3i_comp_7_g0_r1, __l3i_comp_7_g0_r2 do local __l3i_comp_7_value = i __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end return __l3i_comp_7_out end)()
 --prelude 2
 --segment 0 70 7 34 synthetic
 --segment 70 77 0 7 copied
@@ -2190,14 +2190,14 @@ local __l3i_comp_34_error = error local __l3i_comp_34_buffer = buffer return (fu
 --segment 325 390 26 27 synthetic
 --segment 390 417 32 33 synthetic
 --segment 417 418 32 33 copied
---segment 418 619 32 33 synthetic
---segment 619 653 33 34 synthetic
---site 0 call=77,653 projection=417,418
+--segment 418 493 32 33 synthetic
+--segment 493 527 33 34 synthetic
+--site 0 call=77,527 projection=417,418
 --clause binding=324,325 expression=77,77 range=169,170 range=198,199
 ==== range_step
 return [for i in range(a, b, s) => i * 2]
 ----
-local __l3i_comp_41_error = error local __l3i_comp_41_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_r0 = a local __l3i_comp_7_g0_r1 = b local __l3i_comp_7_g0_r2 = s if __l3i_comp_7_g0_r2 == 0 then __l3i_comp_41_error("JSL range step must not be zero") end for i = __l3i_comp_7_g0_r0, __l3i_comp_7_g0_r1, __l3i_comp_7_g0_r2 do local __l3i_comp_7_value = i * 2 if __l3i_comp_7_value == nil then __l3i_comp_41_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end return __l3i_comp_7_out end)()
+local __l3i_comp_41_error = error local __l3i_comp_41_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_r0 = a local __l3i_comp_7_g0_r1 = b local __l3i_comp_7_g0_r2 = s if __l3i_comp_7_g0_r2 == 0 then __l3i_comp_41_error("JSL range step must not be zero") end for i = __l3i_comp_7_g0_r0, __l3i_comp_7_g0_r1, __l3i_comp_7_g0_r2 do local __l3i_comp_7_value = i * 2 __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end return __l3i_comp_7_out end)()
 --prelude 2
 --segment 0 70 7 41 synthetic
 --segment 70 77 0 7 copied
@@ -2213,14 +2213,14 @@ local __l3i_comp_41_error = error local __l3i_comp_41_buffer = buffer return (fu
 --segment 325 390 29 30 synthetic
 --segment 390 417 35 40 synthetic
 --segment 417 422 35 40 copied
---segment 422 623 35 40 synthetic
---segment 623 657 40 41 synthetic
---site 0 call=77,657 projection=417,422
+--segment 422 497 35 40 synthetic
+--segment 497 531 40 41 synthetic
+--site 0 call=77,531 projection=417,422
 --clause binding=324,325 expression=77,77 range=169,170 range=198,199 range=227,228
 ==== range_filtered
 return [for i in range(1, n) if i % 2 == 0 => i]
 ----
-local __l3i_comp_48_error = error local __l3i_comp_48_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_r0 = 1 local __l3i_comp_7_g0_r1 = n local __l3i_comp_7_g0_r2 = 1 if __l3i_comp_7_g0_r2 == 0 then __l3i_comp_48_error("JSL range step must not be zero") end for i = __l3i_comp_7_g0_r0, __l3i_comp_7_g0_r1, __l3i_comp_7_g0_r2 do if i % 2 == 0 then local __l3i_comp_7_value = i if __l3i_comp_7_value == nil then __l3i_comp_48_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
+local __l3i_comp_48_error = error local __l3i_comp_48_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_r0 = 1 local __l3i_comp_7_g0_r1 = n local __l3i_comp_7_g0_r2 = 1 if __l3i_comp_7_g0_r2 == 0 then __l3i_comp_48_error("JSL range step must not be zero") end for i = __l3i_comp_7_g0_r0, __l3i_comp_7_g0_r1, __l3i_comp_7_g0_r2 do if i % 2 == 0 then local __l3i_comp_7_value = i __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
 --prelude 2
 --segment 0 70 7 48 synthetic
 --segment 70 77 0 7 copied
@@ -2237,15 +2237,15 @@ local __l3i_comp_48_error = error local __l3i_comp_48_buffer = buffer return (fu
 --segment 403 409 32 42 synthetic
 --segment 409 436 46 47 synthetic
 --segment 436 437 46 47 copied
---segment 437 638 46 47 synthetic
---segment 638 676 47 48 synthetic
---site 0 call=77,676 projection=436,437
+--segment 437 512 46 47 synthetic
+--segment 512 550 47 48 synthetic
+--site 0 call=77,550 projection=436,437
 --clause binding=324,325 expression=77,77 range=169,170 range=198,199
 --clause binding=77,77 expression=393,403
 ==== range_count
 return #[for i in range(1, n) => i]
 ----
-local __l3i_comp_35_error = error local __l3i_comp_35_buffer = buffer return (function() local __l3i_comp_8_n = 0 local __l3i_comp_8_g0_r0 = 1 local __l3i_comp_8_g0_r1 = n local __l3i_comp_8_g0_r2 = 1 if __l3i_comp_8_g0_r2 == 0 then __l3i_comp_35_error("JSL range step must not be zero") end for i = __l3i_comp_8_g0_r0, __l3i_comp_8_g0_r1, __l3i_comp_8_g0_r2 do local __l3i_comp_8_value = i if __l3i_comp_8_value == nil then __l3i_comp_35_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_8_n += 1 end return __l3i_comp_8_n end)()
+local __l3i_comp_35_error = error local __l3i_comp_35_buffer = buffer return (function() local __l3i_comp_8_n = 0 local __l3i_comp_8_g0_r0 = 1 local __l3i_comp_8_g0_r1 = n local __l3i_comp_8_g0_r2 = 1 if __l3i_comp_8_g0_r2 == 0 then __l3i_comp_35_error("JSL range step must not be zero") end for i = __l3i_comp_8_g0_r0, __l3i_comp_8_g0_r1, __l3i_comp_8_g0_r2 do local __l3i_comp_8_value = i __l3i_comp_8_n += 1 end return __l3i_comp_8_n end)()
 --prelude 2
 --segment 0 70 8 35 synthetic
 --segment 70 77 0 7 copied
@@ -2259,14 +2259,14 @@ local __l3i_comp_35_error = error local __l3i_comp_35_buffer = buffer return (fu
 --segment 297 362 27 28 synthetic
 --segment 362 389 33 34 synthetic
 --segment 389 390 33 34 copied
---segment 390 537 33 34 synthetic
---segment 537 569 34 35 synthetic
---site 0 call=77,569 projection=389,390
+--segment 390 411 33 34 synthetic
+--segment 411 443 34 35 synthetic
+--site 0 call=77,443 projection=389,390
 --clause binding=296,297 expression=77,77 range=141,142 range=170,171
 ==== range_sum
 return sum[for i in range(1, n, 2) => i]
 ----
-local __l3i_comp_40_error = error local __l3i_comp_40_buffer = buffer return (function() local __l3i_comp_10_sum = 0 local __l3i_comp_10_g0_r0 = 1 local __l3i_comp_10_g0_r1 = n local __l3i_comp_10_g0_r2 = 2 if __l3i_comp_10_g0_r2 == 0 then __l3i_comp_40_error("JSL range step must not be zero") end for i = __l3i_comp_10_g0_r0, __l3i_comp_10_g0_r1, __l3i_comp_10_g0_r2 do local __l3i_comp_10_value = i if __l3i_comp_10_value == nil then __l3i_comp_40_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_10_sum += __l3i_comp_10_value end return __l3i_comp_10_sum end)()
+local __l3i_comp_40_error = error local __l3i_comp_40_buffer = buffer return (function() local __l3i_comp_10_sum = 0 local __l3i_comp_10_g0_r0 = 1 local __l3i_comp_10_g0_r1 = n local __l3i_comp_10_g0_r2 = 2 if __l3i_comp_10_g0_r2 == 0 then __l3i_comp_40_error("JSL range step must not be zero") end for i = __l3i_comp_10_g0_r0, __l3i_comp_10_g0_r1, __l3i_comp_10_g0_r2 do local __l3i_comp_10_value = i __l3i_comp_10_sum += __l3i_comp_10_value end return __l3i_comp_10_sum end)()
 --prelude 2
 --segment 0 70 10 40 synthetic
 --segment 70 77 0 7 copied
@@ -2282,14 +2282,14 @@ local __l3i_comp_40_error = error local __l3i_comp_40_buffer = buffer return (fu
 --segment 304 372 32 33 synthetic
 --segment 372 400 38 39 synthetic
 --segment 400 401 38 39 copied
---segment 401 570 38 39 synthetic
---segment 570 605 39 40 synthetic
---site 0 call=77,605 projection=400,401
+--segment 401 443 38 39 synthetic
+--segment 443 478 39 40 synthetic
+--site 0 call=77,478 projection=400,401
 --clause binding=303,304 expression=77,77 range=145,146 range=175,176 range=205,206
 ==== enumerate
 return [for i, v in enumerate(xs) => i + v]
 ----
-local __l3i_comp_43_error = error local __l3i_comp_43_buffer = buffer local __l3i_comp_43_table_create = table.create return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_43_table_create(__l3i_comp_7_g0_len) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local i, v = __l3i_comp_7_g0_i, __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = i + v if __l3i_comp_7_value == nil then __l3i_comp_43_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value end return __l3i_comp_7_out end)()
+local __l3i_comp_43_error = error local __l3i_comp_43_buffer = buffer local __l3i_comp_43_table_create = table.create return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_43_table_create(__l3i_comp_7_g0_len) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local i, v = __l3i_comp_7_g0_i, __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = i + v __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_43_error("L3i comprehension projection produced nil; filter nil explicitly") end end return __l3i_comp_7_out end)()
 --prelude 3
 --segment 0 118 7 43 synthetic
 --segment 118 125 0 7 copied
@@ -2310,7 +2310,7 @@ local __l3i_comp_43_error = error local __l3i_comp_43_buffer = buffer local __l3
 ==== enumerate_filtered
 return [for i, v in enumerate(xs) if i > 1 => v]
 ----
-local __l3i_comp_48_error = error local __l3i_comp_48_buffer = buffer local __l3i_comp_48_table_create = table.create return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_48_table_create(__l3i_comp_7_g0_len) :: typeof({}) local __l3i_comp_7_n = 0 for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local i, v = __l3i_comp_7_g0_i, __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] if i > 1 then local __l3i_comp_7_value = v if __l3i_comp_7_value == nil then __l3i_comp_48_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
+local __l3i_comp_48_error = error local __l3i_comp_48_buffer = buffer local __l3i_comp_48_table_create = table.create return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_48_table_create(__l3i_comp_7_g0_len) :: typeof({}) local __l3i_comp_7_n = 0 for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local i, v = __l3i_comp_7_g0_i, __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] if i > 1 then local __l3i_comp_7_value = v __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_48_error("L3i comprehension projection produced nil; filter nil explicitly") end end end return __l3i_comp_7_out end)()
 --prelude 3
 --segment 0 118 7 48 synthetic
 --segment 118 125 0 7 copied
@@ -2356,7 +2356,7 @@ local __l3i_comp_46_error = error local __l3i_comp_46_buffer = buffer return (fu
 ==== zip_shortest
 return [for a, b in zipShortest(xs, ys) => a + b]
 ----
-local __l3i_comp_49_error = error local __l3i_comp_49_buffer = buffer local __l3i_comp_49_table_create = table.create return (function() local __l3i_comp_7_g0_src0 = xs local __l3i_comp_7_g0_len0 = #__l3i_comp_7_g0_src0 local __l3i_comp_7_g0_src1 = ys local __l3i_comp_7_g0_len1 = #__l3i_comp_7_g0_src1 local __l3i_comp_7_g0_n = __l3i_comp_7_g0_len0 if __l3i_comp_7_g0_len1 < __l3i_comp_7_g0_n then __l3i_comp_7_g0_n = __l3i_comp_7_g0_len1 end local __l3i_comp_7_out = __l3i_comp_49_table_create(__l3i_comp_7_g0_n) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_n do local a, b = __l3i_comp_7_g0_src0[__l3i_comp_7_g0_i], __l3i_comp_7_g0_src1[__l3i_comp_7_g0_i] local __l3i_comp_7_value = a + b if __l3i_comp_7_value == nil then __l3i_comp_49_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value end return __l3i_comp_7_out end)()
+local __l3i_comp_49_error = error local __l3i_comp_49_buffer = buffer local __l3i_comp_49_table_create = table.create return (function() local __l3i_comp_7_g0_src0 = xs local __l3i_comp_7_g0_len0 = #__l3i_comp_7_g0_src0 local __l3i_comp_7_g0_src1 = ys local __l3i_comp_7_g0_len1 = #__l3i_comp_7_g0_src1 local __l3i_comp_7_g0_n = __l3i_comp_7_g0_len0 if __l3i_comp_7_g0_len1 < __l3i_comp_7_g0_n then __l3i_comp_7_g0_n = __l3i_comp_7_g0_len1 end local __l3i_comp_7_out = __l3i_comp_49_table_create(__l3i_comp_7_g0_n) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_n do local a, b = __l3i_comp_7_g0_src0[__l3i_comp_7_g0_i], __l3i_comp_7_g0_src1[__l3i_comp_7_g0_i] local __l3i_comp_7_value = a + b __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_49_error("L3i comprehension projection produced nil; filter nil explicitly") end end return __l3i_comp_7_out end)()
 --prelude 3
 --segment 0 118 7 49 synthetic
 --segment 118 125 0 7 copied
@@ -2379,7 +2379,7 @@ local __l3i_comp_49_error = error local __l3i_comp_49_buffer = buffer local __l3
 ==== zip_three
 return [for a, b, c in zipShortest(xs, ys, zs) => a + b + c]
 ----
-local __l3i_comp_60_error = error local __l3i_comp_60_buffer = buffer local __l3i_comp_60_table_create = table.create return (function() local __l3i_comp_7_g0_src0 = xs local __l3i_comp_7_g0_len0 = #__l3i_comp_7_g0_src0 local __l3i_comp_7_g0_src1 = ys local __l3i_comp_7_g0_len1 = #__l3i_comp_7_g0_src1 local __l3i_comp_7_g0_src2 = zs local __l3i_comp_7_g0_len2 = #__l3i_comp_7_g0_src2 local __l3i_comp_7_g0_n = __l3i_comp_7_g0_len0 if __l3i_comp_7_g0_len1 < __l3i_comp_7_g0_n then __l3i_comp_7_g0_n = __l3i_comp_7_g0_len1 end if __l3i_comp_7_g0_len2 < __l3i_comp_7_g0_n then __l3i_comp_7_g0_n = __l3i_comp_7_g0_len2 end local __l3i_comp_7_out = __l3i_comp_60_table_create(__l3i_comp_7_g0_n) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_n do local a, b, c = __l3i_comp_7_g0_src0[__l3i_comp_7_g0_i], __l3i_comp_7_g0_src1[__l3i_comp_7_g0_i], __l3i_comp_7_g0_src2[__l3i_comp_7_g0_i] local __l3i_comp_7_value = a + b + c if __l3i_comp_7_value == nil then __l3i_comp_60_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value end return __l3i_comp_7_out end)()
+local __l3i_comp_60_error = error local __l3i_comp_60_buffer = buffer local __l3i_comp_60_table_create = table.create return (function() local __l3i_comp_7_g0_src0 = xs local __l3i_comp_7_g0_len0 = #__l3i_comp_7_g0_src0 local __l3i_comp_7_g0_src1 = ys local __l3i_comp_7_g0_len1 = #__l3i_comp_7_g0_src1 local __l3i_comp_7_g0_src2 = zs local __l3i_comp_7_g0_len2 = #__l3i_comp_7_g0_src2 local __l3i_comp_7_g0_n = __l3i_comp_7_g0_len0 if __l3i_comp_7_g0_len1 < __l3i_comp_7_g0_n then __l3i_comp_7_g0_n = __l3i_comp_7_g0_len1 end if __l3i_comp_7_g0_len2 < __l3i_comp_7_g0_n then __l3i_comp_7_g0_n = __l3i_comp_7_g0_len2 end local __l3i_comp_7_out = __l3i_comp_60_table_create(__l3i_comp_7_g0_n) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_n do local a, b, c = __l3i_comp_7_g0_src0[__l3i_comp_7_g0_i], __l3i_comp_7_g0_src1[__l3i_comp_7_g0_i], __l3i_comp_7_g0_src2[__l3i_comp_7_g0_i] local __l3i_comp_7_value = a + b + c __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_60_error("L3i comprehension projection produced nil; filter nil explicitly") end end return __l3i_comp_7_out end)()
 --prelude 3
 --segment 0 118 7 60 synthetic
 --segment 118 125 0 7 copied
@@ -2406,7 +2406,7 @@ local __l3i_comp_60_error = error local __l3i_comp_60_buffer = buffer local __l3
 ==== zip_strict
 return [for a, b in zipStrict(xs, ys) => a * b]
 ----
-local __l3i_comp_47_error = error local __l3i_comp_47_buffer = buffer local __l3i_comp_47_table_create = table.create return (function() local __l3i_comp_7_g0_src0 = xs local __l3i_comp_7_g0_len0 = #__l3i_comp_7_g0_src0 local __l3i_comp_7_g0_src1 = ys local __l3i_comp_7_g0_len1 = #__l3i_comp_7_g0_src1 local __l3i_comp_7_g0_n = __l3i_comp_7_g0_len0 if __l3i_comp_7_g0_len1 < __l3i_comp_7_g0_n then __l3i_comp_7_g0_n = __l3i_comp_7_g0_len1 end if __l3i_comp_7_g0_len1 ~= __l3i_comp_7_g0_len0 then __l3i_comp_47_error("JSL zipStrict inputs must have equal lengths") end local __l3i_comp_7_out = __l3i_comp_47_table_create(__l3i_comp_7_g0_n) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_n do local a, b = __l3i_comp_7_g0_src0[__l3i_comp_7_g0_i], __l3i_comp_7_g0_src1[__l3i_comp_7_g0_i] local __l3i_comp_7_value = a * b if __l3i_comp_7_value == nil then __l3i_comp_47_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value end return __l3i_comp_7_out end)()
+local __l3i_comp_47_error = error local __l3i_comp_47_buffer = buffer local __l3i_comp_47_table_create = table.create return (function() local __l3i_comp_7_g0_src0 = xs local __l3i_comp_7_g0_len0 = #__l3i_comp_7_g0_src0 local __l3i_comp_7_g0_src1 = ys local __l3i_comp_7_g0_len1 = #__l3i_comp_7_g0_src1 local __l3i_comp_7_g0_n = __l3i_comp_7_g0_len0 if __l3i_comp_7_g0_len1 < __l3i_comp_7_g0_n then __l3i_comp_7_g0_n = __l3i_comp_7_g0_len1 end if __l3i_comp_7_g0_len1 ~= __l3i_comp_7_g0_len0 then __l3i_comp_47_error("JSL zipStrict inputs must have equal lengths") end local __l3i_comp_7_out = __l3i_comp_47_table_create(__l3i_comp_7_g0_n) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_n do local a, b = __l3i_comp_7_g0_src0[__l3i_comp_7_g0_i], __l3i_comp_7_g0_src1[__l3i_comp_7_g0_i] local __l3i_comp_7_value = a * b __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_47_error("L3i comprehension projection produced nil; filter nil explicitly") end end return __l3i_comp_7_out end)()
 --prelude 3
 --segment 0 118 7 47 synthetic
 --segment 118 125 0 7 copied
@@ -2479,7 +2479,7 @@ local __l3i_comp_46_error = error local __l3i_comp_46_buffer = buffer return (fu
 ==== slice_generator
 return [for x in xs[first:last] => x]
 ----
-local __l3i_comp_37_error = error local __l3i_comp_37_typeof = typeof local __l3i_comp_37_buffer = buffer local __l3i_comp_37_table_create = table.create return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_first = first local __l3i_comp_7_g0_last = last local __l3i_comp_7_g0_kind = __l3i_comp_37_typeof(__l3i_comp_7_g0_src) if __l3i_comp_7_g0_kind ~= "table" and __l3i_comp_7_g0_kind ~= "buffer" then __l3i_comp_37_error("JSL slice source must be a table or buffer") end if __l3i_comp_37_typeof(__l3i_comp_7_g0_first) ~= "number" or __l3i_comp_7_g0_first % 1 ~= 0 then __l3i_comp_37_error("JSL slice first bound must be a finite integer") end if __l3i_comp_37_typeof(__l3i_comp_7_g0_last) ~= "number" or __l3i_comp_7_g0_last % 1 ~= 0 then __l3i_comp_37_error("JSL slice last bound must be a finite integer") end local __l3i_comp_7_g0_len = 0 if __l3i_comp_7_g0_kind == "buffer" then __l3i_comp_7_g0_len = __l3i_comp_37_buffer.len(__l3i_comp_7_g0_src) else __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src end if __l3i_comp_7_g0_first < 1 then __l3i_comp_7_g0_first = 1 end if __l3i_comp_7_g0_last > __l3i_comp_7_g0_len then __l3i_comp_7_g0_last = __l3i_comp_7_g0_len end local __l3i_comp_7_g0_n = 0 if __l3i_comp_7_g0_last >= __l3i_comp_7_g0_first then __l3i_comp_7_g0_n = __l3i_comp_7_g0_last - __l3i_comp_7_g0_first + 1 end local __l3i_comp_7_out = __l3i_comp_37_table_create(__l3i_comp_7_g0_n) :: typeof({}) local __l3i_comp_7_n = 0 if __l3i_comp_7_g0_kind == "buffer" then for __l3i_comp_7_g0_i = __l3i_comp_7_g0_first, __l3i_comp_7_g0_last do local x = __l3i_comp_37_buffer.readu8(__l3i_comp_7_g0_src, __l3i_comp_7_g0_i - 1) local __l3i_comp_7_value = x if __l3i_comp_7_value == nil then __l3i_comp_37_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end else for __l3i_comp_7_g0_i = __l3i_comp_7_g0_first, __l3i_comp_7_g0_last do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = x if __l3i_comp_7_value == nil then __l3i_comp_37_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
+local __l3i_comp_37_error = error local __l3i_comp_37_typeof = typeof local __l3i_comp_37_buffer = buffer local __l3i_comp_37_table_create = table.create return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_first = first local __l3i_comp_7_g0_last = last local __l3i_comp_7_g0_kind = __l3i_comp_37_typeof(__l3i_comp_7_g0_src) if __l3i_comp_7_g0_kind ~= "table" and __l3i_comp_7_g0_kind ~= "buffer" then __l3i_comp_37_error("JSL slice source must be a table or buffer") end if __l3i_comp_37_typeof(__l3i_comp_7_g0_first) ~= "number" or __l3i_comp_7_g0_first % 1 ~= 0 then __l3i_comp_37_error("JSL slice first bound must be a finite integer") end if __l3i_comp_37_typeof(__l3i_comp_7_g0_last) ~= "number" or __l3i_comp_7_g0_last % 1 ~= 0 then __l3i_comp_37_error("JSL slice last bound must be a finite integer") end local __l3i_comp_7_g0_len = 0 if __l3i_comp_7_g0_kind == "buffer" then __l3i_comp_7_g0_len = __l3i_comp_37_buffer.len(__l3i_comp_7_g0_src) else __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src end if __l3i_comp_7_g0_first < 1 then __l3i_comp_7_g0_first = 1 end if __l3i_comp_7_g0_last > __l3i_comp_7_g0_len then __l3i_comp_7_g0_last = __l3i_comp_7_g0_len end local __l3i_comp_7_g0_n = 0 if __l3i_comp_7_g0_last >= __l3i_comp_7_g0_first then __l3i_comp_7_g0_n = __l3i_comp_7_g0_last - __l3i_comp_7_g0_first + 1 end local __l3i_comp_7_out = __l3i_comp_37_table_create(__l3i_comp_7_g0_n) :: typeof({}) local __l3i_comp_7_n = 0 if __l3i_comp_7_g0_kind == "buffer" then for __l3i_comp_7_g0_i = __l3i_comp_7_g0_first, __l3i_comp_7_g0_last do local x = __l3i_comp_37_buffer.readu8(__l3i_comp_7_g0_src, __l3i_comp_7_g0_i - 1) local __l3i_comp_7_value = x __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_37_error("L3i comprehension projection produced nil; filter nil explicitly") end end else for __l3i_comp_7_g0_i = __l3i_comp_7_g0_first, __l3i_comp_7_g0_last do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = x __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_37_error("L3i comprehension projection produced nil; filter nil explicitly") end end end return __l3i_comp_7_out end)()
 --prelude 4
 --segment 0 154 7 37 synthetic
 --segment 154 161 0 7 copied
@@ -2512,7 +2512,7 @@ local __l3i_comp_37_error = error local __l3i_comp_37_typeof = typeof local __l3
 ==== slice_generator_filtered
 return [for x in xs[first:last] if p(x) => f(x)]
 ----
-local __l3i_comp_48_error = error local __l3i_comp_48_typeof = typeof local __l3i_comp_48_buffer = buffer local __l3i_comp_48_table_create = table.create return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_first = first local __l3i_comp_7_g0_last = last local __l3i_comp_7_g0_kind = __l3i_comp_48_typeof(__l3i_comp_7_g0_src) if __l3i_comp_7_g0_kind ~= "table" and __l3i_comp_7_g0_kind ~= "buffer" then __l3i_comp_48_error("JSL slice source must be a table or buffer") end if __l3i_comp_48_typeof(__l3i_comp_7_g0_first) ~= "number" or __l3i_comp_7_g0_first % 1 ~= 0 then __l3i_comp_48_error("JSL slice first bound must be a finite integer") end if __l3i_comp_48_typeof(__l3i_comp_7_g0_last) ~= "number" or __l3i_comp_7_g0_last % 1 ~= 0 then __l3i_comp_48_error("JSL slice last bound must be a finite integer") end local __l3i_comp_7_g0_len = 0 if __l3i_comp_7_g0_kind == "buffer" then __l3i_comp_7_g0_len = __l3i_comp_48_buffer.len(__l3i_comp_7_g0_src) else __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src end if __l3i_comp_7_g0_first < 1 then __l3i_comp_7_g0_first = 1 end if __l3i_comp_7_g0_last > __l3i_comp_7_g0_len then __l3i_comp_7_g0_last = __l3i_comp_7_g0_len end local __l3i_comp_7_g0_n = 0 if __l3i_comp_7_g0_last >= __l3i_comp_7_g0_first then __l3i_comp_7_g0_n = __l3i_comp_7_g0_last - __l3i_comp_7_g0_first + 1 end local __l3i_comp_7_out = __l3i_comp_48_table_create(__l3i_comp_7_g0_n) :: typeof({}) local __l3i_comp_7_n = 0 if __l3i_comp_7_g0_kind == "buffer" then for __l3i_comp_7_g0_i = __l3i_comp_7_g0_first, __l3i_comp_7_g0_last do local x = __l3i_comp_48_buffer.readu8(__l3i_comp_7_g0_src, __l3i_comp_7_g0_i - 1) if p(x) then local __l3i_comp_7_value = f(x) if __l3i_comp_7_value == nil then __l3i_comp_48_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end else for __l3i_comp_7_g0_i = __l3i_comp_7_g0_first, __l3i_comp_7_g0_last do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] if p(x) then local __l3i_comp_7_value = f(x) if __l3i_comp_7_value == nil then __l3i_comp_48_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end end return __l3i_comp_7_out end)()
+local __l3i_comp_48_error = error local __l3i_comp_48_typeof = typeof local __l3i_comp_48_buffer = buffer local __l3i_comp_48_table_create = table.create return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_first = first local __l3i_comp_7_g0_last = last local __l3i_comp_7_g0_kind = __l3i_comp_48_typeof(__l3i_comp_7_g0_src) if __l3i_comp_7_g0_kind ~= "table" and __l3i_comp_7_g0_kind ~= "buffer" then __l3i_comp_48_error("JSL slice source must be a table or buffer") end if __l3i_comp_48_typeof(__l3i_comp_7_g0_first) ~= "number" or __l3i_comp_7_g0_first % 1 ~= 0 then __l3i_comp_48_error("JSL slice first bound must be a finite integer") end if __l3i_comp_48_typeof(__l3i_comp_7_g0_last) ~= "number" or __l3i_comp_7_g0_last % 1 ~= 0 then __l3i_comp_48_error("JSL slice last bound must be a finite integer") end local __l3i_comp_7_g0_len = 0 if __l3i_comp_7_g0_kind == "buffer" then __l3i_comp_7_g0_len = __l3i_comp_48_buffer.len(__l3i_comp_7_g0_src) else __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src end if __l3i_comp_7_g0_first < 1 then __l3i_comp_7_g0_first = 1 end if __l3i_comp_7_g0_last > __l3i_comp_7_g0_len then __l3i_comp_7_g0_last = __l3i_comp_7_g0_len end local __l3i_comp_7_g0_n = 0 if __l3i_comp_7_g0_last >= __l3i_comp_7_g0_first then __l3i_comp_7_g0_n = __l3i_comp_7_g0_last - __l3i_comp_7_g0_first + 1 end local __l3i_comp_7_out = __l3i_comp_48_table_create(__l3i_comp_7_g0_n) :: typeof({}) local __l3i_comp_7_n = 0 if __l3i_comp_7_g0_kind == "buffer" then for __l3i_comp_7_g0_i = __l3i_comp_7_g0_first, __l3i_comp_7_g0_last do local x = __l3i_comp_48_buffer.readu8(__l3i_comp_7_g0_src, __l3i_comp_7_g0_i - 1) if p(x) then local __l3i_comp_7_value = f(x) __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_48_error("L3i comprehension projection produced nil; filter nil explicitly") end end end else for __l3i_comp_7_g0_i = __l3i_comp_7_g0_first, __l3i_comp_7_g0_last do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] if p(x) then local __l3i_comp_7_value = f(x) __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_48_error("L3i comprehension projection produced nil; filter nil explicitly") end end end end return __l3i_comp_7_out end)()
 --prelude 4
 --segment 0 154 7 48 synthetic
 --segment 154 161 0 7 copied
@@ -2624,7 +2624,7 @@ local __l3i_comp_42_error = error local __l3i_comp_42_typeof = typeof local __l3
 ==== slice_generator_call_source
 return [for x in source()[2:4] => x * 2]
 ----
-local __l3i_comp_40_error = error local __l3i_comp_40_typeof = typeof local __l3i_comp_40_buffer = buffer local __l3i_comp_40_table_create = table.create return (function() local __l3i_comp_7_g0_src = source() local __l3i_comp_7_g0_first = 2 local __l3i_comp_7_g0_last = 4 local __l3i_comp_7_g0_kind = __l3i_comp_40_typeof(__l3i_comp_7_g0_src) if __l3i_comp_7_g0_kind ~= "table" and __l3i_comp_7_g0_kind ~= "buffer" then __l3i_comp_40_error("JSL slice source must be a table or buffer") end local __l3i_comp_7_g0_len = 0 if __l3i_comp_7_g0_kind == "buffer" then __l3i_comp_7_g0_len = __l3i_comp_40_buffer.len(__l3i_comp_7_g0_src) else __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src end if __l3i_comp_7_g0_first < 1 then __l3i_comp_7_g0_first = 1 end if __l3i_comp_7_g0_last > __l3i_comp_7_g0_len then __l3i_comp_7_g0_last = __l3i_comp_7_g0_len end local __l3i_comp_7_g0_n = 0 if __l3i_comp_7_g0_last >= __l3i_comp_7_g0_first then __l3i_comp_7_g0_n = __l3i_comp_7_g0_last - __l3i_comp_7_g0_first + 1 end local __l3i_comp_7_out = __l3i_comp_40_table_create(__l3i_comp_7_g0_n) :: typeof({}) local __l3i_comp_7_n = 0 if __l3i_comp_7_g0_kind == "buffer" then for __l3i_comp_7_g0_i = __l3i_comp_7_g0_first, __l3i_comp_7_g0_last do local x = __l3i_comp_40_buffer.readu8(__l3i_comp_7_g0_src, __l3i_comp_7_g0_i - 1) local __l3i_comp_7_value = x * 2 if __l3i_comp_7_value == nil then __l3i_comp_40_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end else for __l3i_comp_7_g0_i = __l3i_comp_7_g0_first, __l3i_comp_7_g0_last do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = x * 2 if __l3i_comp_7_value == nil then __l3i_comp_40_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
+local __l3i_comp_40_error = error local __l3i_comp_40_typeof = typeof local __l3i_comp_40_buffer = buffer local __l3i_comp_40_table_create = table.create return (function() local __l3i_comp_7_g0_src = source() local __l3i_comp_7_g0_first = 2 local __l3i_comp_7_g0_last = 4 local __l3i_comp_7_g0_kind = __l3i_comp_40_typeof(__l3i_comp_7_g0_src) if __l3i_comp_7_g0_kind ~= "table" and __l3i_comp_7_g0_kind ~= "buffer" then __l3i_comp_40_error("JSL slice source must be a table or buffer") end local __l3i_comp_7_g0_len = 0 if __l3i_comp_7_g0_kind == "buffer" then __l3i_comp_7_g0_len = __l3i_comp_40_buffer.len(__l3i_comp_7_g0_src) else __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src end if __l3i_comp_7_g0_first < 1 then __l3i_comp_7_g0_first = 1 end if __l3i_comp_7_g0_last > __l3i_comp_7_g0_len then __l3i_comp_7_g0_last = __l3i_comp_7_g0_len end local __l3i_comp_7_g0_n = 0 if __l3i_comp_7_g0_last >= __l3i_comp_7_g0_first then __l3i_comp_7_g0_n = __l3i_comp_7_g0_last - __l3i_comp_7_g0_first + 1 end local __l3i_comp_7_out = __l3i_comp_40_table_create(__l3i_comp_7_g0_n) :: typeof({}) local __l3i_comp_7_n = 0 if __l3i_comp_7_g0_kind == "buffer" then for __l3i_comp_7_g0_i = __l3i_comp_7_g0_first, __l3i_comp_7_g0_last do local x = __l3i_comp_40_buffer.readu8(__l3i_comp_7_g0_src, __l3i_comp_7_g0_i - 1) local __l3i_comp_7_value = x * 2 __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_40_error("L3i comprehension projection produced nil; filter nil explicitly") end end else for __l3i_comp_7_g0_i = __l3i_comp_7_g0_first, __l3i_comp_7_g0_last do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = x * 2 __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_40_error("L3i comprehension projection produced nil; filter nil explicitly") end end end return __l3i_comp_7_out end)()
 --prelude 4
 --segment 0 154 7 40 synthetic
 --segment 154 161 0 7 copied
@@ -2655,7 +2655,7 @@ local __l3i_comp_40_error = error local __l3i_comp_40_typeof = typeof local __l3
 ==== slice_generator_parenthesized_bounds
 return [for x in xs[(first()):(last())] => x]
 ----
-local __l3i_comp_45_error = error local __l3i_comp_45_typeof = typeof local __l3i_comp_45_buffer = buffer local __l3i_comp_45_table_create = table.create return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_first = (first()) local __l3i_comp_7_g0_last = (last()) local __l3i_comp_7_g0_kind = __l3i_comp_45_typeof(__l3i_comp_7_g0_src) if __l3i_comp_7_g0_kind ~= "table" and __l3i_comp_7_g0_kind ~= "buffer" then __l3i_comp_45_error("JSL slice source must be a table or buffer") end if __l3i_comp_45_typeof(__l3i_comp_7_g0_first) ~= "number" or __l3i_comp_7_g0_first % 1 ~= 0 then __l3i_comp_45_error("JSL slice first bound must be a finite integer") end if __l3i_comp_45_typeof(__l3i_comp_7_g0_last) ~= "number" or __l3i_comp_7_g0_last % 1 ~= 0 then __l3i_comp_45_error("JSL slice last bound must be a finite integer") end local __l3i_comp_7_g0_len = 0 if __l3i_comp_7_g0_kind == "buffer" then __l3i_comp_7_g0_len = __l3i_comp_45_buffer.len(__l3i_comp_7_g0_src) else __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src end if __l3i_comp_7_g0_first < 1 then __l3i_comp_7_g0_first = 1 end if __l3i_comp_7_g0_last > __l3i_comp_7_g0_len then __l3i_comp_7_g0_last = __l3i_comp_7_g0_len end local __l3i_comp_7_g0_n = 0 if __l3i_comp_7_g0_last >= __l3i_comp_7_g0_first then __l3i_comp_7_g0_n = __l3i_comp_7_g0_last - __l3i_comp_7_g0_first + 1 end local __l3i_comp_7_out = __l3i_comp_45_table_create(__l3i_comp_7_g0_n) :: typeof({}) local __l3i_comp_7_n = 0 if __l3i_comp_7_g0_kind == "buffer" then for __l3i_comp_7_g0_i = __l3i_comp_7_g0_first, __l3i_comp_7_g0_last do local x = __l3i_comp_45_buffer.readu8(__l3i_comp_7_g0_src, __l3i_comp_7_g0_i - 1) local __l3i_comp_7_value = x if __l3i_comp_7_value == nil then __l3i_comp_45_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end else for __l3i_comp_7_g0_i = __l3i_comp_7_g0_first, __l3i_comp_7_g0_last do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = x if __l3i_comp_7_value == nil then __l3i_comp_45_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
+local __l3i_comp_45_error = error local __l3i_comp_45_typeof = typeof local __l3i_comp_45_buffer = buffer local __l3i_comp_45_table_create = table.create return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_first = (first()) local __l3i_comp_7_g0_last = (last()) local __l3i_comp_7_g0_kind = __l3i_comp_45_typeof(__l3i_comp_7_g0_src) if __l3i_comp_7_g0_kind ~= "table" and __l3i_comp_7_g0_kind ~= "buffer" then __l3i_comp_45_error("JSL slice source must be a table or buffer") end if __l3i_comp_45_typeof(__l3i_comp_7_g0_first) ~= "number" or __l3i_comp_7_g0_first % 1 ~= 0 then __l3i_comp_45_error("JSL slice first bound must be a finite integer") end if __l3i_comp_45_typeof(__l3i_comp_7_g0_last) ~= "number" or __l3i_comp_7_g0_last % 1 ~= 0 then __l3i_comp_45_error("JSL slice last bound must be a finite integer") end local __l3i_comp_7_g0_len = 0 if __l3i_comp_7_g0_kind == "buffer" then __l3i_comp_7_g0_len = __l3i_comp_45_buffer.len(__l3i_comp_7_g0_src) else __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src end if __l3i_comp_7_g0_first < 1 then __l3i_comp_7_g0_first = 1 end if __l3i_comp_7_g0_last > __l3i_comp_7_g0_len then __l3i_comp_7_g0_last = __l3i_comp_7_g0_len end local __l3i_comp_7_g0_n = 0 if __l3i_comp_7_g0_last >= __l3i_comp_7_g0_first then __l3i_comp_7_g0_n = __l3i_comp_7_g0_last - __l3i_comp_7_g0_first + 1 end local __l3i_comp_7_out = __l3i_comp_45_table_create(__l3i_comp_7_g0_n) :: typeof({}) local __l3i_comp_7_n = 0 if __l3i_comp_7_g0_kind == "buffer" then for __l3i_comp_7_g0_i = __l3i_comp_7_g0_first, __l3i_comp_7_g0_last do local x = __l3i_comp_45_buffer.readu8(__l3i_comp_7_g0_src, __l3i_comp_7_g0_i - 1) local __l3i_comp_7_value = x __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_45_error("L3i comprehension projection produced nil; filter nil explicitly") end end else for __l3i_comp_7_g0_i = __l3i_comp_7_g0_first, __l3i_comp_7_g0_last do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = x __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_45_error("L3i comprehension projection produced nil; filter nil explicitly") end end end return __l3i_comp_7_out end)()
 --prelude 4
 --segment 0 154 7 45 synthetic
 --segment 154 161 0 7 copied
@@ -2871,7 +2871,7 @@ end
 ==== slice_inside_comprehension_source
 return [for x in f(xs[1:2]) => x]
 ----
-local __l3i_comp_33_error = error local __l3i_comp_33_typeof = typeof local __l3i_comp_33_buffer = buffer local __l3i_comp_33_table_create = table.create local __l3i_comp_33_table_move = table.move return (function() local __l3i_comp_7_g0_src = f((function() local __l3i_comp_19_slice_src = xs local __l3i_comp_19_slice_first = 1 local __l3i_comp_19_slice_last = 2 local __l3i_comp_19_slice_kind = __l3i_comp_33_typeof(__l3i_comp_19_slice_src) if __l3i_comp_19_slice_kind ~= "table" and __l3i_comp_19_slice_kind ~= "buffer" then __l3i_comp_33_error("JSL slice source must be a table or buffer") end local __l3i_comp_19_slice_len = 0 if __l3i_comp_19_slice_kind == "buffer" then __l3i_comp_19_slice_len = __l3i_comp_33_buffer.len(__l3i_comp_19_slice_src :: any) else __l3i_comp_19_slice_len = #(__l3i_comp_19_slice_src :: any) end if __l3i_comp_19_slice_first < 1 then __l3i_comp_19_slice_first = 1 end if __l3i_comp_19_slice_last > __l3i_comp_19_slice_len then __l3i_comp_19_slice_last = __l3i_comp_19_slice_len end local __l3i_comp_19_slice_n = 0 if __l3i_comp_19_slice_last >= __l3i_comp_19_slice_first then __l3i_comp_19_slice_n = __l3i_comp_19_slice_last - __l3i_comp_19_slice_first + 1 end if __l3i_comp_19_slice_kind == "buffer" then local __l3i_comp_19_slice_out = (__l3i_comp_33_buffer.create(__l3i_comp_19_slice_n) :: any) :: typeof(__l3i_comp_19_slice_src) if __l3i_comp_19_slice_n > 0 then __l3i_comp_33_buffer.copy(__l3i_comp_19_slice_out :: any, 0, __l3i_comp_19_slice_src :: any, __l3i_comp_19_slice_first - 1, __l3i_comp_19_slice_n) end return __l3i_comp_19_slice_out else local __l3i_comp_19_slice_out = (__l3i_comp_33_table_create(__l3i_comp_19_slice_n) :: any) :: typeof(__l3i_comp_19_slice_src) if __l3i_comp_19_slice_n > 0 then __l3i_comp_33_table_move(__l3i_comp_19_slice_src :: any, __l3i_comp_19_slice_first, __l3i_comp_19_slice_last, 1, __l3i_comp_19_slice_out :: any) end return __l3i_comp_19_slice_out end end)()) local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_33_table_create(__l3i_comp_7_g0_len) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = x if __l3i_comp_7_value == nil then __l3i_comp_33_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value end return __l3i_comp_7_out end)()
+local __l3i_comp_33_error = error local __l3i_comp_33_typeof = typeof local __l3i_comp_33_buffer = buffer local __l3i_comp_33_table_create = table.create local __l3i_comp_33_table_move = table.move return (function() local __l3i_comp_7_g0_src = f((function() local __l3i_comp_19_slice_src = xs local __l3i_comp_19_slice_first = 1 local __l3i_comp_19_slice_last = 2 local __l3i_comp_19_slice_kind = __l3i_comp_33_typeof(__l3i_comp_19_slice_src) if __l3i_comp_19_slice_kind ~= "table" and __l3i_comp_19_slice_kind ~= "buffer" then __l3i_comp_33_error("JSL slice source must be a table or buffer") end local __l3i_comp_19_slice_len = 0 if __l3i_comp_19_slice_kind == "buffer" then __l3i_comp_19_slice_len = __l3i_comp_33_buffer.len(__l3i_comp_19_slice_src :: any) else __l3i_comp_19_slice_len = #(__l3i_comp_19_slice_src :: any) end if __l3i_comp_19_slice_first < 1 then __l3i_comp_19_slice_first = 1 end if __l3i_comp_19_slice_last > __l3i_comp_19_slice_len then __l3i_comp_19_slice_last = __l3i_comp_19_slice_len end local __l3i_comp_19_slice_n = 0 if __l3i_comp_19_slice_last >= __l3i_comp_19_slice_first then __l3i_comp_19_slice_n = __l3i_comp_19_slice_last - __l3i_comp_19_slice_first + 1 end if __l3i_comp_19_slice_kind == "buffer" then local __l3i_comp_19_slice_out = (__l3i_comp_33_buffer.create(__l3i_comp_19_slice_n) :: any) :: typeof(__l3i_comp_19_slice_src) if __l3i_comp_19_slice_n > 0 then __l3i_comp_33_buffer.copy(__l3i_comp_19_slice_out :: any, 0, __l3i_comp_19_slice_src :: any, __l3i_comp_19_slice_first - 1, __l3i_comp_19_slice_n) end return __l3i_comp_19_slice_out else local __l3i_comp_19_slice_out = (__l3i_comp_33_table_create(__l3i_comp_19_slice_n) :: any) :: typeof(__l3i_comp_19_slice_src) if __l3i_comp_19_slice_n > 0 then __l3i_comp_33_table_move(__l3i_comp_19_slice_src :: any, __l3i_comp_19_slice_first, __l3i_comp_19_slice_last, 1, __l3i_comp_19_slice_out :: any) end return __l3i_comp_19_slice_out end end)()) local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_33_table_create(__l3i_comp_7_g0_len) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = x __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_33_error("L3i comprehension projection produced nil; filter nil explicitly") end end return __l3i_comp_7_out end)()
 --prelude 5
 --segment 0 198 7 33 synthetic
 --segment 198 205 0 7 copied
@@ -2900,7 +2900,7 @@ local __l3i_comp_33_error = error local __l3i_comp_33_typeof = typeof local __l3
 ==== slice_of_comprehension
 return [for x in xs => x][1:2]
 ----
-local __l3i_comp_30_error = error local __l3i_comp_30_typeof = typeof local __l3i_comp_30_buffer = buffer local __l3i_comp_30_table_create = table.create local __l3i_comp_30_table_move = table.move return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_30_table_create(__l3i_comp_7_g0_len) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = x if __l3i_comp_7_value == nil then __l3i_comp_30_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value end return __l3i_comp_7_out end)()[1:2]
+local __l3i_comp_30_error = error local __l3i_comp_30_typeof = typeof local __l3i_comp_30_buffer = buffer local __l3i_comp_30_table_create = table.create local __l3i_comp_30_table_move = table.move return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_30_table_create(__l3i_comp_7_g0_len) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = x __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_30_error("L3i comprehension projection produced nil; filter nil explicitly") end end return __l3i_comp_7_out end)()[1:2]
 --prelude 5
 --segment 0 198 7 25 synthetic
 --segment 198 205 0 7 copied
@@ -2953,7 +2953,7 @@ return xs[i], obj[key:method()]
 ==== nested_two_generators
 return [for x in xs for y in ys => {x, y}]
 ----
-local __l3i_comp_42_error = error local __l3i_comp_42_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_g1_src = ys local __l3i_comp_7_g1_len = #__l3i_comp_7_g1_src for __l3i_comp_7_g1_i = 1, __l3i_comp_7_g1_len do local y = __l3i_comp_7_g1_src[__l3i_comp_7_g1_i] local __l3i_comp_7_value = {x, y} if __l3i_comp_7_value == nil then __l3i_comp_42_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
+local __l3i_comp_42_error = error local __l3i_comp_42_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_g1_src = ys local __l3i_comp_7_g1_len = #__l3i_comp_7_g1_src for __l3i_comp_7_g1_i = 1, __l3i_comp_7_g1_len do local y = __l3i_comp_7_g1_src[__l3i_comp_7_g1_i] local __l3i_comp_7_value = {x, y} __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
 --prelude 2
 --segment 0 70 7 42 synthetic
 --segment 70 77 0 7 copied
@@ -2970,15 +2970,15 @@ local __l3i_comp_42_error = error local __l3i_comp_42_buffer = buffer return (fu
 --segment 458 500 29 31 synthetic
 --segment 500 527 35 41 synthetic
 --segment 527 533 35 41 copied
---segment 533 734 35 41 synthetic
---segment 734 772 41 42 synthetic
---site 0 call=77,772 projection=527,533
+--segment 533 608 35 41 synthetic
+--segment 608 646 41 42 synthetic
+--site 0 call=77,646 projection=527,533
 --clause binding=278,279 expression=170,172
 --clause binding=457,458 expression=349,351
 ==== nested_filter_between
 return [for x in xs if p(x) for y in children(x) if q(y) => f(x, y)]
 ----
-local __l3i_comp_68_error = error local __l3i_comp_68_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] if p(x) then local __l3i_comp_7_g1_src = children(x) local __l3i_comp_7_g1_len = #__l3i_comp_7_g1_src for __l3i_comp_7_g1_i = 1, __l3i_comp_7_g1_len do local y = __l3i_comp_7_g1_src[__l3i_comp_7_g1_i] if q(y) then local __l3i_comp_7_value = f(x, y) if __l3i_comp_7_value == nil then __l3i_comp_68_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end end end return __l3i_comp_7_out end)()
+local __l3i_comp_68_error = error local __l3i_comp_68_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] if p(x) then local __l3i_comp_7_g1_src = children(x) local __l3i_comp_7_g1_len = #__l3i_comp_7_g1_src for __l3i_comp_7_g1_i = 1, __l3i_comp_7_g1_len do local y = __l3i_comp_7_g1_src[__l3i_comp_7_g1_i] if q(y) then local __l3i_comp_7_value = f(x, y) __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_68_error("L3i comprehension projection produced nil; filter nil explicitly") end end end end end return __l3i_comp_7_out end)()
 --prelude 2
 --segment 0 70 7 68 synthetic
 --segment 70 77 0 7 copied
@@ -3011,7 +3011,7 @@ local __l3i_comp_68_error = error local __l3i_comp_68_buffer = buffer return (fu
 ==== nested_range_inner
 return [for x in xs for i in range(1, x) => i]
 ----
-local __l3i_comp_46_error = error local __l3i_comp_46_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_g1_r0 = 1 local __l3i_comp_7_g1_r1 = x local __l3i_comp_7_g1_r2 = 1 if __l3i_comp_7_g1_r2 == 0 then __l3i_comp_46_error("JSL range step must not be zero") end for i = __l3i_comp_7_g1_r0, __l3i_comp_7_g1_r1, __l3i_comp_7_g1_r2 do local __l3i_comp_7_value = i if __l3i_comp_7_value == nil then __l3i_comp_46_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
+local __l3i_comp_46_error = error local __l3i_comp_46_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_g1_r0 = 1 local __l3i_comp_7_g1_r1 = x local __l3i_comp_7_g1_r2 = 1 if __l3i_comp_7_g1_r2 == 0 then __l3i_comp_46_error("JSL range step must not be zero") end for i = __l3i_comp_7_g1_r0, __l3i_comp_7_g1_r1, __l3i_comp_7_g1_r2 do local __l3i_comp_7_value = i __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
 --prelude 2
 --segment 0 70 7 46 synthetic
 --segment 70 77 0 7 copied
@@ -3030,15 +3030,15 @@ local __l3i_comp_46_error = error local __l3i_comp_46_buffer = buffer return (fu
 --segment 504 569 38 39 synthetic
 --segment 569 596 44 45 synthetic
 --segment 596 597 44 45 copied
---segment 597 798 44 45 synthetic
---segment 798 836 45 46 synthetic
---site 0 call=77,836 projection=596,597
+--segment 597 672 44 45 synthetic
+--segment 672 710 45 46 synthetic
+--site 0 call=77,710 projection=596,597
 --clause binding=278,279 expression=170,172
 --clause binding=503,504 expression=77,77 range=348,349 range=377,378
 ==== nested_range_outer
 return [for i in range(1, n) for x in xs => i * x]
 ----
-local __l3i_comp_50_error = error local __l3i_comp_50_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_r0 = 1 local __l3i_comp_7_g0_r1 = n local __l3i_comp_7_g0_r2 = 1 if __l3i_comp_7_g0_r2 == 0 then __l3i_comp_50_error("JSL range step must not be zero") end for i = __l3i_comp_7_g0_r0, __l3i_comp_7_g0_r1, __l3i_comp_7_g0_r2 do local __l3i_comp_7_g1_src = xs local __l3i_comp_7_g1_len = #__l3i_comp_7_g1_src for __l3i_comp_7_g1_i = 1, __l3i_comp_7_g1_len do local x = __l3i_comp_7_g1_src[__l3i_comp_7_g1_i] local __l3i_comp_7_value = i * x if __l3i_comp_7_value == nil then __l3i_comp_50_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
+local __l3i_comp_50_error = error local __l3i_comp_50_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_r0 = 1 local __l3i_comp_7_g0_r1 = n local __l3i_comp_7_g0_r2 = 1 if __l3i_comp_7_g0_r2 == 0 then __l3i_comp_50_error("JSL range step must not be zero") end for i = __l3i_comp_7_g0_r0, __l3i_comp_7_g0_r1, __l3i_comp_7_g0_r2 do local __l3i_comp_7_g1_src = xs local __l3i_comp_7_g1_len = #__l3i_comp_7_g1_src for __l3i_comp_7_g1_i = 1, __l3i_comp_7_g1_len do local x = __l3i_comp_7_g1_src[__l3i_comp_7_g1_i] local __l3i_comp_7_value = i * x __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_50_error("L3i comprehension projection produced nil; filter nil explicitly") end end end return __l3i_comp_7_out end)()
 --prelude 2
 --segment 0 70 7 50 synthetic
 --segment 70 77 0 7 copied
@@ -3065,7 +3065,7 @@ local __l3i_comp_50_error = error local __l3i_comp_50_buffer = buffer return (fu
 ==== nested_slice_inner
 return [for row in rows for x in row[1:limit] => x]
 ----
-local __l3i_comp_51_error = error local __l3i_comp_51_typeof = typeof local __l3i_comp_51_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = rows local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local row = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_g1_src = row local __l3i_comp_7_g1_first = 1 local __l3i_comp_7_g1_last = limit local __l3i_comp_7_g1_kind = __l3i_comp_51_typeof(__l3i_comp_7_g1_src) if __l3i_comp_7_g1_kind ~= "table" then __l3i_comp_51_error("JSL comprehension slice source must be a table") end if __l3i_comp_51_typeof(__l3i_comp_7_g1_last) ~= "number" or __l3i_comp_7_g1_last % 1 ~= 0 then __l3i_comp_51_error("JSL slice last bound must be a finite integer") end local __l3i_comp_7_g1_len = #__l3i_comp_7_g1_src if __l3i_comp_7_g1_first < 1 then __l3i_comp_7_g1_first = 1 end if __l3i_comp_7_g1_last > __l3i_comp_7_g1_len then __l3i_comp_7_g1_last = __l3i_comp_7_g1_len end for __l3i_comp_7_g1_i = __l3i_comp_7_g1_first, __l3i_comp_7_g1_last do local x = __l3i_comp_7_g1_src[__l3i_comp_7_g1_i] local __l3i_comp_7_value = x if __l3i_comp_7_value == nil then __l3i_comp_51_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
+local __l3i_comp_51_error = error local __l3i_comp_51_typeof = typeof local __l3i_comp_51_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = rows local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local row = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_g1_src = row local __l3i_comp_7_g1_first = 1 local __l3i_comp_7_g1_last = limit local __l3i_comp_7_g1_kind = __l3i_comp_51_typeof(__l3i_comp_7_g1_src) if __l3i_comp_7_g1_kind ~= "table" then __l3i_comp_51_error("JSL comprehension slice source must be a table") end if __l3i_comp_51_typeof(__l3i_comp_7_g1_last) ~= "number" or __l3i_comp_7_g1_last % 1 ~= 0 then __l3i_comp_51_error("JSL slice last bound must be a finite integer") end local __l3i_comp_7_g1_len = #__l3i_comp_7_g1_src if __l3i_comp_7_g1_first < 1 then __l3i_comp_7_g1_first = 1 end if __l3i_comp_7_g1_last > __l3i_comp_7_g1_len then __l3i_comp_7_g1_last = __l3i_comp_7_g1_len end for __l3i_comp_7_g1_i = __l3i_comp_7_g1_first, __l3i_comp_7_g1_last do local x = __l3i_comp_7_g1_src[__l3i_comp_7_g1_i] local __l3i_comp_7_value = x __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_51_error("L3i comprehension projection produced nil; filter nil explicitly") end end end return __l3i_comp_7_out end)()
 --prelude 3
 --segment 0 106 7 51 synthetic
 --segment 106 113 0 7 copied
@@ -3096,7 +3096,7 @@ local __l3i_comp_51_error = error local __l3i_comp_51_typeof = typeof local __l3
 ==== nested_slice_outer
 return [for row in rows[1:n] for x in row => x]
 ----
-local __l3i_comp_47_error = error local __l3i_comp_47_typeof = typeof local __l3i_comp_47_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = rows local __l3i_comp_7_g0_first = 1 local __l3i_comp_7_g0_last = n local __l3i_comp_7_g0_kind = __l3i_comp_47_typeof(__l3i_comp_7_g0_src) if __l3i_comp_7_g0_kind ~= "table" then __l3i_comp_47_error("JSL comprehension slice source must be a table") end if __l3i_comp_47_typeof(__l3i_comp_7_g0_last) ~= "number" or __l3i_comp_7_g0_last % 1 ~= 0 then __l3i_comp_47_error("JSL slice last bound must be a finite integer") end local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src if __l3i_comp_7_g0_first < 1 then __l3i_comp_7_g0_first = 1 end if __l3i_comp_7_g0_last > __l3i_comp_7_g0_len then __l3i_comp_7_g0_last = __l3i_comp_7_g0_len end for __l3i_comp_7_g0_i = __l3i_comp_7_g0_first, __l3i_comp_7_g0_last do local row = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_g1_src = row local __l3i_comp_7_g1_len = #__l3i_comp_7_g1_src for __l3i_comp_7_g1_i = 1, __l3i_comp_7_g1_len do local x = __l3i_comp_7_g1_src[__l3i_comp_7_g1_i] local __l3i_comp_7_value = x if __l3i_comp_7_value == nil then __l3i_comp_47_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
+local __l3i_comp_47_error = error local __l3i_comp_47_typeof = typeof local __l3i_comp_47_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = rows local __l3i_comp_7_g0_first = 1 local __l3i_comp_7_g0_last = n local __l3i_comp_7_g0_kind = __l3i_comp_47_typeof(__l3i_comp_7_g0_src) if __l3i_comp_7_g0_kind ~= "table" then __l3i_comp_47_error("JSL comprehension slice source must be a table") end if __l3i_comp_47_typeof(__l3i_comp_7_g0_last) ~= "number" or __l3i_comp_7_g0_last % 1 ~= 0 then __l3i_comp_47_error("JSL slice last bound must be a finite integer") end local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src if __l3i_comp_7_g0_first < 1 then __l3i_comp_7_g0_first = 1 end if __l3i_comp_7_g0_last > __l3i_comp_7_g0_len then __l3i_comp_7_g0_last = __l3i_comp_7_g0_len end for __l3i_comp_7_g0_i = __l3i_comp_7_g0_first, __l3i_comp_7_g0_last do local row = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_g1_src = row local __l3i_comp_7_g1_len = #__l3i_comp_7_g1_src for __l3i_comp_7_g1_i = 1, __l3i_comp_7_g1_len do local x = __l3i_comp_7_g1_src[__l3i_comp_7_g1_i] local __l3i_comp_7_value = x __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_47_error("L3i comprehension projection produced nil; filter nil explicitly") end end end return __l3i_comp_7_out end)()
 --prelude 3
 --segment 0 106 7 47 synthetic
 --segment 106 113 0 7 copied
@@ -3127,7 +3127,7 @@ local __l3i_comp_47_error = error local __l3i_comp_47_typeof = typeof local __l3
 ==== nested_zip_inner
 return [for x in xs for a, b in zipStrict(x.l, x.r) => a + b]
 ----
-local __l3i_comp_61_error = error local __l3i_comp_61_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_g1_src0 = x.l local __l3i_comp_7_g1_len0 = #__l3i_comp_7_g1_src0 local __l3i_comp_7_g1_src1 = x.r local __l3i_comp_7_g1_len1 = #__l3i_comp_7_g1_src1 local __l3i_comp_7_g1_n = __l3i_comp_7_g1_len0 if __l3i_comp_7_g1_len1 < __l3i_comp_7_g1_n then __l3i_comp_7_g1_n = __l3i_comp_7_g1_len1 end if __l3i_comp_7_g1_len1 ~= __l3i_comp_7_g1_len0 then __l3i_comp_61_error("JSL zipStrict inputs must have equal lengths") end for __l3i_comp_7_g1_i = 1, __l3i_comp_7_g1_n do local a, b = __l3i_comp_7_g1_src0[__l3i_comp_7_g1_i], __l3i_comp_7_g1_src1[__l3i_comp_7_g1_i] local __l3i_comp_7_value = a + b if __l3i_comp_7_value == nil then __l3i_comp_61_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
+local __l3i_comp_61_error = error local __l3i_comp_61_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_g1_src0 = x.l local __l3i_comp_7_g1_len0 = #__l3i_comp_7_g1_src0 local __l3i_comp_7_g1_src1 = x.r local __l3i_comp_7_g1_len1 = #__l3i_comp_7_g1_src1 local __l3i_comp_7_g1_n = __l3i_comp_7_g1_len0 if __l3i_comp_7_g1_len1 < __l3i_comp_7_g1_n then __l3i_comp_7_g1_n = __l3i_comp_7_g1_len1 end if __l3i_comp_7_g1_len1 ~= __l3i_comp_7_g1_len0 then __l3i_comp_61_error("JSL zipStrict inputs must have equal lengths") end for __l3i_comp_7_g1_i = 1, __l3i_comp_7_g1_n do local a, b = __l3i_comp_7_g1_src0[__l3i_comp_7_g1_i], __l3i_comp_7_g1_src1[__l3i_comp_7_g1_i] local __l3i_comp_7_value = a + b __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_61_error("L3i comprehension projection produced nil; filter nil explicitly") end end end return __l3i_comp_7_out end)()
 --prelude 2
 --segment 0 70 7 61 synthetic
 --segment 70 77 0 7 copied
@@ -3156,7 +3156,7 @@ local __l3i_comp_61_error = error local __l3i_comp_61_buffer = buffer return (fu
 ==== nested_enumerate_inner
 return [for outer in rows for i, v in enumerate(outer) => v + i]
 ----
-local __l3i_comp_64_error = error local __l3i_comp_64_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = rows local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local outer = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_g1_src = outer local __l3i_comp_7_g1_len = #__l3i_comp_7_g1_src for __l3i_comp_7_g1_i = 1, __l3i_comp_7_g1_len do local i, v = __l3i_comp_7_g1_i, __l3i_comp_7_g1_src[__l3i_comp_7_g1_i] local __l3i_comp_7_value = v + i if __l3i_comp_7_value == nil then __l3i_comp_64_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
+local __l3i_comp_64_error = error local __l3i_comp_64_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = rows local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local outer = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_g1_src = outer local __l3i_comp_7_g1_len = #__l3i_comp_7_g1_src for __l3i_comp_7_g1_i = 1, __l3i_comp_7_g1_len do local i, v = __l3i_comp_7_g1_i, __l3i_comp_7_g1_src[__l3i_comp_7_g1_i] local __l3i_comp_7_value = v + i __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_64_error("L3i comprehension projection produced nil; filter nil explicitly") end end end return __l3i_comp_7_out end)()
 --prelude 2
 --segment 0 70 7 64 synthetic
 --segment 70 77 0 7 copied
@@ -3183,7 +3183,7 @@ local __l3i_comp_64_error = error local __l3i_comp_64_buffer = buffer return (fu
 ==== nested_enumerate_outer
 return [for i, row in enumerate(rows) for x in row => i * x]
 ----
-local __l3i_comp_60_error = error local __l3i_comp_60_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = rows local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local i, row = __l3i_comp_7_g0_i, __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_g1_src = row local __l3i_comp_7_g1_len = #__l3i_comp_7_g1_src for __l3i_comp_7_g1_i = 1, __l3i_comp_7_g1_len do local x = __l3i_comp_7_g1_src[__l3i_comp_7_g1_i] local __l3i_comp_7_value = i * x if __l3i_comp_7_value == nil then __l3i_comp_60_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
+local __l3i_comp_60_error = error local __l3i_comp_60_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = rows local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local i, row = __l3i_comp_7_g0_i, __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_g1_src = row local __l3i_comp_7_g1_len = #__l3i_comp_7_g1_src for __l3i_comp_7_g1_i = 1, __l3i_comp_7_g1_len do local x = __l3i_comp_7_g1_src[__l3i_comp_7_g1_i] local __l3i_comp_7_value = i * x __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_60_error("L3i comprehension projection produced nil; filter nil explicitly") end end end return __l3i_comp_7_out end)()
 --prelude 2
 --segment 0 70 7 60 synthetic
 --segment 70 77 0 7 copied
@@ -3210,7 +3210,7 @@ local __l3i_comp_60_error = error local __l3i_comp_60_buffer = buffer return (fu
 ==== nested_count
 return #[for x in xs for y in ys if x < y => 1]
 ----
-local __l3i_comp_47_error = error local __l3i_comp_47_buffer = buffer return (function() local __l3i_comp_8_n = 0 local __l3i_comp_8_g0_src = xs local __l3i_comp_8_g0_len = #__l3i_comp_8_g0_src for __l3i_comp_8_g0_i = 1, __l3i_comp_8_g0_len do local x = __l3i_comp_8_g0_src[__l3i_comp_8_g0_i] local __l3i_comp_8_g1_src = ys local __l3i_comp_8_g1_len = #__l3i_comp_8_g1_src for __l3i_comp_8_g1_i = 1, __l3i_comp_8_g1_len do local y = __l3i_comp_8_g1_src[__l3i_comp_8_g1_i] if x < y then local __l3i_comp_8_value = 1 if __l3i_comp_8_value == nil then __l3i_comp_47_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_8_n += 1 end end end return __l3i_comp_8_n end)()
+local __l3i_comp_47_error = error local __l3i_comp_47_buffer = buffer return (function() local __l3i_comp_8_n = 0 local __l3i_comp_8_g0_src = xs local __l3i_comp_8_g0_len = #__l3i_comp_8_g0_src for __l3i_comp_8_g0_i = 1, __l3i_comp_8_g0_len do local x = __l3i_comp_8_g0_src[__l3i_comp_8_g0_i] local __l3i_comp_8_g1_src = ys local __l3i_comp_8_g1_len = #__l3i_comp_8_g1_src for __l3i_comp_8_g1_i = 1, __l3i_comp_8_g1_len do local y = __l3i_comp_8_g1_src[__l3i_comp_8_g1_i] if x < y then local __l3i_comp_8_value = 1 __l3i_comp_8_n += 1 end end end return __l3i_comp_8_n end)()
 --prelude 2
 --segment 0 70 8 47 synthetic
 --segment 70 77 0 7 copied
@@ -3230,9 +3230,9 @@ local __l3i_comp_47_error = error local __l3i_comp_47_buffer = buffer return (fu
 --segment 480 486 36 41 synthetic
 --segment 486 513 45 46 synthetic
 --segment 513 514 45 46 copied
---segment 514 661 45 46 synthetic
---segment 661 701 46 47 synthetic
---site 0 call=77,701 projection=513,514
+--segment 514 535 45 46 synthetic
+--segment 535 575 46 47 synthetic
+--site 0 call=77,575 projection=513,514
 --clause binding=250,251 expression=142,144
 --clause binding=429,430 expression=321,323
 --clause binding=77,77 expression=475,480
@@ -3264,7 +3264,7 @@ local __l3i_comp_44_error = error local __l3i_comp_44_buffer = buffer return (fu
 ==== nested_three
 return [for x in xs for y in ys for z in zs => x + y + z]
 ----
-local __l3i_comp_57_error = error local __l3i_comp_57_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_g1_src = ys local __l3i_comp_7_g1_len = #__l3i_comp_7_g1_src for __l3i_comp_7_g1_i = 1, __l3i_comp_7_g1_len do local y = __l3i_comp_7_g1_src[__l3i_comp_7_g1_i] local __l3i_comp_7_g2_src = zs local __l3i_comp_7_g2_len = #__l3i_comp_7_g2_src for __l3i_comp_7_g2_i = 1, __l3i_comp_7_g2_len do local z = __l3i_comp_7_g2_src[__l3i_comp_7_g2_i] local __l3i_comp_7_value = x + y + z if __l3i_comp_7_value == nil then __l3i_comp_57_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end end return __l3i_comp_7_out end)()
+local __l3i_comp_57_error = error local __l3i_comp_57_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_g1_src = ys local __l3i_comp_7_g1_len = #__l3i_comp_7_g1_src for __l3i_comp_7_g1_i = 1, __l3i_comp_7_g1_len do local y = __l3i_comp_7_g1_src[__l3i_comp_7_g1_i] local __l3i_comp_7_g2_src = zs local __l3i_comp_7_g2_len = #__l3i_comp_7_g2_src for __l3i_comp_7_g2_i = 1, __l3i_comp_7_g2_len do local z = __l3i_comp_7_g2_src[__l3i_comp_7_g2_i] local __l3i_comp_7_value = x + y + z __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_57_error("L3i comprehension projection produced nil; filter nil explicitly") end end end end return __l3i_comp_7_out end)()
 --prelude 2
 --segment 0 70 7 57 synthetic
 --segment 70 77 0 7 copied
@@ -3295,7 +3295,7 @@ local __l3i_comp_57_error = error local __l3i_comp_57_buffer = buffer return (fu
 ==== comprehension_in_projection
 return [for row in rows => [for x in row => x * 2]]
 ----
-local __l3i_comp_51_error = error local __l3i_comp_51_buffer = buffer local __l3i_comp_51_table_create = table.create return (function() local __l3i_comp_7_g0_src = rows local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_51_table_create(__l3i_comp_7_g0_len) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local row = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = (function() local __l3i_comp_27_g0_src = row local __l3i_comp_27_g0_len = #__l3i_comp_27_g0_src local __l3i_comp_27_out = __l3i_comp_51_table_create(__l3i_comp_27_g0_len) :: typeof({}) for __l3i_comp_27_g0_i = 1, __l3i_comp_27_g0_len do local x = __l3i_comp_27_g0_src[__l3i_comp_27_g0_i] local __l3i_comp_27_value = x * 2 if __l3i_comp_27_value == nil then __l3i_comp_51_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_27_out[__l3i_comp_27_g0_i] = __l3i_comp_27_value end return __l3i_comp_27_out end)() if __l3i_comp_7_value == nil then __l3i_comp_51_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value end return __l3i_comp_7_out end)()
+local __l3i_comp_51_error = error local __l3i_comp_51_buffer = buffer local __l3i_comp_51_table_create = table.create return (function() local __l3i_comp_7_g0_src = rows local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_51_table_create(__l3i_comp_7_g0_len) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local row = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = (function() local __l3i_comp_27_g0_src = row local __l3i_comp_27_g0_len = #__l3i_comp_27_g0_src local __l3i_comp_27_out = __l3i_comp_51_table_create(__l3i_comp_27_g0_len) :: typeof({}) for __l3i_comp_27_g0_i = 1, __l3i_comp_27_g0_len do local x = __l3i_comp_27_g0_src[__l3i_comp_27_g0_i] local __l3i_comp_27_value = x * 2 __l3i_comp_27_out[__l3i_comp_27_g0_i] = __l3i_comp_27_value if __l3i_comp_27_value == nil then __l3i_comp_51_error("L3i comprehension projection produced nil; filter nil explicitly") end end return __l3i_comp_27_out end)() __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value end return __l3i_comp_7_out end)()
 --prelude 3
 --segment 0 118 7 51 synthetic
 --segment 118 125 0 7 copied
@@ -3315,16 +3315,16 @@ local __l3i_comp_51_error = error local __l3i_comp_51_buffer = buffer local __l3
 --segment 750 755 44 49 copied
 --segment 755 943 44 49 synthetic
 --segment 943 978 49 50 synthetic
---segment 978 1162 27 50 synthetic
---segment 1162 1196 50 51 synthetic
+--segment 978 1036 27 50 synthetic
+--segment 1036 1070 50 51 synthetic
 --site 1 call=434,978 projection=750,755
 --clause binding=677,678 expression=475,478
---site 0 call=125,1196 projection=434,978
+--site 0 call=125,1070 projection=434,978
 --clause binding=362,365 expression=165,169
 ==== comprehension_in_source
 return [for x in [for y in ys => y + 1] => x * 2]
 ----
-local __l3i_comp_49_error = error local __l3i_comp_49_buffer = buffer local __l3i_comp_49_table_create = table.create return (function() local __l3i_comp_7_g0_src = (function() local __l3i_comp_17_g0_src = ys local __l3i_comp_17_g0_len = #__l3i_comp_17_g0_src local __l3i_comp_17_out = __l3i_comp_49_table_create(__l3i_comp_17_g0_len) :: typeof({}) for __l3i_comp_17_g0_i = 1, __l3i_comp_17_g0_len do local y = __l3i_comp_17_g0_src[__l3i_comp_17_g0_i] local __l3i_comp_17_value = y + 1 if __l3i_comp_17_value == nil then __l3i_comp_49_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_17_out[__l3i_comp_17_g0_i] = __l3i_comp_17_value end return __l3i_comp_17_out end)() local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_49_table_create(__l3i_comp_7_g0_len) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = x * 2 if __l3i_comp_7_value == nil then __l3i_comp_49_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value end return __l3i_comp_7_out end)()
+local __l3i_comp_49_error = error local __l3i_comp_49_buffer = buffer local __l3i_comp_49_table_create = table.create return (function() local __l3i_comp_7_g0_src = (function() local __l3i_comp_17_g0_src = ys local __l3i_comp_17_g0_len = #__l3i_comp_17_g0_src local __l3i_comp_17_out = __l3i_comp_49_table_create(__l3i_comp_17_g0_len) :: typeof({}) for __l3i_comp_17_g0_i = 1, __l3i_comp_17_g0_len do local y = __l3i_comp_17_g0_src[__l3i_comp_17_g0_i] local __l3i_comp_17_value = y + 1 __l3i_comp_17_out[__l3i_comp_17_g0_i] = __l3i_comp_17_value if __l3i_comp_17_value == nil then __l3i_comp_49_error("L3i comprehension projection produced nil; filter nil explicitly") end end return __l3i_comp_17_out end)() local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_49_table_create(__l3i_comp_7_g0_len) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = x * 2 __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_49_error("L3i comprehension projection produced nil; filter nil explicitly") end end return __l3i_comp_7_out end)()
 --prelude 3
 --segment 0 118 7 49 synthetic
 --segment 118 125 0 7 copied
@@ -3354,7 +3354,7 @@ local __l3i_comp_49_error = error local __l3i_comp_49_buffer = buffer local __l3
 ==== comprehension_in_filter
 return [for x in xs if #[for y in x.items => y] > 0 => x]
 ----
-local __l3i_comp_57_error = error local __l3i_comp_57_buffer = buffer local __l3i_comp_57_table_create = table.create return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_57_table_create(__l3i_comp_7_g0_len) :: typeof({}) local __l3i_comp_7_n = 0 for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] if (function() local __l3i_comp_24_g0_src = x.items local __l3i_comp_24_g0_len = #__l3i_comp_24_g0_src local __l3i_comp_24_n = 0 for __l3i_comp_24_g0_i = 1, __l3i_comp_24_g0_len do local y = __l3i_comp_24_g0_src[__l3i_comp_24_g0_i] local __l3i_comp_24_value = y if __l3i_comp_24_value == nil then __l3i_comp_57_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_24_n += 1 end return __l3i_comp_24_n end)() > 0 then local __l3i_comp_7_value = x if __l3i_comp_7_value == nil then __l3i_comp_57_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
+local __l3i_comp_57_error = error local __l3i_comp_57_buffer = buffer local __l3i_comp_57_table_create = table.create return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_57_table_create(__l3i_comp_7_g0_len) :: typeof({}) local __l3i_comp_7_n = 0 for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] if (function() local __l3i_comp_24_g0_src = x.items local __l3i_comp_24_g0_len = #__l3i_comp_24_g0_src local __l3i_comp_24_n = 0 for __l3i_comp_24_g0_i = 1, __l3i_comp_24_g0_len do local y = __l3i_comp_24_g0_src[__l3i_comp_24_g0_i] local __l3i_comp_24_value = y if __l3i_comp_24_value == nil then __l3i_comp_57_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_24_n += 1 end return __l3i_comp_24_n end)() > 0 then local __l3i_comp_7_value = x __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_57_error("L3i comprehension projection produced nil; filter nil explicitly") end end end return __l3i_comp_7_out end)()
 --prelude 3
 --segment 0 118 7 57 synthetic
 --segment 118 125 0 7 copied
@@ -3396,7 +3396,7 @@ local __l3i_comp_94_error = error local __l3i_comp_94_buffer = buffer local __l3
 -- source note
 -- filter note
 -- projection note
-local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_94_table_create(__l3i_comp_7_g0_len) :: typeof({}) local __l3i_comp_7_n = 0 for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] if p(x) then local __l3i_comp_7_value = f(x) if __l3i_comp_7_value == nil then __l3i_comp_94_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
+local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_94_table_create(__l3i_comp_7_g0_len) :: typeof({}) local __l3i_comp_7_n = 0 for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] if p(x) then local __l3i_comp_7_value = f(x) __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_94_error("L3i comprehension projection produced nil; filter nil explicitly") end end end return __l3i_comp_7_out end)()
 --prelude 3
 --segment 0 118 7 94 synthetic
 --segment 118 125 0 7 copied
@@ -3429,7 +3429,7 @@ return [for x in xs => x]
 ----
 --!native
 -- leading
-local __l3i_comp_46_error = error local __l3i_comp_46_buffer = buffer local __l3i_comp_46_table_create = table.create return (function() local __l3i_comp_28_g0_src = xs local __l3i_comp_28_g0_len = #__l3i_comp_28_g0_src local __l3i_comp_28_out = __l3i_comp_46_table_create(__l3i_comp_28_g0_len) :: typeof({}) for __l3i_comp_28_g0_i = 1, __l3i_comp_28_g0_len do local x = __l3i_comp_28_g0_src[__l3i_comp_28_g0_i] local __l3i_comp_28_value = x if __l3i_comp_28_value == nil then __l3i_comp_46_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_28_out[__l3i_comp_28_g0_i] = __l3i_comp_28_value end return __l3i_comp_28_out end)()
+local __l3i_comp_46_error = error local __l3i_comp_46_buffer = buffer local __l3i_comp_46_table_create = table.create return (function() local __l3i_comp_28_g0_src = xs local __l3i_comp_28_g0_len = #__l3i_comp_28_g0_src local __l3i_comp_28_out = __l3i_comp_46_table_create(__l3i_comp_28_g0_len) :: typeof({}) for __l3i_comp_28_g0_i = 1, __l3i_comp_28_g0_len do local x = __l3i_comp_28_g0_src[__l3i_comp_28_g0_i] local __l3i_comp_28_value = x __l3i_comp_28_out[__l3i_comp_28_g0_i] = __l3i_comp_28_value if __l3i_comp_28_value == nil then __l3i_comp_46_error("L3i comprehension projection produced nil; filter nil explicitly") end end return __l3i_comp_28_out end)()
 --prelude 3
 --segment 0 21 0 21 copied
 --segment 21 139 28 46 synthetic
@@ -3457,7 +3457,7 @@ local out = [
 ]
 return out
 ----
-local __l3i_comp_116_error = error local __l3i_comp_116_typeof = typeof local __l3i_comp_116_buffer = buffer local __l3i_comp_116_table_create = table.create local out = (function() local __l3i_comp_12_g0_src = values local __l3i_comp_12_g0_first = first local __l3i_comp_12_g0_last = last local __l3i_comp_12_g0_kind = __l3i_comp_116_typeof(__l3i_comp_12_g0_src) if __l3i_comp_12_g0_kind ~= "table" and __l3i_comp_12_g0_kind ~= "buffer" then __l3i_comp_116_error("JSL slice source must be a table or buffer") end if __l3i_comp_116_typeof(__l3i_comp_12_g0_first) ~= "number" or __l3i_comp_12_g0_first % 1 ~= 0 then __l3i_comp_116_error("JSL slice first bound must be a finite integer") end if __l3i_comp_116_typeof(__l3i_comp_12_g0_last) ~= "number" or __l3i_comp_12_g0_last % 1 ~= 0 then __l3i_comp_116_error("JSL slice last bound must be a finite integer") end local __l3i_comp_12_g0_len = 0 if __l3i_comp_12_g0_kind == "buffer" then __l3i_comp_12_g0_len = __l3i_comp_116_buffer.len(__l3i_comp_12_g0_src) else __l3i_comp_12_g0_len = #__l3i_comp_12_g0_src end if __l3i_comp_12_g0_first < 1 then __l3i_comp_12_g0_first = 1 end if __l3i_comp_12_g0_last > __l3i_comp_12_g0_len then __l3i_comp_12_g0_last = __l3i_comp_12_g0_len end local __l3i_comp_12_g0_n = 0 if __l3i_comp_12_g0_last >= __l3i_comp_12_g0_first then __l3i_comp_12_g0_n = __l3i_comp_12_g0_last - __l3i_comp_12_g0_first + 1 end local __l3i_comp_12_out = __l3i_comp_116_table_create(__l3i_comp_12_g0_n) :: typeof({}) local __l3i_comp_12_n = 0 if __l3i_comp_12_g0_kind == "buffer" then for __l3i_comp_12_g0_i = __l3i_comp_12_g0_first, __l3i_comp_12_g0_last do local x = __l3i_comp_116_buffer.readu8(__l3i_comp_12_g0_src, __l3i_comp_12_g0_i - 1) if accept(x) then local __l3i_comp_12_value = project(x) if __l3i_comp_12_value == nil then __l3i_comp_116_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_12_n += 1 __l3i_comp_12_out[__l3i_comp_12_n] = __l3i_comp_12_value end end else for __l3i_comp_12_g0_i = __l3i_comp_12_g0_first, __l3i_comp_12_g0_last do local x = __l3i_comp_12_g0_src[__l3i_comp_12_g0_i] if accept(x) then local __l3i_comp_12_value = project(x) if __l3i_comp_12_value == nil then __l3i_comp_116_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_12_n += 1 __l3i_comp_12_out[__l3i_comp_12_n] = __l3i_comp_12_value end end end return __l3i_comp_12_out end)()
+local __l3i_comp_116_error = error local __l3i_comp_116_typeof = typeof local __l3i_comp_116_buffer = buffer local __l3i_comp_116_table_create = table.create local out = (function() local __l3i_comp_12_g0_src = values local __l3i_comp_12_g0_first = first local __l3i_comp_12_g0_last = last local __l3i_comp_12_g0_kind = __l3i_comp_116_typeof(__l3i_comp_12_g0_src) if __l3i_comp_12_g0_kind ~= "table" and __l3i_comp_12_g0_kind ~= "buffer" then __l3i_comp_116_error("JSL slice source must be a table or buffer") end if __l3i_comp_116_typeof(__l3i_comp_12_g0_first) ~= "number" or __l3i_comp_12_g0_first % 1 ~= 0 then __l3i_comp_116_error("JSL slice first bound must be a finite integer") end if __l3i_comp_116_typeof(__l3i_comp_12_g0_last) ~= "number" or __l3i_comp_12_g0_last % 1 ~= 0 then __l3i_comp_116_error("JSL slice last bound must be a finite integer") end local __l3i_comp_12_g0_len = 0 if __l3i_comp_12_g0_kind == "buffer" then __l3i_comp_12_g0_len = __l3i_comp_116_buffer.len(__l3i_comp_12_g0_src) else __l3i_comp_12_g0_len = #__l3i_comp_12_g0_src end if __l3i_comp_12_g0_first < 1 then __l3i_comp_12_g0_first = 1 end if __l3i_comp_12_g0_last > __l3i_comp_12_g0_len then __l3i_comp_12_g0_last = __l3i_comp_12_g0_len end local __l3i_comp_12_g0_n = 0 if __l3i_comp_12_g0_last >= __l3i_comp_12_g0_first then __l3i_comp_12_g0_n = __l3i_comp_12_g0_last - __l3i_comp_12_g0_first + 1 end local __l3i_comp_12_out = __l3i_comp_116_table_create(__l3i_comp_12_g0_n) :: typeof({}) local __l3i_comp_12_n = 0 if __l3i_comp_12_g0_kind == "buffer" then for __l3i_comp_12_g0_i = __l3i_comp_12_g0_first, __l3i_comp_12_g0_last do local x = __l3i_comp_116_buffer.readu8(__l3i_comp_12_g0_src, __l3i_comp_12_g0_i - 1) if accept(x) then local __l3i_comp_12_value = project(x) __l3i_comp_12_n += 1 __l3i_comp_12_out[__l3i_comp_12_n] = __l3i_comp_12_value if __l3i_comp_12_value == nil then __l3i_comp_116_error("L3i comprehension projection produced nil; filter nil explicitly") end end end else for __l3i_comp_12_g0_i = __l3i_comp_12_g0_first, __l3i_comp_12_g0_last do local x = __l3i_comp_12_g0_src[__l3i_comp_12_g0_i] if accept(x) then local __l3i_comp_12_value = project(x) __l3i_comp_12_n += 1 __l3i_comp_12_out[__l3i_comp_12_n] = __l3i_comp_12_value if __l3i_comp_12_value == nil then __l3i_comp_116_error("L3i comprehension projection produced nil; filter nil explicitly") end end end end return __l3i_comp_12_out end)()
 return out
 --prelude 4
 --segment 0 158 12 105 synthetic
@@ -3501,7 +3501,7 @@ local __l3i_comp_7 = 1
 return [for x in xs => x + __l3i_comp_7]
 ----
 local __l3i_comp_63_error = error local __l3i_comp_63_buffer = buffer local __l3i_comp_63_table_create = table.create local __l3i_comp_7 = 1
-return (function() local __l3i_comp_30_g0_src = xs local __l3i_comp_30_g0_len = #__l3i_comp_30_g0_src local __l3i_comp_30_out = __l3i_comp_63_table_create(__l3i_comp_30_g0_len) :: typeof({}) for __l3i_comp_30_g0_i = 1, __l3i_comp_30_g0_len do local x = __l3i_comp_30_g0_src[__l3i_comp_30_g0_i] local __l3i_comp_30_value = x + __l3i_comp_7 if __l3i_comp_30_value == nil then __l3i_comp_63_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_30_out[__l3i_comp_30_g0_i] = __l3i_comp_30_value end return __l3i_comp_30_out end)()
+return (function() local __l3i_comp_30_g0_src = xs local __l3i_comp_30_g0_len = #__l3i_comp_30_g0_src local __l3i_comp_30_out = __l3i_comp_63_table_create(__l3i_comp_30_g0_len) :: typeof({}) for __l3i_comp_30_g0_i = 1, __l3i_comp_30_g0_len do local x = __l3i_comp_30_g0_src[__l3i_comp_30_g0_i] local __l3i_comp_30_value = x + __l3i_comp_7 __l3i_comp_30_out[__l3i_comp_30_g0_i] = __l3i_comp_30_value if __l3i_comp_30_value == nil then __l3i_comp_63_error("L3i comprehension projection produced nil; filter nil explicitly") end end return __l3i_comp_30_out end)()
 --prelude 3
 --segment 0 118 30 63 synthetic
 --segment 118 148 0 30 copied
@@ -3522,7 +3522,7 @@ local error, table, buffer, typeof = 1, 2, 3, 4
 return [for x in xs[1:2] => x]
 ----
 local __l3i_comp_78_error = error local __l3i_comp_78_typeof = typeof local __l3i_comp_78_buffer = buffer local __l3i_comp_78_table_create = table.create local error, table, buffer, typeof = 1, 2, 3, 4
-return (function() local __l3i_comp_55_g0_src = xs local __l3i_comp_55_g0_first = 1 local __l3i_comp_55_g0_last = 2 local __l3i_comp_55_g0_kind = __l3i_comp_78_typeof(__l3i_comp_55_g0_src) if __l3i_comp_55_g0_kind ~= "table" and __l3i_comp_55_g0_kind ~= "buffer" then __l3i_comp_78_error("JSL slice source must be a table or buffer") end local __l3i_comp_55_g0_len = 0 if __l3i_comp_55_g0_kind == "buffer" then __l3i_comp_55_g0_len = __l3i_comp_78_buffer.len(__l3i_comp_55_g0_src) else __l3i_comp_55_g0_len = #__l3i_comp_55_g0_src end if __l3i_comp_55_g0_first < 1 then __l3i_comp_55_g0_first = 1 end if __l3i_comp_55_g0_last > __l3i_comp_55_g0_len then __l3i_comp_55_g0_last = __l3i_comp_55_g0_len end local __l3i_comp_55_g0_n = 0 if __l3i_comp_55_g0_last >= __l3i_comp_55_g0_first then __l3i_comp_55_g0_n = __l3i_comp_55_g0_last - __l3i_comp_55_g0_first + 1 end local __l3i_comp_55_out = __l3i_comp_78_table_create(__l3i_comp_55_g0_n) :: typeof({}) local __l3i_comp_55_n = 0 if __l3i_comp_55_g0_kind == "buffer" then for __l3i_comp_55_g0_i = __l3i_comp_55_g0_first, __l3i_comp_55_g0_last do local x = __l3i_comp_78_buffer.readu8(__l3i_comp_55_g0_src, __l3i_comp_55_g0_i - 1) local __l3i_comp_55_value = x if __l3i_comp_55_value == nil then __l3i_comp_78_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_55_n += 1 __l3i_comp_55_out[__l3i_comp_55_n] = __l3i_comp_55_value end else for __l3i_comp_55_g0_i = __l3i_comp_55_g0_first, __l3i_comp_55_g0_last do local x = __l3i_comp_55_g0_src[__l3i_comp_55_g0_i] local __l3i_comp_55_value = x if __l3i_comp_55_value == nil then __l3i_comp_78_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_55_n += 1 __l3i_comp_55_out[__l3i_comp_55_n] = __l3i_comp_55_value end end return __l3i_comp_55_out end)()
+return (function() local __l3i_comp_55_g0_src = xs local __l3i_comp_55_g0_first = 1 local __l3i_comp_55_g0_last = 2 local __l3i_comp_55_g0_kind = __l3i_comp_78_typeof(__l3i_comp_55_g0_src) if __l3i_comp_55_g0_kind ~= "table" and __l3i_comp_55_g0_kind ~= "buffer" then __l3i_comp_78_error("JSL slice source must be a table or buffer") end local __l3i_comp_55_g0_len = 0 if __l3i_comp_55_g0_kind == "buffer" then __l3i_comp_55_g0_len = __l3i_comp_78_buffer.len(__l3i_comp_55_g0_src) else __l3i_comp_55_g0_len = #__l3i_comp_55_g0_src end if __l3i_comp_55_g0_first < 1 then __l3i_comp_55_g0_first = 1 end if __l3i_comp_55_g0_last > __l3i_comp_55_g0_len then __l3i_comp_55_g0_last = __l3i_comp_55_g0_len end local __l3i_comp_55_g0_n = 0 if __l3i_comp_55_g0_last >= __l3i_comp_55_g0_first then __l3i_comp_55_g0_n = __l3i_comp_55_g0_last - __l3i_comp_55_g0_first + 1 end local __l3i_comp_55_out = __l3i_comp_78_table_create(__l3i_comp_55_g0_n) :: typeof({}) local __l3i_comp_55_n = 0 if __l3i_comp_55_g0_kind == "buffer" then for __l3i_comp_55_g0_i = __l3i_comp_55_g0_first, __l3i_comp_55_g0_last do local x = __l3i_comp_78_buffer.readu8(__l3i_comp_55_g0_src, __l3i_comp_55_g0_i - 1) local __l3i_comp_55_value = x __l3i_comp_55_n += 1 __l3i_comp_55_out[__l3i_comp_55_n] = __l3i_comp_55_value if __l3i_comp_55_value == nil then __l3i_comp_78_error("L3i comprehension projection produced nil; filter nil explicitly") end end else for __l3i_comp_55_g0_i = __l3i_comp_55_g0_first, __l3i_comp_55_g0_last do local x = __l3i_comp_55_g0_src[__l3i_comp_55_g0_i] local __l3i_comp_55_value = x __l3i_comp_55_n += 1 __l3i_comp_55_out[__l3i_comp_55_n] = __l3i_comp_55_value if __l3i_comp_55_value == nil then __l3i_comp_78_error("L3i comprehension projection produced nil; filter nil explicitly") end end end return __l3i_comp_55_out end)()
 --prelude 4
 --segment 0 154 55 78 synthetic
 --segment 154 209 0 55 copied
@@ -3578,7 +3578,7 @@ return '[for x in xs => x]', [==[[for y in ys]]==]
 ==== two_comprehensions
 return [for x in xs => x], sum[for y in ys => y]
 ----
-local __l3i_comp_48_error = error local __l3i_comp_48_buffer = buffer local __l3i_comp_48_table_create = table.create return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_48_table_create(__l3i_comp_7_g0_len) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = x if __l3i_comp_7_value == nil then __l3i_comp_48_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value end return __l3i_comp_7_out end)(), (function() local __l3i_comp_30_g0_src = ys local __l3i_comp_30_g0_len = #__l3i_comp_30_g0_src local __l3i_comp_30_sum = 0 for __l3i_comp_30_g0_i = 1, __l3i_comp_30_g0_len do local y = __l3i_comp_30_g0_src[__l3i_comp_30_g0_i] local __l3i_comp_30_value = y if __l3i_comp_30_value == nil then __l3i_comp_48_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_30_sum += __l3i_comp_30_value end return __l3i_comp_30_sum end)()
+local __l3i_comp_48_error = error local __l3i_comp_48_buffer = buffer local __l3i_comp_48_table_create = table.create return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_48_table_create(__l3i_comp_7_g0_len) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = x __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_48_error("L3i comprehension projection produced nil; filter nil explicitly") end end return __l3i_comp_7_out end)(), (function() local __l3i_comp_30_g0_src = ys local __l3i_comp_30_g0_len = #__l3i_comp_30_g0_src local __l3i_comp_30_sum = 0 for __l3i_comp_30_g0_i = 1, __l3i_comp_30_g0_len do local y = __l3i_comp_30_g0_src[__l3i_comp_30_g0_i] local __l3i_comp_30_value = y if __l3i_comp_30_value == nil then __l3i_comp_48_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_30_sum += __l3i_comp_30_value end return __l3i_comp_30_sum end)()
 --prelude 3
 --segment 0 118 7 25 synthetic
 --segment 118 125 0 7 copied
@@ -3787,7 +3787,7 @@ local __l3i_comp_6 = f()
 local {a} = t; local {b} = [for x in xs => x]
 return a, b
 ----
-local __l3i_comp_57_error = error local __l3i_comp_57_buffer = buffer local __l3i_comp_57_table_create = table.create local __l3i_comp_6 = t; local a = __l3i_comp_6.a; local __l3i_comp_21 = (function() local __l3i_comp_27_g0_src = xs local __l3i_comp_27_g0_len = #__l3i_comp_27_g0_src local __l3i_comp_27_out = __l3i_comp_57_table_create(__l3i_comp_27_g0_len) :: typeof({}) for __l3i_comp_27_g0_i = 1, __l3i_comp_27_g0_len do local x = __l3i_comp_27_g0_src[__l3i_comp_27_g0_i] local __l3i_comp_27_value = x if __l3i_comp_27_value == nil then __l3i_comp_57_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_27_out[__l3i_comp_27_g0_i] = __l3i_comp_27_value end return __l3i_comp_27_out end)() local b = __l3i_comp_21.b;
+local __l3i_comp_57_error = error local __l3i_comp_57_buffer = buffer local __l3i_comp_57_table_create = table.create local __l3i_comp_6 = t; local a = __l3i_comp_6.a; local __l3i_comp_21 = (function() local __l3i_comp_27_g0_src = xs local __l3i_comp_27_g0_len = #__l3i_comp_27_g0_src local __l3i_comp_27_out = __l3i_comp_57_table_create(__l3i_comp_27_g0_len) :: typeof({}) for __l3i_comp_27_g0_i = 1, __l3i_comp_27_g0_len do local x = __l3i_comp_27_g0_src[__l3i_comp_27_g0_i] local __l3i_comp_27_value = x __l3i_comp_27_out[__l3i_comp_27_g0_i] = __l3i_comp_27_value if __l3i_comp_27_value == nil then __l3i_comp_57_error("L3i comprehension projection produced nil; filter nil explicitly") end end return __l3i_comp_27_out end)() local b = __l3i_comp_21.b;
 return a, b
 --prelude 3
 --segment 0 118 27 45 synthetic
@@ -3867,7 +3867,7 @@ function T:m(__l3i_comp_13) local p = __l3i_comp_13.p; return self, p end
 ==== pattern_function_in_projection
 return [for x in xs => function({a}) return a + x end]
 ----
-local __l3i_comp_54_error = error local __l3i_comp_54_buffer = buffer local __l3i_comp_54_table_create = table.create return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_54_table_create(__l3i_comp_7_g0_len) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = function(__l3i_comp_32) local a = __l3i_comp_32.a; return a + x end if __l3i_comp_7_value == nil then __l3i_comp_54_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value end return __l3i_comp_7_out end)()
+local __l3i_comp_54_error = error local __l3i_comp_54_buffer = buffer local __l3i_comp_54_table_create = table.create return (function() local __l3i_comp_7_g0_src = xs local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_54_table_create(__l3i_comp_7_g0_len) :: typeof({}) for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_value = function(__l3i_comp_32) local a = __l3i_comp_32.a; return a + x end __l3i_comp_7_out[__l3i_comp_7_g0_i] = __l3i_comp_7_value end return __l3i_comp_7_out end)()
 --prelude 3
 --segment 0 118 7 54 synthetic
 --segment 118 125 0 7 copied
@@ -3887,15 +3887,15 @@ local __l3i_comp_54_error = error local __l3i_comp_54_buffer = buffer local __l3
 --segment 478 479 33 34 copied
 --segment 479 480 33 34 synthetic
 --segment 480 497 36 53 copied
---segment 497 681 23 53 synthetic
---segment 681 715 53 54 synthetic
---site 0 call=125,715 projection=430,497
+--segment 497 555 23 53 synthetic
+--segment 555 589 53 54 synthetic
+--site 0 call=125,589 projection=430,497
 --clause binding=360,361 expression=165,167
 --parameter 0 holder=439,452 target=460,461 read=464,479
 ==== pattern_generator
 return [for {id, active, position: {z}} in entities if active and z > 0 => id]
 ----
-local __l3i_comp_78_error = error local __l3i_comp_78_buffer = buffer local __l3i_comp_78_table_create = table.create return (function() local __l3i_comp_7_g0_src = entities local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_78_table_create(__l3i_comp_7_g0_len) :: typeof({}) local __l3i_comp_7_n = 0 for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local __l3i_comp_12 = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local id = __l3i_comp_12.id local active = __l3i_comp_12.active local __l3i_comp_35 = __l3i_comp_12.position local z = __l3i_comp_35.z if active and z > 0 then local __l3i_comp_7_value = id if __l3i_comp_7_value == nil then __l3i_comp_78_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
+local __l3i_comp_78_error = error local __l3i_comp_78_buffer = buffer local __l3i_comp_78_table_create = table.create return (function() local __l3i_comp_7_g0_src = entities local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_78_table_create(__l3i_comp_7_g0_len) :: typeof({}) local __l3i_comp_7_n = 0 for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local __l3i_comp_12 = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local id = __l3i_comp_12.id local active = __l3i_comp_12.active local __l3i_comp_35 = __l3i_comp_12.position local z = __l3i_comp_35.z if active and z > 0 then local __l3i_comp_7_value = id __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_78_error("L3i comprehension projection produced nil; filter nil explicitly") end end end return __l3i_comp_7_out end)()
 --prelude 3
 --segment 0 118 7 78 synthetic
 --segment 118 125 0 7 copied
@@ -4009,7 +4009,7 @@ local __l3i_comp_33_error = error local __l3i_comp_33_typeof = typeof local __l3
 ==== pattern_generator_dependent
 return [for {children, enabled} in parents if enabled for {id} in children => id]
 ----
-local __l3i_comp_81_error = error local __l3i_comp_81_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = parents local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local __l3i_comp_12 = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local children = __l3i_comp_12.children local enabled = __l3i_comp_12.enabled if enabled then local __l3i_comp_7_g1_src = children local __l3i_comp_7_g1_len = #__l3i_comp_7_g1_src for __l3i_comp_7_g1_i = 1, __l3i_comp_7_g1_len do local __l3i_comp_58 = __l3i_comp_7_g1_src[__l3i_comp_7_g1_i] local id = __l3i_comp_58.id local __l3i_comp_7_value = id if __l3i_comp_7_value == nil then __l3i_comp_81_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end end return __l3i_comp_7_out end)()
+local __l3i_comp_81_error = error local __l3i_comp_81_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = parents local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local __l3i_comp_12 = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local children = __l3i_comp_12.children local enabled = __l3i_comp_12.enabled if enabled then local __l3i_comp_7_g1_src = children local __l3i_comp_7_g1_len = #__l3i_comp_7_g1_src for __l3i_comp_7_g1_i = 1, __l3i_comp_7_g1_len do local __l3i_comp_58 = __l3i_comp_7_g1_src[__l3i_comp_7_g1_i] local id = __l3i_comp_58.id local __l3i_comp_7_value = id __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value if __l3i_comp_7_value == nil then __l3i_comp_81_error("L3i comprehension projection produced nil; filter nil explicitly") end end end end return __l3i_comp_7_out end)()
 --prelude 2
 --segment 0 70 7 81 synthetic
 --segment 70 77 0 7 copied

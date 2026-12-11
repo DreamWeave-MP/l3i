@@ -147,6 +147,8 @@ struct Comprehension
     Range arrow;
     Range projection;
     std::string projectionSuffix; // Recovery-only, like Clause::expressionSuffix.
+    // The projection cannot be nil whatever metamethods exist, so compiling it needs no guard.
+    bool neverNil = false;
     std::vector<Clause> clauses;
     bool postfix = false; // Invalid unparenthesized collection-index usage.
     bool complete = false;
