@@ -632,6 +632,171 @@ local __l3i_comp_26_error = error do local __l3i_comp_0 = x  if (__l3i_comp_0 ==
 --segment 97 98 22 23 copied
 --segment 98 158 0 5 synthetic
 --segment 158 165 23 26 synthetic
+==== layout_read
+layout B = { x: f32, y: u8, z: f64 @ 16 }
+local b, o = f() local {x, z: q} = b[B @ o * B.size]
+----
+do end
+local b, o = f() local __l3i_comp_79_at = o *  24  local x = buffer.readf32(b, __l3i_comp_79_at) local q = buffer.readf64(b, __l3i_comp_79_at + 16) 
+--prelude 0
+--segment 0 6 0 41 synthetic
+--segment 6 30 41 65 copied
+--segment 30 49 65 74 synthetic
+--segment 49 53 83 87 copied
+--segment 53 57 87 93 synthetic
+--segment 57 64 65 74 synthetic
+--segment 64 65 66 67 copied
+--segment 65 110 65 74 synthetic
+--segment 110 111 72 73 copied
+--segment 111 155 65 74 synthetic
+--local 0 holder=0,0
+==== layout_read_direct
+layout B = { x: f32, y: f32 }
+local b, o = f() local {x, y} = b[B @ o]
+----
+do end
+local b, o = f() local x = buffer.readf32(b, o) local y = buffer.readf32(b, o + 4) 
+--prelude 0
+--segment 0 6 0 29 synthetic
+--segment 6 30 29 53 copied
+--segment 30 31 54 55 copied
+--segment 31 61 53 59 synthetic
+--segment 61 62 57 58 copied
+--segment 62 90 53 59 synthetic
+--local 0 holder=0,0
+==== layout_field
+layout B = { x: f32, y: f32 }
+local b, o = f() return b[B.y @ o], g()[B.x @ h()]
+----
+do end
+local b, o = f() return buffer.readf32(b, o + 4), buffer.readf32(g(), (h()))
+--prelude 0
+--segment 0 6 0 29 synthetic
+--segment 6 31 29 54 copied
+--segment 31 55 55 56 synthetic
+--segment 55 57 64 66 copied
+--segment 57 72 69 70 synthetic
+--segment 72 75 66 69 copied
+--segment 75 78 69 70 synthetic
+--segment 78 81 76 79 copied
+--segment 81 83 69 70 synthetic
+==== layout_write
+layout B = { x: f32, y: f32 }
+local b, o = f() b[B @ o] = { x = g(), y = 2 }
+----
+do end
+local b, o = f() do local __l3i_comp_49_v0 = g() buffer.writef32(b, o, __l3i_comp_49_v0) buffer.writef32(b, o + 4, 2) end
+--prelude 0
+--segment 0 6 0 29 synthetic
+--segment 6 24 29 47 copied
+--segment 24 52 48 49 synthetic
+--segment 52 55 64 67 copied
+--segment 55 128 48 49 synthetic
+==== layout_write_lines
+layout B = {
+  x: f32,
+  y: f32,
+}
+f()[B @ g()] = {
+  x = g(),
+  y = h(),
+}
+----
+do end
+
+
+
+do local __l3i_comp_39_buffer = f() local __l3i_comp_39_at = g() local __l3i_comp_39_v0 = 
+g() local __l3i_comp_39_v1 = 
+h() buffer.writef32(__l3i_comp_39_buffer, __l3i_comp_39_at, __l3i_comp_39_v0) buffer.writef32(__l3i_comp_39_buffer, __l3i_comp_39_at + 4, __l3i_comp_39_v1) end
+
+--prelude 0
+--segment 0 9 0 34 synthetic
+--segment 9 10 34 35 copied
+--segment 10 42 38 39 synthetic
+--segment 42 45 35 38 copied
+--segment 45 71 38 39 synthetic
+--segment 71 74 43 46 copied
+--segment 74 101 38 39 synthetic
+--segment 101 104 58 61 copied
+--segment 104 131 38 39 synthetic
+--segment 131 134 69 72 copied
+--segment 134 291 38 39 synthetic
+==== layout_write_field
+layout B = { x: f32, y: f32 }
+local b, o = f() b[B.y @ o] = g()
+----
+do end
+local b, o = f() do buffer.writef32(b, (o) + 4, (g())) end
+--prelude 0
+--segment 0 6 0 29 synthetic
+--segment 6 24 29 47 copied
+--segment 24 43 48 49 synthetic
+--segment 43 44 47 48 copied
+--segment 44 47 48 49 synthetic
+--segment 47 48 55 56 copied
+--segment 48 56 48 49 synthetic
+--segment 56 59 60 63 copied
+--segment 59 65 48 49 synthetic
+==== layout_compound
+layout B = { x: f32, y: f32 }
+local b, o = f() b[B.y @ o + 1] += g()
+----
+do end
+local b, o = f() do local __l3i_comp_49_at = o + 1  buffer.writef32(b, __l3i_comp_49_at + 4, buffer.readf32(b, __l3i_comp_49_at + 4) + (g())) end
+--prelude 0
+--segment 0 6 0 29 synthetic
+--segment 6 24 29 47 copied
+--segment 24 52 48 49 synthetic
+--segment 52 57 55 60 copied
+--segment 57 143 48 49 synthetic
+--segment 143 146 65 68 copied
+--segment 146 152 48 49 synthetic
+==== layout_vector
+layout B = { n: u8, v: f32x3 }
+local b, o = f() local {v} = b[B @ o] b[B.v @ o] = v return f()[B.v @ 0]
+----
+do end
+local b, o = f() local v = vector.create(buffer.readf32(b, o + 1), buffer.readf32(b, o + 5), buffer.readf32(b, o + 9))  do local __l3i_comp_71_v0: vector = v __l3i_comp_71_v0:writef32x3(b, o + 1) end local __l3i_comp_95_buffer = f()  return vector.create(buffer.readf32(__l3i_comp_95_buffer, 0 + 1), buffer.readf32(__l3i_comp_95_buffer, 0 + 5), buffer.readf32(__l3i_comp_95_buffer, 0 + 9))
+--prelude 0
+--segment 0 6 0 30 synthetic
+--segment 6 30 30 54 copied
+--segment 30 31 55 56 copied
+--segment 31 126 54 57 synthetic
+--segment 126 127 68 69 copied
+--segment 127 163 70 71 synthetic
+--segment 163 164 82 83 copied
+--segment 164 206 70 71 synthetic
+--segment 206 207 83 84 copied
+--segment 207 236 94 95 synthetic
+--segment 236 239 91 94 copied
+--segment 239 241 94 95 synthetic
+--segment 241 248 84 91 copied
+--segment 248 396 94 95 synthetic
+--local 0 holder=0,0
+==== layout_unknown
+return b[B.x @ 0]
+----
+return b[B.x @ 0]
+--prelude 0
+==== layout_typing
+layout B = { x: f32, y
+----
+layout B = { x: f32, y
+--prelude 0
+--error 21 22 expected 'field: kind' in a layout
+==== layout_typing_access
+layout B = { x: f32 }
+return b[B.x @
+----
+do end
+return buffer.readf32(b, ())
+--prelude 0
+--segment 0 6 0 21 synthetic
+--segment 6 14 21 29 copied
+--segment 14 29 30 31 synthetic
+--segment 29 30 29 30 copied
+--segment 30 35 30 31 synthetic
 ==== dense
 return [for x in xs => x * 2]
 ----

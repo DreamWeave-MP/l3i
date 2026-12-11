@@ -63,6 +63,8 @@ struct LocalPattern
     // Filled by lowering from Luau's own parse of the declaration: where the value ends, and so
     // where the field reads go. SIZE_MAX until known (or when the declaration did not parse).
     size_t extract = SIZE_MAX;
+    // The value is a whole buffer layout: its rewrites bind the names, with no field reads.
+    bool layout = false;
 };
 
 // A record pattern parameter of a function: the argument in that position is destructured on
@@ -222,6 +224,34 @@ struct Match
     Range end;       // `end`; empty when missing.
 };
 
+// `layout Name = { field: kind [@ offset], ... }`. Compile-time only: what a field access needs is
+// its kind and its byte offset, so a layout could also come from outside its source.
+struct LayoutField
+{
+    Range key;
+    Range kindRange;
+    std::string name;
+    std::string kind;
+    size_t offset = 0;
+};
+struct Layout
+{
+    Range range; // `layout` through `}`.
+    Range nameRange;
+    std::string name;
+    std::vector<LayoutField> fields;
+    size_t size = 0;
+};
+
+// `[Name @ offset]` or `[Name.field @ offset]` after a buffer.
+struct LayoutAccess
+{
+    Range bracket;
+    Range name;
+    Range field; // Empty for the whole layout.
+    size_t layout = SIZE_MAX; // Indexes the document's layouts; SIZE_MAX when there is none.
+};
+
 // One piece of a rewrite's text: as written, after the name of the lowering's operations, after
 // the generated name of the construct at `offset`, or a copy of that much source at `offset`.
 struct Part
@@ -261,6 +291,8 @@ struct Document
     std::vector<LocalElse> localElses;
     std::vector<NilOperator> nilOperators;
     std::vector<Match> matches;
+    std::vector<Layout> layouts;
+    std::vector<LayoutAccess> layoutAccesses;
     std::vector<Rewrite> rewrites;
     // Original Comment/BlockComment/BrokenComment token ranges, in source order.
     // The no-surface fast path may leave this empty; stock parsing owns trivia

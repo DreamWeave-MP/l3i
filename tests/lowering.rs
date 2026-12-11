@@ -61,6 +61,21 @@ const CORPUS: &[(&str, &str)] = &[
     ("match_typing_then", "match x when 1"),
     ("match_typing_end", "match x when 1 then f("),
     ("match_typing_guard", "match x when 1 if then end"),
+    // Buffer layouts.
+    ("layout_read", "layout B = { x: f32, y: u8, z: f64 @ 16 }\nlocal b, o = f() local {x, z: q} = b[B @ o * B.size]"),
+    ("layout_read_direct", "layout B = { x: f32, y: f32 }\nlocal b, o = f() local {x, y} = b[B @ o]"),
+    ("layout_field", "layout B = { x: f32, y: f32 }\nlocal b, o = f() return b[B.y @ o], g()[B.x @ h()]"),
+    ("layout_write", "layout B = { x: f32, y: f32 }\nlocal b, o = f() b[B @ o] = { x = g(), y = 2 }"),
+    ("layout_write_lines", "layout B = {\n  x: f32,\n  y: f32,\n}\nf()[B @ g()] = {\n  x = g(),\n  y = h(),\n}"),
+    ("layout_write_field", "layout B = { x: f32, y: f32 }\nlocal b, o = f() b[B.y @ o] = g()"),
+    ("layout_compound", "layout B = { x: f32, y: f32 }\nlocal b, o = f() b[B.y @ o + 1] += g()"),
+    (
+        "layout_vector",
+        "layout B = { n: u8, v: f32x3 }\nlocal b, o = f() local {v} = b[B @ o] b[B.v @ o] = v return f()[B.v @ 0]",
+    ),
+    ("layout_unknown", "return b[B.x @ 0]"),
+    ("layout_typing", "layout B = { x: f32, y"),
+    ("layout_typing_access", "layout B = { x: f32 }\nreturn b[B.x @"),
     // Single ordinary generator and its consumers.
     ("dense", "return [for x in xs => x * 2]"),
     ("dense_annotated_local", "local items: { Item } = [for x in xs => { id = x }]"),

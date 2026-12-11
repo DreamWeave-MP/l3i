@@ -634,6 +634,148 @@ do __l3i_comp_0 =  x  ; do __l3i_comp_0 =  1  ; __l3i_comp_0 =   ;   end end
 --segment 64 67 18 22 synthetic
 --segment 67 68 22 23 copied
 --segment 68 76 23 26 synthetic
+==== layout_read
+layout B = { x: f32, y: u8, z: f64 @ 16 }
+local b, o = f() local {x, z: q} = b[B @ o * B.size]
+----
+do end 
+local b, o = f() local __l3i_comp_65 = b[    o * B.size] local x = __l3i_comp_65.x; local q = __l3i_comp_65.z;
+--prelude 0
+--segment 0 7 0 41 synthetic
+--segment 7 31 41 65 copied
+--segment 31 44 65 74 synthetic
+--segment 44 64 74 94 copied
+--segment 64 71 66 67 synthetic
+--segment 71 72 66 67 copied
+--segment 72 89 66 67 synthetic
+--segment 89 90 66 67 copied
+--segment 90 91 66 67 synthetic
+--segment 91 98 69 73 synthetic
+--segment 98 99 72 73 copied
+--segment 99 102 69 73 synthetic
+--segment 102 116 69 70 synthetic
+--segment 116 117 69 70 copied
+--segment 117 118 69 73 synthetic
+--local 0 holder=31,44 target=71,72 target=98,99 read=75,90 read=102,117
+==== layout_read_direct
+layout B = { x: f32, y: f32 }
+local b, o = f() local {x, y} = b[B @ o]
+----
+do end 
+local b, o = f() local __l3i_comp_53 = b[    o] local x = __l3i_comp_53.x; local y = __l3i_comp_53.y;
+--prelude 0
+--segment 0 7 0 29 synthetic
+--segment 7 31 29 53 copied
+--segment 31 44 53 59 synthetic
+--segment 44 55 59 70 copied
+--segment 55 62 54 55 synthetic
+--segment 62 63 54 55 copied
+--segment 63 80 54 55 synthetic
+--segment 80 81 54 55 copied
+--segment 81 82 54 55 synthetic
+--segment 82 89 57 58 synthetic
+--segment 89 90 57 58 copied
+--segment 90 107 57 58 synthetic
+--segment 107 108 57 58 copied
+--segment 108 109 57 58 synthetic
+--local 0 holder=31,44 target=62,63 target=89,90 read=66,81 read=93,108
+==== layout_field
+layout B = { x: f32, y: f32 }
+local b, o = f() return b[B.y @ o], g()[B.x @ h()]
+----
+do end 
+local b, o = f() return b[      o], g()[      h()]
+--prelude 0
+--segment 0 7 0 29 synthetic
+--segment 7 58 29 80 copied
+==== layout_write
+layout B = { x: f32, y: f32 }
+local b, o = f() b[B @ o] = { x = g(), y = 2 }
+----
+do end 
+local b, o = f() b[    o] = { x = g(), y = 2 }
+--prelude 0
+--segment 0 7 0 29 synthetic
+--segment 7 54 29 76 copied
+==== layout_write_lines
+layout B = {
+  x: f32,
+  y: f32,
+}
+f()[B @ g()] = {
+  x = g(),
+  y = h(),
+}
+----
+do end
+
+
+ 
+f()[    g()] = {
+  x = g(),
+  y = h(),
+}
+--prelude 0
+--segment 0 10 0 34 synthetic
+--segment 10 51 34 75 copied
+==== layout_write_field
+layout B = { x: f32, y: f32 }
+local b, o = f() b[B.y @ o] = g()
+----
+do end 
+local b, o = f() b[      o] = g()
+--prelude 0
+--segment 0 7 0 29 synthetic
+--segment 7 41 29 63 copied
+==== layout_compound
+layout B = { x: f32, y: f32 }
+local b, o = f() b[B.y @ o + 1] += g()
+----
+do end 
+local b, o = f() b[      o + 1] += g()
+--prelude 0
+--segment 0 7 0 29 synthetic
+--segment 7 46 29 68 copied
+==== layout_vector
+layout B = { n: u8, v: f32x3 }
+local b, o = f() local {v} = b[B @ o] b[B.v @ o] = v return f()[B.v @ 0]
+----
+do end 
+local b, o = f() local __l3i_comp_54 = b[    o] local v = __l3i_comp_54.v; b[      o] = v return f()[      0]
+--prelude 0
+--segment 0 7 0 30 synthetic
+--segment 7 31 30 54 copied
+--segment 31 44 54 57 synthetic
+--segment 44 55 57 68 copied
+--segment 55 62 55 56 synthetic
+--segment 62 63 55 56 copied
+--segment 63 80 55 56 synthetic
+--segment 80 81 55 56 copied
+--segment 81 82 55 56 synthetic
+--segment 82 117 68 103 copied
+--local 0 holder=31,44 target=62,63 read=66,81
+==== layout_unknown
+return b[B.x @ 0]
+----
+return b[B.x @ 0]
+--prelude 0
+==== layout_typing
+layout B = { x: f32, y
+----
+do end  y
+--prelude 0
+--segment 0 7 0 20 synthetic
+--segment 7 9 20 22 copied
+--error 21 22 expected 'field: kind' in a layout
+==== layout_typing_access
+layout B = { x: f32 }
+return b[B.x @
+----
+do end 
+return b[     
+--prelude 0
+--segment 0 7 0 21 synthetic
+--segment 7 22 21 36 copied
 ==== dense
 return [for x in xs => x * 2]
 ----

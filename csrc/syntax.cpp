@@ -217,6 +217,12 @@ using namespace Luau;
     X(KStatBlock, "StatBlock") \
     X(KStatIf, "StatIf") \
     X(KStatWhile, "StatWhile") \
+    X(KStatLayout, "StatLayout") \
+    X(KLayoutField, "LayoutField") \
+    X(KExprLayout, "ExprLayout") \
+    X(sizeField, "size") \
+    X(layoutField, "layout") \
+    X(fieldField, "field") \
     X(KStatMatch, "StatMatch") \
     X(KMatchArm, "MatchArm") \
     X(subject, "subject") \
@@ -523,6 +529,17 @@ struct ConstructNodes
     std::unordered_map<AstStatLocal*, LocalElseNode> handlers;
     std::vector<L3i::Surface::NilOperator> operators;
     std::unordered_map<AstStatBlock*, MatchNode> matches;
+    std::vector<L3i::Surface::LayoutAccess> accesses;
+    std::unordered_map<AstStatBlock*, const L3i::Surface::Layout*> layouts;
+
+    template<class Positions>
+    const L3i::Surface::LayoutAccess* access(const Positions& positions, const AstExprIndexExpr* node) const
+    {
+        if (accesses.empty()) return nullptr;
+        auto it = std::lower_bound(accesses.begin(), accesses.end(), positions.offset(node->expr->location.end),
+            [](const L3i::Surface::LayoutAccess& found, size_t at) { return found.bracket.begin < at; });
+        return it != accesses.end() && it->bracket.begin < positions.offset(node->index->location.begin) ? &*it : nullptr;
+    }
 
     // The operator between two nodes, when there is one. `positions` turns a Position into an offset.
     template<class Positions>
@@ -542,6 +559,8 @@ struct Constructs final : AstVisitor
         for (size_t i = 0; i < source.size(); ++i)
             if (source[i] == '\n') starts.push_back(i + 1);
         nodes.operators = document.nilOperators;
+        nodes.accesses = document.layoutAccesses;
+        for (const auto& record : document.layouts) layouts.emplace(record.range.begin, &record);
         for (const auto& record : document.matches) matches.emplace(record.keyword.begin, &record);
         for (const auto& record : document.localElses) elses.emplace(record.token.begin + 2, &record);
     }
@@ -592,6 +611,10 @@ struct Constructs final : AstVisitor
     // A handler's block belongs to its declaration, not to the block around both.
     bool visit(AstStatBlock* block) override
     {
+        // A layout stands in the tree as an empty block.
+        if (!layouts.empty() && block->body.size == 0)
+            if (auto it = layouts.find(offset(block->location.begin)); it != layouts.end())
+                nodes.layouts.emplace(block, it->second);
         // The block around a match may begin where it does; only the match's holds its subject.
         if (!matches.empty() && block->body.size && block->body.data[0]->is<AstStatAssign>())
             if (auto it = matches.find(offset(block->location.begin)); it != matches.end() && !nodes.matches.count(block))
@@ -624,6 +647,7 @@ struct Constructs final : AstVisitor
     std::vector<size_t> starts{0};
     std::unordered_map<size_t, const L3i::Surface::LocalElse*> elses;
     std::unordered_map<size_t, const L3i::Surface::Match*> matches;
+    std::unordered_map<size_t, const L3i::Surface::Layout*> layouts;
 };
 
 struct SurfaceClause
@@ -1305,6 +1329,20 @@ public:
 
     bool visit(AstExprIndexExpr* node) override
     {
+        if (const auto* access = constructs.access(*this, node))
+        {
+            open(KExprLayout, node->location, 4);
+            setNode(sourceField, node->expr);
+            lua_pushlstring(L, source + access->name.begin, access->name.end - access->name.begin);
+            popInto(layoutField);
+            if (!access->field.empty())
+            {
+                lua_pushlstring(L, source + access->field.begin, access->field.end - access->field.begin);
+                popInto(fieldField);
+            }
+            setNode(offsetField, node->index);
+            return false;
+        }
         open(KExprIndexExpr, node->location, 3);
         if (constructs.between(*this, node->expr->location, node->index->location)) setBool(safe, true);
         setNode(expr, node->expr);
@@ -1464,6 +1502,31 @@ public:
 
     bool visit(AstStatBlock* node) override
     {
+        if (auto found = constructs.layouts.find(node); found != constructs.layouts.end())
+        {
+            const L3i::Surface::Layout& record = *found->second;
+            node->location = location(record.range);
+            stat(node, KStatLayout, 4);
+            lua_pushlstring(L, record.name.data(), record.name.size());
+            popInto(name);
+            span(nameLocation, location(record.nameRange));
+            newTable(int(record.fields.size()), 0);
+            for (size_t i = 0; i < record.fields.size(); ++i)
+            {
+                const L3i::Surface::LayoutField& field = record.fields[i];
+                open(KLayoutField, Location(position(field.key.begin), position(field.kindRange.end)), 4);
+                lua_pushlstring(L, field.name.data(), field.name.size());
+                popInto(key);
+                span(keyLocation, location(field.key));
+                lua_pushlstring(L, field.kind.data(), field.kind.size());
+                popInto(elementKind);
+                setNumber(offsetField, double(field.offset));
+                popAt(int(i + 1));
+            }
+            popInto(patternFields);
+            setNumber(sizeField, double(record.size));
+            return false;
+        }
         if (auto found = constructs.matches.find(node); found != constructs.matches.end())
         {
             matchNode(node, found->second);

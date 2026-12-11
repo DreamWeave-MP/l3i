@@ -1482,6 +1482,8 @@ assert(comprehension.kind == 'ExprComprehension')
 | `ExprIndexName` with `op` `"?."` or `"?:"` | `a?.b`, and the `func` of `a?:m()` |
 | `ExprIndexExpr` with `safe` | `a?[k]` |
 | `ExprBinary`, `StatCompoundAssign` with `op` `"??"` | `a ?? b` and `x ??= v` |
+| `StatLayout` | `name`, `nameLocation`, `size`, and `fields`, each a `LayoutField` with `key`, `keyLocation`, `elementKind` and `offset` |
+| `ExprLayout` | `buf[Name.field @ offset]`: `source`, `layout`, optional `field`, and `offset` |
 | `StatMatch` | `subject`, `arms`, and with an `else` its block `elsebody` and `elseLocation` |
 | `MatchArm` | `patterns`, optional `guard`, `body` and `keywordLocation` |
 | `StatLocal` with an `else` | `handler`, its block, and `elseLocation`; the declaration ends where the block does |
