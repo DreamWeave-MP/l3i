@@ -1561,12 +1561,27 @@ buffer.writei8(input, col, math.round(x * 127))        -- and inputScale is 1 / 
 ### What is not bound
 
 - **Lowering.** `Program::native_source` and `Program::shader_source` give generated Luau and Jess
-  shader source for elementwise programs of one output over slots of one shape, from Rust. A program with `matmul`,
-  a row reduction, an operation on whole rows, `matmulEach`, `squaredDistances`, `softmax`,
-  `transpose` or a normalization is refused. The Luau source has every
-  exact elementwise operation above with the kernels' bits, and refuses the six approximations by
-  name: Luau's math library would give the host's bits for them. The shader's exact mode has `add`,
-  `sub`, `mul` and `relu`, and refuses the others by name.
+  shader source for a program of one output, from Rust; neither is bound to Luau.
+  - The Luau source is a function of the input buffers and an output buffer. For an elementwise
+    program over slots of one shape it is one loop. For any other it is a loop for each step,
+    each writing its whole value before the next: `matmul`, `matmulEach`, `squaredDistances`,
+    `sumRows`, `maxRows`, `minRows`, `meanRows`, `argmaxRows`, `argminRows`, `topRows`,
+    `transpose`, `sliceRows`, `concatRows`, `gather`, `scatterAdd` and every exact elementwise
+    operation, a smaller value repeating as it does in the kernels. Every number has the strict
+    reference's bits: sums go in the reference's order with one rounding to f32 after each product
+    and each sum, and a NaN is a NaN, though not always with the same payload. It refuses by name
+    what takes an exponential or a logarithm, which Luau's math library would give the host's bits
+    for: `softmax`, `logSumExpRows`, `rmsNorm`, `layerNorm` and the six approximations. The
+    buffers between steps are made when the source is loaded, so the function is not to be called
+    again from within itself.
+  - The shader's exact mode is for elementwise programs over slots of one shape. It has `add`,
+    `sub`, `mul` and `relu`, and refuses the others by name.
+  - A backend with kernels of its own takes a program as data instead: `Program::steps` gives each
+    step's `Instruction`, whose `name` is the method a script calls and the name `@jess/tensor`
+    gives the same operation, whose `operands` are the earlier steps it reads, and the shape it
+    makes, row-major f32; `Program::roots` gives the step each output is, and
+    `Program::signature` the slots' shapes. What such a backend has no kernel for it refuses by
+    that name. Nothing promises it the strict bits.
 
 ### Limits
 

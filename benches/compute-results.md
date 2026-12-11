@@ -502,6 +502,30 @@ Planted bugs for checkpoints (`compute-results/mutations-checkpoint.txt`): of 57
 assertion, one crashed and none survived, the other being the control. The crash reads a name without
 checking that it is UTF-8; the standard library's debug check of that aborts the test binary first.
 
+### What generated Luau costs
+
+The dense layer of 8x12 by 12x12 with a bias and `relu`, as `native_source` writes it for a program with a
+product, a loop for each step, against the same program run by the kernels from JSL
+(`compute-results/lowering-calls.txt`, the lowest of five pinned rounds on a quiet machine):
+
+| Dense 8x12x12, from JSL, with the loop | cycles | instructions |
+|---|---:|---:|
+| the kernels, `dense:runInto` | 1,116 | 3,107 |
+| the generated Luau, as native code (`jit`) | 45,234 | 99,529 |
+| the generated Luau, interpreted | 245,376 | 925,585 |
+
+The generated source is for a machine or a check that has no kernels, not for speed: as native code it
+takes about forty times as long as the kernels. Every element of every step is written to a buffer and
+read back, each read works out its place in f64, and each product and each sum is rounded through a
+vector. What would bring it closer (one loop for a step and the elementwise steps after it, places
+counted by adding, not multiplying) is not written. Its bits are the strict reference's either way.
+
+Planted bugs for the staged lowering and the program as data (`compute-results/mutations-lowering.txt`):
+of 41, 36 were caught by an assertion, two did not compile and two survived. One survivor was a test
+missing (an output too long) and one no bug (an output that is an input never reaches the staged source);
+the two that did not compile were rewritten, and with a test that tells the one loop from the staged
+source, none survives.
+
 ### What applications spend
 
 JessQL's own bench suite under `jess run --profile`, at JessQL 0.1.6: the hottest lines are row-table

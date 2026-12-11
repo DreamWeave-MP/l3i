@@ -1,0 +1,85 @@
+# Planted bugs for the staged Luau lowering and the program as data (scripts/compute_mutate.jsl): labels
+# containing "lowering: ", and the elementwise and outputs bugs that read the generated source.
+#
+# The first run, at 0732a0b, is not here: the lowering bugs were planted without `integration = true`,
+# so only the library tests ran, and those never run the generated Luau. Every one survived. 36025f9
+# marks them, and adds four bugs in the program as data.
+#
+# The run at 36025f9: of 41, 36 were caught by an assertion, two were rejected at compilation and two
+# survived, the other being the control. Then:
+#
+# - "a scatter adds every update to every row" and "a step of an elementwise program takes the staged
+#   path" did not compile. Both were rewritten (04e442e) and are caught at 0e15de1 (runs below).
+# - "the output's length is not checked" survived: no test gave a lowered program an output too long.
+#   lowering.jsl now does, and checks the output is as it was; caught at 04e442e.
+# - "an output of one input is not written" survived and was no bug: a program whose output is an input
+#   has one slot and no other step, so it takes the one loop and never reaches the staged source. It is
+#   gone from the script.
+# - "a step of an elementwise program takes the staged path", once it compiled, survived at 04e442e: the
+#   staged source gives an elementwise program the same bits, only slower. A test now tells the one loop
+#   from the staged source by the step buffers the staged one names; caught at 0e15de1.
+#
+# None survives at 0e15de1.
+
+## 36025f9
+1 [control: comment only, must survive] control survived, as it must
+2 [elementwise: a difference lowered the other way] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+3 [elementwise: a reciprocal root lowered with one rounding] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+4 [elementwise: a selection lowered to keep at zero] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+5 [outputs: generated source is made for a program of two outputs] asserted: outputs_are_held_to_their_number_their_sizes_and_their_program
+6 [outputs: staged source is made for a program of two outputs] asserted: outputs_are_held_to_their_number_their_sizes_and_their_program
+7 [lowering: a program as data reads a selection's condition and other value exchanged] asserted: a_program_is_its_steps_by_name_and_its_outputs_by_step
+8 [lowering: a program as data reads no right side of a product] asserted: a_program_is_its_steps_by_name_and_its_outputs_by_step
+9 [lowering: a program as data names a centred norm by the other] asserted: a_program_is_its_steps_by_name_and_its_outputs_by_step
+10 [lowering: a program as data gives only its first output] asserted: a_program_is_its_steps_by_name_and_its_outputs_by_step
+11 [lowering: a row of one is read by its row] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+12 [lowering: a column of one is read by its column] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+13 [lowering: a row is read a column short] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+14 [lowering: a sum is not rounded] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+15 [lowering: a sum begins at one] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+16 [lowering: a sum leaves its last term out] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+17 [lowering: a product reads its right side by its row] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+18 [lowering: a product is not rounded before it is added] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+19 [lowering: each product of several meets the first right side] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+20 [lowering: a distance is not squared] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+21 [lowering: a distance is to the same row] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+22 [lowering: the greatest is the least] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+23 [lowering: the greatest leaves the last column out] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+24 [lowering: a mean is a sum] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+25 [lowering: an arg of the least is of the greatest] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+26 [lowering: the greatest few are each the greatest] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+27 [lowering: ties go to the later column] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+28 [lowering: a NaN stands behind] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+29 [lowering: a transpose reads as it is] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+30 [lowering: a slice begins at the first row] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+31 [lowering: rows below are read from the top of all] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+32 [lowering: a gathered number of a part of a row is a row] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+33 [lowering: a gathered number past the rows is the last row] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+34 [lowering: a scattered number that is no row's is let be] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+35 [lowering: a scatter adds every update to every row] REJECTED AT COMPILATION: error: 3 positional arguments in format string, but there are 2 arguments
+36 [lowering: the last step writes its own buffer] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+37 [lowering: an output of one input is not written] SURVIVED
+38 [lowering: the output's length is not checked] SURVIVED
+39 [lowering: an input may be the output] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+40 [lowering: softmax is lowered as a sum] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+41 [lowering: a step of an elementwise program takes the staged path] REJECTED AT COMPILATION: error[E0282]: type annotations needed
+of 41: 36 asserted, 2 rejected at compilation, 0 crashed, 2 survived, 1 control
+exit 0
+
+## 04e442e
+1 [control: comment only, must survive] control survived, as it must
+2 [lowering: a scatter adds every update to every row] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+3 [lowering: the output's length is not checked] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+4 [lowering: a step of an elementwise program takes the staged path] SURVIVED
+of 4: 2 asserted, 0 rejected at compilation, 0 crashed, 1 survived, 1 control
+exit 0
+
+## 9d31160 (the first test, which a single difference passes either way)
+1 [control: comment only, must survive] control survived, as it must
+2 [lowering: a step of an elementwise program takes the staged path] SURVIVED
+of 2: 0 asserted, 0 rejected at compilation, 0 crashed, 1 survived, 1 control
+
+## 0e15de1
+1 [control: comment only, must survive] control survived, as it must
+2 [lowering: a step of an elementwise program takes the staged path] asserted: lowering_takes_these_operations_and_the_shader_names_what_it_refuses
+of 2: 1 asserted, 0 rejected at compilation, 0 crashed, 0 survived, 1 control

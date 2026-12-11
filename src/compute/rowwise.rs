@@ -403,7 +403,8 @@ fn rows_are_not_moved_by_what_cannot_number_or_hold_them() {
     let other = slot(1, 2, 1, &Domain::new(16, 16));
     refused(t.gather(&other), "cross-domain");
     refused(t.concat_rows(&slot(1, 2, 3, &Domain::new(16, 16))), "cross-domain");
-    // Neither generated source moves rows: both refuse, even where the result has its input's shape.
+    // The generated Luau moves rows (`tests/compute/lowering.jsl` runs it); the shader refuses, even
+    // where the result has its input's shape.
     let same = slot(0, 3, 1, &domain);
     let graphs = [
         same.gather(&same).unwrap(),
@@ -413,8 +414,8 @@ fn rows_are_not_moved_by_what_cannot_number_or_hold_them() {
     ];
     for graph in graphs {
         let program = graph.compile().unwrap();
-        for source in [program.native_source(), program.shader_source("integer-exact")] {
-            assert!(source.expect_err("refused").to_string().contains("elementwise"), "{}", program.dump());
-        }
+        assert!(program.native_source().is_ok(), "{}", program.dump());
+        let refusal = program.shader_source("integer-exact").expect_err("refused").to_string();
+        assert!(refusal.contains("elementwise"), "{}", program.dump());
     }
 }

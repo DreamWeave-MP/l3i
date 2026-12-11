@@ -546,6 +546,63 @@ pub enum Instruction {
     Distances(usize, usize),
 }
 impl Instruction {
+    /// The name a script calls this by, which is the name `@jess/tensor` gives the same operation:
+    /// `slot` and `constant` for what a program is given, `where` for [`Self::Keep`], and `rmsNorm` or
+    /// `layerNorm` for [`Self::Normalize`] as it centres or does not.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Slot(_) => "slot",
+            Self::Constant(_) => "constant",
+            Self::Add(..) => "add",
+            Self::Mul(..) => "mul",
+            Self::Relu(_) => "relu",
+            Self::Pair(operation, ..) => operation.name(),
+            Self::Map(operation, _) => operation.name(),
+            Self::Clamp(..) => "clamp",
+            Self::Keep(..) => "where",
+            Self::SumRows(_) => "sumRows",
+            Self::Reduce(operation, _) => operation.name(),
+            Self::Softmax(_) => "softmax",
+            Self::Transpose(_) => "transpose",
+            Self::Normalize(_, _, true) => "layerNorm",
+            Self::Normalize(_, _, false) => "rmsNorm",
+            Self::MatMul(..) => "matmul",
+            Self::Gather(..) => "gather",
+            Self::ScatterAdd(..) => "scatterAdd",
+            Self::ConcatRows(..) => "concatRows",
+            Self::SliceRows(..) => "sliceRows",
+            Self::MatMulEach(..) => "matmulEach",
+            Self::Distances(..) => "squaredDistances",
+        }
+    }
+    /// The steps this reads, in the order its variant names them; a slot and a constant read none.
+    /// What else it carries (a constant, bounds, a count, a first row, an epsilon) is in the variant.
+    #[must_use]
+    pub const fn operands(self) -> [Option<usize>; 3] {
+        match self {
+            Self::Slot(_) | Self::Constant(_) => [None; 3],
+            Self::Add(a, b)
+            | Self::Mul(a, b)
+            | Self::Pair(_, a, b)
+            | Self::MatMul(a, b)
+            | Self::Gather(a, b)
+            | Self::ScatterAdd(a, b)
+            | Self::ConcatRows(a, b)
+            | Self::MatMulEach(a, b, _)
+            | Self::Distances(a, b) => [Some(a), Some(b), None],
+            Self::Relu(a)
+            | Self::Map(_, a)
+            | Self::Clamp(a, ..)
+            | Self::SumRows(a)
+            | Self::Reduce(_, a)
+            | Self::Softmax(a)
+            | Self::Transpose(a)
+            | Self::Normalize(a, ..)
+            | Self::SliceRows(a, _) => [Some(a), None, None],
+            Self::Keep(kept, condition, other) => [Some(kept), Some(condition), Some(other)],
+        }
+    }
     /// The values an elementwise operation reads, in order. Other instructions read none this way.
     pub(crate) fn reads(self) -> [Option<usize>; 3] {
         match self {

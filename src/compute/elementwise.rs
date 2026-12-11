@@ -462,7 +462,10 @@ fn lowering_takes_these_operations_and_the_shader_names_what_it_refuses() {
     }
     // A difference of whole numbers is exact, so the shader takes it, within its range.
     let difference = x.pair(Pair::Sub, &y).unwrap();
-    assert!(difference.compile().unwrap().native_source().is_ok());
+    // An elementwise program over slots of one shape is one loop, reading its inputs where they are,
+    // not a loop for each step with a buffer for each.
+    let source = difference.compile().unwrap().native_source().unwrap();
+    assert!(!source.contains("buffer.create") && !source.contains("local b0"), "{source}");
     assert!(difference.compile().unwrap().shader_source("integer-exact").unwrap().contains("v0-v1"));
     let mut wide = difference;
     for _ in 0..18 {

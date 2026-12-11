@@ -1,7 +1,7 @@
 //! Lower a validated program into existing JSL/Luau and Jess shader frontends.
 //! These strings are compiler artifacts, not a new user-authored expression language.
 use crate::Result;
-use crate::compute::{Instruction, Map, Pair, Program, Shape, error};
+use crate::compute::{Instruction, Map, Pair, Program, Reduce, Shape, error};
 use std::fmt::Write;
 
 /// A Luau expression for `v`.
@@ -60,11 +60,61 @@ impl Program {
         }
         Ok((shape, shape.elements()?))
     }
-    /// One scalar Luau loop over Luau buffers, compiled by L3i's native code generator. Strict
-    /// f32: every add and multiply rounds through a typed `vector` temporary, which the JIT
-    /// lowers to a single conversion instruction.
+    /// Luau that works `op` on one element, when it is elementwise: its value as an expression over
+    /// `operand(id)` for each value it reads, with any temporaries it needs written to `source` first
+    /// under names taken from `id`. Strict f32: every rounding goes through a typed `vector`, which the
+    /// native code generator lowers to one conversion. `None` when `op` is not elementwise.
+    fn elementwise_value(
+        op: Instruction,
+        id: usize,
+        operand: &dyn Fn(usize) -> String,
+        source: &mut String,
+    ) -> Result<Option<String>> {
+        let rounded = |source: &mut String, name: String, value: String| {
+            writeln!(source, "local {name}: vector = vector.create({value},0,0)").unwrap();
+            format!("{name}.x")
+        };
+        Ok(Some(match op {
+            Instruction::Add(a, b) => rounded(source, format!("t{id}"), format!("{}+{}", operand(a), operand(b))),
+            Instruction::Mul(a, b) => rounded(source, format!("t{id}"), format!("{}*{}", operand(a), operand(b))),
+            Instruction::Relu(a) => format!("if {0} <= 0 then 0 else {0}", operand(a)),
+            // A double's difference, quotient and square root round to the f32 ones: 53 bits are
+            // more than twice 24 and two.
+            Instruction::Pair(Pair::Sub, a, b) => {
+                rounded(source, format!("t{id}"), format!("{}-{}", operand(a), operand(b)))
+            }
+            Instruction::Pair(Pair::Div, a, b) => {
+                rounded(source, format!("t{id}"), format!("{}/{}", operand(a), operand(b)))
+            }
+            Instruction::Pair(Pair::Min, a, b) => extreme(&operand(a), &operand(b), true),
+            Instruction::Pair(Pair::Max, a, b) => extreme(&operand(a), &operand(b), false),
+            Instruction::Map(Map::Abs, a) => format!("math.abs({})", operand(a)),
+            Instruction::Map(Map::Sqrt, a) => rounded(source, format!("t{id}"), format!("math.sqrt({})", operand(a))),
+            Instruction::Map(Map::Rsqrt, a) => {
+                let root = rounded(source, format!("r{id}"), format!("math.sqrt({})", operand(a)));
+                rounded(source, format!("t{id}"), format!("1/{root}"))
+            }
+            // Luau's own math library would give the host's bits, not the kernels'.
+            Instruction::Map(operation, _) => {
+                return Err(error(&format!("generated Luau does not lower {}", operation.name())));
+            }
+            Instruction::Clamp(a, least, most) => {
+                writeln!(source, "local m{id}: number = {}", extreme(&operand(a), &literal(least), false)).unwrap();
+                extreme(&format!("m{id}"), &literal(most), true)
+            }
+            Instruction::Keep(a, condition, other) => {
+                format!("if {} > 0 then {} else {}", operand(condition), operand(a), operand(other))
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// One scalar Luau loop over Luau buffers, compiled by L3i's native code generator, for a program
+    /// that is elementwise over slots of one shape; for any other program of one output, a loop for
+    /// each step, see [`Self::staged_source`]. Strict f32 either way: the bits of every number are the
+    /// strict reference's, and a NaN is a NaN, though not always with the reference's payload.
     pub fn native_source(&self) -> Result<String> {
-        let (_, n) = self.elementwise_slots()?;
+        let Ok((_, n)) = self.elementwise_slots() else { return self.staged_source() };
         let mut source = String::from("--!native\nreturn function(inputs, output: buffer)\n");
         writeln!(source, "assert(buffer.len(output) == {})", n * 4).unwrap();
         for slot in 0..self.slots.len() {
@@ -81,67 +131,215 @@ impl Program {
             let value = match step.op {
                 Instruction::Slot(slot) => format!("buffer.readf32(s{slot},i*4)"),
                 Instruction::Constant(v) => literal(v),
-                Instruction::Add(a, b) => {
-                    writeln!(source, "local t{id}: vector = vector.create(v{a}+v{b},0,0)").unwrap();
-                    format!("t{id}.x")
-                }
-                Instruction::Mul(a, b) => {
-                    writeln!(source, "local t{id}: vector = vector.create(v{a}*v{b},0,0)").unwrap();
-                    format!("t{id}.x")
-                }
-                Instruction::Relu(a) => format!("if v{a} <= 0 then 0 else v{a}"),
-                // A double's difference, quotient and square root round to the f32 ones: 53 bits are
-                // more than twice 24 and two.
-                Instruction::Pair(Pair::Sub, a, b) => {
-                    writeln!(source, "local t{id}: vector = vector.create(v{a}-v{b},0,0)").unwrap();
-                    format!("t{id}.x")
-                }
-                Instruction::Pair(Pair::Div, a, b) => {
-                    writeln!(source, "local t{id}: vector = vector.create(v{a}/v{b},0,0)").unwrap();
-                    format!("t{id}.x")
-                }
-                Instruction::Pair(Pair::Min, a, b) => extreme(&format!("v{a}"), &format!("v{b}"), true),
-                Instruction::Pair(Pair::Max, a, b) => extreme(&format!("v{a}"), &format!("v{b}"), false),
-                Instruction::Map(Map::Abs, a) => format!("math.abs(v{a})"),
-                Instruction::Map(Map::Sqrt, a) => {
-                    writeln!(source, "local t{id}: vector = vector.create(math.sqrt(v{a}),0,0)").unwrap();
-                    format!("t{id}.x")
-                }
-                Instruction::Map(Map::Rsqrt, a) => {
-                    writeln!(source, "local r{id}: vector = vector.create(math.sqrt(v{a}),0,0)").unwrap();
-                    writeln!(source, "local t{id}: vector = vector.create(1/r{id}.x,0,0)").unwrap();
-                    format!("t{id}.x")
-                }
-                // Luau's own math library would give the host's bits, not the kernels'.
-                Instruction::Map(operation, _) => {
-                    return Err(error(&format!("generated Luau does not lower {}", operation.name())));
-                }
-                Instruction::Clamp(a, least, most) => {
-                    writeln!(source, "local m{id}: number = {}", extreme(&format!("v{a}"), &literal(least), false))
-                        .unwrap();
-                    extreme(&format!("m{id}"), &literal(most), true)
-                }
-                Instruction::Keep(a, condition, other) => format!("if v{condition} > 0 then v{a} else v{other}"),
-                Instruction::MatMul(..)
-                | Instruction::MatMulEach(..)
-                | Instruction::Distances(..)
-                | Instruction::Gather(..)
-                | Instruction::ScatterAdd(..)
-                | Instruction::ConcatRows(..)
-                | Instruction::SliceRows(..)
-                | Instruction::SumRows(_)
-                | Instruction::Reduce(..)
-                | Instruction::Softmax(_)
-                | Instruction::Transpose(_)
-                | Instruction::Normalize(..) => {
-                    unreachable!("validated lowering subset")
-                }
+                op => Self::elementwise_value(op, id, &|a| format!("v{a}"), &mut source)?
+                    .expect("validated lowering subset"),
             };
             writeln!(source, "local v{id}: number = {value}").unwrap();
         }
         writeln!(source, "buffer.writef32(output,i*4,v{})\nend\nend", self.steps.len() - 1).unwrap();
         Ok(source)
     }
+
+    /// Luau with a loop for each step, each writing its whole value to a buffer of its own before the
+    /// next begins; the last writes to `output`. Products and sums of rows add in the reference's order,
+    /// one rounding to f32 after each product and each sum, so a program gives the strict reference's
+    /// bits. The buffers between steps are made once, when the source is loaded, and so a function it
+    /// returns is not to be called again while it runs. A step that takes an exponential or a
+    /// logarithm is refused by name: Luau's would give the host's bits.
+    #[allow(clippy::too_many_lines)] // One arm for each instruction, as the reference has.
+    fn staged_source(&self) -> Result<String> {
+        let [shape] = *self.outputs() else { return Err(error("backend supports one output only")) };
+        let last = self.steps.len() - 1;
+        let mut head = String::from("--!native\n");
+        let mut body = String::from("return function(inputs, output: buffer)\n");
+        writeln!(body, "assert(buffer.len(output) == {})", shape.elements()? * 4).unwrap();
+        for (slot, slot_shape) in self.slots.iter().enumerate() {
+            writeln!(
+                body,
+                "local s{slot}: buffer = inputs[{}]\nassert(buffer.len(s{slot}) == {} and s{slot} ~= output)",
+                slot + 1,
+                slot_shape.elements()? * 4
+            )
+            .unwrap();
+        }
+        let shapes: Vec<Shape> = self.steps.iter().map(|step| step.shape).collect();
+        // Element `row`, `col` of the value step `id` made, for the step reading it: a dimension of one
+        // repeats, as it does for every elementwise operation.
+        let read = |id: usize, row: &str, col: &str| {
+            let (rows, cols) = shapes[id].dims();
+            let row = if rows == 1 { "0".to_string() } else { format!("({row})*{cols}") };
+            let col = if cols == 1 { "0".to_string() } else { format!("({col})") };
+            format!("buffer.readf32(b{id},({row}+{col})*4)")
+        };
+        // The run fails before a step that moves rows by number writes anything, if one of its `count`
+        // numbers names no row of `table` rows: a whole number from 0, -0 among them, to one less. A
+        // result of no elements is no work, as it is for the kernels, so its numbers are not read.
+        let named = |body: &mut String, indices: usize, count: usize, table: usize, elements: usize| {
+            if elements == 0 {
+                return;
+            }
+            writeln!(
+                body,
+                "for n = 0, {} do\nlocal x: number = {}\n\
+                 if not (x >= 0 and x < {table} and x == math.floor(x)) then error(\"{}\", 0) end\nend",
+                i64::try_from(count).expect("bounded") - 1,
+                read(indices, "n", "0"),
+                crate::compute::gather::NO_ROW
+            )
+            .unwrap();
+        };
+        let mut ranks = false;
+        for (id, step) in self.steps.iter().enumerate() {
+            let (rows, cols) = step.shape.dims();
+            if let Instruction::Slot(slot) = step.op {
+                writeln!(body, "local b{id}: buffer = s{slot}").unwrap();
+                if id != last {
+                    continue;
+                }
+            } else if id != last {
+                writeln!(head, "local b{id}: buffer = buffer.create({})", step.shape.elements()? * 4).unwrap();
+            }
+            let target = if id == last { "output".to_string() } else { format!("b{id}") };
+            let mut lines = String::new();
+            let unlowered = |name: &str| error(&format!("generated Luau does not lower {name}"));
+            // A sum of `count` terms, from zero and in order, each added and rounded to f32.
+            let sum = |lines: &mut String, count: usize, term: &str| {
+                writeln!(lines, "local s: number = 0\nfor k = 0, {} do", i64::try_from(count).expect("bounded") - 1)
+                    .unwrap();
+                writeln!(lines, "{term}\nlocal q: vector = vector.create(s+p.x,0,0)\ns = q.x\nend").unwrap();
+                "s".to_string()
+            };
+            let value = match step.op {
+                Instruction::Slot(_) => read(id, "r", "c"),
+                Instruction::Constant(v) => literal(v),
+                Instruction::MatMul(a, b) => {
+                    let inner = shapes[a].dims().1;
+                    let term =
+                        format!("local p: vector = vector.create({}*{},0,0)", read(a, "r", "k"), read(b, "k", "c"));
+                    sum(&mut lines, inner, &term)
+                }
+                Instruction::MatMulEach(a, b, count) => {
+                    let inner = shapes[a].dims().1;
+                    writeln!(lines, "local first = r // {} * {inner}", rows / count).unwrap();
+                    let term = format!(
+                        "local p: vector = vector.create({}*{},0,0)",
+                        read(a, "r", "k"),
+                        read(b, "first+k", "c")
+                    );
+                    sum(&mut lines, inner, &term)
+                }
+                Instruction::Distances(a, b) => {
+                    let inner = shapes[a].dims().1;
+                    let term = format!(
+                        "local d: vector = vector.create({}-{},0,0)\nlocal p: vector = vector.create(d.x*d.x,0,0)",
+                        read(a, "r", "k"),
+                        read(b, "c", "k")
+                    );
+                    sum(&mut lines, inner, &term)
+                }
+                Instruction::SumRows(a) => {
+                    let term = format!("local p: vector = vector.create({},0,0)", read(a, "r", "k"));
+                    sum(&mut lines, shapes[a].dims().1, &term)
+                }
+                Instruction::Reduce(operation, a) => {
+                    let width = shapes[a].dims().1;
+                    match operation {
+                        Reduce::Max | Reduce::Min => {
+                            let lesser = matches!(operation, Reduce::Min);
+                            writeln!(lines, "local m: number = {}\nfor k = 1, {} do", read(a, "r", "0"), width - 1)
+                                .unwrap();
+                            writeln!(
+                                lines,
+                                "local x: number = {}\nm = {}\nend",
+                                read(a, "r", "k"),
+                                extreme("m", "x", lesser)
+                            )
+                            .unwrap();
+                            "m".to_string()
+                        }
+                        Reduce::Mean => {
+                            let term = format!("local p: vector = vector.create({},0,0)", read(a, "r", "k"));
+                            let total = sum(&mut lines, width, &term);
+                            writeln!(lines, "local mean: vector = vector.create({total}/{width},0,0)").unwrap();
+                            "mean.x".to_string()
+                        }
+                        Reduce::LogSumExp => return Err(unlowered("logSumExp")),
+                        Reduce::ArgMax | Reduce::ArgMin | Reduce::Top(_) => {
+                            ranks = true;
+                            let greatest = !matches!(operation, Reduce::ArgMin);
+                            let place = if matches!(operation, Reduce::Top(_)) { "c" } else { "0" };
+                            // The column exactly `place` others stand ahead of.
+                            writeln!(
+                                lines,
+                                "local found = 0\nfor k = 0, {last_column} do\nlocal x: number = {at_k}\nlocal ahead = 0\n\
+                                 for o = 0, {last_column} do\nif o ~= k and stands_ahead({at_o}, x, o, k, {greatest}) then ahead += 1 end\nend\n\
+                                 if ahead == {place} then found = k break end\nend",
+                                last_column = width - 1,
+                                at_k = read(a, "r", "k"),
+                                at_o = read(a, "r", "o"),
+                            )
+                            .unwrap();
+                            if place == "c" { read(a, "r", "found") } else { "found".to_string() }
+                        }
+                    }
+                }
+                Instruction::Transpose(a) => read(a, "c", "r"),
+                Instruction::SliceRows(a, first) => read(a, &format!("r+{first}"), "c"),
+                Instruction::ConcatRows(above, below) => {
+                    let over = shapes[above].dims().0;
+                    format!(
+                        "if r < {over} then {} else {}",
+                        read(above, "r", "c"),
+                        read(below, &format!("r-{over}"), "c")
+                    )
+                }
+                Instruction::Gather(table, indices) => {
+                    // Every number names a row, or the run fails before the step writes anything.
+                    named(&mut body, indices, rows, shapes[table].dims().0, rows * cols);
+                    writeln!(lines, "local x: number = {}", read(indices, "r", "0")).unwrap();
+                    read(table, "x", "c")
+                }
+                Instruction::ScatterAdd(updates, indices) => {
+                    let count = shapes[updates].dims().0;
+                    let last_update = i64::try_from(count).expect("bounded") - 1;
+                    named(&mut body, indices, count, rows, rows * cols);
+                    writeln!(
+                        lines,
+                        "local s: number = 0\nfor n = 0, {last_update} do\n\
+                         if {} == r then\nlocal q: vector = vector.create(s+{},0,0)\ns = q.x\nend\nend",
+                        read(indices, "n", "0"),
+                        read(updates, "n", "c")
+                    )
+                    .unwrap();
+                    "s".to_string()
+                }
+                Instruction::Softmax(_) => return Err(unlowered("softmax")),
+                Instruction::Normalize(..) => return Err(unlowered("normalize")),
+                op => Self::elementwise_value(op, id, &|a| read(a, "r", "c"), &mut lines)?
+                    .expect("every other instruction is elementwise"),
+            };
+            writeln!(
+                body,
+                "for r = 0, {} do\nfor c = 0, {} do\n{lines}buffer.writef32({target},(r*{cols}+c)*4,{value})\nend\nend",
+                i64::try_from(rows).expect("bounded") - 1,
+                i64::try_from(cols).expect("bounded") - 1
+            )
+            .unwrap();
+        }
+        if ranks {
+            // Whether `x`, in column `one`, stands ahead of `y`, in column `other`: a NaN ahead of any
+            // number, and of two NaNs or two equal numbers the one in the earlier column.
+            head.push_str(
+                "local function stands_ahead(x: number, y: number, one: number, other: number, greatest: boolean): boolean\n\
+                 local strictly, behind\nif x ~= x or y ~= y then\nstrictly = x ~= x and y == y\nbehind = y ~= y and x == x\n\
+                 elseif greatest then\nstrictly = x > y\nbehind = y > x\nelse\nstrictly = x < y\nbehind = y < x\nend\n\
+                 return strictly or (not behind and one < other)\nend\n",
+            );
+        }
+        body.push_str("end\n");
+        Ok(head + &body)
+    }
+
     /// Restricted exact-integer f32 mode: every input is integral in [-64,64], and static
     /// interval bounds prove every operation stays within exact f32 integer range.
     /// Strict arbitrary f32 is explicitly unsupported by this WGSL adapter.
