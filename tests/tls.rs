@@ -610,15 +610,28 @@ fn buffered_plaintext_stays_readable_and_backpressure_is_bounded() {
             assert(poller:wait(0) == 0, 'drained')
             -- Nothing is read on the other side: writes fill the socket, then the 16 KiB cap.
             local sent, chunk = 0, string.rep('w', 65536)
-            for _ = 1, 10000 do
-                local accepted, m, kind = client:write(chunk)
-                if accepted == nil then assert(kind == 'wouldBlock' and m:find('send buffer is full'), m) break end
-                sent += accepted
+            local function fill()
+                for _ = 1, 10000 do
+                    local accepted, m, kind = client:write(chunk)
+                    if accepted == nil then assert(kind == 'wouldBlock' and m:find('send buffer is full'), m) return end
+                    sent += accepted
+                    assert(sent < 64 * 1024 * 1024, sent)
+                end
+                error('the 16 KiB cap never refused a write')
             end
-            assert(client.wantsWrite and client:flush() == false)
-            assert(sent < 64 * 1024 * 1024, sent)
             poller:modify(1, 'write')
-            assert(poller:wait(0) == 0, 'not writable while the socket is full and the session buffer at its cap')
+            -- The kernel can still move bytes on to the peer after a write is refused (macOS grows
+            -- loopback buffers as they fill), and then the stream is writable again, rightly: a
+            -- flush makes progress. Fill again until it has no room left.
+            local full = false
+            for _ = 1, 200 do
+                fill()
+                if client:flush() == false and client.wantsWrite and poller:wait(0) == 0 then
+                    full = true
+                    break
+                end
+            end
+            assert(full, 'not writable while the socket is full and the session buffer at its cap')
             -- Draining the peer lets everything through, exactly once.
             local received, scratch = 0, buffer.create(65536)
             local watcher = tcp.poller() assert(watcher:watch(server, 1, 'read'))
