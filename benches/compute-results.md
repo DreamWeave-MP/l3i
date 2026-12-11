@@ -118,6 +118,20 @@ Exact against an independent i128 oracle, at the extremes and past where a parti
 
 None of this says how well a real model survives quantizing, which isn't tested.
 
+At a game's sizes the integer kernels lose to f32. A layer of 8x12 (`compute-results/integer-calls.txt`,
+the lowest of five pinned rounds on a quiet machine):
+
+| Product of 8x12 by 12 | From Rust: cycles | instructions | From JSL, less the loop |
+|---|---:|---:|---:|
+| f32, `matmul` 8x12x1 | 95 | 328 | 338 |
+| int8, `matvecInt8` | 427 | 1,595 | 628 |
+| int4, `matvecInt4`, a scale for four rows | 335 | 1,173 | 561 |
+
+The kernels were written for rows a thousand wide, where they read a quarter or an eighth of the weight
+memory. For each row they set up a sum in vector registers, run it twelve elements, and add it across, and
+`matvec` checks every scale before it starts; at twelve elements that is most of the work. Where the cycles
+go was not tallied. Quantizing a layer this small saves its memory and costs time.
+
 ### What preparing costs
 
 `graph_Fast_prepare_once` against what a prepared call saves, worked out from those rows rather than measured as a sequence. At 64x64x64 and 128x128x128 packing costs under one call's savings, so it pays by the second call. At 512x512x512 and up the saving is smaller than the noise, and repeated products should expect little. A left-prepared `k=256` matvec costs 191,543 cycles and saves 51,042 per strict call, so it pays from the fourth, but saves nothing under Fast with a long inner dimension, whose reordered dot is already as fast.
