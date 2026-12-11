@@ -1462,6 +1462,54 @@ a counter are each all 64 bits.
 There are no other distributions, no integers, no shuffle and no fill of a tensor: a tensor is made from
 the buffer once it is filled. This is not a source of secrets: use `bytes-crypto`'s `random` for keys.
 
+### Checkpoints
+
+A checkpoint is a set of tensors under names, as one buffer, with a hash of its content that a record
+of where a model came from can cite.
+
+```luau
+local bytes, hash = compute.save({ weights = w, bias = b })   -- a buffer and 64 hexadecimal digits
+fs.writeFile(path, bytes)
+
+local tensors, same = compute.load(fs.readFile(path))         -- { weights = Tensor, bias = Tensor }, the hash
+```
+
+| Call | Gives |
+|---|---|
+| `compute.save(tensors)` | the checkpoint of a table of tensors by name, as a new buffer, and its hash |
+| `compute.load(bytes)` | a table of new tensors by name and the checkpoint's hash, or an error |
+
+The hash is the SHA-256 of every byte of the checkpoint before it, and is the checkpoint's last 32
+bytes. The same names, shapes and elements are the same bytes and so the same hash, in whatever order
+the table gives them and on whatever machine: entries are written in the order of their names' bytes,
+there is no padding, and no name is there twice. Elements are kept bit for bit, a NaN's payload and a
+zero's sign among them. A shape is part of the content: the same elements as 2x3 and as 3x2 are
+different checkpoints.
+
+`load` reads nothing it has not checked. It raises, having made no tensor, unless the bytes begin with
+the format's name, the hash is of the bytes before it, and the layout holds to the last byte: every
+count, name and matrix within the bytes, names in order, nothing left over. The hash finds damage. It
+is not a signature, since whoever can write a checkpoint can write its hash, so the layout is checked
+as if the writer were hostile. Each tensor loaded is a copy, charged to the domain until it is
+collected like any other, and a checkpoint that does not fit the budget is refused.
+
+The format is this module's own and binary. Structured text is the layer above's: a record that cites
+a hash, or that lists what a checkpoint is for, is written there.
+
+| Bytes | What |
+|---|---|
+| 8 | `L3ICKPT1`, the format and its version |
+| 4 | how many entries, u32 |
+| for each entry | the length of its name, u16, from 1; the name, UTF-8; rows, u32; columns, u32; the elements, f32, row by row |
+| 32 | SHA-256 of all the bytes before |
+
+Every integer and every element is little-endian. From Rust, `l3i::compute::checkpoint::{save, load}`
+work over bytes, and `load` copies nothing: each entry is a view of the bytes it was read from, which a
+program can run on where it lies.
+
+A scalar comes back as a matrix of one element. There is no compression, no other element type, no
+partial load and no appending: a checkpoint is written whole.
+
 ### What is not bound
 
 - **Quantised kernels.** `l3i::compute::quantized` (int8 matrix times vector, int4 with group scales)

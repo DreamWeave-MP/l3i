@@ -1603,6 +1603,43 @@ fn overhead() {
             allocations as f64 / CALLS as f64
         );
     }
+    // A layer's checkpoint, its 12x12 weights and its bias of twelve: written, and read back to the
+    // entries it was written from, which is every byte and the hash that is of them.
+    {
+        use l3i::compute::checkpoint::{self, Entry};
+        let kept_weights = bytes_of_floats(&(0..144u8).map(|i| f32::from(i) * 0.25 - 18.0).collect::<Vec<_>>());
+        let kept_bias = bytes_of_floats(&(0..12u8).map(|i| 0.5 - f32::from(i)).collect::<Vec<_>>());
+        let entries = [
+            Entry { name: "weights", rows: 12, cols: 12, bytes: &kept_weights },
+            Entry { name: "bias", rows: 1, cols: 12, bytes: &kept_bias },
+        ];
+        let saved = checkpoint::save(&entries).unwrap();
+        let read = checkpoint::load(&saved).unwrap();
+        assert_eq!(read.entries(), [entries[1], entries[0]]);
+        assert_eq!(read.hash()[..], saved[saved.len() - checkpoint::HASH_BYTES..]);
+        let mut save = || {
+            for _ in 0..CALLS {
+                black_box(checkpoint::save(black_box(&entries)).unwrap());
+            }
+        };
+        let mut load = || {
+            for _ in 0..CALLS {
+                black_box(checkpoint::load(black_box(&saved)).unwrap());
+            }
+        };
+        let rows: [(&str, &mut dyn FnMut()); 2] =
+            [("checkpoint_save_layer", &mut save), ("checkpoint_load_layer", &mut load)];
+        for (name, body) in rows {
+            let (c, i) = (median(&cycles, CALLS as f64, body), median(&instructions, CALLS as f64, body));
+            let before = crate::counting_alloc::ALLOCATIONS.load(Ordering::Relaxed);
+            body();
+            let allocations = crate::counting_alloc::ALLOCATIONS.load(Ordering::Relaxed) - before;
+            println!(
+                "{name:<22} cycles={c:<8.0} instructions={i:<8.0} allocations={:.1}",
+                allocations as f64 / CALLS as f64
+            );
+        }
+    }
     let runtime = host::runtime().unwrap();
     runtime
         .exec(
@@ -1666,6 +1703,8 @@ fn overhead() {
              local aw, amw, asw = gw:adamw(ew, slot(4, 12, 12), slot(5, 12, 12), number, pace)
              local ab, amb, asb = gb:adamw(eb, slot(6, 1, 12), slot(7, 1, 12), number, pace)
              g.adam = compute.compile(entropy, aw, amw, asw, ab, amb, asb)
+             g.held = { weights = compute.f32(g.small144, 12, 12), bias = compute.f32(g.small12, 1, 12) }
+             g.saved = compute.save(g.held)
              s.g = g",
         )
         .unwrap();
@@ -1717,6 +1756,8 @@ fn overhead() {
         ("product dense argmax", "denseThree:runInto(p96, o96, o8, a96, a144, a12)"),
         ("descent step 8x12x12", "descent:runInto(o4, n144, n12, small96, classes, small144, small12)"),
         ("uniform 96", "compute.uniform(o96, 7, 3)"),
+        ("save layer", "compute.save(g.held)"),
+        ("load layer", "compute.load(g.saved)"),
         ("normal 96", "compute.normal(o96, 7, 3)"),
         (
             "adamw step 8x12x12",

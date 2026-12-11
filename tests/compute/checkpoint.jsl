@@ -1,0 +1,136 @@
+-- Checkpoints through whole JSL invocations: the layout, the hash a record cites, tensors that come
+-- back as they went, a trained layer saved and run again, the refusals, and their native memory.
+local function buffer_of(values)
+ local bytes=buffer.create(#values*4)
+ for i,v in values do buffer.writef32(bytes,(i-1)*4,v) end
+ return bytes
+end
+local function same(a,b)
+ assert(buffer.len(a)==buffer.len(b),`{buffer.len(a)} bytes, not {buffer.len(b)}`)
+ for i=0,buffer.len(a)-1 do assert(buffer.readu8(a,i)==buffer.readu8(b,i),`byte {i}`) end
+end
+local function refused(make,...)
+ local ok,message=pcall(make)
+ assert(not ok)
+ for _,part in {...} do assert(string.find(tostring(message),part,1,true),tostring(message)) end
+end
+local function hex(bytes,from,count)
+ local digits={}
+ for i=from,from+count-1 do table.insert(digits,string.format("%02x",buffer.readu8(bytes,i))) end
+ return table.concat(digits)
+end
+
+testing.collect()
+local base=compute.used()
+
+-- In a function, so that no tensor outlives it in a register nothing clears.
+local function all()
+ local weights=buffer_of({1.5,-2,0/0,0,-0,math.huge})
+ local bias=buffer_of({0.25,0.5,0.75})
+ local saved,hash=compute.save({weights=compute.f32(weights,2,3),bias=compute.f32(bias,1,3)})
+ -- The layout: the format's name, two entries, the bias before the weights, and the hash last.
+ assert(buffer.readstring(saved,0,8)=="L3ICKPT1" and buffer.readu32(saved,8)==2)
+ assert(buffer.readu16(saved,12)==4 and buffer.readstring(saved,14,4)=="bias")
+ assert(buffer.readu32(saved,18)==1 and buffer.readu32(saved,22)==3 and buffer.readf32(saved,26)==0.25)
+ assert(buffer.readu16(saved,38)==7 and buffer.readstring(saved,40,7)=="weights")
+ assert(buffer.readu32(saved,47)==2 and buffer.readu32(saved,51)==3)
+ assert(buffer.len(saved)==12+(2+4+8+12)+(2+7+8+24)+32)
+ -- The hash is the last 32 bytes, as 64 digits.
+ assert(#hash==64 and hash==hex(saved,buffer.len(saved)-32,32) and not string.find(hash,"[^0-9a-f]"))
+
+ -- What was saved comes back by name, every bit of it, with the same hash.
+ local loaded,again=compute.load(saved)
+ assert(again==hash)
+ local count=0
+ for _ in loaded do count+=1 end
+ assert(count==2)
+ same(loaded.weights:read(),weights) same(loaded.bias:read(),bias)
+ -- The bytes are the content's alone: the same tensors under the same names, made anew and given
+ -- in a table built the other way about, are the same checkpoint.
+ local other={}
+ other.bias=compute.f32(bias,1,3) other.weights=compute.f32(weights,2,3)
+ local resaved,rehash=compute.save(other)
+ same(resaved,saved) assert(rehash==hash)
+ -- What was loaded saves to the same bytes again.
+ same(compute.save(loaded),saved)
+ -- Another shape for the same elements, another name and another element are each another hash.
+ local _,turned=compute.save({weights=compute.f32(weights,3,2),bias=compute.f32(bias,1,3)})
+ local _,renamed=compute.save({weight=compute.f32(weights,2,3),bias=compute.f32(bias,1,3)})
+ local _,moved=compute.save({weights=compute.f32(weights,2,3),bias=compute.f32(buffer_of({0.25,0.5,1}),1,3)})
+ assert(turned~=hash and renamed~=hash and moved~=hash and turned~=renamed and renamed~=moved)
+
+ -- A layer's weights saved, loaded and run again give what they gave.
+ do
+  local x,w,b=compute.slot(0,2,3),compute.slot(1,3,2),compute.slot(2,1,2)
+  local layer=x:matmul(w):add(b):tanh():compile()
+  local input=compute.f32(buffer_of({1,2,3,4,5,6}),2,3)
+  local held={w=compute.f32(buffer_of({0.1,-0.2,0.3,0.4,-0.5,0.6}),3,2),b=compute.f32(buffer_of({0.05,-0.05}),1,2)}
+  local before=layer:run(input,held.w,held.b):read()
+  local back=compute.load((compute.save(held)))
+  same(layer:run(input,back.w,back.b):read(),before)
+ end
+
+ -- Nothing, a result of a run, and a name of any bytes a string holds.
+ local nothing,empty=compute.save({})
+ assert(buffer.len(nothing)==44 and buffer.readu32(nothing,8)==0 and next((compute.load(nothing)))==nil)
+ assert(empty~=hash)
+ local odd={["a b\0c \u{e9}"]=compute.slot(0,1,3):scale(2):compile():run(compute.f32(bias,1,3))}
+ local kept=compute.load((compute.save(odd)))
+ same(kept["a b\0c \u{e9}"]:read(),buffer_of({0.5,1,1.5}))
+
+ -- Refused, with nothing made: damage anywhere, bytes cut off or added, and what is no checkpoint.
+ -- In a function of its own, so that what is charged before and after is read with the same registers held.
+ local function damaged_or_cut()
+ for _,at in {0,7,8,14,26,50,buffer.len(saved)-32,buffer.len(saved)-1} do
+  local damaged=buffer.create(buffer.len(saved))
+  buffer.copy(damaged,0,saved)
+  buffer.writeu8(damaged,at,bit32.bxor(buffer.readu8(damaged,at),1))
+  refused(function() compute.load(damaged) end,if at<8 then "not a checkpoint this version reads" else "hash is not of its bytes")
+ end
+ for _,length in {0,11,43,44,buffer.len(saved)-1} do
+  local cut=buffer.create(length)
+  buffer.copy(cut,0,saved,0,length)
+  refused(function() compute.load(cut) end)
+ end
+ local longer=buffer.create(buffer.len(saved)+1)
+ buffer.copy(longer,0,saved)
+ refused(function() compute.load(longer) end,"hash is not of its bytes")
+ refused(function() compute.load(buffer.create(64)) end,"not a checkpoint this version reads")
+ refused(function() compute.load("L3ICKPT1") end)
+ end
+ -- Read twice: the first reading takes a register that a tensor no longer needed may still be in.
+ testing.collect()
+ local used=compute.used()
+ testing.collect()
+ used=compute.used()
+ damaged_or_cut()
+ testing.collect()
+ assert(compute.used()==used,`{compute.used()-used} bytes charged by loads that were refused`)
+ -- And what cannot be saved: a key that is not a name, a value that is not a tensor, a name of nothing.
+ local t=compute.f32(bias,1,3)
+ refused(function() compute.save({t}) end,"by name")
+ refused(function() compute.save({w=t,[2]=t}) end,"by name")
+ refused(function() compute.save({w=bias}) end)
+ refused(function() compute.save({w=1}) end)
+ refused(function() compute.save({[""]=t}) end,"from 1 to 65,535 bytes")
+ refused(function() compute.save(t) end)
+ refused(function() compute.save() end)
+end
+all()
+
+-- Every tensor a load made is charged until it is collected, and then is not.
+do
+ local function held()
+  local saved=compute.save({a=compute.f32(buffer.create(400),10,10),b=compute.f32(buffer.create(240),6,10)})
+  testing.collect()
+  local before=compute.used()
+  local loaded=compute.load(saved)
+  assert(compute.used()==before+640,`{compute.used()-before} bytes charged`)
+  return loaded.a~=nil
+ end
+ assert(held())
+end
+testing.collect()
+assert(compute.used()==base,`{compute.used()-base} bytes still charged`)
+
+print("checkpoint: the layout and its hash, tensors back as they went, a layer run again, the refusals and recovery verified")

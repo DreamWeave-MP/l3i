@@ -207,6 +207,8 @@ const COMPUTE_SCRIPT: (&str, &str) = (
      program:runInto(out, buffer.create(16))\n\
      fast:runTensorsInto(out, t:prepareLeft():prepareRight():view(2, 2, 0, 8, 4))\n\
      local used: number = compute.used() + compute.limit()\n\
+     local saved: buffer, hash: string = compute.save({ w = t, b = t })\n\
+     local loaded: { [string]: typeof(t) }, same: string = compute.load(saved)\n\
      local after: number = compute.uniform(buffer.create(16), 1, 0) + compute.uniform(buffer.create(16), 1, 0, -1, 1)\n\
      local later: number = compute.normal(buffer.create(16), 1, after) + compute.normal(buffer.create(16), 1, 0, 0, 2)\n\
      return { bytes, used }\n",
