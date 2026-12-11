@@ -13,7 +13,7 @@ use crate::bind::{Call, ParamItem, StackResults, VarArgs};
 use crate::compute::kernels::Inline;
 use crate::compute::{
     AdamW, Budget, Domain, Executor, Expr, Limits, Map, Numeric, Pair, Program, Reduce, Shape, Tensor, View,
-    checkpoint, quantized, random,
+    checkpoint, quantized, random, spectral,
 };
 use crate::convert::{BufferView, Exact, FromView, NewBuffer};
 use crate::error::{Error, Result};
@@ -325,10 +325,66 @@ fn doubles(bytes: &[u8]) -> Result<Cow<'_, [f64]>> {
     Ok(Cow::Owned(copied))
 }
 
-/// A buffer of f32 as the elements an integer kernel writes.
+/// A buffer of little-endian f32 as the values it holds: where they lie when aligned on a little-endian
+/// machine, which a Luau buffer always is here, and as a copy otherwise.
+fn floats<'a>(bytes: &'a [u8], what: &str) -> Result<Cow<'a, [f32]>> {
+    let (fours, odd) = bytes.as_chunks::<4>();
+    if !odd.is_empty() {
+        return Err(Error::runtime(format!("{what} is a buffer of whole f32 elements")));
+    }
+    // SAFETY: every four bytes are a value of f32, and `align_to` gives as its middle only what is
+    // aligned for one.
+    let (before, values, _) = unsafe { bytes.align_to::<f32>() };
+    if cfg!(target_endian = "little") && before.is_empty() && values.len() == fours.len() {
+        return Ok(Cow::Borrowed(values));
+    }
+    let mut copied = Vec::new();
+    copied.try_reserve_exact(fours.len()).map_err(|_| Error::runtime("compute allocation failed"))?;
+    copied.extend(fours.iter().map(|four| f32::from_le_bytes(*four)));
+    Ok(Cow::Owned(copied))
+}
+
+/// `compute.rfft` and `compute.magnitudes`: `work` writes `out`, a buffer of little-endian f32, from
+/// `input`'s f32, or refuses having written nothing. The output shares no byte with the input.
+fn spectral_into(
+    out: &mut BufferView<'_>,
+    input: &BufferView<'_>,
+    work: impl FnOnce(&[f32], &mut [f32]) -> Result<()>,
+) -> Result<()> {
+    // SAFETY: no Lua runs and nothing else writes either buffer while these slices live: the kernels
+    // are arithmetic that calls nothing, and each view's slot keeps its buffer where it is. The output's
+    // bytes are read here only for where they lie.
+    let (input, target) = unsafe { (input.bytes_unchecked(), out.bytes_unchecked()) };
+    if overlaps(input, target) {
+        return Err(Error::runtime("a spectrum's output is not its input"));
+    }
+    let input = floats(input, "a spectrum's input")?;
+    // SAFETY: as above, and the output was just shown to share no byte with the input.
+    let target = floats_mut(unsafe { out.bytes_mut_unchecked() })?;
+    work(&input, target)?;
+    // The kernels write this machine's f32, and a buffer holds little-endian ones.
+    for value in target {
+        *value = f32::from_bits(value.to_bits().to_le());
+    }
+    Ok(())
+}
+
+/// The spectra of rows of samples, and the magnitudes of their bins, over buffers.
+fn install_spectral(module: &mut ModuleInstaller<'_>) -> Result<()> {
+    module.function("rfft", |mut out: BufferView<'_>, samples: BufferView<'_>, n: Option<Exact<usize>>| {
+        let n = n.map_or(samples.len() / 4, |n| n.0);
+        spectral_into(&mut out, &samples, |samples, out| spectral::rfft(samples, n, out))
+    })?;
+    module.function("magnitudes", |mut out: BufferView<'_>, spectrum: BufferView<'_>| {
+        spectral_into(&mut out, &spectrum, spectral::magnitudes)
+    })?;
+    Ok(())
+}
+
+/// A buffer of f32 as the elements a kernel over buffers writes.
 fn floats_mut(bytes: &mut [u8]) -> Result<&mut [f32]> {
     if !bytes.len().is_multiple_of(4) {
-        return Err(Error::runtime("an integer product's output is a buffer of whole f32 elements"));
+        return Err(Error::runtime("a kernel's output is a buffer of whole f32 elements"));
     }
     // SAFETY: every four bytes are a value of f32, and `align_to_mut` gives as its middle only what
     // is aligned for one.
@@ -336,7 +392,7 @@ fn floats_mut(bytes: &mut [u8]) -> Result<&mut [f32]> {
     if before.is_empty() && after.is_empty() {
         Ok(floats)
     } else {
-        Err(Error::runtime("an integer product's output is not aligned for f32"))
+        Err(Error::runtime("a kernel's output is not aligned for f32"))
     }
 }
 
@@ -1040,6 +1096,12 @@ impl Extension for ComputeExtension {
             .installed("f32")
             .signature("(bytes: buffer, rows: number, cols: number) -> dream_compute_Tensor")
             .doc("A tensor holding a copy of a buffer's little-endian f32 elements in row-major order, charged until collected.")
+            .installed("rfft")
+            .signature("(out: buffer, samples: buffer, n: number?) -> ()")
+            .doc("The forward transform of each row of n samples (all of them if n is left out), n a power of two from 2 to 2^20, as n/2 + 1 complex bins a row, real and imaginary parts interleaved as f32. Unnormalized, with e^(-2πi·k·t/n), and the same bits on every machine. Raises, having written nothing, unless the sizes agree.")
+            .installed("magnitudes")
+            .signature("(out: buffer, spectrum: buffer) -> ()")
+            .doc("The magnitude of each complex bin of a spectrum, real and imaginary parts interleaved, as f32: sqrt(re² + im²) worked in f64 and rounded once.")
             .installed("save")
             .signature("(tensors: { [string]: dream_compute_Tensor }) -> (buffer, string)")
             .doc("A checkpoint of the tensors under their names, as a new buffer, and its SHA-256 as 64 hexadecimal digits. The same names, shapes and elements are the same bytes and the same hash, in whatever order the table gives them.")
@@ -1113,6 +1175,7 @@ impl Extension for ComputeExtension {
             },
         )?;
         install_integer(module)?;
+        install_spectral(module)?;
         module.function("save", save_tensors)?;
         let load_budget = budget.clone();
         module

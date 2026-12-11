@@ -212,6 +212,8 @@ const COMPUTE_SCRIPT: (&str, &str) = (
      local dots: number = compute.dotInt8(buffer.create(4), buffer.create(4)) + compute.dotInt4(buffer.create(2), buffer.create(4))\n\
      compute.matvecInt8(buffer.create(8), buffer.create(8), buffer.create(4), buffer.create(16), 0.5)\n\
      compute.matvecInt4(buffer.create(8), buffer.create(4), buffer.create(4), buffer.create(8), 2, 0.5)\n\
+     compute.rfft(buffer.create(40), buffer.create(32)) compute.rfft(buffer.create(80), buffer.create(64), 8)\n\
+     compute.magnitudes(buffer.create(20), buffer.create(40))\n\
      local after: number = compute.uniform(buffer.create(16), 1, 0) + compute.uniform(buffer.create(16), 1, 0, -1, 1)\n\
      local later: number = compute.normal(buffer.create(16), 1, after) + compute.normal(buffer.create(16), 1, 0, 0, 2)\n\
      return { bytes, used }\n",

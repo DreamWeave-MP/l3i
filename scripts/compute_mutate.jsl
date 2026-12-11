@@ -2746,7 +2746,7 @@ local mutations: { Mutation } = {
 	{ label = "integer: scales copied are the first again", file = "script.rs", integration = true,
 	  old = "copied.extend(eights.iter().map(|eight| f64::from_le_bytes(*eight)));", new = "copied.extend(eights.iter().map(|_| f64::from_le_bytes(eights[0])));" },
 	{ label = "integer: an output of a part of an element is let be", file = "script.rs", integration = true,
-	  old = "    if !bytes.len().is_multiple_of(4) {\n        return Err(Error::runtime(\"an integer product's output is a buffer of whole f32", new = "    if bytes.len() % 4 == 3 {\n        return Err(Error::runtime(\"an integer product's output is a buffer of whole f32" },
+	  old = "    if !bytes.len().is_multiple_of(4) {\n        return Err(Error::runtime(\"a kernel's output is a buffer of whole f32", new = "    if bytes.len() % 4 == 3 {\n        return Err(Error::runtime(\"a kernel's output is a buffer of whole f32" },
 	{ label = "integer: the output may be the weights", file = "script.rs", integration = true,
 	  old = "if [weights, input, scales].iter().any(|operand| overlaps(operand, target)) {", new = "if [input, scales].iter().any(|operand| overlaps(operand, target)) {" },
 	{ label = "integer: the output may be the input", file = "script.rs", integration = true,
