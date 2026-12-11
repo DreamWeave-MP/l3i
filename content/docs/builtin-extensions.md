@@ -1190,15 +1190,19 @@ of them.
 
 | Method | Gives | Special values |
 |---|---|---|
-| `table:gather(numbers)` | For a column of `n` row numbers, the `n` rows of `table` they name, in the column's order | A number that names no row gathers a row of NaNs |
-| `updates:scatterAdd(numbers, rows)` | A matrix of `rows` rows: each row of `updates` added to the row its number names | NaN in every element if any number names no row. A row nothing is added to is `+0` |
+| `table:gather(numbers)` | For a column of `n` row numbers, the `n` rows of `table` they name, in the column's order | A number that names no row fails the run |
+| `updates:scatterAdd(numbers, rows)` | A matrix of `rows` rows: each row of `updates` added to the row its number names | A number that names no row fails the run. A row nothing is added to is `+0` |
 | `a:concatRows(b)` | `a`'s rows and then `b`'s | |
 | `a:sliceRows(first, count)` | `count` of `a`'s rows from the row numbered `first` | |
 
 A number names a row if it is a whole number from 0 to one less than the number of rows. `-0` names
 row 0. A NaN, a fraction, a negative number, an infinity and a number past the last row name none.
-Neither operation raises for a number that names no row, since it is data a run meets and not a
-shape: `gather` marks the one row and `scatterAdd`, which has no row to mark, marks every element.
+A number that names no row fails the run with "a row number names no row". Both operations check every
+number before they write anything, so `runInto`'s output is left as it was, and a run that fails
+partway charges nothing. A NaN result would flow on into a loss, its gradient and a training step,
+and be written into the weights where nothing reports it; a refusal says where the mistake is. Wrap
+a run whose numbers come from outside in `pcall`. A result of no elements is no work, so its numbers
+are not read.
 
 `scatterAdd` adds each row's updates from `+0` in the order `updates` has them, each addition
 rounded, so it gives the same bits on every CPU and a row named many times has one defined sum. It is
@@ -1323,8 +1327,8 @@ Where it has a corner, the rule picks a side:
 | `topRows` | no gradient: asking for one through it raises |
 
 `gather` passes each row's part back to the row it came from, by `scatterAdd`, and `scatterAdd`
-passes back by `gather`; a number that names no row makes that gradient NaN, as it makes the
-result. `rmsNorm` and `layerNorm` pass back through the f32 nearest to their epsilon. Where an
+passes back by `gather`; a number that names no row fails the run, as it fails a run of the
+value itself. `rmsNorm` and `layerNorm` pass back through the f32 nearest to their epsilon. Where an
 operand is a NaN or an infinity, the gradient is whatever the formula's arithmetic gives.
 
 ### Losses and optimizer steps

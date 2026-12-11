@@ -495,7 +495,7 @@ fn describe_rows(expression: &mut UserdataBuilder<'_, ScriptExpression>) {
             a.derive(call, || a.expression.gather(&indices.expression))
         })
         .signature("(self, indices: dream_compute_Expression): dream_compute_Expression")
-        .doc("The rows of this table that a column of row numbers, counted from 0, names, in its order. A number that names no row gathers a row of NaNs.");
+        .doc("The rows of this table that a column of row numbers, counted from 0, names, in its order. A number that names no row fails the run, having written nothing.");
     expression
         .method(
             "scatterAdd",
@@ -504,7 +504,7 @@ fn describe_rows(expression: &mut UserdataBuilder<'_, ScriptExpression>) {
             },
         )
         .signature("(self, indices: dream_compute_Expression, rows: number): dream_compute_Expression")
-        .doc("A matrix of this many rows in which each row here is added to the row its number names, from +0 in this matrix's row order. All NaN if a number names no row.");
+        .doc("A matrix of this many rows in which each row here is added to the row its number names, from +0 in this matrix's row order. A number that names no row fails the run, having written nothing.");
     expression
         .method("concatRows", |a: &ScriptExpression, call: &Call<'_>, below: &ScriptExpression| {
             a.derive(call, || a.expression.concat_rows(&below.expression))
