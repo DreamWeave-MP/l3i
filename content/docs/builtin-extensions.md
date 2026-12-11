@@ -1088,8 +1088,9 @@ local bytes = r:read()              -- An explicit copy into a new buffer.
 ```
 
 An expression holds structure and shapes, never data, so one program runs on any inputs of its
-slots' shapes and retains none of them. Expressions have the elementwise operations and the row
-reductions below, and `matmul`, `softmax`, `transpose`, `rmsNorm` and `layerNorm`. `compile` gives separately rounded f32 arithmetic
+slots' shapes and retains none of them. Expressions have the elementwise operations, the row
+reductions and the operations on whole rows below, and `matmul`, `softmax`, `transpose`, `rmsNorm` and
+`layerNorm`. `compile` gives separately rounded f32 arithmetic
 in a defined order, the same bits on every CPU. `compileFast` may fuse multiply-add and add the terms
 of long dot products in lanes rather than in order. Its results can differ from `compile`'s, and
 between CPUs with and without FMA, by as much as any summation order can: the bound is about
@@ -1181,13 +1182,49 @@ in a fixed order.
 Each runs as a stage of its own between the loops on either side of it, and none takes scratch
 memory or allocates.
 
+### Whole rows
+
+These move rows without arithmetic, but for the additions of `scatterAdd`. A row number is an f32
+like every other element, counted from 0, so `argmaxRows` gives one and an input slot holds a column
+of them.
+
+| Method | Gives | Special values |
+|---|---|---|
+| `table:gather(numbers)` | For a column of `n` row numbers, the `n` rows of `table` they name, in the column's order | A number that names no row fails the run |
+| `updates:scatterAdd(numbers, rows)` | A matrix of `rows` rows: each row of `updates` added to the row its number names | A number that names no row fails the run. A row nothing is added to is `+0` |
+| `a:concatRows(b)` | `a`'s rows and then `b`'s | |
+| `a:sliceRows(first, count)` | `count` of `a`'s rows from the row numbered `first` | |
+
+A number names a row if it is a whole number from 0 to one less than the number of rows. `-0` names
+row 0. A NaN, a fraction, a negative number, an infinity and a number past the last row name none.
+A number that names no row fails the run with "a row number names no row". Both operations check every
+number before they write anything, so `runInto`'s output is left as it was, and a run that fails
+partway charges nothing. A NaN result would flow on into a loss, its gradient and a training step,
+and be written into the weights where nothing reports it; a refusal says where the mistake is. Wrap
+a run whose numbers come from outside in `pcall`. A result of no elements is no work, so its numbers
+are not read.
+
+`scatterAdd` adds each row's updates from `+0` in the order `updates` has them, each addition
+rounded, so it gives the same bits on every CPU and a row named many times has one defined sum. It is
+the gradient of `gather` with respect to its table: scattering what was gathered, by the same
+numbers, adds each table row once for each time it was named.
+
+`numbers` is a matrix of one column, and for `scatterAdd` has a row for each row of `updates`.
+`concatRows` takes matrices of as many columns as each other, and `sliceRows` takes rows the matrix
+has, with a `count` of 0 allowed. A table gathered from, and a matrix `scatterAdd` makes, has at most
+16,777,216 rows, each of which an f32 numbers exactly. These are refused when the expression is made.
+
+Each is a stage of its own and none takes scratch memory or allocates: `gather` and `sliceRows` copy
+the rows they give, and `concatRows` copies both its operands. Columns are joined and sliced by way
+of `transpose`.
+
 ### What is not bound
 
 - **Quantised kernels.** `l3i::compute::quantized` (int8 matrix times vector, int4 with group scales)
   is a Rust API. No tensor type or method here reaches it.
 - **Lowering.** `Program::native_source` and `Program::shader_source` give generated Luau and Jess
   shader source for elementwise programs over slots of one shape, from Rust. A program with `matmul`,
-  a row reduction, `softmax`, `transpose` or a normalization is refused. The Luau source has every
+  a row reduction, an operation on whole rows, `softmax`, `transpose` or a normalization is refused. The Luau source has every
   exact elementwise operation above with the kernels' bits, and refuses the six approximations by
   name: Luau's math library would give the host's bits for them. The shader's exact mode has `add`,
   `sub`, `mul` and `relu`, and refuses the others by name.

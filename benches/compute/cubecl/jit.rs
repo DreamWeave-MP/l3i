@@ -152,6 +152,10 @@ pub fn compile(program: &Program, numeric: Numeric) -> Result<Compiled, String> 
             Instruction::Relu(a) => [Some(a), None],
             Instruction::Slot(_) | Instruction::Constant(_) => [None, None],
             Instruction::MatMul(..)
+            | Instruction::Gather(..)
+            | Instruction::ScatterAdd(..)
+            | Instruction::ConcatRows(..)
+            | Instruction::SliceRows(..)
             | Instruction::SumRows(_)
             | Instruction::Reduce(..)
             | Instruction::Softmax(_)
@@ -327,6 +331,10 @@ pub fn compile(program: &Program, numeric: Numeric) -> Result<Compiled, String> 
                 places[id] = Place::Register(dst);
             }
             Instruction::MatMul(..)
+            | Instruction::Gather(..)
+            | Instruction::ScatterAdd(..)
+            | Instruction::ConcatRows(..)
+            | Instruction::SliceRows(..)
             | Instruction::SumRows(_)
             | Instruction::Reduce(..)
             | Instruction::Softmax(_)

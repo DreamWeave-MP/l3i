@@ -184,6 +184,7 @@ const COMPUTE_SCRIPT: (&str, &str) = (
      w = w:exp():log():sigmoid():tanh():silu():gelu()\n\
      local z = y:transpose():matmul(w):sumRows()\n\
      local reduced = z:maxRows():minRows():meanRows():logSumExpRows():argmaxRows():argminRows():topRows(1)\n\
+     local moved = x:gather(reduced):scatterAdd(reduced, 2):concatRows(x):sliceRows(0, 2)\n\
      local program = z:compile()\n\
      local fast = z:compileFast()\n\
      local t = compute.f32(buffer.create(16), 2, 2)\n\
