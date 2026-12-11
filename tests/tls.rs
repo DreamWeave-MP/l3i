@@ -613,6 +613,7 @@ fn buffered_plaintext_stays_readable_and_backpressure_is_bounded() {
                     local accepted, m, kind = client:write(chunk)
                     if accepted == nil then assert(kind == 'wouldBlock' and m:find('send buffer is full'), m) return end
                     sent += accepted
+                    assert(sent < 64 * 1024 * 1024, sent)
                 end
                 error('the 16 KiB cap never refused a write')
             end
@@ -629,7 +630,6 @@ fn buffered_plaintext_stays_readable_and_backpressure_is_bounded() {
                 end
             end
             assert(full, 'not writable while the socket is full and the session buffer at its cap')
-            assert(sent < 64 * 1024 * 1024, sent)
             -- Draining the peer lets everything through, exactly once.
             local received, scratch = 0, buffer.create(65536)
             local watcher = tcp.poller() assert(watcher:watch(server, 1, 'read'))
