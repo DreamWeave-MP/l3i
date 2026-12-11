@@ -605,7 +605,7 @@ extern "C" char* l3i_luau_compile_erasing(
 
 // `l3i_luau_compile_erasing` (or the disassembler, where `dump`) with the export summaries
 // `summaries` (`src/exports.rs`): sets `*used` to a malloc'd list of the specifiers it copied
-// from, one per line, `*usedSize` bytes, or to null where it copied nothing.
+// from, hex-encoded, one per line, `*usedSize` bytes, or to null where it copied nothing.
 extern "C" char* l3i_luau_compile_exports(const char* source, size_t size, lua_CompileOptions* options, const char* const* erased,
     const char* summaries, size_t summariesSize, int dump, char** used, size_t* usedSize, size_t* outsize)
 {

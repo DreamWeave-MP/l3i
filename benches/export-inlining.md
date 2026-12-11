@@ -140,12 +140,14 @@ assigned and the specifier one the host gave a summary for. Then:
 - An `export const` with a literal is substituted.
 - Functions that call each other in a cycle are not copied, nor a function whose name, or a
   callee's, is declared twice at the module's top level (summaries name functions), nor one whose
-  source spells `__l3i_` (the prefix of generated names, which its own names could capture), nor
+  name or source spells `__l3i_` (the prefix of generated names, which its own names could capture), nor
   one reading a global path longer than 255 bytes.
 - In the importer, a site whose copies read a global the importer assigns is left alone, and
   copies stop at a budget of 160 top-level locals.
 - `M.f` as a value, `M:f()`, and `M` passed anywhere keep the module's own functions and table.
 - An importer compiled with coverage on gets no copies, so coverage accrues to the module.
+  Its disassembly (`disassemble_with_exports`) shows the same. A specifier listed twice among the
+  imports is an error: which summary it names would be ambiguous.
 
 `what_cannot_be_copied_is_left_as_a_call` covers each refusal.
 

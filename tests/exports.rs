@@ -626,14 +626,20 @@ fn coverage_turns_copying_off() {
     let chunk = compile_with_exports(IMPORTER, &options, &[("reader", &summary)]).unwrap();
     assert_eq!(chunk.uses, Vec::new());
     assert_eq!(chunk.bytecode, l3i::source::compile(IMPORTER, &options).unwrap());
+    // The listing shows what compiles.
+    assert_eq!(
+        disassemble_with_exports(IMPORTER, &options, &[("reader", &summary)]).unwrap(),
+        l3i::source::disassemble(IMPORTER, &options).unwrap()
+    );
 }
 
-/// A function whose own names spell a placeholder is not copied: the placeholder would bind its
+/// A function whose own names, its own name included, spell a placeholder is not copied: the placeholder would bind its
 /// parameter instead of the module's variable.
 #[test]
 fn a_function_spelling_a_placeholder_is_left_as_a_call() {
     let module = "local offset = tonumber('3')
 export function add(__l3i_bound_offset) return offset + __l3i_bound_offset end
+export function __l3i_bound_named(x) return x end
 export function plain(x) return offset + x end
 ";
     assert_eq!(summary(module).functions().collect::<Vec<_>>(), ["plain"]);
@@ -642,10 +648,10 @@ export function plain(x) return offset + x end
     let instance = modules.instance(&modules.template("m", module));
     let importer = modules.specialized(
         "importer",
-        "local M = require('m') return M.add(10) + M.plain(100)",
+        "local M = require('m') return M.add(10) + M.plain(100) + M.__l3i_bound_named(1000)",
         &[("m", &summary(module))],
     );
-    assert_eq!(modules.run::<f64>(&importer, &[("m", &instance)]), 116.0);
+    assert_eq!(modules.run::<f64>(&importer, &[("m", &instance)]), 1116.0);
 }
 
 /// Summaries name functions: a function that calls a name the module declares twice is not
@@ -744,4 +750,33 @@ fn cost_of_many_sites() {
             start.elapsed().as_secs_f64() * 1e3 / f64::from(runs)
         );
     }
+}
+
+/// The summary writes an empty string as `-`; the guard reads it so.
+#[test]
+fn an_empty_string_constant_matches() {
+    let module = "export const PREFIX = ''\nexport function id(x) return x end";
+    let (runtime, sandbox) = sandboxed(NativeCodeMode::Off);
+    let modules = Modules { runtime: &runtime, sandbox: &sandbox };
+    let instance = modules.instance(&modules.template("m", module));
+    let listed = summary(module);
+    assert_eq!(listed.constants().collect::<Vec<_>>(), ["PREFIX"]);
+    let importer = modules.specialized("importer", "local M = require('m') return M.PREFIX == ''", &[("m", &listed)]);
+    assert_eq!(importer.export_uses().len(), 1);
+    assert!(modules.run::<bool>(&importer, &[("m", &instance)]));
+}
+
+/// A specifier may hold any byte, a line break included, and is still reported as used; one
+/// listed twice is refused, since which summary it names would be ambiguous.
+#[test]
+fn specifiers_are_whole_and_unique() {
+    let module = "export function id(x) return x end";
+    let listed = summary(module);
+    let importer = "local M = require('first\\nsecond') return M.id(10)";
+    let chunk = compile_with_exports(importer, &CompileOptions::default(), &[("first\nsecond", &listed)]).unwrap();
+    assert_eq!(chunk.uses.len(), 1);
+    assert_eq!(chunk.uses[0].specifier, "first\nsecond");
+    let twice = [("first\nsecond", &listed), ("first\nsecond", &listed)];
+    assert!(compile_with_exports(importer, &CompileOptions::default(), &twice).is_err());
+    assert!(disassemble_with_exports(importer, &CompileOptions::default(), &twice).is_err());
 }

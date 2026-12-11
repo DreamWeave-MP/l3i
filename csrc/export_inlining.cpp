@@ -359,8 +359,9 @@ std::string candidates(Luau::ParseResult& result, std::string_view lowered, cons
         if (from > to || to > lowered.size())
             continue;
         // The placeholders are spliced in as text and bound by name when the copy is parsed: a
-        // name of the function's own that spells one would capture it.
-        if (lowered.substr(from, to - from).find(kReserved) != std::string_view::npos)
+        // name of the function's own, its own name included, that spells one could capture it.
+        if (std::string_view(function->name->name.value).find(kReserved) != std::string_view::npos ||
+            lowered.substr(from, to - from).find(kReserved) != std::string_view::npos)
             continue;
         std::sort(body.edits.begin(), body.edits.end(), [&](const auto& a, const auto& b) {
             return offsets.at(a.first.begin) > offsets.at(b.first.begin);
@@ -883,7 +884,7 @@ std::string splice(Luau::ParseResult& result, Luau::AstNameTable& names, Luau::A
         for (Luau::AstExprIndexName* read : uses.reads)
             if (Luau::AstExpr* constant = constantExpr(allocator, read->location, module.constants.at(read->index.value)))
                 replace.with[read] = constant;
-        used += module.specifier + "\n";
+        used += hex(module.specifier) + "\n";
     }
     if (used.empty())
         return used;

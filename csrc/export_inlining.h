@@ -17,6 +17,6 @@ namespace L3i::Exports
 std::string candidates(Luau::ParseResult& result, std::string_view lowered, const std::function<void()>& remap);
 
 // Rewrites the importer `result` (in source coordinates) with the copies `summaries` describes
-// (`src/exports.rs` writes them). Returns the specifiers it used, one per line.
+// (`src/exports.rs` writes them). Returns the specifiers it used, hex-encoded, one per line.
 std::string splice(Luau::ParseResult& result, Luau::AstNameTable& names, Luau::Allocator& allocator, std::string_view summaries);
 } // namespace L3i::Exports

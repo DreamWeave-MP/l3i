@@ -514,6 +514,27 @@ impl SpecializedChunk {
     }
 }
 
+/// What [`compile_with_exports`] and [`disassemble_with_exports`] hand the compiler: `None` where
+/// nothing is to be copied, with coverage on (a copy would take its coverage from the module's
+/// chunk) or no imports.
+///
+/// # Errors
+/// A specifier is listed twice: which summary it names would be ambiguous.
+fn import_wire(options: &CompileOptions, imports: &[(&str, &ExportSummary)]) -> Result<Option<String>> {
+    if options.coverage_level > 0 || imports.is_empty() {
+        return Ok(None);
+    }
+    for (i, (specifier, _)) in imports.iter().enumerate() {
+        if imports[..i].iter().any(|(earlier, _)| earlier == specifier) {
+            return Err(Error::runtime(format!("the module '{specifier}' is listed twice among the imports")));
+        }
+    }
+    Ok(Some(imports.iter().fold(String::new(), |mut wire, (specifier, summary)| {
+        let _ = write!(wire, "module {} {}\n{}", hex(specifier), summary.hash(), summary.inner.wire);
+        wire
+    })))
+}
+
 /// Compiles the importer `source` with `options`, copying from the modules `imports` names: each
 /// a specifier exactly as the importer's `require` calls spell it, and the summary of the module
 /// the host's loader resolves it to from this importer. Where a site cannot be rewritten (the
@@ -521,25 +542,21 @@ impl SpecializedChunk {
 /// compiled as it would be without summaries. With coverage on, nothing is copied.
 ///
 /// # Errors
-/// The source does not compile.
+/// The source does not compile, or a specifier is listed twice in `imports`.
 pub fn compile_with_exports(
     source: &str,
     options: &CompileOptions,
     imports: &[(&str, &ExportSummary)],
 ) -> Result<SpecializedChunk> {
-    // Coverage accrues to the chunk that runs: a copy would take it from the module's.
-    let imports = if options.coverage_level > 0 { &[][..] } else { imports };
-    let wire = imports.iter().fold(String::new(), |mut wire, (specifier, summary)| {
-        let _ = write!(wire, "module {} {}\n{}", hex(specifier), summary.hash(), summary.inner.wire);
-        wire
-    });
-    let (bytecode, used) =
-        compile_raw_with_exports(source, options, false, (!imports.is_empty()).then_some(wire.as_str()))?;
+    let wire = import_wire(options, imports)?;
+    let (bytecode, used) = compile_raw_with_exports(source, options, false, wire.as_deref())?;
     if bytecode.first() == Some(&0) {
         return Err(Error::runtime(String::from_utf8_lossy(&bytecode[1..]).into_owned()));
     }
+    // One hex specifier a line: a specifier may hold any byte.
     let uses = used
         .lines()
+        .filter_map(unhex)
         .filter_map(|specifier| {
             imports
                 .iter()
@@ -553,17 +570,14 @@ pub fn compile_with_exports(
 /// [`compile_with_exports`]'s disassembly, for inspecting what was copied and inlined.
 ///
 /// # Errors
-/// The source does not compile.
+/// The source does not compile, or a specifier is listed twice in `imports`.
 pub fn disassemble_with_exports(
     source: &str,
     options: &CompileOptions,
     imports: &[(&str, &ExportSummary)],
 ) -> Result<String> {
-    let wire = imports.iter().fold(String::new(), |mut wire, (specifier, summary)| {
-        let _ = write!(wire, "module {} {}\n{}", hex(specifier), summary.hash(), summary.inner.wire);
-        wire
-    });
-    let (bytes, _) = compile_raw_with_exports(source, options, true, Some(&wire))?;
+    let wire = import_wire(options, imports)?;
+    let (bytes, _) = compile_raw_with_exports(source, options, true, wire.as_deref())?;
     if bytes.first() == Some(&0) {
         return Err(Error::runtime(String::from_utf8_lossy(&bytes[1..]).into_owned()));
     }
@@ -657,6 +671,9 @@ fn hex_matches(text: &str, bytes: &[u8]) -> bool {
         b'a'..=b'f' => Some(c - b'a' + 10),
         _ => None,
     };
+    if text == "-" {
+        return bytes.is_empty();
+    }
     text.len() == 2 * bytes.len()
         && text
             .as_bytes()
