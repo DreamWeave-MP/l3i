@@ -54,8 +54,8 @@ suspended or dead one needs `reset()` first, and `is_reset()` says whether it ho
 pushing arguments or reading values between resumes, never for calling into Lua on a suspended
 thread. The lease is per Lua thread: a root on the main thread and a root on each coroutine
 coexist, and a nested `with_stack` on one thread panics like a second `Runtime::stack()`.
-`sandbox(&scope)` is `luaL_sandboxthread`, a writable globals table proxying the frozen main
-globals. `data()` and the `unsafe` `set_data(pointer)` attach host data to the thread; the
+`sandbox(&scope)` is `luaL_sandboxthread`, a globals table proxying the frozen main globals,
+sealed by the first chunk loaded on the thread. `data()` and the `unsafe` `set_data(pointer)` attach host data to the thread; the
 binder only stores the pointer, inside its own per-thread record.
 
 Bound functions take part from the other side. Returning `bind::Yield(results)` yields the inner

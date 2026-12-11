@@ -249,8 +249,8 @@ impl Thread {
         body(&stack)
     }
 
-    /// `luaL_sandboxthread`: gives this thread its own writable globals table that proxies the
-    /// (frozen) main globals.
+    /// `luaL_sandboxthread`: gives this thread its own globals table that proxies the (frozen)
+    /// main globals. The first chunk loaded on the thread seals it, as `crate::seal` describes.
     pub fn sandbox(&self, scope: &impl Scope) -> Result<()> {
         self.require_live(scope)?;
         let thread = self.state;
@@ -262,7 +262,13 @@ impl Thread {
         // runs protected, on the thread itself.
         unsafe {
             crate::raw::protect::protected_call(thread, 0, 0, |_| {
+                // Refused before the thread changes: the proxy reads the globals, so they must
+                // seal.
+                crate::seal::check(thread, ffi::LUA_GLOBALSINDEX, 1);
                 ffi::luaL_sandboxthread(thread);
+                // Its proxy is an environment like any other: sealed, it reads the globals and
+                // writes nothing.
+                crate::seal::seal(thread, ffi::LUA_GLOBALSINDEX);
                 0
             })
         }

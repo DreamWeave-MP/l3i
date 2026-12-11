@@ -43,7 +43,7 @@ fn what_is_around_an_operator_does_not_change_it() {
         assert(calls == 1)
         local type, c, t = 4, false, {b = 5}
         local x = if c then 1 else type
-        name = t?.b
+        local name = t?.b
         assert(x == 4 and name == 5)
         local y y ??= (1)for _, v in {7, 8, 9}[1:2] do y += v end
         assert(y == 16)
@@ -114,7 +114,7 @@ fn the_table_assigned_is_the_one_that_was_read() {
         do
             local a, b, check = pair()
             local t = a
-            local function swap() t, _ = b, nil for _ = 1, 1 do t = b end return 5 end
+            local function swap() local _ t, _ = b, nil for _ = 1, 1 do t = b end return 5 end
             t['x'] ??= swap()
             check()
         end
@@ -309,8 +309,9 @@ fn assignment_happens_when_nil() {
         assert(a == 3 and f == false and calls == 0)
         a ??= get(4)
         assert(a == 3 and calls == 0)
-        global_one ??= 5 global_one ??= 6
-        assert(global_one == 5)
+        -- A global that is set is left alone; one that is not cannot be assigned: globals are sealed.
+        math ??= 5 assert(type(math) == 'table')
+        assert(not pcall(function() global_one ??= 5 end))
         local t = { s = {} }
         t.limit ??= 100 t.limit ??= get(1)
         t.s.x ??= 1 t.s.x ??= get(2)

@@ -31,7 +31,7 @@ fn key(marker: &'static u8) -> *mut c_void {
 ///
 /// # Safety
 /// `state` is live with room for three values.
-unsafe fn push_weak_registry_table(state: *mut ffi::lua_State, key: *mut c_void, mode: &std::ffi::CStr) {
+pub(crate) unsafe fn push_weak_registry_table(state: *mut ffi::lua_State, key: *mut c_void, mode: &std::ffi::CStr) {
     unsafe {
         if ffi::lua_rawgetp(state, ffi::LUA_REGISTRYINDEX, key) == ffi::LUA_TTABLE {
             return;
@@ -48,7 +48,7 @@ unsafe fn push_weak_registry_table(state: *mut ffi::lua_State, key: *mut c_void,
 }
 
 /// Pushes the backing table of the view at `view`, or nothing and returns false.
-unsafe fn push_backing(state: *mut ffi::lua_State, view: c_int) -> bool {
+pub(crate) unsafe fn push_backing(state: *mut ffi::lua_State, view: c_int) -> bool {
     unsafe {
         let view = ffi::lua_absindex(state, view);
         push_weak_registry_table(state, key(&VIEW_REGISTRY_KEY), c"k");
@@ -405,7 +405,8 @@ pub fn make_strict_read_only(runtime: &Runtime, table: &Table) -> Result<()> {
 }
 
 /// Sets `key` on a frozen table (or the backing table of a view), restoring the frozen state
-/// afterwards. For tables the host owns.
+/// afterwards. For tables the host owns: a table the seal froze ([`crate::seal`]) stays frozen,
+/// and setting a field of it, or of a view backed by it, is an error.
 pub fn set_read_only_field<T: crate::convert::Push + ?Sized>(
     runtime: &Runtime,
     table: &Table,
@@ -428,6 +429,11 @@ pub fn set_read_only_field<T: crate::convert::Push + ?Sized>(
                 ffi::lua_remove(state, metadata);
                 target = metadata;
             }
+            if crate::seal::is_sealed_table(state, view.index()) || crate::seal::is_sealed_table(state, target) {
+                return Err(Error::logic(
+                    "Cannot set a field of a sealed table: an environment, a Luau library, or a table their lookups read",
+                ));
+            }
             let was_read_only = ffi::lua_getreadonly(state, target) != 0;
             ffi::lua_setreadonly(state, target, 0);
             let stored = (|| {
@@ -443,7 +449,8 @@ pub fn set_read_only_field<T: crate::convert::Push + ?Sized>(
     })
 }
 
-/// Freezes a package table after giving it a metatable with only `__tostring`.
+/// Freezes a package table after giving it a metatable with only `__tostring`. The table must not
+/// already be frozen or have a metatable.
 pub fn make_frozen_package(runtime: &Runtime, package: &Table, to_string: &Function) -> Result<()> {
     require_same_vm(runtime, package.value())?;
     if !to_string.value().belongs_to(runtime.stack().state_ptr()) {
@@ -454,6 +461,11 @@ pub fn make_frozen_package(runtime: &Runtime, package: &Table, to_string: &Funct
         let view = package.push_to(frame)?;
         let state = frame.state();
         unsafe {
+            // lua_setmetatable raises on a frozen table, a sealed library say, and this runs
+            // unprotected: refuse it here instead.
+            if ffi::lua_getreadonly(state, view.index()) != 0 {
+                return Err(Error::logic("Frozen package is already frozen"));
+            }
             if ffi::lua_getmetatable(state, view.index()) != 0 {
                 return Err(Error::logic("Frozen package already has a metatable"));
             }

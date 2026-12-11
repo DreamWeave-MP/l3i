@@ -120,6 +120,12 @@ pub struct Sandbox {
 pub struct Template {
     closure: Function,
     chunk_name: String,
+    /// The chunk, for an environment whose imports would resolve differently ([`Template::imports`]).
+    bytecode: Box<[u8]>,
+    /// What `luau_load` resolved the chunk's imports to, every prototype's, nil ones included
+    /// (`l3i_push_resolved_imports`): an array of `{value, name1[, name2[, name3]]}`. A clone keeps
+    /// these, so it is made only where each path resolves the same in its environment.
+    imports: Table,
     #[cfg(feature = "jit")]
     native: Option<crate::native_code::NativeCodeResult>,
 }
@@ -129,10 +135,115 @@ impl Template {
         &self.chunk_name
     }
 
+    /// Whether a clone of the template reads in the environment at `dest` what the chunk loaded
+    /// there now would: every import the template resolved must resolve in `dest` to the same
+    /// value. A path is followed raw, through tables and table-valued `__index` chains; where a
+    /// step would run code (a function `__index`, a userdata) the answer is no, and the chunk is
+    /// loaded anew for Luau to resolve it. Numbers and vectors compare by representation (`0`
+    /// and `-0` differ), anything else by identity. Values the template resolved through
+    /// mutable tables are compared as they are now, so a host change to one between the load and
+    /// this instantiation is seen.
+    ///
+    /// # Safety
+    /// `state` is live, `imports` and `dest` are absolute indexes of the import list and a sealed
+    /// environment, and the call is protected or inside a Lua call (it may raise on out of memory).
+    unsafe fn imports_agree(state: *mut ffi::lua_State, imports: c_int, dest: c_int) -> bool {
+        unsafe {
+            ffi::l3i_checkstack(state, 16, c"comparing a template's imports".as_ptr());
+            let top = ffi::lua_gettop(state);
+            let count = ffi::lua_objlen(state, imports);
+            for at in 1..=count {
+                ffi::lua_rawgeti(state, imports, at);
+                let entry = ffi::lua_gettop(state);
+                let parts = ffi::lua_objlen(state, entry) - 1;
+                ffi::lua_pushvalue(state, dest);
+                let mut known = true;
+                for part in 0..parts {
+                    ffi::lua_rawgeti(state, entry, part + 2);
+                    known = push_resolved(state, ffi::lua_gettop(state) - 1, ffi::lua_gettop(state));
+                    if !known {
+                        break;
+                    }
+                    // Stack: entry, current, key, next.
+                    ffi::lua_replace(state, -3);
+                    ffi::lua_pop(state, 1);
+                }
+                let agrees = known && {
+                    ffi::lua_rawgeti(state, entry, 1);
+                    same_value(state, -1, -2)
+                };
+                ffi::lua_settop(state, top);
+                if !agrees {
+                    return false;
+                }
+            }
+            true
+        }
+    }
+
     /// How native compilation of this template went, when the runtime has a generator.
     #[cfg(feature = "jit")]
     pub fn native_code(&self) -> Option<crate::native_code::NativeCodeResult> {
         self.native
+    }
+}
+
+/// Pushes what the key at `key` reads through the value at `value` (absolute indexes) and returns
+/// true, where that reads without running code: through a table and its table-valued `__index`
+/// chain, or through nil, which reads nil as `luau_load` resolves an import. Returns false,
+/// pushing nothing, where the read would run code or the chain is too deep.
+unsafe fn push_resolved(state: *mut ffi::lua_State, value: c_int, key: c_int) -> bool {
+    unsafe {
+        if ffi::lua_isnil(state, value) {
+            ffi::lua_pushnil(state);
+            return true;
+        }
+        if !ffi::lua_istable(state, value) {
+            return false;
+        }
+        let top = ffi::lua_gettop(state);
+        ffi::lua_pushvalue(state, value);
+        for _ in 0..16 {
+            ffi::lua_pushvalue(state, key);
+            if ffi::lua_rawget(state, -2) != ffi::LUA_TNIL || ffi::lua_getmetatable(state, -2) == 0 {
+                ffi::lua_remove(state, -2);
+                return true;
+            }
+            // Stack: table, nil, metatable.
+            match ffi::lua_rawgetfield(state, -1, c"__index".as_ptr()) {
+                ffi::LUA_TNIL => {
+                    ffi::lua_settop(state, top);
+                    ffi::lua_pushnil(state);
+                    return true;
+                }
+                ffi::LUA_TTABLE => {
+                    ffi::lua_replace(state, -4);
+                    ffi::lua_pop(state, 2);
+                }
+                _ => break,
+            }
+        }
+        ffi::lua_settop(state, top);
+        false
+    }
+}
+
+/// Whether the values at `a` and `b` are the same to a chunk: numbers and vectors by their bits,
+/// so that `0` and `-0` differ and a NaN matches itself, anything else by identity.
+unsafe fn same_value(state: *mut ffi::lua_State, a: c_int, b: c_int) -> bool {
+    unsafe {
+        let kind = ffi::lua_type(state, a);
+        if kind != ffi::lua_type(state, b) {
+            return false;
+        }
+        match kind {
+            ffi::LUA_TNUMBER => ffi::lua_tonumber(state, a).to_bits() == ffi::lua_tonumber(state, b).to_bits(),
+            ffi::LUA_TVECTOR => {
+                let (x, y) = (ffi::lua_tovector(state, a), ffi::lua_tovector(state, b));
+                (0..ffi::LUA_VECTOR_SIZE).all(|i| (*x.add(i)).to_bits() == (*y.add(i)).to_bits())
+            }
+            _ => ffi::lua_rawequal(state, a, b) != 0,
+        }
     }
 }
 
@@ -159,15 +270,19 @@ pub struct Instance {
 impl Runtime {
     /// Prepares a sandbox on this VM, installing the prelude and the chosen compatibility
     /// shims into the real globals. Call once, after every module the base env should expose is
-    /// registered. `log` receives each `print` line, already tab-joined and prefixed.
+    /// registered and before the first chunk loaded seals the globals. `log` receives
+    /// each `print` line, already tab-joined and prefixed.
     pub fn sandbox(&self, log: impl Fn(&str) + 'static, options: SandboxOptions) -> Result<Sandbox> {
         let root = self
             .debug_roots()
             .first()
             .map(std::string::ToString::to_string)
             .ok_or_else(|| Error::logic("A sandbox needs at least one debug root for its internal functions"))?;
+        if self.is_sealed() {
+            return Err(Error::logic("A sandbox is prepared before the first chunk seals the globals"));
+        }
         if options.neuter_randomseed {
-            self.exec("math.randomseed(os.time()); math.randomseed = function() end")?;
+            self.initialize("math.randomseed(os.time()); math.randomseed = function() end")?;
         }
         if options.compat_string_format {
             self.install_compat_string_format()?;
@@ -181,7 +296,7 @@ impl Runtime {
             let raw_metamethod = Function::from_value(Value::store(raw_metamethod)?)?;
             let pairs = Value::get_global(frame, "pairs")?;
             let ipairs = Value::get_global(frame, "ipairs")?;
-            let chunk = self.load(frame, "=l3i.prelude", PRELUDE, &options.compile_options)?;
+            let chunk = self.load_into_globals(frame, "=l3i.prelude", PRELUDE, &options.compile_options, false)?;
             let prelude = Function::from_value(Value::store(chunk)?)?;
             prelude.invoke_multi(frame, (&write_to_log, &raw_metamethod, &pairs, &ipairs))
         })?;
@@ -425,6 +540,9 @@ impl Sandbox {
         let context = CallContext { id: INITIALIZATION_CONTEXT, category: shared.initialization_category() };
         let _scope = crate::runtime::call_scope::open_scope(shared, main, context, CallKind::Initialization);
         scope.with_frame(|frame| {
+            // The loader thread's globals are the base environment.
+            self.base_env.push_to(frame)?;
+            crate::seal::seal_top(frame)?;
             let thread = self.loader_thread.push_to(frame)?;
             let state = frame.state();
             // SAFETY: the loader thread is pinned and belongs to this VM; luau_load leaves one
@@ -445,9 +563,22 @@ impl Sandbox {
                 Some(generator) => Some(generator.compile(frame, -1, &bytecode)?),
                 None => None,
             };
+            let closure = Function::from_value(Value::store(frame.top_value())?)?;
+            closure.push_to(frame)?;
+            // SAFETY: the closure is the operand; the shim reads its prototypes and pushes one
+            // table, raising only on out of memory.
+            unsafe {
+                frame.raising(1, 1, |state| {
+                    ffi::l3i_push_resolved_imports(state, -1);
+                    ffi::lua_remove(state, -2);
+                    1
+                })?;
+            }
             Ok(Template {
-                closure: Function::from_value(Value::store(frame.top_value())?)?,
+                closure,
                 chunk_name: chunk_name.to_owned(),
+                bytecode: bytecode.into(),
+                imports: Table::from_value(Value::store(frame.top_value())?)?,
                 #[cfg(feature = "jit")]
                 native,
             })
@@ -455,7 +586,9 @@ impl Sandbox {
     }
 
     /// A fresh closure sharing the template's prototype, running in `env` (or in the real
-    /// globals when `None`) (`instantiateScriptTemplate`). Takes the root stack; from inside a
+    /// globals when `None`) (`instantiateScriptTemplate`), sealing it first. Where an import the
+    /// template resolved when it loaded would read differently there now, the chunk is
+    /// loaded anew there instead ([`Template`] keeps it). Takes the root stack; from inside a
     /// bound function use [`Sandbox::instantiate_in`].
     pub fn instantiate(&self, runtime: &Runtime, template: &Template, env: Option<&Table>) -> Result<Function> {
         self.instantiate_in(&runtime.stack(), template, env)
@@ -473,22 +606,117 @@ impl Sandbox {
             return Err(Error::logic("Script environment belongs to a different Lua state"));
         }
         scope.with_frame(|frame| {
+            // One protected call seals the destination, compares the imports the template
+            // resolved when it loaded, which a clone keeps, with what they resolve to there now,
+            // and clones the template where they all agree. Cloning allocates, so it belongs in
+            // the protected call too. Where an import differs, the chunk is loaded anew instead.
             template.closure.push_to(frame)?;
-            let state = frame.state();
-            // SAFETY: the template is a Lua closure (luau_load made it); clonefunction pushes the
-            // clone, the original is removed, and setfenv pops the env.
-            unsafe {
-                ffi::lua_clonefunction(state, -1);
-                ffi::lua_remove(state, -2);
-                if let Some(env) = env {
+            template.imports.push_to(frame)?;
+            let operands = match env {
+                Some(env) => {
                     env.push_to(frame)?;
-                    if ffi::lua_setfenv(state, -2) == 0 {
-                        return Err(Error::logic("Unable to set the script environment"));
-                    }
+                    3
                 }
+                None => 2,
+            };
+            // SAFETY: the operands are on top: the template, the import list, then the
+            // destination unless it is the thread's globals. The body seals the destination,
+            // reads the list, and leaves one value in place of the operands: the clone, or nil
+            // where the imports disagree. It raises where the destination cannot be sealed and on
+            // out of memory.
+            unsafe {
+                frame.raising(operands, 1, |state| {
+                    let top = ffi::lua_gettop(state);
+                    let first = top + 1 - operands;
+                    if operands == 2 {
+                        ffi::lua_pushvalue(state, ffi::LUA_GLOBALSINDEX);
+                    } else if !ffi::lua_istable(state, -1) {
+                        ffi::luaL_errorL(state, c"an environment must be a table".as_ptr());
+                    }
+                    let dest = ffi::lua_gettop(state);
+                    crate::seal::seal(state, dest);
+                    if Template::imports_agree(state, first + 1, dest) {
+                        // The clone takes the thread's globals; a given environment replaces them.
+                        ffi::lua_clonefunction(state, first);
+                        if operands == 3 {
+                            ffi::lua_pushvalue(state, dest);
+                            ffi::lua_setfenv(state, -2);
+                        }
+                    } else {
+                        ffi::lua_pushnil(state);
+                    }
+                    ffi::lua_replace(state, first);
+                    ffi::lua_settop(state, first);
+                    1
+                })?;
+            }
+            if frame.top_value().is_nil() {
+                return Self::load_anew(frame, template, env);
             }
             Function::from_value(Value::store(frame.top_value())?)
         })
+    }
+
+    /// The template's chunk loaded again, on a thread whose globals are `env` (or the frame's
+    /// thread's globals), so that Luau resolves its imports there; compiled natively when the
+    /// template was.
+    fn load_anew(frame: &Frame<'_>, template: &Template, env: Option<&Table>) -> Result<Function> {
+        let name =
+            CString::new(template.chunk_name.as_str()).map_err(|_| Error::logic("Chunk name cannot contain NUL"))?;
+        // Loading is initialization, as for the template itself: no deadline, and what it
+        // allocates is the initialization category's.
+        let state = frame.state();
+        // SAFETY: the frame's thread is live, and the runtime owning it outlives the frame.
+        let shared = unsafe { crate::runtime::shared_for(state) }
+            .ok_or_else(|| Error::logic("Templates load only on a VM made by l3i::Runtime"))?;
+        // SAFETY: `state` is a live thread of the VM.
+        let main = unsafe { ffi::lua_mainthread(state) };
+        let category = shared.initialization_category();
+        let context = CallContext { id: INITIALIZATION_CONTEXT, category };
+        let _scope = crate::runtime::call_scope::open_scope(shared, main, context, CallKind::Initialization);
+        let operands = match env {
+            Some(env) => {
+                env.push_to(frame)?;
+                1
+            }
+            None => 0,
+        };
+        // SAFETY: the body consumes the environment, if given, and leaves a new thread whose
+        // globals are it; lua_newthread raises only on out of memory.
+        unsafe {
+            frame.raising(operands, 1, |state| {
+                ffi::lua_newthread(state);
+                ffi::lua_setmemcat(ffi::lua_tothread(state, -1), c_int::from(category.0));
+                if operands == 1 {
+                    let loader = ffi::lua_tothread(state, -1);
+                    ffi::lua_pushvalue(state, -2);
+                    ffi::lua_xmove(state, loader, 1);
+                    ffi::lua_replace(loader, ffi::LUA_GLOBALSINDEX);
+                    ffi::lua_remove(state, -2);
+                }
+                1
+            })?;
+        }
+        let state = frame.state();
+        // SAFETY: the thread is on top and idle; luau_load leaves one value on it, which xmove
+        // moves above the thread, which is then removed.
+        unsafe {
+            let loader = ffi::lua_tothread(state, -1);
+            let status =
+                ffi::luau_load(loader, name.as_ptr(), template.bytecode.as_ptr().cast(), template.bytecode.len(), 0);
+            ffi::lua_xmove(loader, state, 1);
+            ffi::lua_remove(state, -2);
+            if status != ffi::LUA_OK {
+                return Err(pop_error(state, status));
+            }
+        }
+        #[cfg(feature = "jit")]
+        if let Some(generator) = shared.native_code()
+            && template.native.is_some()
+        {
+            generator.compile(frame, -1, &template.bytecode)?;
+        }
+        Function::from_value(Value::store(frame.top_value())?)
     }
 
     /// Instantiates `template` in `instance` and runs it inside a script call scope for

@@ -35,26 +35,36 @@ fn writef32x3_matches_three_writef32_calls_and_keeps_other_methods_intact() {
 /// A host's own methods, added through `__index` after the library opened, are called as Luau does.
 #[test]
 fn host_methods_still_work_and_may_yield() {
-    let runtime = Runtime::new().unwrap();
-    let metatable = runtime.eval::<l3i::value::Table>("return getmetatable(vector.zero)").unwrap();
-    {
-        let stack = runtime.stack();
-        let frame = stack.frame();
-        let view = metatable.push_to(&frame).unwrap();
-        view.set_read_only(false).unwrap();
-    }
-    for methods in [
-        "{ writef32x3 = before(vector.zero, 'writef32x3'), len = vector.magnitude, dot = vector.dot, n = 4,
-           two = function(v, a, ...) return a, select('#', ...) end, wait = function(v, a) return coroutine.yield(a), v.x end,
-           blame = function() error('blamed', 2) end, down = function(v, n) return if n == 0 then 0 else 1 + v:down(n - 1) end }",
-        "function(v, k) return methods[k] end",
-    ] {
+    use l3i::stack::Scope;
+    // The seal freezes the vector metatable, so the host adds its methods first: unfrozen from
+    // Rust, filled at host initialization. Its `__index` is the methods table, then a function.
+    for index in ["methods", "function(v, k) return methods[k] end"] {
+        let runtime = Runtime::new().unwrap();
+        let unfreeze = runtime
+            .bind_function("dreamweave.tests.unfreeze", |call: &l3i::bind::Call| {
+                // SAFETY: room for two values is checked; both are pushed inside this call, whose
+                // results are none, so they are dropped when it returns.
+                unsafe {
+                    assert!(l3i::ffi::lua_checkstack(call.state(), 2) != 0);
+                    l3i::ffi::lua_pushvector(call.state(), 0.0, 0.0, 0.0);
+                    assert!(l3i::ffi::lua_getmetatable(call.state(), -1) != 0);
+                    l3i::ffi::lua_setreadonly(call.state(), -1, 0);
+                }
+            })
+            .unwrap();
+        unfreeze.invoke::<(), _>(&runtime.stack(), ()).unwrap();
         runtime
-            .exec(&format!(
-                r"before = before or getmetatable(vector.zero).__index
-                getmetatable(vector.zero).__index = {methods}
-                methods = methods or getmetatable(vector.zero).__index
-                local v, b = vector.create(3, 4, 0), buffer.create(12)
+            .initialize(&format!(
+                r"local before = getmetatable(vector.zero).__index
+                methods = {{ writef32x3 = before(vector.zero, 'writef32x3'), len = vector.magnitude, dot = vector.dot, n = 4,
+                    two = function(v, a, ...) return a, select('#', ...) end, wait = function(v, a) return coroutine.yield(a), v.x end,
+                    blame = function() error('blamed', 2) end, down = function(v, n) return if n == 0 then 0 else 1 + v:down(n - 1) end }}
+                getmetatable(vector.zero).__index = {index}"
+            ))
+            .unwrap();
+        runtime
+            .exec(
+                r"local v, b = vector.create(3, 4, 0), buffer.create(12)
                 assert(v:len() == 5)
                 local a, count = v:two(7, nil, nil) assert(a == 7 and count == 2)
                 local co = coroutine.create(function() return v:wait('out') end)
@@ -62,12 +72,13 @@ fn host_methods_still_work_and_may_yield() {
                 local ok, back, x = coroutine.resume(co, 'in') assert(ok and back == 'in' and x == 3, back)
                 v:writef32x3(b, 0) assert(buffer.readf32(b, 4) == 4)
                 assert(v:down(300) == 300)
-                for _, call in {{function() v:none() end, function() v:dot() end, function() v:blame() end}} do
+                for _, call in {function() v:none() end, function() v:dot() end, function() v:blame() end} do
                     local ok, e = pcall(call) assert(not ok and string.find(e, ':%d+:'), e)
                 end
                 local ok, e
-                ok, e = pcall(function() v:n() end) assert(not ok and string.find(e, 'attempt to call a number value'), e)"
-            ))
+                ok, e = pcall(function() v:n() end) assert(not ok and string.find(e, 'attempt to call a number value'), e)
+                assert(not pcall(function() getmetatable(v).__index = nil end), 'sealed')",
+            )
             .unwrap();
     }
 }

@@ -166,7 +166,7 @@ fn runtime() -> Runtime {
     runtime.set_global("captured", &captured).unwrap();
     let vector_x = runtime.bind_function("dreamweave.bench.vectorX", |v: Vector3| v.x).unwrap();
     runtime.set_global("vector_x", &vector_x).unwrap();
-    runtime.exec("plain_table = { value = 7 }").unwrap();
+    runtime.initialize("plain_table = { value = 7 }").unwrap();
     runtime
 }
 
@@ -252,7 +252,7 @@ fn methods_and_properties(c: &mut Criterion) {
 
 fn host_side(c: &mut Criterion) {
     let runtime = runtime();
-    runtime.exec("fields = { value = 7 }").unwrap();
+    runtime.initialize("fields = { value = 7 }").unwrap();
     let fields = Table::from_value(runtime.global("fields").unwrap()).unwrap();
     let direct = runtime.global("direct").unwrap();
     let untagged = runtime.global("untagged").unwrap();
@@ -440,7 +440,7 @@ fn typed_variants(c: &mut Criterion) {
     runtime.set_global("color", &l3i::raster::Color::WHITE.pack()).unwrap();
     runtime.set_global("clip", &l3i::raster::ClipRect::ALL.pack()).unwrap();
     runtime.set_global("wide", &l3i::convert::Bits64(u64::MAX)).unwrap();
-    runtime.exec("hoisted = vector.create(1, 2, 3)").unwrap();
+    runtime.initialize("hoisted = vector.create(1, 2, 3)").unwrap();
     let mut group = c.benchmark_group("typed_variants");
     group.throughput(Throughput::Elements(CALLS));
     for (name, body) in [
@@ -514,7 +514,7 @@ fn planned_runtime(tag: l3i::extension::TagPolicy) -> Runtime {
         .finalize()
         .unwrap();
     let runtime = Runtime::from_plan(&plan).unwrap();
-    runtime.exec("planned = bench.new(7)").unwrap();
+    runtime.initialize("planned = bench.new(7)").unwrap();
     runtime
 }
 

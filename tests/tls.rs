@@ -109,6 +109,8 @@ pub fn pki() -> &'static Pki {
 
 /// Script helpers: a connected pair, both handshakes driven through one poller, and a transfer.
 pub const HELPERS: &str = r"
+-- A table of the host's: globals are sealed, so scripts keep state across chunks in it.
+S = {}
 function settle(stream)
     local poller = tcp.poller()
     assert(poller:watch(stream, 1, 'write'))
@@ -264,7 +266,7 @@ pub fn runtime() -> Runtime {
     let pki = pki();
     let lua_leaf = |leaf: &Leaf| format!("{{ chain = [==[{}]==], key = [==[{}]==] }}", leaf.chain, leaf.key);
     runtime
-        .exec(&format!(
+        .initialize(&format!(
             "PKI = {{ ca = [==[{}]==], leaf = {}, rotated = {}, expired = {}, future = {}, stranger = {}, chained = {}, alone = {} }}",
             pki.ca,
             lua_leaf(&pki.leaf),
@@ -276,7 +278,7 @@ pub fn runtime() -> Runtime {
             lua_leaf(&pki.alone)
         ))
         .unwrap();
-    runtime.exec(HELPERS).unwrap();
+    runtime.initialize(HELPERS).unwrap();
     runtime
 }
 
@@ -502,8 +504,8 @@ fn the_tcp_stream_is_handed_over_whole() {
             assert(not ok and err:find('finishConnect'), err)
             pending:close()
             assert(listener.streams == 1)
-            client = assert(tls.client(raw, { serverName = 'test.local', config = trusting() }))
-            server = assert(tls.server(accepted, serverConfig(PKI.leaf)))
+            S.client = assert(tls.client(raw, { serverName = 'test.local', config = trusting() }))
+            S.server = assert(tls.server(accepted, serverConfig(PKI.leaf)))
             assert(raw.state == 'consumed' and accepted.state == 'consumed' and not raw.closed)
             for _, call in {
                 function() raw:readInto(buffer.create(1)) end,
@@ -521,7 +523,7 @@ fn the_tcp_stream_is_handed_over_whole() {
             raw:close() accepted:close()
             assert(listener.streams == 1, 'the session carries the accepted stream in the count')
             poller:close()
-            listenerHeld = listener
+            S.listenerHeld = listener
             raw, accepted = nil, nil
             ",
         )
@@ -530,11 +532,11 @@ fn the_tcp_stream_is_handed_over_whole() {
     runtime
         .exec(
             r"
-            assert(handshakeBoth(client, server))
-            assert(transfer(client, server, 'still connected') == 'still connected')
-            server:close() server:close()
-            assert(listenerHeld.streams == 0, 'released exactly once')
-            client:close()
+            assert(handshakeBoth(S.client, S.server))
+            assert(transfer(S.client, S.server, 'still connected') == 'still connected')
+            S.server:close() S.server:close()
+            assert(S.listenerHeld.streams == 0, 'released exactly once')
+            S.client:close()
             ",
         )
         .unwrap();
@@ -821,7 +823,7 @@ fn key_exchange_is_p384_only() {
     runtime
         .exec(&format!(
             r"
-            function finish(stream)
+            function S.finish(stream)
                 local done, why, what
                 for _ = 1, 400 do
                     done, why, what = stream:handshake()
@@ -833,16 +835,16 @@ fn key_exchange_is_p384_only() {
             end
             local raw = assert(tcp.connect('{address}'))
             assert(settle(raw) == true)
-            local done, why, what = finish(assert(tls.client(raw, {{ serverName = 'localhost', config = trusting() }})))
+            local done, why, what = S.finish(assert(tls.client(raw, {{ serverName = 'localhost', config = trusting() }})))
             assert(done == nil and what == 'tlsAlert', tostring(what) .. ' ' .. tostring(why))
-            LISTENER = assert(tcp.listen('127.0.0.1:0'))
+            S.LISTENER = assert(tcp.listen('127.0.0.1:0'))
             "
         ))
         .unwrap();
     let refused = peer.join().unwrap();
     assert!(refused.contains("NoKxGroupsInCommon"), "{refused}");
-    let address: String = runtime.eval("return LISTENER.localAddress").unwrap();
-    let serve = "local done, why, what = finish(assert(tls.server(acceptOne(LISTENER), serverConfig(PKI.leaf)))) \
+    let address: String = runtime.eval("return S.LISTENER.localAddress").unwrap();
+    let serve = "local done, why, what = S.finish(assert(tls.server(acceptOne(S.LISTENER), serverConfig(PKI.leaf)))) \
                  return tostring(done) .. ' ' .. tostring(what) .. ' ' .. tostring(why)";
     let client = {
         let address = address.clone();
@@ -1078,12 +1080,12 @@ fn configurations_are_capped_per_runtime() {
             local ca, chain, key = [==[{}]==], [==[{}]==], [==[{}]==]
             local function client() return tls.clientConfig({{ roots = {{ ca }}, platform = false }}) end
             for _ = 1, 50 do assert(client()) end
-            KEPT = {{ assert(client()), assert(client()), assert(client()) }}
+            local kept = {{ assert(client()), assert(client()), assert(client()) }}
             local config, message, kind = client()
             assert(config == nil and kind == 'limitReached' and string.find(message, '3 configurations', 1, true), message)
             local server, problem, why = tls.serverConfig({{ certChain = chain, privateKey = key }})
             assert(server == nil and why == 'limitReached', problem)
-            KEPT[1] = nil
+            kept[1] = nil
             assert(tls.serverConfig({{ certChain = chain, privateKey = key }}))
             ",
             pki.ca, pki.leaf.chain, pki.leaf.key

@@ -10,6 +10,7 @@
 #include "ltable.h"
 
 #include "Luau/Bytecode.h"
+#include "Luau/BytecodeUtils.h"
 #include "Luau/Common.h"
 
 #include <stdio.h>
@@ -33,6 +34,15 @@ struct InstallAssertionHandler
         Luau::assertHandler() = reportAssertion;
     }
 } installAssertionHandler;
+
+// Pushes a prototype constant, as lapi.cpp's own pushes do (its api_incr_top is private to it).
+void pushConstant(lua_State* L, const TValue* value)
+{
+    luaC_threadbarrier(L);
+    setobj2s(L, L->top, value);
+    api_check(L, L->top < L->ci->top);
+    L->top++;
+}
 
 } // namespace
 
@@ -318,6 +328,86 @@ int l3i_weakref_unmarked(lua_State* L, int ref)
         return 0;
     const TValue* slot = luaH_getnum(hvalue(&L->global->weakregistry), ref);
     return iscollectable(slot) && iswhite(gcvalue(slot));
+}
+
+// Pushes a table listing the imports `luau_load` resolved for the Luau closure at `idx`, in its
+// prototype and every one nested in it: an array of `{value, name1[, name2[, name3]]}`, one per
+// GETIMPORT. The VM reads a non-nil value in place of the path for as long as the closure's
+// environment is safe, and looks a nil one up at run time, so both kinds are listed: a chunk
+// loaded where the path now resolves would cache it. The prototypes are walked with a Lua table
+// for a work stack, not recursion. Every prototype must be built: a closure `luau_load` made, not
+// `luau_loadlazy`. Raises only on out of memory.
+void l3i_push_resolved_imports(lua_State* L, int idx)
+{
+    const TValue* o = luaA_toobject(L, idx);
+    api_check(L, ttisfunction(o) && !clvalue(o)->isC);
+    Proto* root = clvalue(o)->l.p;
+    lua_createtable(L, 0, 0);
+    int list = lua_gettop(L);
+    lua_createtable(L, 4, 0);
+    int work = lua_gettop(L);
+    int pending = 0;
+    int listed = 0;
+    lua_pushlightuserdata(L, root);
+    lua_rawseti(L, work, ++pending);
+    while (pending > 0)
+    {
+        lua_rawgeti(L, work, pending);
+        Proto* p = static_cast<Proto*>(lua_touserdata(L, -1));
+        lua_pop(L, 1);
+        lua_pushnil(L);
+        lua_rawseti(L, work, pending--);
+        for (int child = 0; child < p->sizep; ++child)
+        {
+            lua_pushlightuserdata(L, p->p[child]);
+            lua_rawseti(L, work, ++pending);
+        }
+        for (int pc = 0; pc < p->sizecode;)
+        {
+            Instruction insn = p->code[pc];
+            LuauOpcode op = LuauOpcode(LUAU_INSN_OP(insn));
+            if (op == LOP_GETIMPORT && pc + 1 < p->sizecode)
+            {
+                const TValue* kv = &p->k[LUAU_INSN_D(insn)];
+                uint32_t aux = p->code[pc + 1];
+                int count = int(aux >> 30);
+                if (count >= 1 && count <= 3)
+                {
+                    lua_createtable(L, count + 1, 0);
+                    pushConstant(L, kv);
+                    lua_rawseti(L, -2, 1);
+                    int ids[3] = {int(aux >> 20) & 1023, int(aux >> 10) & 1023, int(aux) & 1023};
+                    for (int part = 0; part < count; ++part)
+                    {
+                        pushConstant(L, &p->k[ids[part]]);
+                        lua_rawseti(L, -2, part + 2);
+                    }
+                    lua_rawseti(L, list, ++listed);
+                }
+            }
+            pc += Luau::getOpLength(op);
+        }
+    }
+    lua_pop(L, 1);
+}
+
+// What the seal recorded for the value at `idx`, in the weak set the registry holds under the light
+// userdata `key` (src/seal.rs): 0 nothing (or not a table), 1 prepared, 2 committed. Reads raw,
+// uses no stack and allocates nothing, so it is safe anywhere, protected or not.
+int l3i_seal_state(lua_State* L, int idx, void* key)
+{
+    const TValue* o = luaA_toobject(L, idx);
+    if (!ttistable(o))
+        return 0;
+    TValue k;
+    setpvalue(&k, key, 0);
+    const TValue* set = luaH_get(hvalue(registry(L)), &k);
+    if (!ttistable(set))
+        return 0;
+    const TValue* recorded = luaH_get(hvalue(set), o);
+    if (ttisnil(recorded))
+        return 0;
+    return ttisboolean(recorded) && bvalue(recorded) ? 2 : 1;
 }
 
 } // extern "C"

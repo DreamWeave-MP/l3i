@@ -98,6 +98,12 @@ fn every_flag_and_the_whole_payload_survive_the_carrier() {
     }
 }
 
+/// Whether `take` accepts the value the expression `given` makes, without raising.
+fn accepts(runtime: &Runtime, take: &l3i::value::Function, given: &str) -> bool {
+    let call = runtime.load_function(&format!("return function(take) return (pcall(take, {given})) end")).unwrap();
+    call.invoke(&runtime.stack(), (take,)).unwrap()
+}
+
 #[test]
 fn a_parameter_accepts_its_own_kind_and_refuses_every_other() {
     let runtime = runtime();
@@ -121,9 +127,8 @@ fn a_parameter_accepts_its_own_kind_and_refuses_every_other() {
     ];
     let values = ["rotation", "key", "color", "clip", "probe"];
     for (expected, function) in &takes {
-        runtime.set_global("take", function).unwrap();
         for given in values {
-            let accepted = runtime.eval::<bool>(&format!("return (pcall(take, {given}))")).unwrap();
+            let accepted = accepts(&runtime, function, given);
             assert_eq!(accepted, given == *expected, "a {expected} parameter given a {given}");
             let value = runtime.global(given).unwrap();
             let matches = runtime
@@ -142,24 +147,17 @@ fn a_parameter_accepts_its_own_kind_and_refuses_every_other() {
             assert_eq!(matches, given == *expected, "matches: a {expected} parameter given a {given}");
         }
         for other in ["nil", "1", "1.5", "'x'", "vector.create(1, 2, 3)", "{}", "wide"] {
-            assert!(
-                !runtime.eval::<bool>(&format!("return (pcall(take, {other}))")).unwrap(),
-                "{expected} given {other}"
-            );
+            assert!(!accepts(&runtime, function, other), "{expected} given {other}");
         }
     }
     // A wide parameter takes any value on the carrier: nothing in the bits names a wide kind. The
     // test pins it, so tightening it is a deliberate change.
     let wide = runtime.bind_function("dreamweave.tests.w", |c: Color16| c.packed() as f64).unwrap();
-    runtime.set_global("take", &wide).unwrap();
     for given in values.iter().chain(&["wide"]) {
-        assert!(
-            runtime.eval::<bool>(&format!("return (pcall(take, {given}))")).unwrap(),
-            "a wide parameter given a {given}"
-        );
+        assert!(accepts(&runtime, &wide, given), "a wide parameter given a {given}");
     }
     for other in ["nil", "1.5", "'x'", "vector.create(1, 2, 3)"] {
-        assert!(!runtime.eval::<bool>(&format!("return (pcall(take, {other}))")).unwrap(), "wide given {other}");
+        assert!(!accepts(&runtime, &wide, other), "wide given {other}");
     }
 }
 
@@ -173,6 +171,12 @@ fn values_compare_and_key_tables_by_bits_and_kind() {
         runtime.bind_function("dreamweave.tests.make16", |bits: f64| Color16::from_packed(bits as u64)).unwrap();
     runtime.set_global("make", &make).unwrap();
     runtime.set_global("make16", &make16).unwrap();
+    let same = runtime
+        .bind_function("dreamweave.tests.same", |bits: f64| {
+            Color16::from_packed(encode(Probe::KIND, 0, bits as u64).unwrap() as u64)
+        })
+        .unwrap();
+    runtime.set_global("same", &same).unwrap();
     runtime
         .exec(
             "local a, b, c = make(5, 1), make(5, 1), make(5, 2) \
@@ -189,12 +193,6 @@ fn values_compare_and_key_tables_by_bits_and_kind() {
         .unwrap();
     // A Color16 never equals a value of another kind with the same bits: the light tag, or the
     // boxed carrier's kind, is part of the value.
-    let same = runtime
-        .bind_function("dreamweave.tests.same", |bits: f64| {
-            Color16::from_packed(encode(Probe::KIND, 0, bits as u64).unwrap() as u64)
-        })
-        .unwrap();
-    runtime.set_global("same", &same).unwrap();
     runtime
         .exec(
             "assert(make(3, 0) ~= same(3) and not rawequal(make(3, 0), same(3)), 'kind is part of the value') \
@@ -353,6 +351,13 @@ fn interning_survives_collection_and_respects_the_memory_limit() {
         })
         .unwrap();
     runtime.set_global("collectgarbage", &collect).unwrap();
+    let step = runtime
+        .bind_function("dreamweave.tests.step", |call: &l3i::bind::Call| {
+            // SAFETY: a live thread inside a call; a step may run finalizers but raises nothing.
+            unsafe { l3i::ffi::lua_gc(call.state(), l3i::ffi::LUA_GCSTEP, 1) };
+        })
+        .unwrap();
+    runtime.set_global("step", &step).unwrap();
     runtime
         .exec(
             "for round = 1, 3 do \
@@ -367,13 +372,6 @@ fn interning_survives_collection_and_respects_the_memory_limit() {
         )
         .unwrap();
     // Under GC stress: a collector step after every push (scripts cannot ask Luau for one).
-    let step = runtime
-        .bind_function("dreamweave.tests.step", |call: &l3i::bind::Call| {
-            // SAFETY: a live thread inside a call; a step may run finalizers but raises nothing.
-            unsafe { l3i::ffi::lua_gc(call.state(), l3i::ffi::LUA_GCSTEP, 1) };
-        })
-        .unwrap();
-    runtime.set_global("step", &step).unwrap();
     runtime
         .exec(
             "local t = {} \

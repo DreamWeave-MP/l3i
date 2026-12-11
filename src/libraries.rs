@@ -106,7 +106,7 @@ impl Runtime {
 
     /// Luau's own sandbox (`luaL_sandbox`): freezes every library table and the globals table
     /// itself, marks it safe, and gives the string metatable read-only protection. After this,
-    /// [`crate::thread::Thread::sandbox`] gives threads writable global proxies.
+    /// [`crate::thread::Thread::sandbox`] gives threads global proxies, sealed by their first chunk.
     ///
     /// # Errors
     /// Running out of memory.

@@ -40,7 +40,7 @@ fn the_base_env_hides_escape_hatches_and_freezes_library_tables() {
 }
 
 #[test]
-fn instances_get_their_own_globals_print_and_require() {
+fn instances_get_their_own_packages_print_and_require() {
     let runtime = Runtime::new().unwrap();
     let (mut sandbox, log) = sandbox_with_log(&runtime, SandboxOptions::default());
     let shared = runtime.load_function("return function() return { made = 0 } end").unwrap();
@@ -64,16 +64,17 @@ fn instances_get_their_own_globals_print_and_require() {
         .load_template(
             &runtime,
             "script.lua",
-            "counter = (counter or 0) + 1\n\
-             print('hello', counter, _G == getfenv and 'same' or 'x')\n\
-             local made = require('made')\n\
+            "local made = require('made')\n\
+             made.counter = (made.counter or 0) + 1\n\
+             assert(pcall(function() counter = made.counter end) == false)\n\
+             print('hello', made.counter, _G == getfenv and 'same' or 'x')\n\
              assert(made.hidden.id == 42 and made.tag == 'factory')\n\
              assert(require('answer') == 42)\n\
              assert(require('shared').made == 0)\n\
              assert(pcall(require, 'missing') == false)\n\
              assert(math.sqrt(16) == 4)\n\
              assert(pcall(function() math.sqrt = nil end) == false)\n\
-             return counter, _G",
+             return made.counter, _G",
         )
         .unwrap();
     assert_eq!(template.chunk_name(), "script.lua");
@@ -81,9 +82,9 @@ fn instances_get_their_own_globals_print_and_require() {
     let second = sandbox.run(&runtime, &template, &a, context()).unwrap();
     let other = sandbox.run(&runtime, &template, &b, context()).unwrap();
     let count = |values: &Vec<Value>| values[0].with_value(&runtime.stack(), |_, view| view.read::<i32>()).unwrap();
-    assert_eq!((count(&first), count(&second), count(&other)), (1, 2, 1), "instances keep separate globals");
+    assert_eq!((count(&first), count(&second), count(&other)), (1, 2, 1), "instances keep separate packages");
     assert_eq!(log.borrow().as_slice(), ["scriptA:\thello\t1\tx", "scriptA:\thello\t2\tx", "scriptB:\thello\t1\tx"]);
-    // The real globals are untouched by sandboxed writes.
+    // A sandboxed script writes no global, the real ones least of all.
     assert!(runtime.global("counter").unwrap().is_nil());
     // The instance's `made` package was produced once per instance and kept in `loaded`.
     assert!(a.loaded.get::<Value>(&runtime.stack(), "made").unwrap().is_table());
@@ -118,20 +119,21 @@ fn collectgarbage_opened_first_reaches_an_instance() {
 #[test]
 fn templates_resolve_their_imports_against_the_base_env() {
     let runtime = Runtime::new().unwrap();
-    runtime.exec("lib = { answer = 42 }").unwrap();
+    runtime.initialize("lib = { answer = 42 }").unwrap();
     let (sandbox, log) = sandbox_with_log(&runtime, SandboxOptions::default());
     let loader = runtime.load_function("return function(name) error('module ' .. name .. ' not found') end").unwrap();
     let instance = sandbox
         .new_instance(&runtime, &InstanceSpec { name: "a", packages: &[], hidden_data: None, loader: &loader })
         .unwrap();
-    // A chunk of its own assigning `lib` would compile the read as a global lookup; a shadow
-    // written by another chunk is what the safe environments trade for the fast import path.
+    // An instance's environment is sealed: a chunk cannot shadow `lib` with a global of its own.
     let shadow = sandbox.load_template(&runtime, "shadow.lua", "lib = { answer = 1 }").unwrap();
-    sandbox.run(&runtime, &shadow, &instance, context()).unwrap();
-    let reader = sandbox.load_template(&runtime, "reader.lua", "return lib.answer, rawget(_G, 'lib').answer").unwrap();
+    let error = sandbox.run(&runtime, &shadow, &instance, context()).unwrap_err().to_string();
+    assert!(error.contains("attempt to modify a readonly table"), "{error}");
+    let reader = sandbox.load_template(&runtime, "reader.lua", "return lib.answer, rawget(_G, 'lib') == nil").unwrap();
     let results = sandbox.run(&runtime, &reader, &instance, context()).unwrap();
     let read = |value: &Value| value.with_value(&runtime.stack(), |_, view| view.read::<f64>()).unwrap();
-    assert_eq!((read(&results[0]), read(&results[1])), (42.0, 1.0));
+    assert_eq!(read(&results[0]), 42.0);
+    assert!(results[1].with_value(&runtime.stack(), |_, view| view.read::<bool>()).unwrap());
     // Names the base env leaves out, `print` and `require`, still resolve per instance.
     let printer = sandbox.load_template(&runtime, "printer.lua", "print('hi') return type(require)").unwrap();
     let results = sandbox.run(&runtime, &printer, &instance, context()).unwrap();
@@ -142,14 +144,16 @@ fn templates_resolve_their_imports_against_the_base_env() {
 #[test]
 fn instantiating_without_an_environment_runs_in_the_real_globals() {
     let runtime = Runtime::new().unwrap();
+    runtime.initialize("top_level_marker = 7").unwrap();
     let (sandbox, _log) = sandbox_with_log(&runtime, SandboxOptions::default());
-    let template = sandbox.load_template(&runtime, "lib.lua", "top_level_marker = 7 return 1").unwrap();
+    let template = sandbox.load_template(&runtime, "lib.lua", "return top_level_marker").unwrap();
     let function = sandbox.instantiate(&runtime, &template, None).unwrap();
-    assert_eq!(function.invoke::<i32, _>(&runtime.stack(), ()).unwrap(), 1);
-    assert_eq!(
-        runtime.global("top_level_marker").unwrap().with_value(&runtime.stack(), |_, v| v.read::<i32>()).unwrap(),
-        7
-    );
+    assert_eq!(function.invoke::<i32, _>(&runtime.stack(), ()).unwrap(), 7);
+    // The real globals are sealed like any environment.
+    let writer = sandbox.load_template(&runtime, "writer.lua", "top_level_marker = 8").unwrap();
+    let function = sandbox.instantiate(&runtime, &writer, None).unwrap();
+    let error = function.invoke::<(), _>(&runtime.stack(), ()).unwrap_err().to_string();
+    assert!(error.contains("attempt to modify a readonly table"), "{error}");
 }
 
 #[test]
@@ -254,7 +258,7 @@ fn a_rust_require_loader_can_instantiate_templates_from_inside_the_call() {
 #[test]
 fn nothing_shared_between_instances_can_carry_one_instances_writes_to_another() {
     let runtime = Runtime::new().unwrap();
-    runtime.exec("library = { inner = { value = 1, deeper = { 2 } } }").unwrap();
+    runtime.initialize("library = { inner = { value = 1, deeper = { 2 } } }").unwrap();
     let (mut sandbox, _log) = sandbox_with_log(&runtime, SandboxOptions::default());
     let package = runtime
         .load_function(

@@ -357,8 +357,11 @@ local entry, why = open(path) else return nil, why end
 
 The declaration runs as written. Then, if its **first** name is `nil` or `false`, the block runs,
 with every name in scope. The block must leave: its last statement is `return`, `break`,
-`continue` or a call, and a call that returns raises
-`JSL local-else handler must leave the scope`. Any other last statement does not compile.
+`continue` or a call. Any call that returns raises
+`attempt to index nil with 'JSL local-else handler must leave the scope'`, a call of `error`
+too: setup code or the host may bind an `error` that returns, so none is trusted. The raise
+needs no global, and Luau runs it only when the call returns. Any other last statement does not
+compile.
 
 It lowers to the `if` you would have written, on your lines, so Luau narrows the name afterwards
 and it costs the same instructions:
@@ -565,9 +568,9 @@ under `jit` is a native loop already.
 The alias is an ordinary global, read once when the chunk starts, like the other globals the
 prelude snapshots (`buffer`, `table.create`, `error`, `rawequal`, `typeof`). Whoever can assign a
 chunk's globals can redirect its recognized pipelines, exactly as replacing `buffer` would.
-Scripts that do not trust each other must not share a writable global environment; under
-`Runtime::sandbox_globals` the globals are read-only, and a script that assigns `__l3i_data`
-shadows it in its own environment only.
+Only the host can: the first chunk loaded seals the globals, so no script assigns
+`__l3i_data`, `buffer` or any other global
+([Sealed environments](@/docs/modules-and-sandboxes.md#sealed-environments)).
 
 ## How it lowers
 

@@ -67,7 +67,7 @@ enum Output {
 fn runtime() -> Runtime {
     let runtime = Runtime::new().unwrap();
     runtime
-        .exec(&format!(
+        .initialize(&format!(
             r"values = table.create({ITEMS})
             for i = 1, {ITEMS} do values[i] = i end
             -- Held one level below the globals: `luaL_sandbox` makes every table that is itself a

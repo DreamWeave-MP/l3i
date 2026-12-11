@@ -657,6 +657,11 @@ unsafe extern "C" {
     pub fn l3i_thread_resettable(L: *mut lua_State) -> c_int;
     pub fn l3i_luau_assertions() -> c_int;
     pub fn l3i_weakref_unmarked(L: *mut lua_State, r#ref: c_int) -> c_int;
+    /// Pushes the imports `luau_load` resolved for the Luau closure at `idx` (`csrc/extra.cpp`).
+    pub fn l3i_push_resolved_imports(L: *mut lua_State, idx: c_int);
+    /// What the seal recorded for the table at `idx` under the registry key `key` (`csrc/extra.cpp`):
+    /// 0 nothing, 1 prepared, 2 committed.
+    pub fn l3i_seal_state(L: *mut lua_State, idx: c_int, key: *mut c_void) -> c_int;
     pub fn l3i_direct_enter(
         L: *mut lua_State,
         threaddata: *mut *mut c_void,
@@ -858,6 +863,23 @@ pub unsafe fn lua_pushcclosure(L: *mut lua_State, r#fn: lua_CFunction, debugname
 #[inline]
 pub unsafe fn lua_pushlightuserdata(L: *mut lua_State, p: *mut c_void) {
     unsafe { lua_pushlightuserdatatagged(L, p, 0) }
+}
+
+/// `luaL_checkstack`, except that running out of memory while growing the stack raises Luau's
+/// memory error. `lua_checkstack` runs the growth protected and answers 0 for either failure, so
+/// `luaL_checkstack` would call an exhausted memory limit a stack overflow.
+///
+/// # Safety
+/// `L` is a live state inside a protected call; `msg` is a NUL-terminated string.
+#[inline]
+pub unsafe fn l3i_checkstack(L: *mut lua_State, sz: c_int, msg: *const c_char) {
+    unsafe {
+        if lua_gettop(L).saturating_add(sz) > LUAI_MAXCSTACK {
+            luaL_checkstack(L, sz, msg);
+        } else {
+            lua_rawcheckstack(L, sz);
+        }
+    }
 }
 
 /// # Safety

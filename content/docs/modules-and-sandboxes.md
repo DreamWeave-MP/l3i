@@ -84,6 +84,30 @@ After `finish`, nothing can be added from scripts (`attempt to modify a readonly
 Rust except through `readonly::set_read_only_field`. `Runtime::set_global(name, &value)` and
 `Runtime::global(name)` place and fetch globals.
 
+## Sealed environments
+
+The host fills the globals, and the first chunk loaded seals them for good. Sealing freezes the
+globals and their `__index` chain, every library table, and the string and vector metatables.
+From then on a script cannot assign a global, change a library, or replace an environment:
+there is no `setfenv`, and `getfenv` returns the environment without marking it unsafe. Locals,
+module state and the tables a script creates stay mutable, and reads and calls cost the same as
+before. Host setup that writes globals runs first, through `Runtime::set_global` or
+`Runtime::initialize(source)`; once sealed, both fail, and so does `Runtime::sandbox`. An
+environment passed to `load_with_env`, a sandbox instance's environment, and a sandboxed
+thread's proxy are sealed the same way when code first loads into them.
+
+The seal refuses an environment whose lookups could run code or lose a value: a chain with
+`__newindex`, an `__index` that is not a table, a weak table or weak metatable (`__mode`: the
+collector clears its entries even when frozen), a chain deeper than 16, or a library name
+holding something other than a table. It checks everything before it changes anything, so a
+refused load fails with the runtime exactly as the host left it, unsealed, for the host to mend.
+The seal binds the host too: `set_read_only_field` and `TableView::set_read_only(false)` refuse
+a table the seal froze (an environment, a library, a view's backing, a table on their chains)
+and keep working on the host's own read-only packages; `make_frozen_package` refuses a table
+already frozen; and `install_vector_buffer_writer` refuses once the vector metatable is sealed.
+`Runtime::is_sealed` turns true only once a seal has committed: one that ran out of memory
+partway leaves it false.
+
 ## Read-only tables
 
 `readonly` provides OpenMW's two flavours:
@@ -94,7 +118,7 @@ Rust except through `readonly::set_read_only_field`. `Runtime::set_global(name, 
 | `make_strict_read_only(&runtime, &table)` | Freezes it with the shared strict metatable: a missing key raises `Key not found: <key>`. The table must not already be frozen or have a metatable |
 | `make_read_only_view(&runtime, &table)` | A frozen proxy whose `__index` is the backing table, with `__pairs`, `__iter`, `__ipairs` and `__len` that iterate and measure the backing table without exposing it, and `__metatable = false`. A view of a view is the same view |
 | `make_strict_read_only_view(&runtime, &table)` | The same, raising `Key not found` for a missing key |
-| `set_read_only_field(&runtime, &table, key, &value)` | Sets a key on a frozen table, or on the backing table of a view, and restores the frozen state; for tables the host owns |
+| `set_read_only_field(&runtime, &table, key, &value)` | Sets a key on a frozen table, or on the backing table of a view, and restores the frozen state; for tables the host owns, never one the seal froze |
 | `make_frozen_package(&runtime, &package, &to_string)` | A metatable with only `__tostring`, then frozen; what `ModuleBuilder::finish` does |
 
 Writes to a backing table stay visible through its view. Stock Luau's `pairs` and `ipairs`
@@ -104,28 +128,39 @@ below replaces `pairs` and `ipairs` with versions that honour them.
 ## Sandboxes
 
 `Runtime::sandbox(log, options)` prepares a sandbox on the VM, as OpenMW's `Lua::State` does.
-Call it once, after every module the base environment should expose is registered. `log`
+Call it once, after every module the base environment should expose is registered and before
+the first chunk loaded seals the globals. `log`
 receives each `print` line, already tab-joined and prefixed with the instance's name.
 
 - The **base environment** copies every string-keyed global except `_G` and the environment
   escape hatches (`getfenv`, `setfenv`, `newproxy`), exposes tables as read-only views, and
   replaces `getmetatable` with a tables-only version. `print` and `require` are left out
   because every instance gets its own. The base environment is frozen and marked safe so Luau's
-  import fast paths apply. The real `_G` is never frozen, and neither are the library tables the
-  views stand for, but every table they reach (nested tables and metatables, at any depth) is
-  frozen in place: a view hands those out as they are, and every instance shares them.
-- An **instance** is a writable table whose frozen metatable indexes the base environment, with
-  `_G`, a named `print`, a `loaded` table of packages, and a `require` reading from it.
+  import fast paths apply. The sandbox does not freeze the real `_G` or the library tables the
+  views stand for (the first chunk loaded seals those), but every table they reach (nested
+  tables and metatables, at any depth) is frozen in place: a view hands those out as they are,
+  and every instance shares them.
+- An **instance** is a table whose frozen metatable indexes the base environment, with `_G`, a
+  named `print`, a `loaded` table of packages, and a `require` reading from it. Its first load
+  seals it like the globals: a script keeps its state in locals and packages, not in globals.
 - A **template** is a chunk compiled once and loaded on a loader thread whose globals are the
   base environment, then instantiated per script with `lua_clonefunction` plus `lua_setfenv`.
   Because the base environment is marked safe, Luau resolves the chunk's builtin imports
   (`math.sqrt`, a module placed as a global, ...) against it when the template loads, and every
   instance, whose environment is marked safe too, takes the fast import path from its first run.
-  The trade is Luau's own: a global the base environment holds cannot be shadowed by a write
-  from another chunk into the instance; a chunk that assigns the name itself compiles its reads
-  as lookups, and `print` and `require`, which the base environment leaves out, resolve per
-  instance. OpenMW loads templates on a thread with empty, unsafe globals and looks every import
-  up at run time.
+  An instance behaves as the chunk loaded fresh into its environment at the moment it is
+  instantiated. A clone keeps the values Luau resolved the imports to when the template loaded,
+  paths of up to three parts (`cfg.physics.gravity`) included, so instantiation checks them: the
+  template records every import its prototypes resolved, with its value, nil included, and each
+  path must read the same value in the destination now, followed through tables and table-valued
+  `__index` chains, a nil step reading nil as Luau's own resolution does. Numbers and vectors
+  compare by representation (`0` is not `-0`), anything else by identity. A path whose value
+  differs, one that was nil and resolves now, or one that cannot be read without running code
+  gets the chunk loaded anew against the destination, natively compiled again when the template
+  was, as initialization. Where an environment is not marked safe, Luau looks every import up
+  at run time either way. The clone is made in the same protected call as the seal and the
+  check, so running out of memory while instantiating is an error. OpenMW loads
+  templates on a thread with empty, unsafe globals and looks every import up at run time.
 
 `SandboxOptions` holds the compile options for templates and three compatibility switches:
 `compat_iterators` (on by default: `pairs` and `ipairs` honouring `__pairs` and `__ipairs`, which
@@ -224,9 +259,10 @@ fn main() -> Result<()> {
 `Runtime::sandbox_globals()` (also `sandbox_luau()`) is `luaL_sandbox`: every library table and
 the globals table become read-only, the globals table is marked safe, and the string metatable
 gets read-only protection. After it, `Thread::sandbox(&scope)` gives a coroutine its own
-writable globals table that proxies the frozen main globals, which is how a chunk loaded on that
-thread writes without touching the real globals. `Runtime::load_with_env` loads one chunk with
-its globals resolving through a table of the host's choosing instead.
+globals table that proxies the frozen main globals. The first chunk loaded on that thread seals
+the proxy like any environment, so it reads the host's globals and writes none.
+`Runtime::load_with_env` loads one chunk with its globals resolving through a table of the
+host's choosing instead; that table is sealed by the load.
 
 ### Loading on the running thread
 

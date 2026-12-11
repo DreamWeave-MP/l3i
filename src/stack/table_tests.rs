@@ -50,12 +50,12 @@ fn integer_and_number_keys_are_checked_and_distinct() {
 #[test]
 fn checked_field_reads_report_context_and_stay_balanced() {
     let runtime = Runtime::new().unwrap();
-    runtime
-        .exec("child = {bad = 'not a number'} parent = {derived = 7} setmetatable(child, {__index = parent})")
+    let child = runtime
+        .eval::<Table>("local child = {bad = 'not a number'} return setmetatable(child, {__index = {derived = 7}})")
         .unwrap();
     let stack = runtime.stack();
     let frame = stack.frame();
-    let child = Value::get_global(&frame, "child").unwrap().push_to(&frame).unwrap().as_table().unwrap();
+    let child = child.push_to(&frame).unwrap();
     let before = frame.len();
 
     let error = child.raw_get_optional::<i32>(&frame, "bad", "player stats").unwrap_err();
@@ -143,13 +143,13 @@ fn cold_tier_table_access_leaves_the_stack_untouched() {
 #[test]
 fn length_honours_len_metamethod_and_errors_propagate_at_host_level() {
     let runtime = Runtime::new().unwrap();
-    runtime.exec("counted = setmetatable({}, {__len = function() return 9 end}) failing = setmetatable({}, {__len = function() error('no length', 0) end})").unwrap();
+    let (counted, failing) = runtime.eval::<(Table, Table)>("return setmetatable({}, {__len = function() return 9 end}), setmetatable({}, {__len = function() error('no length', 0) end})").unwrap();
     let stack = runtime.stack();
     let frame = stack.frame();
-    let counted = Value::get_global(&frame, "counted").unwrap().push_to(&frame).unwrap().as_table().unwrap();
+    let counted = counted.push_to(&frame).unwrap();
     assert_eq!(counted.len(&frame).unwrap(), 9);
     assert_eq!(counted.raw_len(), 0);
-    let failing = Value::get_global(&frame, "failing").unwrap().push_to(&frame).unwrap().as_table().unwrap();
+    let failing = failing.push_to(&frame).unwrap();
     assert_eq!(failing.len(&frame).unwrap_err(), Error::runtime("no length"));
     assert_eq!(frame.len(), 2);
 }

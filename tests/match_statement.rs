@@ -134,7 +134,7 @@ fn a_subject_may_hold_functions() {
     ");
     // None of these is one.
     run(r"
-        local calls, when = 0, 1
+        local calls, when, when2, when3, function_ = 0, 1
         local function match(f) calls += 1 return f end
         match'a' function when2() end
         match 'a' @native function when3() end

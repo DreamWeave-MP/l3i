@@ -68,7 +68,7 @@ fn rules_normalize_keys_before_they_compare() {
 #[test]
 fn a_bound_interner_keeps_its_pool_across_a_collection() {
     let runtime = runtime();
-    runtime.exec("orphan = intern.new():interner() assert(orphan('x') == 1)").unwrap();
+    runtime.initialize("orphan = intern.new():interner() assert(orphan('x') == 1)").unwrap();
     runtime.gc(l3i::memory::GcControl::Collect);
     runtime.exec("assert(orphan('x') == 1 and orphan('y') == 2)").unwrap();
 }

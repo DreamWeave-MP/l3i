@@ -57,6 +57,8 @@ fn a_descendant_that_left_the_group_holding_a_pipe_costs_no_thread_and_no_descri
     let policy = RuntimePolicy::new().compat_global("@dream/process", "process").capability(SPAWN_CAPABILITY);
     let plan = RuntimePlan::builder().policy(policy).extension(ProcessExtension).finalize().unwrap();
     let runtime = Runtime::from_plan(&plan).unwrap();
+    // A table of the host's: globals are sealed, so the script keeps its handles in it.
+    runtime.initialize("kept = {}").unwrap();
     // Whatever the first child makes this process allocate for good is in the baseline.
     runtime.exec("assert(process.run('true', {}, { stdout = 'capture', timeoutMs = 5000 }).success)").unwrap();
     runtime
@@ -118,7 +120,7 @@ fn a_descendant_that_left_the_group_holding_a_pipe_costs_no_thread_and_no_descri
     // And a handle whose child a limit stopped, which nobody closed until the runtime went.
     runtime
         .exec(&format!(
-            r"kept = {{}}
+            r"
               for index = 1, 6 do
                   kept[index] = assert(process.start('sh', {{ '-c', 'setsid sleep {STRAY} & sleep 30' }},
                       {{ stdout = 'pipe', timeoutMs = 50 }}))

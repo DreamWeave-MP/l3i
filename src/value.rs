@@ -407,11 +407,14 @@ mod tests {
         assert_eq!(table, copy);
 
         // A weak-valued table observes whether the pinned table stays alive.
-        runtime.exec("weak = setmetatable({}, {__mode = 'v'})").unwrap();
+        let weak = runtime.eval::<crate::value::Table>("return setmetatable({}, {__mode = 'v'})").unwrap();
+        let pinned = runtime
+            .load_function("return function(weak, pinned, why) assert((weak.value ~= nil) == pinned, why) end")
+            .unwrap();
         {
             let stack = runtime.stack();
             let frame = stack.frame();
-            let weak = Value::get_global(&frame, "weak").unwrap().push_to(&frame).unwrap().as_table().unwrap();
+            let weak = weak.push_to(&frame).unwrap();
             copy.push_to(&frame).unwrap();
             weak.raw_set(&frame, "value").unwrap();
         }
@@ -420,11 +423,11 @@ mod tests {
         for _ in 0..3 {
             runtime.collect_garbage();
         }
-        runtime.exec("assert(weak.value ~= nil, 'copy still pins the table')").unwrap();
+        pinned.invoke::<(), _>(&runtime.stack(), (&weak, true, "copy still pins the table")).unwrap();
 
         drop(copy);
         runtime.collect_garbage();
-        runtime.exec("assert(weak.value == nil, 'last pin released')").unwrap();
+        pinned.invoke::<(), _>(&runtime.stack(), (&weak, false, "last pin released")).unwrap();
     }
 
     #[test]
