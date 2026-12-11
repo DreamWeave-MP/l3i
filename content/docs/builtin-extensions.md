@@ -1100,7 +1100,7 @@ A tensor is immutable. `tensor:view(rows, cols, offset, rowStride, colStride)` s
 without copying and can only address elements its parent holds. `prepareRight` and `prepareLeft`
 pack weights ahead of time for repeated matrix products.
 
-`runTensorsInto(out, tensors...)` is `runInto` for tensors: one per slot in order, the result written
+`runTensorsInto(out, tensors...)` is `runInto` for tensors, for a program of one output: one per slot in order, the result written
 to `out`, nothing allocated for it. It is the call that uses a prepared tensor's packing without
 making a result tensor, so it suits weights that stay and outputs that are read at once. It raises
 if `out` overlaps a tensor's elements, and a call that raises leaves `out` as it was.
@@ -1252,12 +1252,44 @@ nearest row of `y`, and `:minRows()` how far that is.
 Both count `rows * columns * terms` of their result against the domain's work limit, as `matmul`
 does. Each is a stage of its own and neither allocates in a small program.
 
+### Several outputs
+
+```luau
+local hidden = x:matmul(w):add(b):relu()
+local program = compute.compile(hidden, hidden:argmaxRows())
+
+program:runInto(outHidden, outBest, input, weights, bias)  -- A buffer for each output, then one for each slot.
+local h, best = program:run(tx, tw, tb)                    -- A tensor for each output.
+```
+
+`compute.compile(...)` and `compute.compileFast(...)` take any number of expressions and give one
+program whose outputs are their values, in the order given. What the expressions share is computed
+once: above, the layer is one product and one loop, and both outputs come of it. An expression may
+be given more than once, and an input or a constant may be an output. `expression:compile()` is
+`compute.compile(expression)`.
+
+`runInto` takes a buffer for each output, in order, before the buffers for the slots, and `run`
+returns a tensor for each. `runTensorsInto` takes a program of one output.
+
+Under `compile` each output holds the bits its expression's own program gives. Under `compileFast`
+an output is rounded where it is given, and what reads it reads the rounded value: a product asked
+for beside the sum it goes into is not fused into that sum.
+
+A call that raises leaves every output as it was. `runInto` raises if an output overlaps an input or
+another output, if a buffer is missing or left over, or if one is the wrong size, before anything
+runs. For a small program, everything a run holds is charged before its first stage starts. A larger
+one holds each output but the last in a temporary until nothing more can fail and then copies it to
+its buffer, so those outputs count twice against the domain's memory for the length of the call.
+
+Each stage counts once toward the work limit however many outputs read it, and an output asked for
+twice is computed once.
+
 ### What is not bound
 
 - **Quantised kernels.** `l3i::compute::quantized` (int8 matrix times vector, int4 with group scales)
   is a Rust API. No tensor type or method here reaches it.
 - **Lowering.** `Program::native_source` and `Program::shader_source` give generated Luau and Jess
-  shader source for elementwise programs over slots of one shape, from Rust. A program with `matmul`,
+  shader source for elementwise programs of one output over slots of one shape, from Rust. A program with `matmul`,
   a row reduction, an operation on whole rows, `matmulEach`, `squaredDistances`, `softmax`,
   `transpose` or a normalization is refused. The Luau source has every
   exact elementwise operation above with the kernels' bits, and refuses the six approximations by
@@ -1270,7 +1302,7 @@ Native tensors are invisible to Luau's memory limit, so the host bounds them. By
 gets its own domain of 64 MiB, 4096 expression nodes, 512 programs, 1,048,576 elements per tensor and
 67,108,864 scalar operations per run; `ComputeExtension::new` takes other limits, and `ComputeExtension::shared` charges every runtime from a plan to one domain the
 host holds. A call the budget refuses collects garbage once and retries, then raises an ordinary
-error, and the runtime stays usable; `runInto` leaves its output as it was. A size or work limit
+error, and the runtime stays usable; `runInto` leaves its outputs as they were. A size or work limit
 raises at once, since collecting cannot help. `compute.used()` and `compute.limit()` report the domain's bytes.
 
 `ComputeExtension::with_executor` lends a host's workers to large matrix products and elementwise

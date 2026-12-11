@@ -5,7 +5,7 @@ use crate::Result;
 use crate::compute::graph::{Instruction, Map, Pair, Reduce};
 use crate::compute::program::Program;
 use crate::compute::reduction::{LANES, exp_nonpositive};
-use crate::compute::{Budget, Tensor, View, math};
+use crate::compute::{Budget, Tensor, View, error, math};
 use std::sync::Arc;
 
 fn relu(value: f32) -> f32 {
@@ -89,7 +89,9 @@ impl Program {
     /// Evaluates the graph one element at a time. Fused when it has no matmul.
     pub fn run_reference(&self, inputs: &[View<'_>], budget: &Arc<Budget>) -> Result<Tensor> {
         self.check(inputs)?;
-        let shape = self.output_shape();
+        let [shape] = *self.outputs() else {
+            return Err(error("a program of several outputs is evaluated by run_reference_each"));
+        };
         // Nothing but inputs and what `element` gives of them.
         let alone = |op: Instruction| matches!(op, Instruction::Slot(_)) || element(op, |_| 0.0).is_some();
         let fused = self.steps.iter().all(|step| alone(step.op));
@@ -98,7 +100,19 @@ impl Program {
             self.reference_into(inputs, &mut output.bytes);
             return Tensor::contiguous(output, shape);
         }
-        // Materialize each node, in the increasing-k order the numerical contract specifies.
+        Ok(self.materialized(inputs, budget)?.pop().expect("nonempty compiled graph"))
+    }
+
+    /// [`Self::run_reference`] for a program of any number of outputs: each of them, in order, as the
+    /// value of its step, with every step evaluated once and whole.
+    pub fn run_reference_each(&self, inputs: &[View<'_>], budget: &Arc<Budget>) -> Result<Vec<Tensor>> {
+        self.check(inputs)?;
+        let values = self.materialized(inputs, budget)?;
+        Ok(self.roots.iter().map(|root| values[*root].clone()).collect())
+    }
+
+    /// Every step's value, in the increasing-k order the numerical contract specifies.
+    fn materialized(&self, inputs: &[View<'_>], budget: &Arc<Budget>) -> Result<Vec<Tensor>> {
         let mut values: Vec<Tensor> = Vec::with_capacity(self.steps.len());
         for step in &self.steps {
             if let Instruction::Slot(id) = step.op {
@@ -181,7 +195,7 @@ impl Program {
             }
             values.push(Tensor::contiguous(output, step.shape)?);
         }
-        Ok(values.pop().expect("nonempty compiled graph"))
+        Ok(values)
     }
 
     /// The fused per-element loop, writing to caller storage: one instruction dispatch for each

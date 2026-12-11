@@ -299,6 +299,8 @@ struct Stage {
     /// False when nothing that reaches the result reads this stage's value: running it could only
     /// spend budget. Its temporary stays unset, and whatever would read it does not.
     live: bool,
+    /// The outputs this stage's result is, by position: none where only later stages read it.
+    emits: Vec<u16>,
 }
 
 /// How a lone product is computed, chosen when its program is compiled.
@@ -603,12 +605,16 @@ enum Does {
         shape: Shape,
     },
 }
-/// One stage of a small program: what it does, into `bytes` of the arena at `to`, or of the output.
+/// One stage of a small program: what it does, into `bytes` of the arena at `to`, or of an output.
 #[derive(Debug)]
 struct Staged {
     does: Does,
     to: Option<usize>,
     bytes: usize,
+    /// The output the result is written to, where it has no place in the arena.
+    out: u16,
+    /// The outputs the result is copied to from its place in the arena.
+    copies: Vec<u16>,
 }
 /// Bytes of an arena given out stage by stage, each range for the stages it is alive in: the lowest
 /// offset no range still alive holds, on a cache line.
@@ -649,8 +655,8 @@ struct Small {
     steps: Vec<Staged>,
     /// Each input's shape, strides and bytes when it lies whole and in order.
     inputs: Vec<(Shape, [usize; 2], usize)>,
-    /// The output's bytes.
-    bytes: usize,
+    /// Each output's bytes.
+    outs: Vec<usize>,
     /// Bytes of the arena, and the most `execute` would have charged at once.
     arena: usize,
     peak: usize,
@@ -671,6 +677,14 @@ impl Small {
             Numeric::Fast => Isa::detect_fast(),
         };
         let last = stages.len().checked_sub(1)?;
+        // A row number that names no row fails a run at its stage, and an output a stage before it wrote
+        // would then not be as it was. `execute` holds every output but the last stage's until nothing
+        // more can fail, so such a program is left to it.
+        let numbered = |stage: &Stage| matches!(stage.work, Work::Gather { .. } | Work::Scatter { .. });
+        let written = stages.iter().position(|stage| !stage.emits.is_empty());
+        if written.is_some_and(|first| stages[first + 1..].iter().any(numbered)) {
+            return None;
+        }
         // The last stage each temporary is alive in: the one `execute` releases it after, or the last.
         let mut until = vec![last; stages.len()];
         for (index, stage) in stages.iter().enumerate() {
@@ -682,9 +696,20 @@ impl Small {
             Value::Slot(slot) => slots[slot as usize],
             Value::Temp(temp) => stages[temp as usize].work.shape(),
         };
+        // The stages whose results a later stage reads.
+        let mut read_later = vec![false; stages.len()];
+        for stage in stages {
+            stage.work.sources(|value| {
+                if let Value::Temp(temp) = value {
+                    read_later[temp as usize] = true;
+                }
+            });
+        }
         let mut layout = Layout::default();
-        // Where each stage's result lies in the arena, and its bytes as `execute` charges them.
+        // Where each stage's result lies in the arena, and the bytes `execute` charges for each: it
+        // holds every result but the last stage's in a temporary.
         let mut held: Vec<Option<(usize, usize)>> = vec![None; stages.len()];
+        let mut charged = vec![0; stages.len()];
         let mut steps = Vec::new();
         let mut peak = 0;
         for (index, stage) in stages.iter().enumerate() {
@@ -694,9 +719,15 @@ impl Small {
                 return None;
             }
             let bytes = stage.work.shape().elements().ok()? * 4;
-            let to = (index != last).then(|| layout.place(bytes, index, until[index]));
+            // A result that is one output and that no stage reads is written where it goes. Any other
+            // lies in the arena, and each output it is has a copy of it from there.
+            let direct = stage.emits.len() == 1 && !read_later[index];
+            let to = (!direct).then(|| layout.place(bytes, index, until[index]));
             if let Some(at) = to {
                 held[index] = Some((at, bytes));
+            }
+            if index != last {
+                charged[index] = bytes;
             }
             let place = |value: Value| match value {
                 Value::Slot(slot) => Some(Place::Slot(slot)),
@@ -868,25 +899,38 @@ impl Small {
                 return None;
             }
             // Every temporary alive in this stage, its own among them, and its scratch.
-            let alive = (0..=index).filter(|temp| until[*temp] >= index).filter_map(|temp| held[temp]);
-            peak = peak.max(alive.map(|(_, bytes)| bytes).sum::<usize>() + room);
-            steps.push(Staged { does, to, bytes });
+            let alive = (0..=index).filter(|temp| until[*temp] >= index).map(|temp| charged[temp]);
+            peak = peak.max(alive.sum::<usize>() + room);
+            let (out, copies) = if direct { (stage.emits[0], Vec::new()) } else { (0, stage.emits.clone()) };
+            steps.push(Staged { does, to, bytes, out, copies });
         }
-        let bytes = steps.last()?.bytes;
+        let mut outs = vec![0; stages.iter().map(|stage| stage.emits.len()).sum()];
+        for (stage, step) in stages.iter().zip(&steps) {
+            for which in &stage.emits {
+                outs[*which as usize] = step.bytes;
+            }
+        }
         if layout.bytes > kernels::STACK_SCRATCH {
             return None;
         }
         let whole = |shape: &Shape| Some((*shape, [shape.dims().1 * 4, 4], shape.elements().ok()? * 4));
         let inputs = slots.iter().map(whole).collect::<Option<Vec<_>>>()?;
-        Some(Self { steps, inputs, bytes, arena: layout.bytes, peak, isa })
+        Some(Self { steps, inputs, outs, arena: layout.bytes, peak, isa })
     }
 
-    /// Runs the stages if `inputs` and `out` are what they read and write, each lying whole and in
+    /// Runs the stages if `inputs` and `outs` are what they read and write, each lying whole and in
     /// order, and says how that went. `None` is for [`Program::execute`] to run or to refuse; an error
-    /// is the one it would give, with `out` as it was: nothing is written before the charge.
+    /// is the one it would give, with `outs` as they were: nothing is written before the charge.
     #[inline(always)]
-    fn run(&self, inputs: &[View<'_>], out: &mut [u8], budget: &Budget) -> Option<Result<()>> {
-        if inputs.len() != self.inputs.len() || out.len() != self.bytes {
+    fn run(&self, inputs: &[View<'_>], outs: &mut [&mut [u8]], budget: &Budget) -> Option<Result<()>> {
+        // One output is the usual program, and its one comparison is not worth a loop.
+        let sized = match (&*outs, self.outs.as_slice()) {
+            ([out], [bytes]) => out.len() == *bytes,
+            (outs, sizes) => {
+                outs.len() == sizes.len() && outs.iter().zip(sizes).all(|(out, bytes)| out.len() == *bytes)
+            }
+        };
+        if inputs.len() != self.inputs.len() || !sized {
             return None;
         }
         for (view, (shape, strides, bytes)) in inputs.iter().zip(&self.inputs) {
@@ -902,7 +946,7 @@ impl Small {
             Ok(charged) => charged,
             Err(refused) => return Some(Err(refused)),
         };
-        let ran = kernels::with_scratch(self.arena, |arena| self.stages(inputs, out, arena)).and_then(|ran| ran);
+        let ran = kernels::with_scratch(self.arena, |arena| self.stages(inputs, outs, arena)).and_then(|ran| ran);
         drop(charged);
         Some(ran)
     }
@@ -911,7 +955,7 @@ impl Small {
     /// refuses its data, a row number that names no row, leaves `out` as it was.
     #[inline(never)]
     #[allow(clippy::too_many_lines)] // An arm for each kind of stage, each borrowing the same places.
-    fn stages(&self, inputs: &[View<'_>], out: &mut [u8], arena: &mut [u8]) -> Result<()> {
+    fn stages(&self, inputs: &[View<'_>], outs: &mut [&mut [u8]], arena: &mut [u8]) -> Result<()> {
         let (base, len) = (arena.as_mut_ptr(), arena.len());
         // Bytes of the arena to read. Every range `of` laid out is inside it, which is checked here.
         //
@@ -921,7 +965,8 @@ impl Small {
         // exclusive borrows) shares a byte with another it writes or with an earlier stage's temporary it
         // reads, and that no loop reads the register it writes. A stage reads what it wrote itself, a
         // tiled operand or a register, only after the copy or the loop that wrote it has returned and
-        // that borrow with it; and every borrow ends with its stage.
+        // that borrow with it; a result is copied to the outputs it is only after its stage's kernel
+        // has returned; and every borrow ends with its stage.
         let held = |at: usize, bytes: usize| -> &[u8] {
             assert!(at.checked_add(bytes).is_some_and(|end| end <= len));
             unsafe { std::slice::from_raw_parts(base.add(at), bytes) }
@@ -943,7 +988,7 @@ impl Small {
         for step in &self.steps {
             let target: &mut [u8] = match step.to {
                 Some(at) => written(at, step.bytes),
-                None => &mut *out,
+                None => &mut *outs[step.out as usize],
             };
             match &step.does {
                 Does::Product { a, b, sizes, how } => {
@@ -1029,6 +1074,11 @@ impl Small {
                     Source::bind(turned, *shape).materialize(target);
                 }
             }
+            if let Some(at) = step.to {
+                for which in &step.copies {
+                    outs[*which as usize].copy_from_slice(held(at, step.bytes));
+                }
+            }
         }
         Ok(())
     }
@@ -1045,25 +1095,27 @@ enum Route {
 }
 impl Route {
     fn of(slots: &[Shape], stages: &[Stage], numeric: Numeric) -> Self {
-        if let Some(lone) = Lone::of(slots, stages, numeric) {
+        // One stage is one output, unless that output is asked for more than once.
+        let once = stages.iter().map(|stage| stage.emits.len()).sum::<usize>() == 1;
+        if once && let Some(lone) = Lone::of(slots, stages, numeric) {
             return Self::Product(lone);
         }
-        if let Some(direct) = Direct::of(slots, stages, numeric) {
+        if once && let Some(direct) = Direct::of(slots, stages, numeric) {
             return Self::Loop(direct);
         }
         Small::of(slots, stages, numeric).map_or(Self::General, Self::Stages)
     }
 
-    /// Runs the program by what it kept, if `inputs` and `out` are what that reads and writes, and says
-    /// how that went: `None` if it did not run, and otherwise what [`Program::execute`] would have
+    /// Runs the program by what it kept, if `inputs` and `outs` are what that reads and writes, and
+    /// says how that went: `None` if it did not run, and otherwise what [`Program::execute`] would have
     /// answered.
     #[inline(always)]
-    fn run(&self, inputs: &[View<'_>], out: &mut [u8], budget: &Budget) -> Option<Result<()>> {
-        match self {
-            Self::General => None,
-            Self::Product(lone) => lone.run(inputs, out).then_some(Ok(())),
-            Self::Loop(direct) => direct.run(inputs, out).then_some(Ok(())),
-            Self::Stages(small) => small.run(inputs, out, budget),
+    fn run(&self, inputs: &[View<'_>], outs: &mut [&mut [u8]], budget: &Budget) -> Option<Result<()>> {
+        match (self, outs) {
+            (Self::Product(lone), [out]) => lone.run(inputs, out).then_some(Ok(())),
+            (Self::Loop(direct), [out]) => direct.run(inputs, out).then_some(Ok(())),
+            (Self::Stages(small), outs) => small.run(inputs, outs, budget),
+            _ => None,
         }
     }
 }
@@ -1074,6 +1126,11 @@ pub struct Program {
     _lease: Lease,
     pub(crate) steps: Vec<Step>,
     pub(crate) slots: Vec<Shape>,
+    /// The step each output is, in the order they were asked for: what the reference interpreter gives.
+    #[cfg(feature = "compute-testing")]
+    pub(crate) roots: Vec<usize>,
+    /// Each output's shape, in that order.
+    outputs: Vec<Shape>,
     stages: Vec<Stage>,
     numeric: Numeric,
     route: Route,
@@ -1519,8 +1576,19 @@ fn plan_elementwise(steps: &[Step], root: usize, boundary: &[Option<Value>], num
 
 impl Program {
     #[allow(clippy::too_many_lines)] // Linear passes over one plan; each depends on the one before.
-    pub(crate) fn plan(steps: Vec<Step>, lease: Lease, numeric: Numeric, work_limit: usize) -> Result<Self> {
-        let root = steps.len() - 1;
+    pub(crate) fn plan(
+        steps: Vec<Step>,
+        roots: Vec<usize>,
+        lease: Lease,
+        numeric: Numeric,
+        work_limit: usize,
+    ) -> Result<Self> {
+        // The steps that are outputs. The last of them is one: a step is there for an output to read.
+        let mut given = vec![false; steps.len()];
+        for root in &roots {
+            given[*root] = true;
+        }
+        assert!(given.last().is_some_and(|last| *last), "the last step is an output");
         // The signature: dense slot ids, one shape each.
         let mut slots: Vec<Option<Shape>> = Vec::new();
         for step in &steps {
@@ -1536,14 +1604,14 @@ impl Program {
         }
         let slots: Vec<Shape> =
             slots.into_iter().collect::<Option<_>>().ok_or_else(|| error("slot ids must be dense"))?;
-        let materialized = materialization_boundaries(&steps);
+        let materialized = materialization_boundaries(&steps, &given);
         let mut boundary: Vec<Option<Value>> = vec![None; steps.len()];
         let mut stages = Vec::new();
         let mut temps = 0u16;
         for id in 0..steps.len() {
             if let Instruction::Slot(slot) = steps[id].op {
                 boundary[id] = Some(Value::Slot(u16::try_from(slot).expect("bounded by MAX_NODES")));
-                if id != root {
+                if !given[id] {
                     continue;
                 }
             } else if !materialized[id] {
@@ -1629,15 +1697,23 @@ impl Program {
             } else {
                 Work::Elementwise(plan_elementwise(&steps, id, &boundary, numeric))
             };
-            boundary[id] = Some(Value::Temp(temps));
+            // An input that is an output is copied to it, and what reads the input still does.
+            if !matches!(steps[id].op, Instruction::Slot(_)) {
+                boundary[id] = Some(Value::Temp(temps));
+            }
             temps += 1;
-            stages.push(Stage { work, release: Vec::new(), live: false });
+            let position =
+                |(nth, root): (usize, &usize)| (*root == id).then(|| u16::try_from(nth).expect("bounded by MAX_NODES"));
+            let emits = if given[id] { roots.iter().enumerate().filter_map(position).collect() } else { Vec::new() };
+            stages.push(Stage { work, release: Vec::new(), live: false, emits });
         }
         // A temporary's number is its stage's index. Stages only read earlier ones, so one backward
-        // pass finds everything the result depends on. Input validation is independent of this:
+        // pass finds everything an output depends on. Input validation is independent of this:
         // `check` holds every slot to its shape, read or not.
         let last = stages.len() - 1;
-        stages[last].live = true;
+        for stage in &mut stages {
+            stage.live = !stage.emits.is_empty();
+        }
         for index in (0..=last).rev() {
             if stages[index].live && stages[index].work.reads_inputs() {
                 let mut read = Vec::new();
@@ -1687,7 +1763,8 @@ impl Program {
                 .filter(|n| *n <= work_limit)
                 .ok_or_else(|| error("graph work budget exceeded"))?;
         }
-        // Release each temporary after its last reader (the last stage's result is returned).
+        // Release each temporary after its last reader. An output's is held to the end, where it is
+        // copied to its place once nothing more can fail.
         let mut last_reader = vec![None; temps as usize];
         for (index, stage) in stages.iter().enumerate() {
             if stage.live && stage.work.reads_inputs() {
@@ -1699,7 +1776,9 @@ impl Program {
             }
         }
         for (temp, reader) in last_reader.into_iter().enumerate() {
-            if let Some(reader) = reader {
+            if let Some(reader) = reader
+                && stages[temp].emits.is_empty()
+            {
                 stages[reader].release.push(u16::try_from(temp).expect("bounded by MAX_NODES"));
             }
         }
@@ -1711,7 +1790,19 @@ impl Program {
             }
             _ => false,
         });
-        Ok(Self { _lease: lease, steps, slots, stages, numeric, route, shares })
+        let outputs = roots.iter().map(|root| steps[*root].shape).collect();
+        Ok(Self {
+            _lease: lease,
+            steps,
+            slots,
+            #[cfg(feature = "compute-testing")]
+            roots,
+            outputs,
+            stages,
+            numeric,
+            route,
+            shares,
+        })
     }
 
     /// How this program computes the one product it is, if it keeps a route for it: tests only.
@@ -1738,7 +1829,7 @@ impl Program {
     /// Runs by the kept route alone, and says whether it did: tests only.
     #[cfg(test)]
     pub(crate) fn runs_by_its_route(&self, inputs: &[View<'_>], out: &mut [u8]) -> bool {
-        matches!(self.route.run(inputs, out, &Budget::new(usize::MAX)), Some(Ok(())))
+        matches!(self.route.run(inputs, &mut [out], &Budget::new(usize::MAX)), Some(Ok(())))
     }
 
     /// The arena's bytes and the charge of a program of several small stages that keeps how each
@@ -1777,9 +1868,15 @@ impl Program {
     pub fn signature(&self) -> &[Shape] {
         &self.slots
     }
+    /// The shape of the first output, which is the only one of a program compiled from one expression.
     #[must_use]
     pub fn output_shape(&self) -> Shape {
-        self.steps.last().expect("nonempty compiled graph").shape
+        self.outputs[0]
+    }
+    /// The shapes of the outputs, in the order they were asked for.
+    #[must_use]
+    pub fn outputs(&self) -> &[Shape] {
+        &self.outputs
     }
     #[must_use]
     pub fn dump(&self) -> String {
@@ -1835,6 +1932,9 @@ impl Program {
             if !stage.live {
                 writeln!(text, "  (not executed: nothing reaching the result reads it)").unwrap();
             }
+            if self.outputs.len() > 1 && !stage.emits.is_empty() {
+                writeln!(text, "  (output {:?})", stage.emits).unwrap();
+            }
         }
         text
     }
@@ -1862,17 +1962,53 @@ impl Program {
     fn run_on(&self, inputs: &[&Tensor], budget: &Arc<Budget>, executor: Option<&dyn Executor>) -> Result<Tensor> {
         let views: kernels::Inline<View<'_>, 8> = inputs.iter().map(|t| t.borrow()).collect();
         self.check(&views)?;
-        let shape = self.output_shape();
+        let [shape] = *self.outputs.as_slice() else {
+            return Err(error("a program of several outputs runs by run_each"));
+        };
         let mut output = budget.allocate(shape.elements()? * 4)?;
         let executor = executor.filter(|_| self.shares);
         if executor.is_none()
-            && let Some(ran) = self.route.run(&views, &mut output.bytes, budget)
+            && let Some(ran) = self.route.run(&views, &mut [&mut output.bytes[..]], budget)
         {
             ran?;
             return Tensor::contiguous(output, shape);
         }
-        self.execute(&views, &mut output.bytes, budget, self.isa(), CHUNK, executor)?;
+        self.execute(&views, &mut [&mut output.bytes[..]], budget, self.isa(), CHUNK, executor)?;
         Tensor::contiguous(output, shape)
+    }
+
+    /// [`Self::run`] for a program of any number of outputs: a fresh result for each, in order. An `Err`
+    /// gives none of them. With an `executor`, work is shared among its workers as
+    /// [`Self::run_into_parallel`] shares it.
+    pub fn run_each(
+        &self,
+        inputs: &[&Tensor],
+        budget: &Arc<Budget>,
+        executor: Option<&dyn Executor>,
+    ) -> Result<Vec<Tensor>> {
+        let views: kernels::Inline<View<'_>, 8> = inputs.iter().map(|t| t.borrow()).collect();
+        self.check(&views)?;
+        let mut held = Vec::with_capacity(self.outputs.len());
+        for shape in &self.outputs {
+            held.push(budget.allocate(shape.elements()? * 4)?);
+        }
+        let mut outs: Vec<&mut [u8]> = held.iter_mut().map(|output| &mut output.bytes[..]).collect();
+        self.run_into_each(&views, &mut outs, budget, executor)?;
+        drop(outs);
+        held.into_iter().zip(&self.outputs).map(|(output, shape)| Tensor::contiguous(output, *shape)).collect()
+    }
+
+    /// Whether `outs` are this program's outputs in number and in size.
+    fn sized(&self, outs: &[&mut [u8]]) -> Result<()> {
+        if outs.len() != self.outputs.len() {
+            return Err(error("output set mismatch"));
+        }
+        for (out, shape) in outs.iter().zip(&self.outputs) {
+            if out.len() != shape.elements()? * 4 {
+                return Err(error("output byte size mismatch"));
+            }
+        }
+        Ok(())
     }
 
     /// Runs against borrowed views into caller storage of exactly the output's size. The
@@ -1881,14 +2017,40 @@ impl Program {
     /// An `Err` leaves `out` as it was: only the last stage writes to it, and that stage has its
     /// operands, its charge and its scratch before its kernel starts, which cannot fail.
     pub fn run_into(&self, inputs: &[View<'_>], out: &mut [u8], budget: &Arc<Budget>) -> Result<()> {
-        if let Some(ran) = self.route.run(inputs, out, budget) {
+        let outs = &mut [out];
+        if let Some(ran) = self.route.run(inputs, outs, budget) {
             return ran;
         }
         self.check(inputs)?;
-        if out.len() != self.output_shape().elements()? * 4 {
-            return Err(error("output byte size mismatch"));
+        self.sized(outs)?;
+        self.execute(inputs, outs, budget, self.isa(), CHUNK, None)
+    }
+
+    /// [`Self::run_into`] for a program of any number of outputs: each into the storage at its position
+    /// in `outs`, of exactly its size. No two of `outs` overlap and none overlaps an input, which `&mut`
+    /// already proves in safe code. With an `executor`, work is shared as [`Self::run_into_parallel`]
+    /// shares it.
+    ///
+    /// An `Err` leaves every one of `outs` as it was, with [`Self::run_into_parallel`]'s exception. Only
+    /// the last stage writes to one of them before nothing more can fail; every other output is held in
+    /// a temporary charged to `budget` until then and copied to its place, unless the program is small
+    /// enough to have been charged whole before its first stage ran.
+    pub fn run_into_each(
+        &self,
+        inputs: &[View<'_>],
+        outs: &mut [&mut [u8]],
+        budget: &Arc<Budget>,
+        executor: Option<&dyn Executor>,
+    ) -> Result<()> {
+        let executor = executor.filter(|_| self.shares);
+        if executor.is_none()
+            && let Some(ran) = self.route.run(inputs, outs, budget)
+        {
+            return ran;
         }
-        self.execute(inputs, out, budget, self.isa(), CHUNK, None)
+        self.check(inputs)?;
+        self.sized(outs)?;
+        self.execute(inputs, outs, budget, self.isa(), CHUNK, executor)
     }
 
     /// [`Self::run_into`] sharing work among a host's workers where that pays, with the same result to
@@ -1906,11 +2068,10 @@ impl Program {
         if !self.shares {
             return self.run_into(inputs, out, budget);
         }
+        let outs = &mut [out];
         self.check(inputs)?;
-        if out.len() != self.output_shape().elements()? * 4 {
-            return Err(error("output byte size mismatch"));
-        }
-        self.execute(inputs, out, budget, self.isa(), CHUNK, Some(executor))
+        self.sized(outs)?;
+        self.execute(inputs, outs, budget, self.isa(), CHUNK, Some(executor))
     }
 
     /// `run_into` with the kernel instantiation and chunk chosen: tests and sweeps only.
@@ -1922,12 +2083,22 @@ impl Program {
         isa: Isa,
         chunk: usize,
     ) -> Result<()> {
+        self.run_each_with(inputs, &mut [out], budget, isa, chunk)
+    }
+
+    /// [`Self::run_with`] for a program of any number of outputs: tests and sweeps only.
+    pub fn run_each_with(
+        &self,
+        inputs: &[View<'_>],
+        outs: &mut [&mut [u8]],
+        budget: &Arc<Budget>,
+        isa: Isa,
+        chunk: usize,
+    ) -> Result<()> {
         self.check(inputs)?;
-        if out.len() != self.output_shape().elements()? * 4 {
-            return Err(error("output byte size mismatch"));
-        }
+        self.sized(outs)?;
         assert!(chunk > 0);
-        self.execute(inputs, out, budget, isa, chunk, None)
+        self.execute(inputs, outs, budget, isa, chunk, None)
     }
 
     /// Runs a program that is one product needing nothing but its operands, and says whether it was one.
@@ -1971,7 +2142,7 @@ impl Program {
     fn execute(
         &self,
         inputs: &[View<'_>],
-        out: &mut [u8],
+        outs: &mut [&mut [u8]],
         budget: &Arc<Budget>,
         isa: Isa,
         chunk: usize,
@@ -1979,10 +2150,14 @@ impl Program {
     ) -> Result<()> {
         // A strict program never fuses, whatever it is asked to run with.
         let isa = if isa == Isa::Fma && self.numeric == Numeric::Strict { Isa::detect() } else { isa };
-        if executor.is_none() && self.lone_product(inputs, out, isa) {
+        if executor.is_none()
+            && let [out] = &mut *outs
+            && self.lone_product(inputs, out, isa)
+        {
             return Ok(());
         }
         if executor.is_none()
+            && let [out] = &mut *outs
             && let [Stage { work: Work::Elementwise(e), .. }] = self.stages.as_slice()
         {
             return lone_elementwise(e, inputs, out, budget, isa, chunk);
@@ -1995,7 +2170,7 @@ impl Program {
             if !stage.live {
                 continue;
             }
-            // Only the last stage writes to `out`; earlier results are budgeted temporaries.
+            // Only the last stage writes to an output; earlier results are budgeted temporaries.
             let mut allocation = None;
             let shape = stage.work.shape();
             if index != last {
@@ -2007,7 +2182,7 @@ impl Program {
             };
             let target: &mut [u8] = match &mut allocation {
                 Some(allocation) => &mut allocation.bytes,
-                None => &mut *out,
+                None => &mut *outs[stage.emits[0] as usize],
             };
             match &stage.work {
                 // Binds no view, charges no scratch, packs nothing: its operands may never have run.
@@ -2225,6 +2400,21 @@ impl Program {
                 temps[*temp as usize] = None;
             }
         }
+        // Nothing more can fail. Every output but the one the last stage wrote has its copy: of an
+        // earlier stage's temporary, or of that output where the last stage is another too.
+        for (index, stage) in self.stages.iter().enumerate() {
+            for (nth, which) in stage.emits.iter().enumerate() {
+                if index != last {
+                    let held = temps[index].as_ref().expect("an output is computed").borrow();
+                    let out = &mut *outs[*which as usize];
+                    out.copy_from_slice(&held.bytes[held.offset..held.offset + out.len()]);
+                } else if nth != 0 {
+                    let places = [stage.emits[0] as usize, *which as usize];
+                    let [written, copy] = outs.get_disjoint_mut(places).expect("each output has its own position");
+                    copy.copy_from_slice(written);
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -2429,10 +2619,9 @@ fn contiguous<'a>(view: View<'a>, budget: &Arc<Budget>) -> Result<Packed<'a>> {
     }
 }
 
-fn materialization_boundaries(steps: &[Step]) -> Vec<bool> {
-    // Materialization boundaries: the root, matmuls and their elementwise operands.
-    let mut materialized = vec![false; steps.len()];
-    materialized[steps.len() - 1] = true;
+fn materialization_boundaries(steps: &[Step], given: &[bool]) -> Vec<bool> {
+    // Materialization boundaries: the outputs, matmuls and their elementwise operands.
+    let mut materialized = given.to_vec();
     for step in steps {
         if let Instruction::SumRows(a)
         | Instruction::Reduce(_, a)

@@ -188,6 +188,10 @@ const COMPUTE_SCRIPT: (&str, &str) = (
      local each = moved:matmulEach(moved, 1):squaredDistances(x)\n\
      local program = z:compile()\n\
      local fast = z:compileFast()\n\
+     local both = compute.compile(z, w)\n\
+     local first, second = compute.compileFast(z, w):run(compute.f32(buffer.create(16), 2, 2))\n\
+     local firstBytes: buffer, secondBytes: buffer = first:read(), second:read()\n\
+     both:runInto(buffer.create(8), buffer.create(16), buffer.create(16))\n\
      local t = compute.f32(buffer.create(16), 2, 2)\n\
      local result = program:run(t)\n\
      local bytes: buffer = result:read()\n\
