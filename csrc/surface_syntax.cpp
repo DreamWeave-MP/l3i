@@ -187,8 +187,8 @@ public:
         {
             const Rewrite& rewrite = document.rewrites[k];
             if (rewrite.policy != Rewrite::Both && (rewrite.policy == Rewrite::Compile) != dynamicGenerators) continue;
-            if (rewrite.kind == Rewrite::Raise && !dynamicGenerators) continue;
-            raises = raises || rewrite.kind == Rewrite::Raise;
+            raises = raises || std::any_of(rewrite.parts.begin(), rewrite.parts.end(),
+                [](const Part& part) { return part.kind == Part::Operation; });
             edits.push_back({rewrite.range.begin, rewrite.range.end, false, false, k, false, 1 + int(rewrite.kind)});
         }
         // Parameters of one function share their body's insertion point and keep parameter order.
@@ -543,9 +543,10 @@ private:
                 if (part.kind == Part::Stem) named = stem(part.offset);
                 const std::string_view lead = part.kind == Part::Operation ? operations : part.kind == Part::Stem ? named : part.text;
                 if (!begun && !lead.empty()) apart(out, lead.front());
-                if (part.kind != Part::Literal) out += lead;
-                out += part.text;
-                begun = begun || !lead.empty();
+                if (part.kind == Part::Operation || part.kind == Part::Stem) out += lead;
+                if (part.kind == Part::Source) out.copy(source, {part.offset, part.offset + part.text.size()});
+                else out += part.text;
+                begun = part.kind != Part::Source && (begun || !lead.empty());
             }
             out.anchor = saved;
             return;
@@ -1964,7 +1965,7 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
     // The masked source stands for the source until every boundary in it is known.
     const std::string_view given = source;
     const std::string_view structure = constructs ? std::string_view(candidates.masked) : source;
-    Document document = parseSurface(structure);
+    Document document = parseSurface(structure, &candidates.masks);
     const bool patterns = !document.locals.empty() || !document.parameters.empty();
     LoweredSource result;
     result.constructs = constructs;
@@ -2011,7 +2012,7 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
         std::vector<std::pair<Range, Range>> calls;
         for (const SliceSite& site : text.sliceSites)
             calls.emplace_back(site.call, document.slices[site.slice].range);
-        locateConstructs(candidates, text.text, text.segments, calls, document);
+        locateConstructs(candidates, given, text.text, text.segments, calls, document);
         if (!fuseLength) document.rewrites = std::move(masks);
         if (!recovery && !document.errors.empty())
         {

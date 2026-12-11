@@ -420,6 +420,57 @@ Seven things to know:
 
 `?` in a type annotation is still a type's.
 
+## Match
+
+```luau
+match shape.kind
+when 'circle' then
+  return shape.r
+when 'square', 'rect' then
+  return shape.side
+when 'line' if shape.length > 0 then
+  return shape.length
+else
+  error('unknown shape')
+end
+```
+
+The subject is evaluated once. Arms are tried from the top, and one is taken when any of its
+patterns equals the subject and its guard, if it has one, is truthy. A guard runs only after a
+pattern matched. There is no fall-through. `return`, `break` and `continue` act on what is outside
+the match, as in an `if`.
+
+Patterns are constants, compared with `==`: string, number, boolean and `nil` literals, names and
+dotted paths such as `Kind.Circle`. Nothing is bound, destructured or ranged over, and the
+diagnostic names what was tried.
+
+**Without an `else`, every case must be covered.** A subject that no arm takes raises
+`JSL match had no matching case`, and the type checker reports the missing case at the `match`.
+With a guard an arm covers nothing, and a subject that is any `string` needs an `else`.
+
+It lowers to the `if` chain you would have written. A subject that is a local name is compared
+directly. Any other is held in one local for the match, which takes a register; so is a local of
+another function, when there are two patterns or more, and a local that another function may assign,
+when a guard or a pattern could run code. The checker compares a local or a
+field path itself, so `shape` narrows with `shape.kind` in each arm.
+
+- `match` and `when` stay ordinary names. A match is a statement that begins with `match`, a value
+  and `when ... then`, which stock Luau never parses. One spelling is stock Luau and stays so:
+  `match 'a' when 'b' if c then f() end` is two calls and an `if`. Put the subject in a local.
+- Inside an arm an `else` is the match's, as in an `if`. Wrap a `local ... else` in `do ... end`.
+- It is a statement only.
+
+Nothing is hashed. Nanoseconds per dispatch, as a chain and as a table index with a decision tree:
+
+| Arms | Native chain | Native index | Interpreted chain | Interpreted index |
+|---:|---:|---:|---:|---:|
+| 8 | 13.4 | 16.9 | 28.4 | 38.6 |
+| 16 | 13.4 | 17.0 | 45.1 | 43.4 |
+| 24 | 13.7 | 17.0 | 67.0 | 47.9 |
+| 48 | 16.6 | 16.9 | 144.9 | 54.6 |
+
+Native code prefers the chain up to 48 arms. An index for large interpreted matches stays possible.
+
 ## Recognized data pipelines
 
 When [`@dream/data`](@/docs/builtin-extensions.md#dream-data) is in the plan, a compiled chunk
@@ -471,7 +522,7 @@ shadows it in its own environment only.
 
 ## How it lowers
 
-Local declarations with `else`, safe navigation, `??` and `??=` are not stock Luau, so they are only
+Local declarations with `else`, safe navigation, `??`, `??=` and `match` are not stock Luau, so they are only
 looked for in a source that stock Luau cannot parse. A program that compiles as stock Luau keeps its
 meaning, and pays nothing. Each is masked by stock Luau of the same length (`else` by `  do`, `?.` by
 ` .`); Luau's parse of that says where the values, blocks and operands end, and then the source is
@@ -539,6 +590,8 @@ a deliberate original span.
 | Record pattern holder | the pattern; field declarations to their fields |
 | `if not name then` of a local declaration's `else` | the `else` |
 | The raise when its block does not leave | its `end` |
+| A match's subject holder, and the raise and `never` test when no arm fits | the `match` |
+| The comparisons of an arm | its `when`; those after the first pattern, the comma |
 | The nil test, holders and wrapper of `?.`, `?[`, `?:`, `??` and `??=` | the operator; a chain's wrapper to its first |
 | Field read `holder.key` | the field's key, so a missing field is diagnosed at its name |
 
