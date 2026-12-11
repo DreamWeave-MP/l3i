@@ -462,6 +462,7 @@ fn describe_expression(d: &mut ExtensionDescriptor) {
         .doc("This many of each row's elements from the greatest down, as a matrix that many columns wide: NaNs first, and equal elements in column order.");
     unary!("transpose", transpose, "Rows and columns exchanged.");
     describe_rows(&mut expression);
+    describe_gradients(&mut expression);
     expression
         .method("rmsNorm", |a: &ScriptExpression, call: &Call<'_>, epsilon: f64| {
             a.derive(call, || a.expression.normalize(epsilon, false))
@@ -530,6 +531,43 @@ fn describe_rows(expression: &mut UserdataBuilder<'_, ScriptExpression>) {
         })
         .signature("(self, other: dream_compute_Expression): dream_compute_Expression")
         .doc("The squared distance from each row of this matrix to each row of other: a row for each row here, a column for each row there.");
+}
+
+/// An expression for each of the gradients of `of` for `wrt`, in order, each charged as `of` is.
+fn push_gradients(
+    of: &ScriptExpression,
+    call: &Call<'_>,
+    seed: Option<&ScriptExpression>,
+    wrt: &[&ScriptExpression],
+) -> Result<StackResults> {
+    let asked: Inline<&Expr, 8> = wrt.iter().map(|wrt| &wrt.expression).collect();
+    let seed = seed.map(|seed| &seed.expression);
+    let gradients = retrying(call, || of.domain.denials(), || of.expression.gradients(&asked, seed))?;
+    call.stack().check(gradients.len())?;
+    for expression in gradients {
+        let (budget, domain, executor) = (of.budget.clone(), of.domain.clone(), of.executor.clone());
+        push_owned(call, ScriptExpression { expression, budget, domain, executor })?;
+    }
+    Ok(StackResults)
+}
+
+/// Gradients, as expressions.
+fn describe_gradients(expression: &mut UserdataBuilder<'_, ScriptExpression>) {
+    expression
+        .method("gradient", |of: &ScriptExpression, call: &Call<'_>, wrt: VarArgs<&ScriptExpression>| {
+            push_gradients(of, call, None, &wrt.values)
+        })
+        .signature("(self, ...: dream_compute_Expression): ...dream_compute_Expression")
+        .doc("The derivative of this expression of one element with respect to each expression given, in order: an expression for each, in its shape. Compile them beside this one with compute.compile.");
+    expression
+        .method(
+            "gradientFrom",
+            |of: &ScriptExpression, call: &Call<'_>, seed: &ScriptExpression, wrt: VarArgs<&ScriptExpression>| {
+                push_gradients(of, call, Some(seed), &wrt.values)
+            },
+        )
+        .signature("(self, seed: dream_compute_Expression, ...: dream_compute_Expression): ...dream_compute_Expression")
+        .doc("gradient for an expression of any shape, continued from seed: the derivative of some further value with respect to this expression, in its shape or repeating to it.");
 }
 
 /// The elementwise operations beyond `add`, `mul` and `relu`.

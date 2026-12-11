@@ -9,7 +9,7 @@ use crate::compute::kernels::CHUNK;
 use crate::compute::*;
 use std::sync::Arc;
 
-type Given<'a> = (&'a [f32], usize, usize);
+pub(super) type Given<'a> = (&'a [f32], usize, usize);
 
 fn laid(inputs: &[Given<'_>], spacing: usize, transposed: bool) -> Vec<Tensor> {
     inputs.iter().map(|(values, rows, cols)| laid_out(values, *rows, *cols, spacing, transposed)).collect()
@@ -27,7 +27,7 @@ fn each(outs: &mut [Vec<u8>]) -> Vec<&mut [u8]> {
 /// general path over each layout. All agree to the bit, a NaN with any NaN, on every output, and
 /// those are returned. An output whose expression reads every input is also what that expression's
 /// own program gives.
-fn every_way(outputs: &[&Expr], inputs: &[Given<'_>], numeric: Numeric) -> Vec<Vec<f32>> {
+pub(super) fn every_way(outputs: &[&Expr], inputs: &[Given<'_>], numeric: Numeric) -> Vec<Vec<f32>> {
     let program = Expr::compile_each(outputs, numeric).unwrap();
     let budget = Budget::new(1 << 24);
     let whole = laid(inputs, 1, false);

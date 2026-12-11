@@ -1284,6 +1284,55 @@ its buffer, so those outputs count twice against the domain's memory for the len
 Each stage counts once toward the work limit however many outputs read it, and an output asked for
 twice is computed once.
 
+### Gradients
+
+```luau
+local x, t = compute.slot(0, 8, 4), compute.slot(1, 8, 3)
+local w, b = compute.slot(2, 4, 3), compute.slot(3, 1, 3)
+local scores = x:matmul(w):add(b)
+local loss = scores:logSumExpRows():sub(t:mul(scores):sumRows()):transpose():meanRows()
+
+local gw, gb = loss:gradient(w, b)                  -- An expression for each, in its shape.
+local step = compute.compile(loss, w:sub(gw:scale(0.1)), b:sub(gb:scale(0.1)))
+step:runInto(outLoss, nextW, nextB, input, targets, weights, bias)
+```
+
+`value:gradient(...)` gives the derivative of an expression of one element with respect to each
+expression named, in order, as expressions. A gradient is built from the operations above and is an
+expression like any other: it composes, compiles, rounds and counts toward the limits as one, it
+has a gradient of its own, and under `compile` it is the same bits on every CPU. Compiled beside
+the value, or beside each other, what they share is computed once, so one program gives a loss and
+every weight's next value, as above.
+
+Anything may be named: a slot, a constant, or an expression between. What the value is not made of
+gets zeros. The gradient for a matrix has its shape; the gradient for a scalar is a matrix of one
+element. A program reads every slot it has, so a gradient that does not read one, as the gradient
+of `x:add(y)` reads neither, is compiled beside something that does.
+
+`value:gradientFrom(seed, ...)` is for a value of any shape. The seed is the derivative of some
+further quantity with respect to the value, in the value's shape or repeating to it, and the
+gradients continue from it: each element of the value weighed by its seed.
+
+Where an operation has a slope the gradient is that slope, worked in f32 by the formula for it.
+Where it has a corner, the rule picks a side:
+
+| Operation | At its corner |
+|---|---|
+| `relu`, `abs` | nothing at zero |
+| `min`, `max` of two | to the second operand where the two are equal |
+| `clamp` | passes at its bounds |
+| `maxRows`, `minRows` | equal shares to equal elements |
+| `where` | to whichever was taken; nothing to the condition |
+| `argmaxRows`, `argminRows`, the numbers of `gather` and `scatterAdd` | nothing: a row's number has no slope |
+| `topRows` | no gradient: asking for one through it raises |
+
+`gather` passes each row's part back to the row it came from, by `scatterAdd`, and `scatterAdd`
+passes back by `gather`; a number that names no row fails the run, as it fails a run of the
+value itself. `rmsNorm` and `layerNorm` pass back through the f32 nearest to their epsilon. Where an
+operand is a NaN or an infinity, the gradient is whatever the formula's arithmetic gives.
+
+There are no optimizers or losses here yet: a step is written out, as above.
+
 ### What is not bound
 
 - **Quantised kernels.** `l3i::compute::quantized` (int8 matrix times vector, int4 with group scales)
