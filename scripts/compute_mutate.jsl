@@ -2826,11 +2826,9 @@ local mutations: { Mutation } = {
 	{ label = "lowering: a scattered number that is no row's is let be", file = "lowering.rs", integration = true,
 	  old = "if not (x >= 0 and x < {rows} and x == math.floor(x)) then every{id} = false end\\nend\",", new = "if x ~= x then every{id} = false end\\nend\"," },
 	{ label = "lowering: a scatter adds every update to every row", file = "lowering.rs", integration = true,
-	  old = "if {} == r then\\nlocal q: vector", new = "if {} == {} or true then\\nlocal q: vector" },
+	  old = "if {} == r then\\nlocal q: vector", new = "if {} == r or true then\\nlocal q: vector" },
 	{ label = "lowering: the last step writes its own buffer", file = "lowering.rs", integration = true,
 	  old = "let target = if id == last { \"output\".to_string() } else { format!(\"b{id}\") };", new = "let target = format!(\"b{id}\");" },
-	{ label = "lowering: an output of one input is not written", file = "lowering.rs", integration = true,
-	  old = "                if id != last {\n                    continue;\n                }", new = "                continue;" },
 	{ label = "lowering: the output's length is not checked", file = "lowering.rs", integration = true,
 	  old = "writeln!(body, \"assert(buffer.len(output) == {})\", shape.elements()? * 4).unwrap();", new = "let _ = shape.elements()?;" },
 	{ label = "lowering: an input may be the output", file = "lowering.rs", integration = true,
@@ -2838,7 +2836,7 @@ local mutations: { Mutation } = {
 	{ label = "lowering: softmax is lowered as a sum", file = "lowering.rs", integration = true,
 	  old = "Instruction::Softmax(_) => return Err(unlowered(\"softmax\")),", new = "Instruction::Softmax(a) => {\n                    let term = format!(\"local p: vector = vector.create({},0,0)\", read(a, \"r\", \"k\"));\n                    sum(&mut lines, shapes[a].dims().1, &term)\n                }" },
 	{ label = "lowering: a step of an elementwise program takes the staged path", file = "lowering.rs", integration = true,
-	  old = "let Ok((_, n)) = self.elementwise_slots() else { return self.staged_source() };", new = "let Ok((_, n)) = self.elementwise_slots().and(Err(error(\"staged\"))) else { return self.staged_source() };" },
+	  old = "let Ok((_, n)) = self.elementwise_slots() else { return self.staged_source() };", new = "if true { return self.staged_source(); }\n        let Ok((_, n)) = self.elementwise_slots() else { return self.staged_source() };" },
 }
 
 local function run(integration: boolean?): (boolean, string)

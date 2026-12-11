@@ -124,6 +124,10 @@ do
  local out=buffer.create(16)
  assert(not pcall(f,{buffer.create(24),buffer.create(20)},out))
  assert(not pcall(f,{buffer.create(24),buffer.create(24)},buffer.create(12)))
+ local long=buffer.create(20)
+ buffer.fill(long,0,0x5a)
+ assert(not pcall(f,{buffer.create(24),buffer.create(24)},long))
+ for i=0,19 do assert(buffer.readu8(long,i)==0x5a) end
  local square=slot(0,2,2):matmul(slot(1,2,2)):compile():native()
  local shared=buffer.create(16)
  assert(not pcall(square,{shared,buffer.create(16)},shared))
