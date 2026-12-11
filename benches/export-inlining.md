@@ -164,7 +164,7 @@ assigned and the specifier one the host gave a summary for. Then:
 | Function identity | `M.f` as a value is the module's function (`a_function_used_as_a_value_is_the_modules`). |
 | Environment introspection | Functions that call `getfenv`/`setfenv` are not copied. |
 | Loading order | Each `require` stays where it was; nothing is loaded to make a summary or by the guard; a failing `require` fails as it did (`a_require_that_fails_fails_as_it_did`). |
-| Debug information | Copies and promoted functions are the importer's; frames differ. |
+| Debug information | Copies and promoted functions are the importer's; frames differ. A debugger cannot set an upvalue of a module function a guard matched: the copies keep what was matched (`a_matched_function_keeps_its_upvalues_from_a_debugger`). |
 | Coverage | Off with copies. |
 
 ## 3a. Provenance and binding
@@ -191,7 +191,8 @@ raises "compile the importer again" unless:
    writable; such a copy raises at the `require`.
 
 A match of 1 to 3 is remembered per table in a weak-keyed registry memo, and the table is pinned as
-its paths are, so the host cannot thaw it and change what was matched. Further importer
+its paths are, so the host cannot thaw it and change what was matched; the functions matched are
+recorded too, and `DebugScope::set_upvalue` refuses them. Further importer
 instances against the same module instance check only 4 and bind. The guard then returns the
 module and each bound value, read from the original functions' upvalues: the copies of that
 importer instance use that module instance's state for as long as they live. A reload makes a new

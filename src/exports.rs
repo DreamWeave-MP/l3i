@@ -786,6 +786,48 @@ impl Extension for ExportsExtension {
 /// holds for as long as the table lives.
 static MEMO_KEY: u8 = 0;
 
+/// The registry key of the functions a guard checked an importer's copies against, as weak keys:
+/// a copy keeps what it took from them, so their upvalues stay as checked too, and
+/// [`crate::debug`] refuses to set one.
+static VERIFIED_KEY: u8 = 0;
+
+/// Records the functions at the absolute `indices` as checked.
+///
+/// # Safety
+/// `state` is live inside a protected call with room for three values; each index holds a function.
+unsafe fn mark_verified(state: *mut ffi::lua_State, indices: impl Iterator<Item = c_int>) {
+    unsafe {
+        crate::readonly::push_weak_registry_table(state, std::ptr::from_ref(&VERIFIED_KEY).cast_mut().cast(), c"k");
+        for index in indices {
+            ffi::lua_pushvalue(state, index);
+            ffi::lua_pushboolean(state, 1);
+            ffi::lua_rawset(state, -3);
+        }
+        ffi::lua_pop(state, 1);
+    }
+}
+
+/// Whether the value at `index` is a function a guard checked copies against. Allocates nothing.
+///
+/// # Safety
+/// `state` is live with room for two values; `index` is valid.
+pub(crate) unsafe fn is_verified(state: *mut ffi::lua_State, index: c_int) -> bool {
+    unsafe {
+        let index = ffi::lua_absindex(state, index);
+        if ffi::lua_rawgetp(state, ffi::LUA_REGISTRYINDEX, std::ptr::from_ref(&VERIFIED_KEY).cast_mut().cast())
+            != ffi::LUA_TTABLE
+        {
+            ffi::lua_pop(state, 1);
+            return false;
+        }
+        ffi::lua_pushvalue(state, index);
+        ffi::lua_rawget(state, -2);
+        let verified = ffi::lua_toboolean(state, -1) != 0;
+        ffi::lua_pop(state, 2);
+        verified
+    }
+}
+
 /// Decodes hex `text` into `out`, returning the bytes written; `None` where it is not hex or does
 /// not fit. `-` is empty.
 fn unhex_into<'b>(text: &str, out: &'b mut [u8]) -> Option<&'b [u8]> {
@@ -1155,6 +1197,8 @@ unsafe fn check_module(state: *mut ffi::lua_State) -> Result<c_int> {
             if !crate::seal::is_sealed_table(state, 1) {
                 crate::seal::pin(state, 1);
             }
+            // Nor may a debugger set an upvalue a copy took its value from (`set_upvalue`).
+            mark_verified(state, (site.exports > 0).then_some(base + 1).into_iter().chain(others.iter().copied()));
             ffi::lua_pushvalue(state, 1);
             ffi::lua_pushvalue(state, 2);
             ffi::lua_rawset(state, memo);

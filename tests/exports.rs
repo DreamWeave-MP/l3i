@@ -2,10 +2,11 @@
 //! what is copied, that importers behave as they do without it, the guard, caching and reloads.
 
 use l3i::Runtime;
+#[cfg(feature = "jit")]
+use l3i::debug::DebugScope;
 use l3i::exports::{
     ExportSummary, ExportsExtension, SpecializedChunk, cache_key, compile_with_exports, disassemble_with_exports,
 };
-#[cfg(feature = "jit")]
 use l3i::extension::NativeCodePolicy;
 use l3i::extension::{RuntimePlan, RuntimePolicy};
 #[cfg(feature = "jit")]
@@ -794,6 +795,32 @@ fn a_matched_module_stays_as_matched() {
     assert_eq!(importer.export_uses().len(), 1);
     assert_eq!(modules.run::<f64>(&importer, &[("m", &instance)]), 5.0);
     assert!(thaw().is_err(), "the host thawed a module table the guard remembers");
+}
+
+/// A debugger cannot set an upvalue of a function an importer's copies were checked against: the
+/// copies keep the value they were checked with, and so does the original.
+#[test]
+fn a_matched_function_keeps_its_upvalues_from_a_debugger() {
+    let (runtime, sandbox) = sandboxed(NativeCodeMode::Off);
+    let modules = Modules { runtime: &runtime, sandbox: &sandbox };
+    let module = "local factor = {3} export function scaled(x) return x * factor[1] end";
+    let template = modules.template("m", module);
+    let set_factor = |instance: &Table| {
+        runtime.stack().with_frame(|frame| {
+            let function = instance.push_to(frame)?.get(frame, "scaled")?;
+            frame.push_number(0.0)?;
+            Ok(frame.set_upvalue(function, 1))
+        })
+    };
+    let unchecked = modules.instance(&template);
+    assert!(set_factor(&unchecked).unwrap().is_some(), "an unchecked function refused");
+    let instance = modules.instance(&template);
+    let importer =
+        modules.specialized("importer", "local M = require('m') return M.scaled(5)", &[("m", &summary(module))]);
+    assert_eq!(importer.export_uses().len(), 1);
+    assert_eq!(modules.run::<f64>(&importer, &[("m", &instance)]), 15.0);
+    assert_eq!(set_factor(&instance).unwrap(), None, "a debugger set an upvalue a copy was checked against");
+    assert_eq!(modules.run::<f64>(&importer, &[("m", &instance)]), 15.0);
 }
 
 /// A module compiles differently for a sandbox without all of Luau's standard libraries: a
