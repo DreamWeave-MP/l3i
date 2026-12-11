@@ -171,6 +171,23 @@ impl Program {
             let col = if cols == 1 { "0".to_string() } else { format!("({col})") };
             format!("buffer.readf32(b{id},({row}+{col})*4)")
         };
+        // The run fails before a step that moves rows by number writes anything, if one of its `count`
+        // numbers names no row of `table` rows: a whole number from 0, -0 among them, to one less. A
+        // result of no elements is no work, as it is for the kernels, so its numbers are not read.
+        let named = |body: &mut String, indices: usize, count: usize, table: usize, elements: usize| {
+            if elements == 0 {
+                return;
+            }
+            writeln!(
+                body,
+                "for n = 0, {} do\nlocal x: number = {}\n\
+                 if not (x >= 0 and x < {table} and x == math.floor(x)) then error(\"{}\", 0) end\nend",
+                i64::try_from(count).expect("bounded") - 1,
+                read(indices, "n", "0"),
+                crate::compute::gather::NO_ROW
+            )
+            .unwrap();
+        };
         let mut ranks = false;
         for (id, step) in self.steps.iter().enumerate() {
             let (rows, cols) = step.shape.dims();
@@ -277,26 +294,19 @@ impl Program {
                     )
                 }
                 Instruction::Gather(table, indices) => {
-                    let count = shapes[table].dims().0;
-                    // A row's number is exactly a row's, or the element is NaN.
+                    // Every number names a row, or the run fails before the step writes anything.
+                    named(&mut body, indices, rows, shapes[table].dims().0, rows * cols);
                     writeln!(lines, "local x: number = {}", read(indices, "r", "0")).unwrap();
-                    format!("if x >= 0 and x < {count} and x == math.floor(x) then {} else 0/0", read(table, "x", "c"))
+                    read(table, "x", "c")
                 }
                 Instruction::ScatterAdd(updates, indices) => {
                     let count = shapes[updates].dims().0;
                     let last_update = i64::try_from(count).expect("bounded") - 1;
-                    // One number that is no row's makes every element NaN.
-                    writeln!(
-                        body,
-                        "local every{id} = true\nfor n = 0, {last_update} do\nlocal x: number = {}\n\
-                         if not (x >= 0 and x < {rows} and x == math.floor(x)) then every{id} = false end\nend",
-                        read(indices, "n", "0")
-                    )
-                    .unwrap();
+                    named(&mut body, indices, count, rows, rows * cols);
                     writeln!(
                         lines,
-                        "local s: number = 0/0\nif every{id} then\ns = 0\nfor n = 0, {last_update} do\n\
-                         if {} == r then\nlocal q: vector = vector.create(s+{},0,0)\ns = q.x\nend\nend\nend",
+                        "local s: number = 0\nfor n = 0, {last_update} do\n\
+                         if {} == r then\nlocal q: vector = vector.create(s+{},0,0)\ns = q.x\nend\nend",
                         read(indices, "n", "0"),
                         read(updates, "n", "c")
                     )

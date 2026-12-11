@@ -679,6 +679,14 @@ impl Small {
             Numeric::Fast => Isa::detect_fast(),
         };
         let last = stages.len().checked_sub(1)?;
+        // A row number that names no row fails a run at its stage, and an output a stage before it wrote
+        // would then not be as it was. `execute` holds every output but the last stage's until nothing
+        // more can fail, so such a program is left to it.
+        let numbered = |stage: &Stage| matches!(stage.work, Work::Gather { .. } | Work::Scatter { .. });
+        let written = stages.iter().position(|stage| !stage.emits.is_empty());
+        if written.is_some_and(|first| stages[first + 1..].iter().any(numbered)) {
+            return None;
+        }
         // The last stage each temporary is alive in: the one `execute` releases it after, or the last.
         let mut until = vec![last; stages.len()];
         for (index, stage) in stages.iter().enumerate() {
@@ -944,15 +952,16 @@ impl Small {
             Ok(charged) => charged,
             Err(refused) => return Some(Err(refused)),
         };
-        let ran = kernels::with_scratch(self.arena, |arena| self.stages(inputs, outs, arena));
+        let ran = kernels::with_scratch(self.arena, |arena| self.stages(inputs, outs, arena)).and_then(|ran| ran);
         drop(charged);
         Some(ran)
     }
 
-    /// Every stage in turn, its temporaries in `arena`.
+    /// Every stage in turn, its temporaries in `arena`. Only the last writes `out`, so a stage that
+    /// refuses its data, a row number that names no row, leaves `out` as it was.
     #[inline(never)]
     #[allow(clippy::too_many_lines)] // An arm for each kind of stage, each borrowing the same places.
-    fn stages(&self, inputs: &[View<'_>], outs: &mut [&mut [u8]], arena: &mut [u8]) {
+    fn stages(&self, inputs: &[View<'_>], outs: &mut [&mut [u8]], arena: &mut [u8]) -> Result<()> {
         let (base, len) = (arena.as_mut_ptr(), arena.len());
         // Bytes of the arena to read. Every range `of` laid out is inside it, which is checked here.
         //
@@ -1027,13 +1036,13 @@ impl Small {
                     let (table, indices) = (from(*table, rows * cols * 4), from(*indices, count * 4));
                     let row = |row: usize, out: &mut [Element]| out.copy_from_slice(&table[row * cols..][..*cols]);
                     let (gathered, _) = target.as_chunks_mut::<4>();
-                    gather::gather(|n| f32::from_le_bytes(indices[n]), *rows, *cols, row, gathered);
+                    gather::gather(|n| f32::from_le_bytes(indices[n]), *count, *rows, *cols, row, gathered)?;
                 }
                 Does::Scatter { updates, indices, count, rows, cols } => {
                     let (updates, indices) = (from(*updates, count * cols * 4), from(*indices, count * 4));
                     let add = |n: usize, sums: &mut [Element]| gather::add_row(sums, &updates[n * cols..][..*cols]);
                     let (sums, _) = target.as_chunks_mut::<4>();
-                    gather::scatter_add(|n| f32::from_le_bytes(indices[n]), *count, *rows, *cols, add, sums);
+                    gather::scatter_add(|n| f32::from_le_bytes(indices[n]), *count, *rows, *cols, add, sums)?;
                 }
                 Does::Stacked { above, below, split } => {
                     let (first, second) = target.split_at_mut(*split);
@@ -1083,6 +1092,7 @@ impl Small {
                 }
             }
         }
+        Ok(())
     }
 }
 /// What a program keeps of how its runs go, where one kind of work is all it is.
@@ -2256,7 +2266,7 @@ impl Program {
                         }
                     };
                     let (gathered, _) = target.as_chunks_mut::<4>();
-                    gather::gather(|n| indices.at(n, 0), *rows, shape.dims().1, row, gathered);
+                    gather::gather(|n| indices.at(n, 0), shape.dims().0, *rows, shape.dims().1, row, gathered)?;
                 }
                 Work::Scatter { updates, indices, shape, count } => {
                     let (updates, indices) = (view_of(*updates), view_of(*indices));
@@ -2267,7 +2277,7 @@ impl Program {
                         }
                     };
                     let (sums, _) = target.as_chunks_mut::<4>();
-                    gather::scatter_add(|n| indices.at(n, 0), *count, rows, cols, add, sums);
+                    gather::scatter_add(|n| indices.at(n, 0), *count, rows, cols, add, sums)?;
                 }
                 Work::Stack { above, below, shape, over } => {
                     let (first, second) = target.split_at_mut(over * shape.dims().1 * 4);
