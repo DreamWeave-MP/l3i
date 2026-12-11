@@ -525,7 +525,7 @@ the two that did not compile were rewritten, and with a test that tells the one 
 source, none survives.
 ### What a spectrum costs
 
-A frame of 1,024 samples and the magnitudes of its 513 bins (`compute-results/spectral-calls.txt`, the
+A row of 1,024 samples and the magnitudes of its 513 bins (`compute-results/spectral-calls.txt`, the
 lowest of five pinned rounds on a quiet machine):
 
 | Call | From Rust: cycles | instructions | allocations | From JSL, less the loop |

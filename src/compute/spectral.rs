@@ -240,7 +240,7 @@ mod tests {
     }
 
     #[test]
-    fn the_shapes_jess_checks_come_out_exactly() {
+    fn an_impulse_a_constant_a_cosine_and_alternating_signs_come_out_exactly() {
         for n in [2usize, 8, 64, 1024] {
             let mut impulse = vec![0.0f32; n];
             impulse[0] = 1.0;
@@ -279,7 +279,7 @@ mod tests {
     }
 
     #[test]
-    fn rows_are_frames_and_each_is_its_own() {
+    fn each_row_is_a_transform_of_its_own() {
         let mut next = generator(5);
         let (n, rows) = (32, 3);
         let samples: Vec<f32> = (0..n * rows).map(|_| next()).collect();

@@ -1560,13 +1560,15 @@ buffer.writei8(input, col, math.round(x * 127))        -- and inputScale is 1 / 
 
 ### Spectra
 
-The spectrum of a signal, from rows of samples in a buffer: frames of audio, or any series a game keeps.
-Like the integer kernels, these are over buffers, and nothing is charged or kept.
+The spectrum of a series of samples: which frequencies it is made of, and how strongly. A row of
+samples is any series taken at even steps, of time or of distance, and each row of a buffer is a
+transform of its own. Like the integer kernels, these are over buffers, and nothing is charged or
+kept. This is arithmetic only: reading or playing sound is the host's.
 
 ```luau
--- 4 frames of 1024 samples: 4 rows of 513 complex bins, then 4 rows of 513 magnitudes.
+-- 4 rows of 1024 samples: 4 rows of 513 complex bins, then 4 rows of 513 magnitudes.
 local bins = buffer.create(4 * 513 * 8)
-compute.rfft(bins, frames, 1024)
+compute.rfft(bins, samples, 1024)
 local levels = buffer.create(4 * 513 * 4)
 compute.magnitudes(levels, bins)
 ```
@@ -1580,7 +1582,8 @@ compute.magnitudes(levels, bins)
   its own.
 - The transform is unnormalized, with `e^(-2πi·k·t/n)`. An impulse is 1 in every bin, a constant
   `c` is `n·c` at bin 0, a cosine on bin `k` is `n/2` there, and alternating signs are `n` at Nyquist.
-  This is `@jess/tensor`'s spectrum, which gives the magnitudes alone.
+  These are the conventions of `@jess/tensor`'s GPU spectrum, which gives the magnitudes alone, so
+  the two agree within that one's bound.
 - There is no window: multiply the samples by one before the transform.
 - The same samples give the same bits on every machine. The transform is worked in f64, its sines
   and cosines are this module's own fixed polynomials, and each output is rounded once to f32. A bin

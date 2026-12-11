@@ -1,5 +1,5 @@
--- Spectra through whole JSL invocations: the shapes @jess/tensor's spectrum is checked on, a transform
--- against one worked here the slow way, rows of frames, magnitudes, and the refusals.
+-- Spectra through whole JSL invocations: the shapes a spectrum is checked on, a transform against one
+-- worked here the slow way, rows that are each their own transform, magnitudes, and the refusals.
 local function floats(values)
  local bytes=buffer.create(#values*4)
  for i,v in values do buffer.writef32(bytes,(i-1)*4,v) end
@@ -62,15 +62,15 @@ do
  end
 end
 
--- Rows are frames, each its own; n left out is the whole buffer.
+-- Each row is its own transform; n left out is the whole buffer.
 do
  local n=16
- local frames=buffer.create(3*n*4)
- for i=0,3*n-1 do buffer.writef32(frames,i*4,math.sin(i*0.37)) end
- local all=spectrum(frames,n)
+ local rows=buffer.create(3*n*4)
+ for i=0,3*n-1 do buffer.writef32(rows,i*4,math.sin(i*0.37)) end
+ local all=spectrum(rows,n)
  for row=0,2 do
   local one=buffer.create(n*4)
-  buffer.copy(one,0,frames,row*n*4,n*4)
+  buffer.copy(one,0,rows,row*n*4,n*4)
   local alone=buffer.create((n//2+1)*8)
   compute.rfft(alone,one)
   for i=0,(n//2+1)*2-1 do
@@ -125,4 +125,4 @@ end
 testing.collect()
 assert(compute.used()==base,`{compute.used()-base} bytes charged by spectra, which charge nothing`)
 
-print("spectral: the shapes the GPU spectrum is checked on, a slow transform, frames, magnitudes and the refusals verified")
+print("spectral: the shapes a spectrum is checked on, a slow transform, rows, magnitudes and the refusals verified")
