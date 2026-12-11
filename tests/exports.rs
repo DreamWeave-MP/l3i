@@ -795,3 +795,28 @@ fn a_matched_module_stays_as_matched() {
     assert_eq!(modules.run::<f64>(&importer, &[("m", &instance)]), 5.0);
     assert!(thaw().is_err(), "the host thawed a module table the guard remembers");
 }
+
+/// A module compiles differently for a sandbox without all of Luau's standard libraries: a
+/// summary made for the standard ones is not copied from there, one the sandbox makes is, and
+/// the environment survives a round trip through bytes.
+#[test]
+fn a_summary_is_made_for_the_sandbox_it_is_copied_into() {
+    let plan = RuntimePlan::builder().extension(ExportsExtension).finalize().unwrap();
+    let runtime = Runtime::from_plan(&plan).unwrap();
+    runtime.initialize("utf8 = nil").unwrap();
+    let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
+    let modules = Modules { runtime: &runtime, sandbox: &sandbox };
+    let module = "export function scaled(x) return math.floor(x * 3) end";
+    let instance = modules.instance(&modules.template("m", module));
+    let importer = "local M = require('m') return M.scaled(2.5)";
+    let standard = summary(module);
+    let plain = modules.specialized("importer", importer, &[("m", &standard)]);
+    assert!(plain.export_uses().is_empty(), "a summary for another environment was copied from");
+    assert_eq!(modules.run::<f64>(&plain, &[("m", &instance)]), 7.0);
+    let own = sandbox.export_summary_in(&runtime.stack(), module).unwrap();
+    assert_ne!(own.hash(), standard.hash());
+    let own = ExportSummary::from_bytes(&own.to_bytes()).unwrap();
+    let copied = modules.specialized("importer", importer, &[("m", &own)]);
+    assert_eq!(copied.export_uses().len(), 1);
+    assert_eq!(modules.run::<f64>(&copied, &[("m", &instance)]), 7.0);
+}

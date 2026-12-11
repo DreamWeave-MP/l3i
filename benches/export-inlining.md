@@ -145,6 +145,10 @@ assigned and the specifier one the host gave a summary for. Then:
 - In the importer, a site whose copies read a global the importer assigns is left alone, and
   copies stop at a budget of 160 top-level locals.
 - `M.f` as a value, `M:f()`, and `M` passed anywhere keep the module's own functions and table.
+- A summary is made for the environment its module compiles for: sealed, with the libraries the
+  sandbox holds, which decide what the lowering takes as stable. `ExportSummary::new` makes one for
+  Luau's standard libraries, `Sandbox::export_summary_in` for a sandbox's own, and an importer copies
+  only from summaries made for its environment.
 - An importer compiled with coverage on gets no copies, so coverage accrues to the module.
   Its disassembly (`disassemble_with_exports`) shows the same. A specifier listed twice among the
   imports is an error: which summary it names would be ambiguous.

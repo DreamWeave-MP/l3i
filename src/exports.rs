@@ -44,14 +44,14 @@ use std::sync::Arc;
 use crate::error::{Error, Result};
 use crate::extension::{Extension, ExtensionDescriptor, InstallContext};
 use crate::raw::{ffi, trampoline};
-use crate::source::{CompileOptions, compile_with_exports as compile_raw_with_exports};
+use crate::source::{CompileOptions, Environment, compile_with_exports as compile_raw_with_exports};
 
 /// The extension id.
 pub const EXTENSION_ID: &str = "l3i.exports";
 /// The global an importer compiled with summaries reaches its guard through.
 pub const GUARD_GLOBAL: &str = "__l3i_exports";
 /// The summary format; part of every hash and key.
-const FORMAT: &str = "l3i-export-summary 1";
+const FORMAT: &str = "l3i-export-summary 2";
 
 /// [`SummaryHash`] taken part by part, each length-prefixed, so parts are hashed where they lie.
 struct SummaryHasher(u128);
@@ -123,6 +123,8 @@ pub struct ExportSummary {
 struct Summary {
     hash: SummaryHash,
     revision: SummaryHash,
+    /// What the module was compiled for.
+    environment: Environment,
     /// The summary as `csrc/export_inlining.cpp` reads it, without its `module` line.
     wire: String,
     functions: Vec<String>,
@@ -231,25 +233,44 @@ impl ExportSummary {
     /// the module itself with, since the guard compares the module's compiled functions with
     /// the ones the summary's are compiled to.
     ///
+    /// The summary is made for a sandbox holding Luau's standard libraries, as
+    /// [`crate::source::compile`] compiles; for another one, use
+    /// [`crate::sandbox::Sandbox::export_summary_in`]. An importer copies only from summaries
+    /// made for the environment it is compiled for.
+    ///
     /// # Errors
     /// The source does not compile.
     pub fn new(source: &str, options: &CompileOptions) -> Result<ExportSummary> {
+        Self::new_for(source, options, Environment::STANDARD)
+    }
+
+    /// [`ExportSummary::new`] for a module compiled for `environment`: its lowering, and so its
+    /// functions, depend on which globals are stable there.
+    pub(crate) fn new_for(source: &str, options: &CompileOptions, environment: Environment) -> Result<ExportSummary> {
         crate::flags::initialize()?;
         let mut size = 0usize;
+        let (sealed, libraries) = environment.bindings();
         // SAFETY: the source is borrowed for the call; the result is the shim's to give.
         let candidates = unsafe {
-            take(ffi::l3i_export_candidates(source.as_ptr().cast(), source.len(), &mut size), size, "export summary")?
+            take(
+                ffi::l3i_export_candidates(source.as_ptr().cast(), source.len(), sealed, libraries, &mut size),
+                size,
+                "export summary",
+            )?
         };
         // Upvalue names come with debug level 2, which changes no code.
         let named = CompileOptions { debug_level: 2, ..options.clone() };
-        let bytecode = crate::source::compile(source, &named)?;
+        let bytecode = crate::source::compile_raw(source, &named, environment)?;
+        if bytecode.first() == Some(&0) {
+            return Err(Error::runtime(String::from_utf8_lossy(&bytecode[1..]).into_owned()));
+        }
         // SAFETY: the bytecode is borrowed for the call; the result is the shim's to give.
         let protos = unsafe {
             take(ffi::l3i_export_protos(bytecode.as_ptr().cast(), bytecode.len(), &mut size), size, "export summary")?
         };
         let protos = read_protos(&String::from_utf8_lossy(&protos));
         let (constants, candidates) = read_candidates(&String::from_utf8_lossy(&candidates));
-        Ok(Self::settle(source, options, &constants, candidates, &protos))
+        Ok(Self::settle(source, options, environment, &constants, candidates, &protos))
     }
 
     /// Settles which candidates may be copied against the compiled prototypes, and writes the
@@ -257,6 +278,7 @@ impl ExportSummary {
     fn settle(
         source: &str,
         options: &CompileOptions,
+        environment: Environment,
         constants: &[(String, String)],
         candidates: Vec<Candidate>,
         protos: &[Proto],
@@ -328,7 +350,9 @@ impl ExportSummary {
                 let _ = writeln!(wire, "path {}", hex(path));
             }
         }
-        let options = options_text(options);
+        // The environment changes the module's lowering: it is part of what a summary describes.
+        let (sealed, libraries) = environment.bindings();
+        let options = format!("{} {sealed} {libraries}", options_text(options));
         let functions =
             candidates.iter().zip(&eligible).filter(|(c, e)| **e && c.exported).map(|(c, _)| c.name.clone()).collect();
         ExportSummary {
@@ -340,6 +364,7 @@ impl ExportSummary {
                     wire.as_bytes(),
                 ]),
                 revision: SummaryHash::of(&[source.as_bytes()]),
+                environment,
                 wire,
                 functions,
                 constants: constants.iter().map(|(name, _)| name.clone()).collect(),
@@ -374,7 +399,9 @@ impl ExportSummary {
     /// The summary as bytes, for a cache: [`ExportSummary::from_bytes`] reads it back.
     #[must_use]
     pub fn to_bytes(&self) -> Vec<u8> {
-        format!("{FORMAT}\n{}\n{}\n{}", self.inner.hash, self.inner.revision, self.inner.wire).into_bytes()
+        let (sealed, libraries) = self.inner.environment.bindings();
+        format!("{FORMAT}\n{}\n{}\n{sealed} {libraries}\n{}", self.inner.hash, self.inner.revision, self.inner.wire)
+            .into_bytes()
     }
 
     /// A summary [`ExportSummary::to_bytes`] wrote, by this build. `None` where it is not one, or
@@ -382,12 +409,14 @@ impl ExportSummary {
     #[must_use]
     pub fn from_bytes(bytes: &[u8]) -> Option<ExportSummary> {
         let text = std::str::from_utf8(bytes).ok()?;
-        let mut lines = text.splitn(4, '\n');
+        let mut lines = text.splitn(5, '\n');
         if lines.next()? != FORMAT {
             return None;
         }
         let hash = u128::from_str_radix(lines.next()?, 16).ok()?;
         let revision = u128::from_str_radix(lines.next()?, 16).ok()?;
+        let (sealed, libraries) = lines.next()?.split_once(' ')?;
+        let environment = Environment::from_bindings(sealed.parse().ok()?, libraries.parse().ok()?)?;
         let wire = lines.next().unwrap_or_default().to_owned();
         let (mut functions, mut constants) = (Vec::new(), Vec::new());
         for line in wire.lines() {
@@ -404,6 +433,7 @@ impl ExportSummary {
             inner: Arc::new(Summary {
                 hash: SummaryHash(hash),
                 revision: SummaryHash(revision),
+                environment,
                 wire,
                 functions,
                 constants,
@@ -608,13 +638,18 @@ impl SpecializedChunk {
     }
 }
 
-/// What [`compile_with_exports`] and [`disassemble_with_exports`] hand the compiler: `None` where
-/// nothing is to be copied, with coverage on (a copy would take its coverage from the module's
-/// chunk) or no imports.
+/// What [`compile_for`] hands the compiler: `None` where nothing is to be copied, with coverage on
+/// (a copy would take its coverage from the module's chunk) or no imports. A summary made for
+/// another environment than `environment` is left out: its functions were lowered for other
+/// stable globals.
 ///
 /// # Errors
 /// A specifier is listed twice: which summary it names would be ambiguous.
-fn import_wire(options: &CompileOptions, imports: &[(&str, &ExportSummary)]) -> Result<Option<String>> {
+fn import_wire(
+    options: &CompileOptions,
+    imports: &[(&str, &ExportSummary)],
+    environment: Environment,
+) -> Result<Option<String>> {
     if options.coverage_level > 0 || imports.is_empty() {
         return Ok(None);
     }
@@ -622,17 +657,23 @@ fn import_wire(options: &CompileOptions, imports: &[(&str, &ExportSummary)]) -> 
     if let Some((specifier, _)) = imports.iter().find(|(specifier, _)| !seen.insert(*specifier)) {
         return Err(Error::runtime(format!("the module '{specifier}' is listed twice among the imports")));
     }
-    Ok(Some(imports.iter().fold(String::new(), |mut wire, (specifier, summary)| {
-        let _ = write!(wire, "module {} {}\n{}", hex(specifier), summary.hash(), summary.inner.wire);
-        wire
-    })))
+    let wire = imports.iter().filter(|(_, summary)| summary.inner.environment == environment).fold(
+        String::new(),
+        |mut wire, (specifier, summary)| {
+            let _ = write!(wire, "module {} {}\n{}", hex(specifier), summary.hash(), summary.inner.wire);
+            wire
+        },
+    );
+    Ok((!wire.is_empty()).then_some(wire))
 }
 
 /// Compiles the importer `source` with `options`, copying from the modules `imports` names: each
 /// a specifier exactly as the importer's `require` calls spell it, and the summary of the module
 /// the host's loader resolves it to from this importer. Where a site cannot be rewritten (the
 /// module variable is assigned, the importer has too many locals, it names the guard), it is
-/// compiled as it would be without summaries. With coverage on, nothing is copied.
+/// compiled as it would be without summaries. With coverage on, nothing is copied. Like
+/// [`crate::source::compile`], it compiles for a sandbox holding Luau's standard libraries, and
+/// copies from summaries made for one ([`ExportSummary::new`]).
 ///
 /// # Errors
 /// The source does not compile, or a specifier is listed twice in `imports`.
@@ -641,8 +682,18 @@ pub fn compile_with_exports(
     options: &CompileOptions,
     imports: &[(&str, &ExportSummary)],
 ) -> Result<SpecializedChunk> {
-    let wire = import_wire(options, imports)?;
-    let (bytecode, used) = compile_raw_with_exports(source, options, false, wire.as_deref())?;
+    compile_for(source, options, imports, Environment::STANDARD)
+}
+
+/// [`compile_with_exports`] for a chunk that runs in `environment`.
+pub(crate) fn compile_for(
+    source: &str,
+    options: &CompileOptions,
+    imports: &[(&str, &ExportSummary)],
+    environment: Environment,
+) -> Result<SpecializedChunk> {
+    let wire = import_wire(options, imports, environment)?;
+    let (bytecode, used) = compile_raw_with_exports(source, options, false, environment, wire.as_deref())?;
     if bytecode.first() == Some(&0) {
         return Err(Error::runtime(String::from_utf8_lossy(&bytecode[1..]).into_owned()));
     }
@@ -668,8 +719,9 @@ pub fn disassemble_with_exports(
     options: &CompileOptions,
     imports: &[(&str, &ExportSummary)],
 ) -> Result<String> {
-    let wire = import_wire(options, imports)?;
-    let (bytes, _) = compile_raw_with_exports(source, options, true, wire.as_deref())?;
+    let environment = Environment::STANDARD;
+    let wire = import_wire(options, imports, environment)?;
+    let (bytes, _) = compile_raw_with_exports(source, options, true, environment, wire.as_deref())?;
     if bytes.first() == Some(&0) {
         return Err(Error::runtime(String::from_utf8_lossy(&bytes[1..]).into_owned()));
     }

@@ -28,7 +28,7 @@ use crate::raw::protect::pop_error;
 use crate::raw::{ffi, trampoline};
 use crate::readonly;
 use crate::runtime::{CallContext, CallKind, INITIALIZATION_CONTEXT, Runtime};
-use crate::source::{CompileOptions, compile_raw};
+use crate::source::{CompileOptions, Environment, compile_raw};
 use crate::stack::{Frame, Scope};
 use crate::value::{Function, Table, Value};
 
@@ -128,6 +128,9 @@ pub struct Template {
     imports: Table,
     /// The export summaries the chunk was compiled with.
     export_uses: Vec<crate::exports::SummaryUse>,
+    /// The libraries the base environment held when it compiled: every environment it runs in
+    /// must hold them too (`src/seal.rs`).
+    libraries: crate::seal::Libraries,
     #[cfg(feature = "jit")]
     native: Option<crate::native_code::NativeCodeResult>,
 }
@@ -533,14 +536,16 @@ impl Sandbox {
         if source.as_bytes().starts_with(b"\x1bLua") {
             return Err(Error::runtime(format!("Binary Lua/Luau chunks are not supported: {chunk_name}")));
         }
-        let bytecode = compile_raw(source, &self.compile_options)?;
-        self.load_compiled_template(scope, chunk_name, bytecode, Vec::new())
+        self.load_compiled_template(scope, chunk_name, source, None)
     }
 
     /// [`Sandbox::load_template_in`], compiling `source` with the export summaries `imports`
     /// ([`crate::exports::compile_with_exports`]). Every instance shares the compiled copies;
     /// each binds, at its own `require`, the module instance that `require` returns
-    /// ([`Template::export_uses`] lists the summaries it was compiled with).
+    /// ([`Template::export_uses`] lists the summaries it was compiled with). Only summaries made
+    /// for this sandbox's environment are copied from: [`Sandbox::export_summary_in`] makes
+    /// them, and [`crate::exports::ExportSummary::new`] does for one holding Luau's standard
+    /// libraries.
     ///
     /// # Errors
     /// As [`Sandbox::load_template_in`].
@@ -554,16 +559,28 @@ impl Sandbox {
         if source.as_bytes().starts_with(b"\x1bLua") {
             return Err(Error::runtime(format!("Binary Lua/Luau chunks are not supported: {chunk_name}")));
         }
-        let chunk = crate::exports::compile_with_exports(source, &self.compile_options, imports)?;
-        self.load_compiled_template(scope, chunk_name, chunk.bytecode, chunk.uses)
+        self.load_compiled_template(scope, chunk_name, source, Some(imports))
+    }
+
+    /// The export summary of the module `source` as this sandbox's templates compile it: for the
+    /// libraries its environment holds, with its compile options.
+    ///
+    /// # Errors
+    /// The source does not compile.
+    pub fn export_summary_in(&self, scope: &impl Scope, source: &str) -> Result<crate::exports::ExportSummary> {
+        let libraries = scope.with_frame(|frame| {
+            self.base_env.push_to(frame)?;
+            crate::seal::seal_top(frame)
+        })?;
+        crate::exports::ExportSummary::new_for(source, &self.compile_options, Environment::Sealed(libraries))
     }
 
     fn load_compiled_template(
         &self,
         scope: &impl Scope,
         chunk_name: &str,
-        bytecode: Vec<u8>,
-        export_uses: Vec<crate::exports::SummaryUse>,
+        source: &str,
+        imports: Option<&[(&str, &crate::exports::ExportSummary)]>,
     ) -> Result<Template> {
         let name = CString::new(chunk_name).map_err(|_| Error::logic("Chunk name cannot contain NUL"))?;
         // Everything the load needs from the runtime, the initialization context and the native
@@ -581,7 +598,15 @@ impl Sandbox {
         scope.with_frame(|frame| {
             // The loader thread's globals are the base environment.
             self.base_env.push_to(frame)?;
-            crate::seal::seal_top(frame)?;
+            let libraries = crate::seal::seal_top(frame)?;
+            let environment = Environment::Sealed(libraries);
+            let (bytecode, export_uses) = match imports {
+                None => (compile_raw(source, &self.compile_options, environment)?, Vec::new()),
+                Some(imports) => {
+                    let chunk = crate::exports::compile_for(source, &self.compile_options, imports, environment)?;
+                    (chunk.bytecode, chunk.uses)
+                }
+            };
             let thread = self.loader_thread.push_to(frame)?;
             let state = frame.state();
             // SAFETY: the loader thread is pinned and belongs to this VM; luau_load leaves one
@@ -616,6 +641,7 @@ impl Sandbox {
             Ok(Template {
                 closure,
                 chunk_name: chunk_name.to_owned(),
+                libraries,
                 bytecode: bytecode.into(),
                 export_uses,
                 imports: Table::from_value(Value::store(frame.top_value())?)?,
@@ -648,8 +674,10 @@ impl Sandbox {
         scope.with_frame(|frame| {
             // One protected call seals the destination, compares the imports the template
             // resolved when it loaded, which a clone keeps, with what they resolve to there now,
-            // and clones the template where they all agree. Cloning allocates, so it belongs in
-            // the protected call too. Where an import differs, the chunk is loaded anew instead.
+            // and clones the template where they all agree and the destination holds the
+            // libraries it was compiled for. Cloning allocates, so it belongs in the protected
+            // call too. Where an import differs, the chunk is loaded anew instead.
+            let mut libraries = crate::seal::Libraries::default();
             template.closure.push_to(frame)?;
             template.imports.push_to(frame)?;
             let operands = match env {
@@ -674,8 +702,8 @@ impl Sandbox {
                         ffi::luaL_errorL(state, c"an environment must be a table".as_ptr());
                     }
                     let dest = ffi::lua_gettop(state);
-                    crate::seal::seal(state, dest);
-                    if Template::imports_agree(state, first + 1, dest) {
+                    libraries = crate::seal::seal(state, dest);
+                    if libraries.holds(template.libraries) && Template::imports_agree(state, first + 1, dest) {
                         // The clone takes the thread's globals; a given environment replaces them.
                         ffi::lua_clonefunction(state, first);
                         if operands == 3 {
@@ -689,6 +717,13 @@ impl Sandbox {
                     ffi::lua_settop(state, first);
                     1
                 })?;
+            }
+            // The template's lowering took members of these libraries as stable.
+            if !libraries.holds(template.libraries) {
+                return Err(Error::runtime(format!(
+                    "{}: the environment lacks a Luau library the template was compiled for",
+                    template.chunk_name
+                )));
             }
             if frame.top_value().is_nil() {
                 return Self::load_anew(frame, template, env);

@@ -272,12 +272,49 @@ pub fn lint_native_annotations(
         .collect())
 }
 
+/// The environment a chunk is compiled for: what its lowering may take as stable
+/// (`csrc/surface_frontend.h`, `Bindings`; `src/seal.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Environment {
+    /// Host initialization's, not sealed: no global is stable.
+    Initialization,
+    /// A sealed one holding these of Luau's libraries as tables.
+    Sealed(crate::seal::Libraries),
+}
+
+impl Environment {
+    /// What bytecode compiled for no runtime assumes: sealed, with Luau's standard libraries.
+    pub(crate) const STANDARD: Environment = Environment::Sealed(crate::seal::Libraries::STANDARD);
+
+    /// The `sealed` and `libraries` arguments the compiler shims take for it.
+    pub(crate) fn bindings(self) -> (c_int, std::ffi::c_uint) {
+        match self {
+            Environment::Initialization => (0, 0),
+            Environment::Sealed(libraries) => (1, libraries.bits()),
+        }
+    }
+
+    /// The environment [`Environment::bindings`] gave these arguments for; `None` where they
+    /// name none.
+    pub(crate) fn from_bindings(sealed: c_int, libraries: std::ffi::c_uint) -> Option<Environment> {
+        match sealed {
+            0 if libraries == 0 => Some(Environment::Initialization),
+            1 => crate::seal::Libraries::from_bits(libraries).map(Environment::Sealed),
+            _ => None,
+        }
+    }
+}
+
 /// Compiles Luau source to bytecode. A compile error is returned as `Error::Runtime` carrying
 /// Luau's message (without a chunk name) rather than as error bytecode.
 /// L3i surface forms are lowered before parsing; compiler errors and emitted debug line
 /// metadata refer to original source. Cached bytecode keeps the metadata it was built with.
+///
+/// The bytecode assumes the sealed environment every runtime load provides (`src/seal.rs`), holding
+/// Luau's standard libraries: a call to a global or a library member may read its callee after its
+/// arguments. A runtime's own loads compile for the libraries its environment actually holds.
 pub fn compile(source: &str, options: &CompileOptions) -> Result<Vec<u8>> {
-    let bytes = compile_raw(source, options)?;
+    let bytes = compile_raw(source, options, Environment::STANDARD)?;
     if bytes.first() == Some(&0) {
         return Err(Error::runtime(String::from_utf8_lossy(&bytes[1..]).into_owned()));
     }
@@ -293,7 +330,7 @@ pub fn compile(source: &str, options: &CompileOptions) -> Result<Vec<u8>> {
 ///
 /// Returns the Luau parse or compile error, or an error if the disassembly is not UTF-8.
 pub fn disassemble(source: &str, options: &CompileOptions) -> Result<String> {
-    let output = compile_native(source, options, true)?;
+    let output = compile_native(source, options, true, Environment::STANDARD)?;
     if output.first() == Some(&0) {
         return Err(Error::runtime(String::from_utf8_lossy(&output[1..]).into_owned()));
     }
@@ -342,21 +379,27 @@ pub fn lowering_snapshot(source: &str, mode: LoweringMode) -> Result<String> {
 
 /// Compiles to bytecode, returning Luau's error bytecode (leading NUL byte) as-is so that
 /// `luau_load` reports the failure with the chunk name, as OpenMW's `loadBytecode` does.
-pub(crate) fn compile_raw(source: &str, options: &CompileOptions) -> Result<Vec<u8>> {
-    compile_native(source, options, false)
+pub(crate) fn compile_raw(source: &str, options: &CompileOptions, environment: Environment) -> Result<Vec<u8>> {
+    compile_native(source, options, false, environment)
 }
 
 /// Runs either the bytecode compiler or its textual disassembler with identical option setup.
-fn compile_native(source: &str, options: &CompileOptions, disassemble: bool) -> Result<Vec<u8>> {
-    compile_with_exports(source, options, disassemble, None).map(|(bytes, _)| bytes)
+fn compile_native(
+    source: &str,
+    options: &CompileOptions,
+    disassemble: bool,
+    environment: Environment,
+) -> Result<Vec<u8>> {
+    compile_with_exports(source, options, disassemble, environment, None).map(|(bytes, _)| bytes)
 }
 
 /// [`compile_native`], copying from the export `summaries` ([`crate::exports`]) where given;
-/// also returns the specifiers it copied from, one per line.
+/// also returns the specifiers it copied from, hex-encoded, one per line.
 pub(crate) fn compile_with_exports(
     source: &str,
     options: &CompileOptions,
     disassemble: bool,
+    environment: Environment,
     summaries: Option<&str>,
 ) -> Result<(Vec<u8>, String)> {
     // Several flags change emitted bytecode; standalone compilation must see the same policy
@@ -397,6 +440,7 @@ pub(crate) fn compile_with_exports(
     let strings = CONSTANT_STRINGS.with(|strings| strings.borrow().len());
     let mut packed_types = Vec::new();
     let erased = c_array(&options.packed_types, &mut packed_types);
+    let (sealed, libraries) = environment.bindings();
     let (mut used, mut used_size) = (ptr::null_mut(), 0usize);
     // SAFETY: every pointer in `raw` and `erased` outlives this call (the CStrings and the
     // pointer arrays are locals of this function or borrowed from `options`), and `summaries`
@@ -412,14 +456,22 @@ pub(crate) fn compile_with_exports(
                 summaries.as_ptr().cast(),
                 summaries.len(),
                 c_int::from(disassemble),
+                sealed,
+                libraries,
                 &mut used,
                 &mut used_size,
                 &mut size,
             ),
-            None if disassemble => {
-                ffi::l3i_luau_disassemble_erasing(source.as_ptr().cast(), source.len(), &mut raw, erased, &mut size)
-            }
-            None => ffi::l3i_luau_compile_erasing(source.as_ptr().cast(), source.len(), &mut raw, erased, &mut size),
+            None => ffi::l3i_luau_compile_for(
+                source.as_ptr().cast(),
+                source.len(),
+                &mut raw,
+                erased,
+                &mut size,
+                c_int::from(disassemble),
+                sealed,
+                libraries,
+            ),
         }
     };
     if let Some(outer) = outer {
@@ -478,17 +530,25 @@ pub trait LoadScope: Scope + Sized {
     /// compile error is `Error::Runtime` carrying Luau's message with the chunk name, as a
     /// failed `luau_load` reports it.
     fn load_source(&self, chunk_name: &str, source: &str, options: &CompileOptions) -> Result<Function> {
-        let bytecode = compile_raw(source, options)?;
-        // This build just wrote it: there is nothing older to refuse.
-        load_checked(self, chunk_name, &bytecode)
+        // Sealed first, so the compile knows which of Luau's libraries the chunk will find.
+        let libraries = self.with_frame(crate::seal::seal_globals)?;
+        let bytecode = compile_raw(source, options, Environment::Sealed(libraries))?;
+        // This build just wrote it: there is nothing older to refuse. The globals were sealed
+        // above, and nothing unseals them.
+        load_into_sealed(self, chunk_name, &bytecode)
     }
 }
 
 /// [`LoadScope::load_bytecode`] past the walk over its constants.
 fn load_checked(scope: &impl Scope, chunk_name: &str, bytecode: &[u8]) -> Result<Function> {
+    scope.with_frame(crate::seal::seal_globals)?;
+    load_into_sealed(scope, chunk_name, bytecode)
+}
+
+/// Loads `bytecode` into the scope's globals, which a seal has already sealed.
+fn load_into_sealed(scope: &impl Scope, chunk_name: &str, bytecode: &[u8]) -> Result<Function> {
     let name = CString::new(chunk_name).map_err(|_| Error::logic("Chunk name cannot contain NUL"))?;
     scope.with_frame(|frame| {
-        crate::seal::seal_globals(frame)?;
         let state = frame.state();
         // SAFETY: the frame's thread is live; the bytecode and name outlive the call.
         // luau_load reports failure by status and leaves the message on top of the frame.

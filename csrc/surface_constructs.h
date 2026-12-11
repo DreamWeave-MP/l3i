@@ -12,6 +12,11 @@
 //
 // A source is only masked when stock Luau cannot parse it, so no program that compiles as stock
 // Luau can change its meaning.
+namespace Luau
+{
+struct ParseResult;
+}
+
 namespace L3i::Surface
 {
 struct ElseCandidate
@@ -54,5 +59,6 @@ std::vector<Range> comments(std::string_view source);
 // masked source's lowering (`text`, with its provenance). `calls` pairs each generated slice call
 // with the slice's source range.
 void locateConstructs(const Candidates& candidates, std::string_view source, const std::string& text, const std::vector<Segment>& segments,
-    const std::vector<std::pair<Range, Range>>& calls, Document& document);
+    const std::vector<std::pair<Range, Range>>& calls, Rewrite::Policy policy, Document& document, const Bindings& bindings = {});
+
 }

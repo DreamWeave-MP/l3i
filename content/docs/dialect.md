@@ -407,8 +407,13 @@ if t.x == nil then t.x = v end    -- t.x ??= v
 
 Anything else is held in a local first, and so is the table of `t.x ??= v` when another function
 may assign `t` meanwhile. `??=` holds it in a `do` block, and so does a call that is
-a statement. An expression holds it in a wrapper function that `-O2` inlines: no closure, no call.
-Seven things to know:
+a statement, or one that evaluates the operator first: `a += (t.q ?? 1) * 2`, `if t.q?.on then`.
+The operator counts as first in an argument of a call to a global or to a member of one of Luau's
+libraries, `total += f(t.q ?? 1)`, `math.max(t.q ?? 0, 1)`: the environment is sealed, so nothing
+the argument does can change what that callee reads, and reading it runs no code. A call through a
+local or a host's table, `lib.f(t.q ?? 1)`, reads its callee first, as Luau does.
+Any other expression holds it in a wrapper function that `-O2` inlines: no closure, no call.
+Eight things to know:
 
 - Luau does not inline a wrapper with a very large operand, a sum of 60 terms for example: it is
   then a closure and a call. Put the operand in a local.
@@ -420,6 +425,7 @@ Seven things to know:
   varargs. Put the value in a local to avoid the call.
 - The new solver forgets what it knew about outer locals inside a wrapper.
 - A chain that goes on through a slice, `a?.xs[1:2]`, takes one operator, on a local name.
+- `x?:m(v)` reads a local `x` again after `v`, as `x:m(v)` does. Keep `v` from assigning it.
 
 `?` in a type annotation is still a type's.
 
@@ -553,8 +559,8 @@ Recognition is narrow on purpose, because errors and evaluation order are effect
 slice generator; for `sum`, `min`, `max` and `#` a projection that is exactly the binding with at
 most one `binding <op> threshold` filter; for `any` and `all` no filter and a projection that is
 exactly such a comparison. A buffer sink is recognized when its source is a typed slice of the same
-`f32` or `f64` layout, with no filter, and the projection is exactly `binding * factor` or `factor * binding`; it runs on
-the data plane from 16 elements up, and only when every write fits, so a full destination is still
+`f32` or `f64` layout, with no filter, and the projection is exactly `binding * factor` or `factor * binding`, or for `f32` the bare `binding`; a bare `binding` of any other packed kind is a `buffer.copy` from 4 elements up. A scale runs on
+the data plane from 10 elements up (13 when there are gaps between them), and only when every write fits, so a full destination is still
 filled before it raises. A NaN factor stays a loop. Other projections, `=> v * k + c` among them, stay loops: no package we
 looked at writes one that a data operation computes. The threshold or factor is a number literal or a name the compiler has verified
 to be a local, upvalue or parameter declared outside the comprehension, still guarded at run time

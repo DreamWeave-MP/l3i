@@ -543,9 +543,24 @@ unsafe extern "C" {
         erased: *const *const c_char,
         outsize: *mut usize,
     ) -> *mut c_char;
-    /// [`l3i_luau_compile_erasing`] (or the disassembler, where `dump` is nonzero) with export
-    /// summaries (`crate::exports`): `*used` is set to a malloc'd list of the specifiers copied
-    /// from, one per line, `*used_size` bytes, or to null.
+    /// [`l3i_luau_compile_erasing`] (`dump` 0) or [`l3i_luau_disassemble_erasing`] (`dump` 1)
+    /// for a chunk that runs in a sealed environment (`sealed` 1) holding the Luau libraries
+    /// `libraries` has a bit set for (in `src/seal.rs`'s order), or (`sealed` 0) in host
+    /// initialization's unsealed one. The other entries assume a sealed environment with Luau's
+    /// standard libraries. Same ownership and error conventions as [`l3i_luau_compile`].
+    pub fn l3i_luau_compile_for(
+        source: *const c_char,
+        size: usize,
+        options: *mut lua_CompileOptions,
+        erased: *const *const c_char,
+        outsize: *mut usize,
+        dump: c_int,
+        sealed: c_int,
+        libraries: c_uint,
+    ) -> *mut c_char;
+    /// [`l3i_luau_compile_for`] with export summaries (`crate::exports`): `*used` is set to a
+    /// malloc'd list of the specifiers copied from, hex-encoded, one per line, `*used_size`
+    /// bytes, or to null.
     pub fn l3i_luau_compile_exports(
         source: *const c_char,
         size: usize,
@@ -554,13 +569,22 @@ unsafe extern "C" {
         summaries: *const c_char,
         summaries_size: usize,
         dump: c_int,
+        sealed: c_int,
+        libraries: c_uint,
         used: *mut *mut c_char,
         used_size: *mut usize,
         outsize: *mut usize,
     ) -> *mut c_char;
-    /// What of a module may be copied (`csrc/export_inlining.cpp`), malloc'd; a leading NUL and a
-    /// message where it does not compile; null on allocation failure.
-    pub fn l3i_export_candidates(source: *const c_char, size: usize, outsize: *mut usize) -> *mut c_char;
+    /// What of a module, lowered for the environment `sealed` and `libraries` describe (as for
+    /// [`l3i_luau_compile_for`]), may be copied (`csrc/export_inlining.cpp`), malloc'd; a leading
+    /// NUL and a message where it does not compile; null on allocation failure.
+    pub fn l3i_export_candidates(
+        source: *const c_char,
+        size: usize,
+        sealed: c_int,
+        libraries: c_uint,
+        outsize: *mut usize,
+    ) -> *mut c_char;
     /// The native annotation lint (`csrc/bytecode.cpp`): one `line\tcolumn\tparameter\ttype`
     /// line per parameter of a native function that the compile still guards as a plain
     /// userdata, or a leading NUL and a parse error. `known` is a null-terminated list of

@@ -502,3 +502,432 @@ fn the_checker_sees_the_if() {
         }
     }
 }
+
+#[test]
+fn a_statement_that_takes_the_value_holds_it() {
+    run(r"
+        local function f(...) local x = ... ?? 7 return (...) ?? x end
+        assert(f() == 7 and f(2) == 2)
+        local t: any = {a = {b = {c = 1}}, no = false}
+        local v, n = t.no ?? 1, 0
+        assert(v == false)
+        local u, w = t.a?.b?.c, t.z?.b?.c
+        assert(u == 1 and w == nil)
+        local p = t?.a?.b?.c
+        local q = t?.z?.b?.c
+        assert(p == 1 and q == nil)
+        p = t.z?.b(error('evaluated'))?.c
+        assert(p == nil)
+        local x: any = {1, 2, 3}
+        do local x = (nil :: any) ?? sum[for v in x => v] assert(x == 6) end
+        local none: any = nil
+        x = none ?? sum[for v in x => v]
+        assert(x == 6)
+        x = {f = function(t, n) return {h = n} end, g = 4}
+        x = x?.f(x, sum[for v in {x.g, x.g} => v])?.h
+        assert(x == 8)
+        local seen
+        local s: any = {}
+        local function get() return s end
+        s = get().q ?? (function() seen = s return 5 end)()
+        assert(s == 5 and type(seen) == 'table')
+        local y = t.q ?? 4
+        local read = function() return y end
+        y = t.z ?? (t.a?.x ?? y)
+        assert(read() == 4)
+        local function g(n) if n then return t.x ?? n else return t.y?.z ?? 1; end end
+        assert(g(4) == 4 and g() == 1)
+        assert(n == 0)
+    ");
+}
+
+#[test]
+fn holding_a_value_hides_no_syntax_error() {
+    for source in [
+        "local T = {} local function f() return T.q ?? 3 print('dead') end",
+        "local T = {} local function f() return T.a?.b?.c print('dead') end",
+        "local T = {} return T.f ?? 3\nlocal y = 2",
+    ] {
+        assert!(rejected(source).contains("Expected"), "{source}");
+    }
+    for value in ["local x = T.q ?? g", "x = T.q ?? g", "return T.q ?? g", "local x = T.a?.b", "local x = T.a?.b?.c"] {
+        let source = format!("local T, g, x = {{}}\n{value}\n(print)(1)");
+        assert!(rejected(&source).contains("Ambiguous syntax"), "{source}");
+    }
+}
+
+/// No wrapper: Luau still unrolls the loop, and a chain stops at its first nil.
+#[test]
+fn what_a_statement_takes_costs_what_its_test_costs() {
+    let code = |source: &str| {
+        l3i::source::disassemble(source, &l3i::source::CompileOptions { optimization_level: 2, ..Default::default() })
+            .unwrap()
+    };
+    let listing = code("local t, d = ... for k = 1, 4 do local x = t.q ?? d t.s = x end");
+    assert!(!listing.contains("FORNLOOP"), "{listing}");
+    let listing = code("for k = 1, 4 do local x = k ?? 3 t.s = x * 2 end");
+    assert!(!listing.contains("JUMPX") && !listing.contains("FORNLOOP"), "{listing}");
+    let listing = code("local t = ... local x = t.a?.b?.c return x");
+    assert!(!listing.contains("LOADNIL") && !listing.contains("JUMP "), "{listing}");
+    // Captured by the wrapper around it: assigned, it would have to be a closure's own.
+    let listing = code("local t, d = ... for k = 1, 4 do local x = t.q ?? d t.s(1 + (t.z ?? x)) end");
+    assert!(!listing.contains("CLOSEUPVALS"), "{listing}");
+}
+
+#[test]
+fn what_is_held_before_a_statement_is_evaluated_as_written() {
+    run(r"
+        local log = {}
+        local function say(v, r) table.insert(log, v) return r end
+        local t: any = {q = nil, z = {w = false}}
+        local a = 1
+        a += (say('A', nil) ?? say('B', 4)) * say('C', 2)
+        assert(a == 9 and table.concat(log) == 'ABC')
+        if t.z?.w then assert(false) elseif t.y?.w then assert(false) else a = 0 end
+        if t.z?.w == false then a = 5 end assert(a == 5)
+        local f = function(x) return x end
+        local function swap() f = function(x) return 'new' end return nil end
+        assert(f((swap() ?? 1) + 1) == 2)
+        assert(f(1) == 'new')
+        local u: any = {} local v: any = {}
+        local w = u
+        local function change() w = v return nil end
+        w.x = (change() ?? 3) + 1
+        assert((u.x or v.x) == 4)
+        for i = (t.q ?? 1) + 1, 3 do a += i end assert(a == 10)
+        for k, n in pairs({(t.q ?? 7)}) do a = n end assert(a == 7)
+        local b, c = (t.q ?? 2) + 1, say('D', 3) assert(b == 3 and c == 3)
+        local function g(...) return (... ?? 5) + 1, 2 end
+        local x, y = g() assert(x == 6 and y == 2)
+        x, y = g(1) assert(x == 2 and y == 2)
+        local fs = {}
+        for i = 1, 3 do local q = (t.q ?? i) * 2 fs[i] = function() return q end end
+        assert(fs[1]() == 2 and fs[3]() == 6)
+        local h = -(t.q ?? 4) assert(h == -4)
+        local s = `{t.q ?? 'str'}!` assert(s == 'str!')
+        local idx = ({10, 20})[t.q ?? 2] assert(idx == 20)
+        math.abs((t.q ?? -3) + 0)
+        while (t.q ?? 0) > 0 do end
+        repeat local done = (t.q ?? true) == true until done
+        local function inner() if (t.q ?? 1) == 1 then return (t.z?.w ?? 8) end return 0 end
+        assert(inner() == false)
+        local r = (t.z?.q?.r ?? t.z?.v ?? 3) + 1 assert(r == 4)
+        local n: any = nil
+        local m = (n?.a?.b ?? (n?.c ?? 6)) + 1 assert(m == 7)
+        t.q = (t.q ?? 0) + 1 t.q = (t.q ?? 0) + 1 assert(t.q == 2)
+        if (t.none ?? false) then assert(false) end
+        do local x = 1 local x = (t.none ?? x) + 1 assert(x == 2) end
+        if t.none?.x then elseif (t.none ?? 2) == 2 then a = 99 end assert(a == 99)
+        local function early() for i = 1, 3 do if (t.none ?? i) == 2 then return i end end end
+        assert(early() == 2)
+        for i = 1, 3 do if (t.none ?? i) == 2 then continue end a += 1 end assert(a == 101)
+    ");
+}
+
+#[test]
+fn holding_takes_no_local_or_register_that_is_not_there() {
+    let tests = "if t.q?.on then ".repeat(199);
+    let ends = " end".repeat(199);
+    run(&format!("local t, g = {{}}, print {tests} g() {ends}"));
+    let fields = ", t.v".repeat(250);
+    run(&format!("local t, id, x = {{}}, select, nil x = id((t.q ?? 1) * 2{fields}) assert(x == nil)"));
+}
+
+#[test]
+fn a_library_member_is_read_before_the_operator() {
+    run(r"
+        local t: any = {}
+        local lib: any = math
+        local ok = pcall(function() lib.mark = 1 end)
+        if not ok then return end
+        local function set() lib.mark = 100 return 0 end
+        assert(math.mark + (t.q ?? set()) == 1)
+        lib.mark = 1
+        local x = math.mark + (t.q ?? set()) * 1
+        assert(x == 1)
+        lib.mark = function() return 'first' end
+        local function swap() lib.mark = function() return 'second' end return 1 end
+        x = math.mark((t.q ?? swap()) + 1)
+        assert(x == 'first')
+        lib.mark = nil
+    ");
+}
+
+#[test]
+fn a_statement_holds_what_it_evaluates_first() {
+    let setup = "t = { q = nil, z = { w = 1 } }";
+    for (new, old) in [
+        (
+            "local a = 1 for i = 1, 4 do a += (t.q ?? i) * 2 end",
+            "local a = 1 for i = 1, 4 do local q = t.q if q == nil then q = i end a += q * 2 end",
+        ),
+        (
+            "local a = 0 for i = 1, 4 do if t.z?.w then a += 1 end end",
+            "local a = 0 for i = 1, 4 do local z = t.z if z ~= nil and z.w then a += 1 end end",
+        ),
+    ] {
+        let (a, b) = (instructions(setup, new), instructions(setup, old));
+        assert!(a <= b + 8, "{new}: {a} against {b}");
+    }
+}
+
+#[test]
+fn a_joined_local_is_read_before_the_operator() {
+    run(r"
+        local x = 'a'
+        local function f() x = 'b' return nil end
+        x ..= (f() ?? 1) + 1
+        assert(x == 'a2')
+        x = 'a'
+        x ..= if (f() ?? 1) == 1 then 't' else 'f'
+        assert(x == 'at')
+        x = 'a'
+        x ..= tostring((f()?.n ?? 2) + 0)
+        assert(x == 'a2')
+        for i = 1, 2 do x = 'a' x ..= (f() ?? i) + 1 end
+        assert(x == 'a3')
+    ");
+}
+
+#[test]
+fn a_held_argument_is_evaluated_in_order() {
+    run(r"
+        local t: any, seen = {}, {}
+        local function say(v, r) table.insert(seen, v) return r end
+        local acc: any = 0
+        for i = 1, 3 do
+            acc = math.max(say(i, nil) ?? i, acc)
+            local v, w = say('v', nil) ?? i, say('w', 2)
+            acc += (say('p', nil) ?? i) :: number
+            local held = (t.q ?? i) :: number
+            acc += held + v + w
+        end
+        assert(acc == 25 and table.concat(seen) == '1vwp2vwp3vwp', acc)
+    ");
+}
+
+#[test]
+fn a_missing_library_is_read_when_luau_would() {
+    // Only a library the environment holds is a stable callee. Without `math`, the lowering reads
+    // `math.abs` where Luau reads it, whether that raises before the argument or not.
+    use l3i::Runtime;
+    use l3i::libraries::Library;
+    use l3i::source::{CompileOptions, LoadScope};
+    let program = |value: &str| {
+        format!(
+            "local reads = 0
+            local t = setmetatable({{}}, {{ __index = function() reads += 1 return nil end }})
+            local ok = pcall(function() return math.abs({value}) end)
+            return reads * 10 + (if ok then 1 else 0)"
+        )
+    };
+    let run = |value: &str, level: u8, with_math: bool| {
+        let runtime = Runtime::builder().standard_libraries(false).build().unwrap();
+        runtime.open_library(Library::Base).unwrap();
+        if with_math {
+            runtime.open_library(Library::Math).unwrap();
+        }
+        let options = CompileOptions { optimization_level: level, ..CompileOptions::default() };
+        let stack = runtime.stack();
+        let chunk = stack.load_source("=missing", &program(value), &options).unwrap();
+        chunk.invoke::<f64, _>(&stack, ()).unwrap()
+    };
+    for level in 0..=2 {
+        for with_math in [false, true] {
+            let (lowered, luau) = (run("t.x ?? 0", level, with_math), run("t.x or 0", level, with_math));
+            assert_eq!(lowered, luau, "O{level}, math {with_math}");
+        }
+    }
+}
+
+#[test]
+fn host_initialization_reads_its_callee_first() {
+    // `initialize` runs before the globals are sealed, so a global callee may change while its
+    // arguments run: the lowering takes no global as stable there.
+    for value in ["t.x ?? 0", "t.x or 0"] {
+        let runtime = l3i::Runtime::new().unwrap();
+        runtime
+            .initialize(&format!(
+                "f = function(a) return 10 + a end
+                local t = setmetatable({{}}, {{ __index = function() f = function(a) return 20 + a end return nil end }})
+                result = f({value})"
+            ))
+            .unwrap();
+        assert_eq!(runtime.eval::<f64>("return result").unwrap(), 10.0, "{value}");
+    }
+}
+
+#[test]
+fn a_template_runs_only_where_its_libraries_are() {
+    use l3i::sandbox::SandboxOptions;
+    use l3i::value::Table;
+    let runtime = l3i::Runtime::new().unwrap();
+    let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
+    let template = sandbox.load_template(&runtime, "t.lua", "return math.abs(-(nil ?? 2))").unwrap();
+    let bare = Table::new(&runtime.stack(), 0, 0).unwrap();
+    let error = sandbox.instantiate(&runtime, &template, Some(&bare)).unwrap_err().to_string();
+    assert!(error.contains("lacks a Luau library"), "{error}");
+    let full = sandbox.instantiate(&runtime, &template, None).unwrap();
+    assert_eq!(full.invoke::<f64, _>(&runtime.stack(), ()).unwrap(), 2.0);
+}
+
+/// What a held argument's call does, under the compile options `options`: the total of a
+/// program whose metamethod may replace the callee while the argument is evaluated, interpreted
+/// and, with `jit`, natively. Every run has a runtime of its own, whose host set up `HOST`.
+fn totals(program: &str, options: &l3i::source::CompileOptions) -> Vec<String> {
+    use l3i::Runtime;
+    use l3i::source::LoadScope;
+    let total = |runtime: &Runtime| {
+        runtime.initialize(HOST).map_err(|error| error.to_string())?;
+        let stack = runtime.stack();
+        let chunk = stack.load_source("=order", program, options).map_err(|error| error.to_string())?;
+        chunk.invoke::<f64, _>(&stack, ()).map(|total| total.to_string()).map_err(|error| error.to_string())
+    };
+    let mut seen = vec![total(&Runtime::new().unwrap()).unwrap_or_else(|error| error)];
+    #[cfg(feature = "jit")]
+    {
+        use l3i::extension::{NativeCodePolicy, RuntimePlan, RuntimePolicy};
+        use l3i::native_code::NativeCodeMode;
+        let policy = RuntimePolicy::new()
+            .native_code(NativeCodePolicy { mode: NativeCodeMode::Eager, ..NativeCodePolicy::default() });
+        let runtime = Runtime::from_plan(&RuntimePlan::builder().policy(policy).finalize().unwrap()).unwrap();
+        seen.push(total(&runtime).unwrap_or_else(|error| error));
+    }
+    seen
+}
+
+/// The host's globals: a function, and tables whose members a script may replace.
+const HOST: &str = "hostf = function(a) return 10 + a end
+host = { f = function(a) return 10 + a end, lib = { f = function(a) return 10 + a end } }";
+
+/// The calls an argument may be held before: callees an argument can replace (a local, a field of
+/// a script's table, a field of a host's table held in a global, one nested deeper), which are read
+/// first, and callees it cannot (a global, a member of a Luau library, builtin or not), which may
+/// be read after it. The setup, what the argument's metamethod does, and the call around `{V}`.
+const CALLEES: [(&str, &str, &str); 19] = [
+    ("local f = old", "f = new", "f({V})"),
+    ("local lib = { f = old }", "lib.f = new", "lib.f({V})"),
+    ("", "host.f = new", "host.f({V})"),
+    ("", "host.lib.f = new", "host.lib.f({V})"),
+    ("", "host.lib = { f = new }", "host.lib.f({V})"),
+    ("", "", "hostf({V})"),
+    ("", "", "buffer.len(buffer.create({V}))"),
+    ("", "", "math.max({V}, 0)"),
+    ("", "", "math.abs({V})"),
+    ("", "", "bit32.band({V}, 255)"),
+    ("", "", "math.clamp({V}, 0, 9)"),
+    ("", "", "tonumber({V})"),
+    ("", "", "math.max({V}, two())"),
+    ("", "", "select(1, {V})"),
+    ("", "", "tonumber(tostring(({V}) + 0))"),
+    ("", "", "vector.magnitude(vector.create({V}, 0, 0))"),
+    ("", "", "math.max({V}, u.y ?? 0)"),
+    ("", "", "math.max({V}, sum[for k in range(1, 2) => k])"),
+    ("layout B = { p: f32 } local b = buffer.create(8)", "", "math.max({V}, b[B.p @ 0])"),
+];
+/// Statements that may hold what they evaluate first, around the call `{C}`.
+const STATEMENTS: [&str; 8] = [
+    "local n = {C} total += n",
+    "total += {C}",
+    "total += ({C}) * 2",
+    "box.n += {C}",
+    "acc[1] = {C} total += acc[1]",
+    "if {C} > 0 then total += 1 end",
+    "total += id({C})",
+    "total += math.abs({C})",
+];
+/// Each operator as stock Luau writes it: where the left side is nil, the same value, the same
+/// reads in the same order.
+const VALUES: [(&str, &str); 2] = [("t.x ?? 0", "t.x or 0"), ("t.x?.y ?? 0", "(t.x and t.x.y) or 0")];
+
+fn order_program(callee: usize, statement: &str, looped: bool, value: &str) -> String {
+    let (setup, replace, call) = CALLEES[callee];
+    let body = statement.replace("{C}", call).replace("{V}", value);
+    let body = if looped { format!("for i = 1, 2 do {body} end") } else { format!("{body}\n{body}") };
+    format!(
+        "local old, new = function(a) return 10 + a end, function(a) return 20 + a end
+local box, acc, u, us = {{ n = 0 }}, {{}}, {{}}, {{ 1, 2 }}
+local function id(x) return x end
+local function two() return 0 end
+{setup}
+local t = setmetatable({{}}, {{ __index = function() {replace} return nil end }})
+local total = 0
+{body}
+return total + box.n"
+    )
+}
+
+/// The optimization levels: Luau's own order differs between them (a builtin it compiles as a
+/// fastcall evaluates its arguments first), and the lowering must agree with every one.
+fn compile_options() -> Vec<(String, l3i::source::CompileOptions)> {
+    use l3i::source::CompileOptions;
+    (0..=2u8)
+        .map(|level| (format!("O{level}"), CompileOptions { optimization_level: level, ..CompileOptions::default() }))
+        .collect()
+}
+
+#[test]
+fn a_held_argument_reads_its_callee_when_luau_would() {
+    let mut wrong = Vec::new();
+    for callee in 0..CALLEES.len() {
+        for (name, options) in compile_options() {
+            for statement in STATEMENTS {
+                for looped in [false, true] {
+                    for (value, plain) in VALUES {
+                        let program = order_program(callee, statement, looped, value);
+                        let (lowered, luau) = (
+                            totals(&program, &options),
+                            totals(&order_program(callee, statement, looped, plain), &options),
+                        );
+                        if lowered != luau || lowered.iter().any(|total| total.parse::<f64>().is_err()) {
+                            wrong.push(format!("{name}: {lowered:?}, Luau {luau:?}\n{program}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} of them:\n{}", wrong.len(), wrong.join("\n\n"));
+}
+
+#[test]
+fn a_held_argument_nested_anywhere_reads_its_callee_when_luau_would() {
+    const AROUND: [&str; 7] = [
+        "math.abs({X})",
+        "id({X})",
+        "({X}) + 1",
+        "math.max({X}, 1)",
+        "math.min(9, {X})",
+        "-({X})",
+        "bit32.bor({X}, 0)",
+    ];
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = |below: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        usize::try_from(seed % below as u64).unwrap()
+    };
+    let mut wrong = Vec::new();
+    for _ in 0..200 {
+        let callee = next(CALLEES.len());
+        let (value, plain) = VALUES[next(VALUES.len())];
+        // The value inside more of its argument, as `select(1, (t.x ?? 0) + 0)` has it.
+        let wrapped = ["{V}", "({V}) + 0", "-(-({V}))", "math.abs({V})"][next(4)];
+        let mut call = CALLEES[callee].2.replace("{V}", wrapped);
+        for _ in 0..next(4) {
+            call = AROUND[next(AROUND.len())].replace("{X}", &call);
+        }
+        let statement = STATEMENTS[next(STATEMENTS.len())].replace("{C}", &call);
+        let looped = next(2) == 1;
+        let options = compile_options();
+        let (name, options) = &options[next(options.len())];
+        let program = order_program(callee, &statement, looped, value);
+        let (lowered, luau) =
+            (totals(&program, options), totals(&order_program(callee, &statement, looped, plain), options));
+        if lowered != luau || lowered.iter().any(|total| total.parse::<f64>().is_err()) {
+            wrong.push(format!("{name}: {lowered:?}, Luau {luau:?}\n{program}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{} of them:\n{}", wrong.len(), wrong.join("\n\n"));
+}
