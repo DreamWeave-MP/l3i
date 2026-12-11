@@ -597,18 +597,20 @@ pub fn cache_key(source: &str, options: &CompileOptions, imports: &[(&str, &Expo
         return None;
     }
     let options = format!("{} {}", options.debug_level, options_text(options));
-    let mut parts: Vec<Vec<u8>> = vec![
-        FORMAT.as_bytes().to_vec(),
-        env!("CARGO_PKG_VERSION").as_bytes().to_vec(),
-        crate::LUAU_VERSION.as_bytes().to_vec(),
-        options.into_bytes(),
-        source.as_bytes().to_vec(),
-    ];
-    for (specifier, summary) in imports {
-        parts.push(specifier.as_bytes().to_vec());
-        parts.push(summary.hash().to_bytes().to_vec());
+    let hashes: Vec<[u8; 16]> = imports.iter().map(|(_, summary)| summary.hash().to_bytes()).collect();
+    // Borrowed, not copied: the source is often the largest part.
+    let mut parts: Vec<&[u8]> = Vec::with_capacity(5 + 2 * imports.len());
+    parts.extend([
+        FORMAT.as_bytes(),
+        env!("CARGO_PKG_VERSION").as_bytes(),
+        crate::LUAU_VERSION.as_bytes(),
+        options.as_bytes(),
+        source.as_bytes(),
+    ]);
+    for ((specifier, _), hash) in imports.iter().zip(&hashes) {
+        parts.extend([specifier.as_bytes(), hash.as_slice()]);
     }
-    Some(SummaryHash::of(&parts.iter().map(Vec::as_slice).collect::<Vec<_>>()))
+    Some(SummaryHash::of(&parts))
 }
 
 /// Installs the guard importers compiled with summaries call ([`GUARD_GLOBAL`]).
