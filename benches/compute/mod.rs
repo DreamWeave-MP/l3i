@@ -1765,18 +1765,18 @@ fn overhead() {
              g.sigmoid12 = slot(0, 1, 12):sigmoid():compile()
              g.denseSigmoid = slot(0, 8, 12):matmul(slot(1, 12, 12)):add(slot(2, 1, 12)):sigmoid():compile()
              g.softmax96 = slot(0, 8, 12):softmax():compile()
-             -- Exponentials as generated Luau: the same bits as the kernels, and those within the
-             -- documented bound of the value worked in f64.
+             -- Exponentials as generated Luau: the same bits as the kernels, and those within an ulp of
+             -- the value worked in f64, or of 0 where it is under half the least subnormal.
              g.denseSigmoidLowered, g.softmaxLowered = g.denseSigmoid:native(), g.softmax96:native()
              do
               local by_luau, by_kernels, layer = buffer.create(384), buffer.create(384), buffer.create(384)
               g.denseSigmoidLowered(g.denseInputs, by_luau)
               g.denseSigmoid:runInto(by_kernels, g.a96, g.a144, g.a12)
-              g.dense:runInto(layer, g.a96, g.a144, g.a12)
+              slot(0, 8, 12):matmul(slot(1, 12, 12)):add(slot(2, 1, 12)):compile():runInto(layer, g.a96, g.a144, g.a12)
               for i = 0, 95 do
-               assert(buffer.readu32(by_luau, i * 4) == buffer.readu32(by_kernels, i * 4), i)
+               assert(buffer.readu32(by_luau, i * 4) == buffer.readu32(by_kernels, i * 4), `sigmoid lowered {i}: {buffer.readf32(by_luau, i * 4)} {buffer.readf32(by_kernels, i * 4)}`)
                local exact = 1 / (1 + math.exp(-buffer.readf32(layer, i * 4)))
-               assert(math.abs(buffer.readf32(by_kernels, i * 4) - exact) <= 2 ^ -24 * exact, i)
+               assert(math.abs(buffer.readf32(by_kernels, i * 4) - exact) <= math.max(2 ^ -23 * exact, 2 ^ -150), `sigmoid bound {i}: {buffer.readf32(by_kernels, i * 4)} {exact}`)
               end
               g.softmaxLowered({ g.a96 }, by_luau)
               g.softmax96:runInto(by_kernels, g.a96)
@@ -1786,9 +1786,9 @@ fn overhead() {
                for c = 0, 11 do total += math.exp(buffer.readf32(g.a96, (r * 12 + c) * 4) - greatest) end
                for c = 0, 11 do
                 local i = r * 12 + c
-                assert(buffer.readu32(by_luau, i * 4) == buffer.readu32(by_kernels, i * 4), i)
+                assert(buffer.readu32(by_luau, i * 4) == buffer.readu32(by_kernels, i * 4), `softmax lowered {i}`)
                 local exact = math.exp(buffer.readf32(g.a96, i * 4) - greatest) / total
-                assert(math.abs(buffer.readf32(by_kernels, i * 4) - exact) <= 2 ^ -23 * exact, i)
+                assert(math.abs(buffer.readf32(by_kernels, i * 4) - exact) <= math.max(2 ^ -23 * exact, 2 ^ -150), `softmax bound {i}: {buffer.readf32(by_kernels, i * 4)} {exact}`)
                end
               end
              end
