@@ -1572,6 +1572,12 @@ buffer.writei8(input, col, math.round(x * 127))        -- and inputScale is 1 / 
     again from within itself.
   - The shader's exact mode is for elementwise programs over slots of one shape. It has `add`,
     `sub`, `mul` and `relu`, and refuses the others by name.
+  - A backend with kernels of its own takes a program as data instead: `Program::steps` gives each
+    step's `Instruction`, whose `name` is the method a script calls and the name `@jess/tensor`
+    gives the same operation, whose `operands` are the earlier steps it reads, and the shape it
+    makes, row-major f32; `Program::roots` gives the step each output is, and
+    `Program::signature` the slots' shapes. What such a backend has no kernel for it refuses by
+    that name. Nothing promises it the strict bits.
 
 ### Limits
 

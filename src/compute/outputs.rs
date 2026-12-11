@@ -456,3 +456,96 @@ fn outputs_shared_among_workers_are_the_bits_one_thread_gives() {
     }
     assert_eq!(budget.used(), 0);
 }
+
+/// A program as data, for a backend that runs its own kernels: every instruction by the name a script
+/// calls it, what it reads before it, the shape it makes, and which steps are the outputs.
+#[test]
+fn a_program_is_its_steps_by_name_and_its_outputs_by_step() {
+    let domain = domain();
+    let (x, w, picks) = (slot(0, 4, 3, &domain), slot(1, 3, 3, &domain), slot(2, 2, 1, &domain));
+    let one = Expr::constant(0.5, domain.clone()).unwrap();
+    let product = x.matmul(&w).unwrap();
+    let elementwise = product
+        .add(&one)
+        .unwrap()
+        .mul(&x)
+        .unwrap()
+        .relu()
+        .unwrap()
+        .pair(Pair::Sub, &x)
+        .unwrap()
+        .map(Map::Abs)
+        .unwrap()
+        .clamp(-1.0, 1.0)
+        .unwrap()
+        .keep(&x, &product)
+        .unwrap();
+    let outputs = [
+        elementwise.clone(),
+        x.sum_rows().unwrap(),
+        x.reduce(Reduce::Top(2)).unwrap(),
+        x.softmax().unwrap(),
+        x.transpose().unwrap(),
+        x.normalize(1e-5, true).unwrap(),
+        x.normalize(1e-5, false).unwrap(),
+        x.gather(&picks).unwrap(),
+        x.slice_rows(1, 2).unwrap().scatter_add(&picks, 4).unwrap(),
+        x.concat_rows(&x).unwrap(),
+        x.matmul_each(&w.concat_rows(&w).unwrap(), 2).unwrap(),
+        x.squared_distances(&x).unwrap(),
+    ];
+    let program = Expr::compile_each(&outputs.iter().collect::<Vec<_>>(), Numeric::Strict).unwrap();
+    let steps = program.steps();
+    let mut names: Vec<&str> = steps.iter().map(|step| step.op.name()).collect();
+    names.sort_unstable();
+    names.dedup();
+    let mut every = vec![
+        "slot",
+        "constant",
+        "add",
+        "mul",
+        "relu",
+        "sub",
+        "abs",
+        "clamp",
+        "where",
+        "matmul",
+        "sumRows",
+        "topRows",
+        "softmax",
+        "transpose",
+        "layerNorm",
+        "rmsNorm",
+        "gather",
+        "sliceRows",
+        "scatterAdd",
+        "concatRows",
+        "matmulEach",
+        "squaredDistances",
+    ];
+    every.sort_unstable();
+    assert_eq!(names, every);
+    for (id, step) in steps.iter().enumerate() {
+        let read: Vec<usize> = step.op.operands().into_iter().flatten().collect();
+        // What a step reads comes before it; a slot and a constant read nothing.
+        assert!(read.iter().all(|operand| *operand < id), "{} at {id} reads {read:?}", step.op.name());
+        assert_eq!(read.is_empty(), matches!(step.op, Instruction::Slot(_) | Instruction::Constant(_)));
+        // The elementwise ones read what the planner's own list says they read.
+        if step.op.reads().iter().any(Option::is_some) {
+            assert_eq!(step.op.operands(), step.op.reads());
+        }
+    }
+    // The outputs are steps, in the order asked, with the shapes asked.
+    assert_eq!(program.roots().len(), outputs.len());
+    for (root, (shape, output)) in program.roots().iter().zip(program.outputs().iter().zip(&outputs)) {
+        assert_eq!(steps[*root].shape, *shape);
+        assert_eq!(*shape, output.shape());
+    }
+    assert_eq!(program.signature(), [Shape::Matrix(4, 3), Shape::Matrix(3, 3), Shape::Matrix(2, 1)]);
+    // Each name is the method a script calls.
+    let names: Vec<&str> =
+        [Reduce::Max, Reduce::ArgMin].iter().map(|operation| Instruction::Reduce(*operation, 0).name()).collect();
+    assert_eq!(names, ["maxRows", "argminRows"]);
+    assert_eq!([Map::Gelu, Map::Rsqrt].map(|operation| Instruction::Map(operation, 0).name()), ["gelu", "rsqrt"]);
+    assert_eq!(Instruction::Pair(Pair::Div, 0, 0).name(), "div");
+}

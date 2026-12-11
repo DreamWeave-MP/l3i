@@ -1129,7 +1129,6 @@ pub struct Program {
     pub(crate) steps: Vec<Step>,
     pub(crate) slots: Vec<Shape>,
     /// The step each output is, in the order they were asked for: what the reference interpreter gives.
-    #[cfg(feature = "compute-testing")]
     pub(crate) roots: Vec<usize>,
     /// Each output's shape, in that order.
     outputs: Vec<Shape>,
@@ -1793,18 +1792,7 @@ impl Program {
             _ => false,
         });
         let outputs = roots.iter().map(|root| steps[*root].shape).collect();
-        Ok(Self {
-            _lease: lease,
-            steps,
-            slots,
-            #[cfg(feature = "compute-testing")]
-            roots,
-            outputs,
-            stages,
-            numeric,
-            route,
-            shares,
-        })
+        Ok(Self { _lease: lease, steps, slots, roots, outputs, stages, numeric, route, shares })
     }
 
     /// How this program computes the one product it is, if it keeps a route for it: tests only.
@@ -1861,9 +1849,18 @@ impl Program {
         }
     }
     /// Read-only adapter boundary. Plans can only be created by validation.
+    ///
+    /// With [`Self::roots`] and [`Self::signature`] this is the program as data, for a backend that runs
+    /// its own kernels: each step's operation by [`Instruction::name`], the steps it reads by
+    /// [`Instruction::operands`], which come before it, and the shape it makes, row-major f32.
     #[must_use]
     pub fn steps(&self) -> &[Step] {
         &self.steps
+    }
+    /// The step each output is, in the order the outputs were asked for.
+    #[must_use]
+    pub fn roots(&self) -> &[usize] {
+        &self.roots
     }
     /// The shapes `run` takes, by position.
     #[must_use]
