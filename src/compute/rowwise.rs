@@ -51,11 +51,11 @@ pub(super) fn every_way(program: &Program, inputs: &[(&[f32], usize, usize)]) ->
 /// `program` run every way one runs, on inputs given as their values, rows and columns, each refusing
 /// them because a row number names no row: with the output as it was, and nothing left charged.
 fn refused_every_way(program: &Program, inputs: &[(&[f32], usize, usize)]) {
-    use crate::compute::gather::NO_ROW;
     let budget = Budget::new(1 << 22);
     let refused = |ran: crate::Result<()>, how: &str| {
         let message = ran.expect_err(how).to_string();
-        assert!(message.contains(NO_ROW), "{how}: {message}");
+        // The words the documentation promises, not the constant that holds them.
+        assert!(message.contains("a row number names no row"), "{how}: {message}");
     };
     let mut out = vec![0x55u8; program.output_shape().elements().unwrap() * 4];
     for (spacing, transposed) in [(1, false), (2, false), (1, true), (3, true)] {
@@ -146,7 +146,7 @@ fn gather_copies_the_rows_its_numbers_name_and_refuses_any_that_names_none() {
     // No program runs a stage whose result has no elements, so the kernel is asked here: no columns are no rows to copy.
     crate::compute::gather::gather(|_| 0.0, 2, 5, 0, |_, _| unreachable!("no row has an element"), &mut []).unwrap();
     let refusal = crate::compute::gather::gather(|_| 9.0, 2, 5, 0, |_, _| unreachable!(), &mut []).unwrap_err();
-    assert!(refusal.to_string().contains(crate::compute::gather::NO_ROW));
+    assert!(refusal.to_string().contains("a row number names no row"));
 }
 
 #[test]

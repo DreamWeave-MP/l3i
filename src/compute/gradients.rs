@@ -623,7 +623,6 @@ fn a_small_network_trains_to_the_same_bits_everywhere() {
 /// no row fails the run of the gradient as it fails a run of the value, writing no output.
 #[test]
 fn a_gradient_through_a_row_number_that_names_no_row_fails_its_run() {
-    use crate::compute::gather::NO_ROW;
     let domain = domain();
     let (table, numbers) = (slot(0, 4, 3, &domain), slot(1, 3, 1, &domain));
     let gathered = table.gather(&numbers).unwrap().sum_rows().unwrap().transpose().unwrap().sum_rows().unwrap();
@@ -644,7 +643,7 @@ fn a_gradient_through_a_row_number_that_names_no_row_fails_its_run() {
                 program.outputs().iter().map(|shape| vec![0x55u8; shape.elements().unwrap() * 4]).collect();
             let mut each: Vec<&mut [u8]> = outs.iter_mut().map(Vec::as_mut_slice).collect();
             let message = program.run_into_each(&views, &mut each, &budget, None).unwrap_err().to_string();
-            assert!(message.contains(NO_ROW), "{name} {bad}: {message}");
+            assert!(message.contains("a row number names no row"), "{name} {bad}: {message}");
             assert!(outs.iter().flatten().all(|byte| *byte == 0x55), "{name} {bad}: an output was written");
         }
         // Numbers that name rows give the gradient every way alike.
