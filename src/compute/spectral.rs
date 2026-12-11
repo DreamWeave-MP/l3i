@@ -11,43 +11,60 @@
 use crate::Result;
 use crate::compute::error;
 
-/// The longest row: a power of two, so that a call's scratch of `24·n` bytes stays at 24 MiB.
+/// The longest row: a power of two, so that a call's scratch of `32·n` bytes (`16·n` up to 4,096) stays at 32 MiB.
 pub const MAX_SAMPLES: usize = 1 << 20;
 
+/// The Taylor coefficients of `sin θ / θ` in `θ²` (`first` 2) or of `cos θ` (`first` 1), `N` of them,
+/// each the one before divided by minus the next two whole numbers, in IEEE arithmetic at compile time.
+#[allow(clippy::cast_precision_loss)] // Products of whole numbers below 2^10: exact.
+const fn coefficients<const N: usize>(first: usize) -> [f64; N] {
+    let mut out = [0.0f64; N];
+    let mut term = 1.0f64;
+    let mut k = 0;
+    while k < N {
+        out[k] = term;
+        term = -term / ((2 * k + first) * (2 * k + first + 1)) as f64;
+        k += 1;
+    }
+    out
+}
+/// `sin θ / θ = 1 - θ²/3! + θ⁴/5! - ... - θ^18/19!`.
+const SINE: [f64; 10] = coefficients::<10>(2);
+/// `cos θ = 1 - θ²/2! + ... + θ^20/20!`.
+const COSINE: [f64; 11] = coefficients::<11>(1);
+
 /// `sin θ` and `cos θ` for `θ` from 0 to π/4: Taylor polynomials to the term past which nothing is
-/// left at that end, 1e-19 and below.
-fn sin_cos_eighth(theta: f64) -> (f64, f64) {
+/// left at that end, 1e-19 and below. A `const fn`, worked the same at compile time as at run time:
+/// IEEE additions and multiplications, each rounded once, either way.
+const fn sin_cos_eighth(theta: f64) -> (f64, f64) {
     let t2 = theta * theta;
-    // sin θ / θ = 1 - θ²/3! + θ⁴/5! - ... - θ^18/19!; cos θ = 1 - θ²/2! + ... + θ^20/20!.
     let mut sine = 0.0;
+    let mut k = SINE.len();
+    while k > 0 {
+        k -= 1;
+        sine = sine * t2 + SINE[k];
+    }
     let mut cosine = 0.0;
-    let (mut s_term, mut c_term) = (1.0f64, 1.0f64);
-    let mut s_coefficients = [0.0f64; 10];
-    let mut c_coefficients = [0.0f64; 11];
-    for (k, slot) in s_coefficients.iter_mut().enumerate() {
-        *slot = s_term;
-        let next = f64::from(u32::try_from(2 * k + 2).expect("small") * u32::try_from(2 * k + 3).expect("small"));
-        s_term = -s_term / next;
-    }
-    for (k, slot) in c_coefficients.iter_mut().enumerate() {
-        *slot = c_term;
-        let next = f64::from(u32::try_from(2 * k + 1).expect("small") * u32::try_from(2 * k + 2).expect("small"));
-        c_term = -c_term / next;
-    }
-    for coefficient in s_coefficients.iter().rev() {
-        sine = sine * t2 + coefficient;
-    }
-    for coefficient in c_coefficients.iter().rev() {
-        cosine = cosine * t2 + coefficient;
+    let mut k = COSINE.len();
+    while k > 0 {
+        k -= 1;
+        cosine = cosine * t2 + COSINE[k];
     }
     (theta * sine, cosine)
 }
 
+/// `2π·numerator/n`, the division exact for `n` a power of two.
+#[allow(clippy::cast_precision_loss)] // Both are at most 2^20.
+const fn angle(numerator: usize, n: usize) -> f64 {
+    std::f64::consts::TAU * (numerator as f64 / n as f64)
+}
+
 /// `cos(2πk/n)` and `sin(2πk/n)` for `k` from 0 up to `n/2`, `n` a power of two of at least 2. The
 /// angle is brought to an eighth of the circle with whole numbers, so the symmetries are exact.
-fn turn(k: usize, n: usize) -> (f64, f64) {
-    #[allow(clippy::cast_precision_loss)] // Both are at most 2^20.
-    let angle = |numerator: usize| std::f64::consts::TAU * (numerator as f64 / n as f64);
+///
+/// Every step scales with `k` and `n` together: `turn(k·m, n·m)` is `turn(k, n)` to the bit for `m` a
+/// power of two, which lets one table serve every length.
+const fn turn(k: usize, n: usize) -> (f64, f64) {
     if k == 0 {
         return (1.0, 0.0);
     }
@@ -68,11 +85,34 @@ fn turn(k: usize, n: usize) -> (f64, f64) {
     }
     // Past an eighth: cos(a) = sin(τ/4 - a), sin(a) = cos(τ/4 - a).
     if 8 * k > n {
-        let (sine, cosine) = sin_cos_eighth(angle(n / 4 - k));
+        let (sine, cosine) = sin_cos_eighth(angle(n / 4 - k, n));
         return (sine, cosine);
     }
-    let (sine, cosine) = sin_cos_eighth(angle(k));
+    let (sine, cosine) = sin_cos_eighth(angle(k, n));
     (cosine, sine)
+}
+
+/// The longest row whose twiddles all come from [`STAGES`].
+const TABLED: usize = 4096;
+/// Each stage's twiddles in a run of their own, for every row up to [`TABLED`] samples: the stage that
+/// pairs values `half` apart takes entries `half` to `2·half` of each, the cosine and minus the sine
+/// of `2πj/(2·half)`. Worked at compile time by [`turn`], as a longer row's are at run time.
+static STAGES: ([f64; TABLED], [f64; TABLED]) = stages();
+#[allow(clippy::large_stack_arrays)] // Only ever evaluated at compile time, for the static above.
+const fn stages() -> ([f64; TABLED], [f64; TABLED]) {
+    let (mut wr, mut wi) = ([0.0; TABLED], [0.0; TABLED]);
+    let mut half = 1;
+    while half < TABLED {
+        let mut j = 0;
+        while j < half {
+            let (cosine, sine) = turn(j, 2 * half);
+            // e^(-iθ) = cos θ - i·sin θ.
+            (wr[half + j], wi[half + j]) = (cosine, -sine);
+            j += 1;
+        }
+        half *= 2;
+    }
+    (wr, wi)
 }
 
 fn checked_length(n: usize) -> Result<()> {
@@ -102,49 +142,64 @@ pub fn rfft(samples: &[f32], n: usize, out: &mut [f32]) -> Result<()> {
     if rows == 0 {
         return Ok(());
     }
-    // A row's complex values, and then each twiddle's cosine and sine, worked once for every row.
+    // A row's real and imaginary parts, then, for a row longer than `TABLED`, each stage's twiddles laid
+    // out as in `STAGES`: the last stage's `n/2` worked here, each earlier stage's every so many of them.
+    let tabled = n <= TABLED;
+    let length = if tabled { 2 * n } else { 4 * n };
     let mut scratch: Vec<f64> = Vec::new();
-    if !crate::compute::may_allocate(3 * n * 8) || scratch.try_reserve_exact(3 * n).is_err() {
+    if !crate::compute::may_allocate(length * 8) || scratch.try_reserve_exact(length).is_err() {
         return Err(error("spectrum allocation failed"));
     }
-    scratch.resize(3 * n, 0.0);
+    scratch.resize(length, 0.0);
     let (work, twiddles) = scratch.split_at_mut(2 * n);
-    for (k, pair) in twiddles.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-        let (cosine, sine) = turn(k, n);
-        *pair = [cosine, sine];
-    }
+    let (re, im) = work.split_at_mut(n);
+    let (wr, wi): (&[f64], &[f64]) = if tabled {
+        (&STAGES.0[..n], &STAGES.1[..n])
+    } else {
+        let (wr, wi) = twiddles.split_at_mut(n);
+        for j in 0..n / 2 {
+            let (cosine, sine) = turn(j, n);
+            (wr[n / 2 + j], wi[n / 2 + j]) = (cosine, -sine);
+        }
+        let mut half = n / 4;
+        while half >= 1 {
+            let stride = n / (2 * half);
+            for j in 0..half {
+                (wr[half + j], wi[half + j]) = (wr[n / 2 + j * stride], wi[n / 2 + j * stride]);
+            }
+            half /= 2;
+        }
+        (wr, wi)
+    };
     let bits = n.trailing_zeros();
     for (row, bins_out) in samples.chunks_exact(n).zip(out.chunks_exact_mut(2 * bins(n))) {
         // Each sample to its bit-reversed place, as a complex number with no imaginary part.
         for (t, sample) in row.iter().enumerate() {
             let at = t.reverse_bits() >> (usize::BITS - bits);
-            work[2 * at] = f64::from(*sample);
-            work[2 * at + 1] = 0.0;
+            re[at] = f64::from(*sample);
+            im[at] = 0.0;
         }
-        // Butterflies, the shortest first: each pair is a and b·w, then a + b·w and a - b·w.
+        // Butterflies, the shortest first: each pair is a and b·w, then a + b·w and a - b·w, the same
+        // operations in the same order in every lane, so a vector of lanes rounds as one lane does.
         let mut half = 1;
         while half < n {
-            let stride = n / (2 * half);
-            for start in (0..n).step_by(2 * half) {
-                for j in 0..half {
-                    let [cosine, sine] = twiddles.as_chunks::<2>().0[j * stride];
-                    // e^(-iθ) = cos θ - i·sin θ.
-                    let (wr, wi) = (cosine, -sine);
-                    let (a, b) = (start + j, start + j + half);
-                    let (br, bi) = (work[2 * b], work[2 * b + 1]);
-                    let (tr, ti) = (br * wr - bi * wi, br * wi + bi * wr);
-                    let (ar, ai) = (work[2 * a], work[2 * a + 1]);
-                    work[2 * a] = ar + tr;
-                    work[2 * a + 1] = ai + ti;
-                    work[2 * b] = ar - tr;
-                    work[2 * b + 1] = ai - ti;
+            let (wr, wi) = (&wr[half..2 * half], &wi[half..2 * half]);
+            for (re, im) in re.chunks_exact_mut(2 * half).zip(im.chunks_exact_mut(2 * half)) {
+                let (ar, br) = re.split_at_mut(half);
+                let (ai, bi) = im.split_at_mut(half);
+                for (((((ar, ai), br), bi), wr), wi) in
+                    ar.iter_mut().zip(ai.iter_mut()).zip(br.iter_mut()).zip(bi.iter_mut()).zip(wr).zip(wi)
+                {
+                    let (tr, ti) = (*br * wr - *bi * wi, *br * wi + *bi * wr);
+                    let (xr, xi) = (*ar, *ai);
+                    (*ar, *ai, *br, *bi) = (xr + tr, xi + ti, xr - tr, xi - ti);
                 }
             }
             half *= 2;
         }
         #[allow(clippy::cast_possible_truncation)] // One rounding to f32 is the contract.
         for (bin, pair) in bins_out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-            *pair = [work[2 * bin] as f32, work[2 * bin + 1] as f32];
+            *pair = [re[bin] as f32, im[bin] as f32];
         }
     }
     Ok(())
@@ -337,8 +392,51 @@ mod tests {
                 assert!(message.contains("allocation failed"), "{message}");
             },
         );
-        assert_eq!(asked, [64 * 24]);
+        assert_eq!(asked, [64 * 16]);
         assert!(out.iter().all(|x| *x == 9.0));
+    }
+    /// Every length's twiddles are the table's: `turn(j·n/(2·half), n)` is entry `half + j`, to the bit,
+    /// so a row up to `TABLED` reads what a row past it works out.
+    #[test]
+    fn the_table_is_every_length_s_own_twiddles() {
+        let mut n = 2;
+        while n <= MAX_SAMPLES {
+            let mut half = 1;
+            while half < n.min(TABLED) {
+                let stride = n / (2 * half);
+                for j in (0..half).step_by((half / 64).max(1)) {
+                    let (cosine, sine) = turn(j * stride, n);
+                    assert_eq!(
+                        (STAGES.0[half + j].to_bits(), STAGES.1[half + j].to_bits()),
+                        (cosine.to_bits(), (-sine).to_bits()),
+                        "{n} {half} {j}"
+                    );
+                }
+                half *= 2;
+            }
+            n *= 2;
+        }
+    }
+    /// Rows past the table work their twiddles out, and give the bits #86 pinned for them, worked there
+    /// before the table existed: three rows of 16,384.
+    #[test]
+    fn rows_past_the_table_keep_their_bits() {
+        let mut state = 0x5eed_u64;
+        let samples: Vec<f32> = (0..3 * 16384)
+            .map(|_| {
+                state = state.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                #[allow(clippy::cast_precision_loss)]
+                let value = ((state >> 40) as f32 / (1u64 << 24) as f32) * 2.0 - 1.0;
+                value
+            })
+            .collect();
+        let mut out = vec![0.0; 3 * 2 * bins(16384)];
+        rfft(&samples, 16384, &mut out).unwrap();
+        let hash = out
+            .iter()
+            .flat_map(|v| v.to_bits().to_le_bytes())
+            .fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3));
+        assert_eq!(hash, 0x6eb5_415d_8964_f292, "{hash:#x}");
     }
     const PINNED: (u64, u64) = (0x73f3_7c0b_22f0_6c1c, 0x639d_5acf_fc0b_09b1);
 

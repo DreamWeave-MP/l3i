@@ -1596,7 +1596,8 @@ compute.magnitudes(levels, bins)
 - A magnitude is `sqrt(re² + im²)` worked in f64 and rounded once, so an impulse of any size, `1e20` or
   `1e-30`, comes back as itself.
 - A call raises, having written nothing, unless the sizes agree and the output shares no byte with the
-  input. A call keeps scratch of `24·n` bytes while it runs, which is not charged.
+  input. A call keeps scratch of `16·n` bytes while it runs (`32·n` past 4,096 samples),
+  which is not charged.
 
 ### What is not bound
 
