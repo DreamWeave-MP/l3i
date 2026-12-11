@@ -780,3 +780,18 @@ fn specifiers_are_whole_and_unique() {
     assert!(compile_with_exports(importer, &CompileOptions::default(), &twice).is_err());
     assert!(disassemble_with_exports(importer, &CompileOptions::default(), &twice).is_err());
 }
+
+/// The guard remembers a module table it matched and checks it no more: the table is pinned, so
+/// the host cannot thaw it and swap a function under the copies made from it.
+#[test]
+fn a_matched_module_stays_as_matched() {
+    let (runtime, sandbox) = sandboxed(NativeCodeMode::Off);
+    let modules = Modules { runtime: &runtime, sandbox: &sandbox };
+    let module = "export function id(x) return x end";
+    let instance = modules.instance(&modules.template("m", module));
+    let thaw = || runtime.stack().with_frame(|frame| instance.push_to(frame)?.set_read_only(false));
+    let importer = modules.specialized("importer", "local M = require('m') return M.id(5)", &[("m", &summary(module))]);
+    assert_eq!(importer.export_uses().len(), 1);
+    assert_eq!(modules.run::<f64>(&importer, &[("m", &instance)]), 5.0);
+    assert!(thaw().is_err(), "the host thawed a module table the guard remembers");
+}

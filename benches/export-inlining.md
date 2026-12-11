@@ -186,7 +186,8 @@ raises "compile the importer again" unless:
    A path through a read-only view stops at the view's backing table, which the host keeps
    writable; such a copy raises at the `require`.
 
-A match of 1 to 3 is remembered per table in a weak-keyed registry memo, so further importer
+A match of 1 to 3 is remembered per table in a weak-keyed registry memo, and the table is pinned as
+its paths are, so the host cannot thaw it and change what was matched. Further importer
 instances against the same module instance check only 4 and bind. The guard then returns the
 module and each bound value, read from the original functions' upvalues: the copies of that
 importer instance use that module instance's state for as long as they live. A reload makes a new

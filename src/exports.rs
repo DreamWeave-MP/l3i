@@ -906,6 +906,12 @@ unsafe fn check_module(state: *mut ffi::lua_State) -> Result<c_int> {
             }
         }
         if !known {
+            // The memo skips every later check of this table, so the table must stay as checked:
+            // frozen is not enough, since the host can thaw it and replace a function. Pinned, it
+            // cannot.
+            if !crate::seal::is_sealed_table(state, 1) {
+                crate::seal::pin(state, 1);
+            }
             ffi::lua_pushvalue(state, 1);
             ffi::lua_pushvalue(state, 2);
             ffi::lua_rawset(state, memo);
