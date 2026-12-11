@@ -161,6 +161,14 @@ do
   layerNorm=x:layerNorm(1e-5),layerNormOfATinyEpsilon=x:layerNorm(1e-45)} do
   check(`{name} of special rows`,expression,{{bytes,#rows,4}})
  end
+ -- A sum in f64 goes by four lanes, the column's number over four choosing its lane, and then the
+ -- lanes in order: with 1e20 in lane 0, -1e20 in lane 1 and 1 in lane 2, the mean of this row is an
+ -- eighth, where a sum from the first column to the last, or of the lanes last first, makes it 0.
+ local wide=buffer.create(32)
+ buffer.writef32(wide,0,1e20) buffer.writef32(wide,20,-1e20) buffer.writef32(wide,8,1)
+ local eight=slot(0,1,8)
+ check("layerNorm of a row whose sum goes by lanes",eight:layerNorm(1e-5),{{wide,1,8}})
+ check("the mean a layerNorm takes",eight:layerNorm(1e-5):sumRows(),{{wide,1,8}})
  local column=slot(0,#rows*4,1)
  check("softmax of one column",column:softmax(),{{bytes,#rows*4,1}})
  check("logSumExpRows of one column",column:logSumExpRows(),{{bytes,#rows*4,1}})
