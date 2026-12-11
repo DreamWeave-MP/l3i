@@ -8,6 +8,26 @@ use l3i::Runtime;
 use l3i::debug::{DebugAction, DebugInfo, DebugScope, HookSet, RuntimeHooks};
 use l3i::stack::Stack;
 
+/// Eight times the source takes about eight times as long to compile. Other tests compete for the
+/// machine, so this is about the best of a few tries.
+#[track_caller]
+pub fn compiles_in_linear_time(name: &str, short: &str, long: &str) {
+    let time = |source: &str| {
+        let start = std::time::Instant::now();
+        let _ = l3i::source::compile(source, &l3i::source::CompileOptions::default());
+        start.elapsed()
+    };
+    time(short);
+    let (mut quick, mut slow) = (time(short), time(long));
+    for _ in 0..8 {
+        if slow < quick * 30 {
+            return;
+        }
+        (quick, slow) = (quick.min(time(short)), slow.min(time(long)));
+    }
+    assert!(slow < quick * 30, "{name}: {quick:?} {slow:?}");
+}
+
 /// Runs `program` interpreted and, with `jit`, natively. It asserts for itself.
 #[track_caller]
 pub fn run(program: &str) {

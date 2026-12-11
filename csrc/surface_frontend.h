@@ -189,6 +189,34 @@ struct Slice
     size_t loop = SIZE_MAX;
 };
 
+// `local names = values else block end`: when the first name is falsy the block runs, and must
+// leave the enclosing block.
+struct LocalElse
+{
+    Range local; // `local`
+    Range name;  // The first name.
+    Range token; // `else`
+    Range end;   // `end`; empty when missing.
+};
+
+// One piece of a rewrite's text: as written, or after the name of the lowering's operations.
+struct Part
+{
+    enum Kind { Literal, Operation } kind;
+    std::string text;
+    size_t offset;
+};
+
+// Generated text in place of `range` (an insertion when it is empty), attributed to `anchor`.
+// Insertions at one offset keep the order of their kinds.
+struct Rewrite
+{
+    Range range;
+    enum Kind { Close, Raise, Open, Replace } kind; // `Raise` only compiles: types cannot see it.
+    Range anchor;
+    std::vector<Part> parts;
+};
+
 struct Document
 {
     // Flat, sorted by opening offset; nested ranges retain their original offsets.
@@ -201,6 +229,9 @@ struct Document
     // remain on their Clause.
     std::vector<LocalPattern> locals;
     std::vector<ParameterPattern> parameters;
+    // Constructs masked before this document was parsed (surface_constructs.h), and what lowers them.
+    std::vector<LocalElse> localElses;
+    std::vector<Rewrite> rewrites;
     // Original Comment/BlockComment/BrokenComment token ranges, in source order.
     // The no-surface fast path may leave this empty; stock parsing owns trivia
     // when no rewrite is needed. Resource truncation retains only lexed trivia.

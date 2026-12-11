@@ -183,8 +183,19 @@ public:
             if (parameter.extract != SIZE_MAX)
                 edits.push_back({parameter.extract, parameter.extract, true, true, k});
         }
+        for (size_t k = 0; k < document.rewrites.size(); ++k)
+        {
+            const Rewrite& rewrite = document.rewrites[k];
+            if (rewrite.kind == Rewrite::Raise && !dynamicGenerators) continue;
+            raises = raises || rewrite.kind == Rewrite::Raise;
+            edits.push_back({rewrite.range.begin, rewrite.range.end, false, false, k, false, 1 + int(rewrite.kind)});
+        }
         // Parameters of one function share their body's insertion point and keep parameter order.
-        std::stable_sort(edits.begin(), edits.end(), [](const Edit& a, const Edit& b) { return a.begin < b.begin; });
+        // What closes an expression comes before the reads of a pattern it is the value of.
+        const auto rank = [](const Edit& e) { return e.rewrite == 1 + Rewrite::Close ? 0 : e.rewrite ? 2 + e.rewrite : 1; };
+        std::stable_sort(edits.begin(), edits.end(), [&](const Edit& a, const Edit& b) {
+            return a.begin != b.begin ? a.begin < b.begin : rank(a) < rank(b);
+        });
         // A comprehension inside a sink destination is lowered as part of that destination
         // expression, so the walk over nodes in opening order must not emit it first.
         sinkParent.assign(document.comprehensions.size(), SIZE_MAX);
@@ -208,14 +219,16 @@ public:
     Text lower()
     {
         Text result;
-        if (document.comprehensions.empty() && document.slices.empty())
+        if (document.comprehensions.empty() && document.slices.empty() && !raises)
         {
             // Record patterns alone need no lowering-owned operations, so no prelude.
             preludeStatements = 0;
             result.append(range({0, source.size()}));
             return result;
         }
-        result.anchor = document.comprehensions.empty() ? document.slices.front().range : document.comprehensions.front().range;
+        result.anchor = !document.comprehensions.empty() ? document.comprehensions.front().range
+            : !document.slices.empty()                   ? document.slices.front().range
+                                                         : document.rewrites.front().anchor;
         size_t prefix = 0;
         auto comment = document.comments.begin();
         for (;;)
@@ -283,7 +296,8 @@ public:
         const bool hasTypedSlices = std::any_of(document.comprehensions.begin(), document.comprehensions.end(), [](const Comprehension& node) {
             return std::any_of(node.clauses.begin(), node.clauses.end(), [](const Clause& clause) { return !clause.sliceKind.empty(); });
         });
-        if (!document.slices.empty() || !bufferGenerators.empty() || dynamicGenerators || hasBufferSinks || hasTypedSlices)
+        if (!document.slices.empty() || !bufferGenerators.empty() || (dynamicGenerators && !document.comprehensions.empty()) ||
+            hasBufferSinks || hasTypedSlices)
         {
             result += "local " + operations + "_buffer = buffer ";
             ++preludeStatements;
@@ -424,8 +438,10 @@ private:
         bool extract = false;   // Inserts the field reads, else replaces the pattern by its holder.
         size_t index = 0;
         bool unexport = false; // Drops a declaration's `export`: its names are exported, not its holder.
+        int rewrite = 0;       // Indexes document.rewrites, when not 0.
     };
     std::vector<Edit> edits;
+    bool raises = false; // A rewrite raises: the prelude keeps `error`.
     std::vector<size_t> sinkParent;
     size_t preludeStatements = 1;
     const std::vector<Range>& bufferGenerators;
@@ -491,10 +507,34 @@ private:
         }
     }
 
+    // Keeps generated text apart from a word right before it: `local{x}` has no space.
+    static void apart(Text& out, char first)
+    {
+        const auto part = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; };
+        if (!out.text.empty() && part(out.text.back()) && part(first)) out += " ";
+    }
+
     // A pattern edit: the holder in place of the pattern, or the field reads after the value
     // (or before the body). Sites are recorded by index and merged by the final assembly.
     void edit(Text& out, const Edit& e)
     {
+        if (e.rewrite)
+        {
+            const Rewrite& rewrite = document.rewrites[e.index];
+            const Range saved = out.anchor;
+            out.anchor = rewrite.anchor;
+            bool begun = false;
+            for (const Part& part : rewrite.parts)
+            {
+                const std::string_view lead = part.kind == Part::Operation ? operations : part.text;
+                if (!begun && !lead.empty()) apart(out, lead.front());
+                if (part.kind == Part::Operation) out += operations;
+                out += part.text;
+                begun = begun || !lead.empty();
+            }
+            out.anchor = saved;
+            return;
+        }
         const Pattern& pattern = e.parameter ? document.parameters[e.index].pattern : document.locals[e.index].pattern;
         if (e.unexport) return;
         PatternSite site;
@@ -502,9 +542,10 @@ private:
         out.anchor = pattern.range;
         if (!e.extract)
         {
-            const size_t begin = out.size();
-            out += holder(pattern);
-            site.holder = {begin, out.size()};
+            const std::string name = holder(pattern);
+            apart(out, name.front());
+            out += name;
+            site.holder = {out.size() - name.size(), out.size()};
         }
         else
         {
@@ -1894,12 +1935,26 @@ void merge(std::vector<PatternSite>& sites, std::vector<std::pair<size_t, Patter
 }
 
 LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, const std::vector<Range>& bufferGenerators,
-    bool dynamicGenerators, const std::vector<size_t>& localFilters, bool estimated)
+    bool dynamicGenerators, const std::vector<size_t>& localFilters, bool estimated, bool constructs)
 {
-    Document document = parseSurface(source);
+    Candidates candidates;
+    if (constructs) candidates = scanConstructs(source);
+    if (constructs && candidates.empty())
+    {
+        // Whoever asks has a lowering without constructs already.
+        LoweredSource none;
+        none.source = std::string(source);
+        return none;
+    }
+    // The masked source stands for the source until every boundary in it is known.
+    const std::string_view given = source;
+    const std::string_view structure = constructs ? std::string_view(candidates.masked) : source;
+    Document document = parseSurface(structure);
     const bool patterns = !document.locals.empty() || !document.parameters.empty();
     LoweredSource result;
-    if ((document.comprehensions.empty() && document.slices.empty() && !patterns) || (!recovery && !document.errors.empty()))
+    result.constructs = constructs;
+    if (constructs && document.comments.empty()) document.comments = comments(source);
+    if ((document.comprehensions.empty() && document.slices.empty() && !patterns && !constructs) || (!recovery && !document.errors.empty()))
     {
         result.source = std::string(source);
         result.document = std::move(document);
@@ -1913,18 +1968,38 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
     };
     const bool exportNames = std::any_of(document.locals.begin(), document.locals.end(),
         [](const LocalPattern& local) { return !local.exportName.empty(); });
-    result.estimated = patterns && estimated && !exportNames && known(document.locals) && known(document.parameters);
+    result.estimated = patterns && estimated && !exportNames && !constructs && known(document.locals) && known(document.parameters);
     if (patterns && !result.estimated)
     {
         for (auto& local : document.locals) local.extract = SIZE_MAX;
         for (auto& parameter : document.parameters) parameter.extract = SIZE_MAX;
-        Lowerer first(source, document, recovery, fuseLength, bufferGenerators, dynamicGenerators, localFilters);
+        Lowerer first(structure, document, recovery, fuseLength, bufferGenerators, dynamicGenerators, localFilters);
         locate(first.lower(), [&](const Pattern& pattern) { return first.holder(pattern); }, document);
         if (!recovery && !document.errors.empty())
         {
             result.source = std::string(source);
             result.document = std::move(document);
             return result;
+        }
+    }
+    if (constructs)
+    {
+        // Recovery, so that a hole elsewhere never hides a construct's structure.
+        const std::vector<Range> noBuffers; // The lowerer keeps a reference.
+        const std::vector<size_t> noFilters;
+        Lowerer first(structure, document, true, false, noBuffers, false, noFilters);
+        const Text text = first.lower();
+        locateConstructs(candidates, text.text, text.segments, document);
+        if (!recovery && !document.errors.empty())
+        {
+            result.source = std::string(source);
+            result.document = std::move(document);
+            return result;
+        }
+        if (!fuseLength)
+        {
+            source = structure;
+            document.rewrites.clear();
         }
     }
     // Analysis types a comprehension that is a whole `return` value by the declared result of
@@ -1937,7 +2012,7 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
     }
     Lowerer lowerer(source, document, recovery, fuseLength, bufferGenerators, dynamicGenerators, localFilters);
     Text output = lowerer.lower();
-    result.map = SourceMap(source, output.text, std::move(output.segments));
+    result.map = SourceMap(given, output.text, std::move(output.segments));
     result.source = std::move(output.text);
     result.sites = std::move(output.sites);
     result.sliceSites = std::move(output.sliceSites);
@@ -1950,6 +2025,15 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
     merge(result.parameterSites, output.parameterSites);
     result.document = std::move(document);
     return result;
+}
+
+bool constructsNeeded(const LoweredSource& lowered, std::string_view source)
+{
+    if (lowered.constructs || !mayHaveConstructs(source)) return false;
+    if (!lowered.document.errors.empty()) return true;
+    Luau::Allocator allocator;
+    Luau::AstNameTable names(allocator);
+    return !Luau::Parser::parse(lowered.source.data(), lowered.source.size(), names, allocator).errors.empty();
 }
 
 bool boundariesHold(const LoweredSource& lowered, const Luau::ParseResult& parsed)

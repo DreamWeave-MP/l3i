@@ -11,6 +11,19 @@ use l3i::source::{LoweringMode, lowering_snapshot};
 
 /// Every surface shape the lowerer distinguishes, named for the diff reader.
 const CORPUS: &[(&str, &str)] = &[
+    // Local declarations with an else.
+    ("local_else", "local a, b = f() else return b end\nreturn a"),
+    ("local_else_call", "local a: T = f() else\n  error('no')\nend\nreturn a"),
+    ("local_else_if_value", "local a = if c then 1 else nil else return end"),
+    (
+        "local_else_comprehension",
+        "local a = [for x in xs => (function() local y = x else return 1 end return y end)()] else return end",
+    ),
+    ("local_else_keeps_if", "if c then local a = 1 else local b = 2 end"),
+    ("local_else_pattern", "local {x} = f() else return end"),
+    ("local_else_no_exit", "local a = f() else a = 1 end"),
+    ("local_else_unfinished", "local a = f() else return"),
+    ("local_else_typing", "local a = f() else a."),
     // Single ordinary generator and its consumers.
     ("dense", "return [for x in xs => x * 2]"),
     ("dense_annotated_local", "local items: { Item } = [for x in xs => { id = x }]"),

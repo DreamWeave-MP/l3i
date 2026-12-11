@@ -486,6 +486,17 @@ int main()
                 assert(estimate.document.errors.size() >= exact.document.errors.size());
         }
     }
+    // Constructs, as each reader lowers them, whole and cut short: run under the sanitizers.
+    for (const std::string_view source : {
+             "local a = f() else return end local b, c = g() else error('x') end return a",
+         })
+        for (size_t size = 0; size <= source.size(); ++size)
+            for (int reader = 0; reader < 8; ++reader)
+            {
+                const auto lowered = L3i::Surface::lower(source.substr(0, size), reader & 1, reader & 2, {}, reader & 4, {}, false, true);
+                if (size == source.size()) assert(lowered.document.errors.empty() && lowered.source != source);
+            }
+    contains(rewrite("local{x} = t"), "local __");
     const auto strict = L3i::Surface::lower("return [for x in xs =>]");
     assert(!strict.document.errors.empty() && strict.sites.empty());
     const auto recovered = L3i::Surface::lower("return [for x in xs =>]", true);

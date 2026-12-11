@@ -1,6 +1,7 @@
 #pragma once
 
 #include "source_map.h"
+#include "surface_constructs.h"
 #include "surface_frontend.h"
 
 namespace Luau
@@ -81,6 +82,8 @@ struct LoweredSource
     // The reads were placed at the frontend's estimated boundaries rather than located with a
     // parse: the caller's parse of `source` must confirm them with boundariesHold().
     bool estimated = false;
+    // The source holds constructs stock Luau cannot parse (surface_constructs.h).
+    bool constructs = false;
     // Comprehensions whose recognized data shape compares the binding against an identifier.
     // They lower to the scalar loop until the compiler verifies the identifier is a local
     // declared outside the comprehension and lowers again naming them in `localFilters`.
@@ -95,10 +98,16 @@ struct LoweredSource
 // `estimated` places record pattern reads at the frontend's estimated boundaries when every
 // pattern has one, sparing the parse that otherwise locates them; the caller then verifies
 // its own parse of the result with boundariesHold() and lowers again without `estimated` when
-// that fails.
+// that fails. `constructs` also looks for the constructs that stock Luau rejects: a caller asks
+// once its parse of a lowering without them failed and mayHaveConstructs() says one is possible.
+// Syntax tooling then gets the masked source's lowering, whose tree has the source's structure.
 LoweredSource lower(std::string_view source, bool recovery = false, bool fuseLength = true,
     const std::vector<Range>& bufferGenerators = {}, bool dynamicGenerators = false,
-    const std::vector<size_t>& localFilters = {}, bool estimated = false);
+    const std::vector<size_t>& localFilters = {}, bool estimated = false, bool constructs = false);
+
+// Whether the source may hold constructs a lowering without them could not parse: that lowering
+// does not parse, and looking is worth it.
+bool constructsNeeded(const LoweredSource& lowered, std::string_view source);
 
 // Whether Luau's parse of an estimated lowering ends every holder declaration, and begins every
 // body, exactly where the reads were inserted. Then the lowering is exactly the one a located
