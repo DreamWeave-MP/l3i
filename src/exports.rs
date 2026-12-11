@@ -847,46 +847,130 @@ unsafe extern "C-unwind" fn guard(state: *mut ffi::lua_State) -> c_int {
 }
 
 /// One site's checks, borrowed from the token `csrc/export_inlining.cpp` wrote: `spec`, `hash`,
-/// then `c` constants, `f` functions, `v` fingerprints, `u` verified upvalues, `b` bound values
-/// and `p` paths, one a line.
-#[derive(Default)]
+/// then sections of `c` constants, `f` functions, `v` fingerprints, `u` verified upvalues, `p`
+/// paths and `b` bound values, in that order, one a line. Read in place: a guard call the memo
+/// answers allocates nothing and checks no line again: it finds the sections and reads each kind
+/// from its own.
 struct Site<'t> {
     specifier: &'t str,
-    constants: Vec<(&'t str, &'t str, &'t str)>,
-    /// Id and exported name of each function reached through the module.
-    exports: Vec<(&'t str, &'t str)>,
-    fingerprints: Vec<(&'t str, u64)>,
-    edges: Vec<(&'t str, c_int, &'t str)>,
-    bound: Vec<(&'t str, c_int)>,
-    paths: Vec<&'t str>,
+    /// Each kind's lines: `c`, `f`, `v`, `u`, `p`, `b`.
+    sections: [&'t str; 6],
+    exports: usize,
+    edges: usize,
+    bound: usize,
+    paths: usize,
+}
+
+/// The words after the kind of each line of `section`: the first two, then the rest of the line.
+/// `Site::locate` found each line to start with its kind and a space.
+fn words(section: &str) -> impl Iterator<Item = [&str; 3]> {
+    section.split_terminator('\n').map(|line| {
+        let rest = line.get(2..).unwrap_or("");
+        let (first, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+        let (second, rest) = rest.split_once(' ').unwrap_or((rest, ""));
+        [first, second, rest]
+    })
 }
 
 impl<'t> Site<'t> {
-    fn read(token: &'t str) -> Option<Site<'t>> {
-        let mut lines = token.lines();
-        if lines.next()? != "l3i-exports 1" {
-            return None;
-        }
-        let mut site = Site::default();
-        for line in lines {
-            let mut w = line.split(' ');
-            match (w.next()?, w.next(), w.next(), w.next()) {
-                ("spec", Some(specifier), None, None) => site.specifier = specifier,
-                ("hash", Some(_), None, None) | ("f", Some(_), Some("h"), None) => {}
-                ("c", Some(name), Some(kind), Some(value)) => site.constants.push((name, kind, value)),
-                ("f", Some(id), Some("e"), Some(name)) => site.exports.push((id, name)),
-                ("v", Some(id), Some(hash), _) => site.fingerprints.push((id, u64::from_str_radix(hash, 16).ok()?)),
-                ("u", Some(id), Some(upvalue), Some(child)) => site.edges.push((id, upvalue.parse().ok()?, child)),
-                ("b", Some(id), Some(upvalue), None) => site.bound.push((id, upvalue.parse().ok()?)),
-                ("p", Some(_), Some(path), None) => site.paths.push(path),
+    /// Finds each section and counts what the checks need room for, by the first byte of each
+    /// line: what a guard call the memo answers needs. [`Site::valid`] checks the lines themselves.
+    fn locate(token: &'t str) -> Option<Site<'t>> {
+        let rest = token.strip_prefix("l3i-exports 2\nspec ")?;
+        let (specifier, rest) = rest.split_once('\n')?;
+        let (_, body) = rest.strip_prefix("hash ")?.split_once('\n')?;
+        let mut site = Site { specifier, sections: [""; 6], exports: 0, edges: 0, bound: 0, paths: 0 };
+        let bytes = body.as_bytes();
+        let (mut kind, mut start, mut at) = (0, 0, 0);
+        while at < bytes.len() {
+            let next = bytes[at..].iter().position(|&b| b == b'\n').map_or(bytes.len(), |end| at + end + 1);
+            let this = match bytes[at] {
+                b'c' => 0,
+                b'f' => 1,
+                b'v' => 2,
+                b'u' => 3,
+                b'p' => 4,
+                b'b' => 5,
                 _ => return None,
+            };
+            if bytes.get(at + 1) != Some(&b' ') || this < kind {
+                return None;
             }
+            if this > kind {
+                site.sections[kind] = &body[start..at];
+                (kind, start) = (this, at);
+            }
+            match this {
+                // `f <id> e <name>` or `f <id> h`.
+                1 => {
+                    let id_end = bytes[at + 2..next].iter().position(|&b| b == b' ')?;
+                    if bytes.get(at + 2 + id_end + 1) == Some(&b'e') {
+                        site.exports += 1;
+                    }
+                }
+                3 => site.edges += 1,
+                4 => site.paths += 1,
+                5 => site.bound += 1,
+                _ => {}
+            }
+            at = next;
         }
+        site.sections[kind] = &body[start..at];
         Some(site)
     }
 
+    /// Whether every line is well formed, its numbers included: checked on a first match only;
+    /// the memo holds only tokens that were.
+    fn valid(&self) -> bool {
+        if self.specifier.contains(' ') {
+            return false;
+        }
+        self.sections.iter().enumerate().all(|(kind, section)| {
+            section.lines().all(|line| {
+                let mut w = line.split(' ').skip(1);
+                match (kind, w.next(), w.next(), w.next(), w.next()) {
+                    (0, Some(_), Some(_), Some(_), None)
+                    | (1, Some(_), Some("h"), None, None)
+                    | (1, Some(_), Some("e"), Some(_), None)
+                    | (4, Some(_), Some(_), None, None) => true,
+                    (2, Some(_), Some(hash), _, _) => u64::from_str_radix(hash, 16).is_ok(),
+                    (3, Some(_), Some(upvalue), Some(_), None) | (5, Some(_), Some(upvalue), None, None) => {
+                        upvalue.parse::<c_int>().is_ok()
+                    }
+                    _ => false,
+                }
+            })
+        })
+    }
+
+    /// `[name, kind, value]` of each constant.
+    fn constants(&self) -> impl Iterator<Item = [&'t str; 3]> + 't {
+        words(self.sections[0])
+    }
+
+    /// `(id, name)` of each function reached through the module, in the order pushed.
+    fn exports(&self) -> impl Iterator<Item = (&'t str, &'t str)> + 't {
+        words(self.sections[1]).filter(|[_, kind, _]| *kind == "e").map(|[id, _, name]| (id, name))
+    }
+
     fn fingerprint(&self, id: &str) -> Option<u64> {
-        self.fingerprints.iter().find(|(f, _)| *f == id).map(|(_, hash)| *hash)
+        words(self.sections[2]).find(|[f, _, _]| *f == id).and_then(|[_, hash, _]| u64::from_str_radix(hash, 16).ok())
+    }
+
+    /// `(holder, upvalue, child)` of each verified upvalue.
+    fn edges(&self) -> impl Iterator<Item = (&'t str, c_int, &'t str)> + 't {
+        words(self.sections[3]).map(|[id, upvalue, child]| (id, upvalue.parse().unwrap_or_default(), child))
+    }
+
+    /// Each global path a copy reads, hex.
+    fn paths(&self) -> impl Iterator<Item = &'t str> + 't {
+        words(self.sections[4]).map(|[_, path, _]| path)
+    }
+
+    /// `(id, upvalue)` of each value a copy binds, in the order the importer declares them; a
+    /// binding function is an exported one.
+    fn bound(&self) -> impl Iterator<Item = (&'t str, c_int)> + 't {
+        words(self.sections[5]).map(|[id, upvalue, _]| (id, upvalue.parse().unwrap_or_default()))
     }
 }
 
@@ -901,7 +985,7 @@ unsafe fn check_module(state: *mut ffi::lua_State) -> Result<c_int> {
         let site = (!data.is_null())
             .then(|| std::str::from_utf8(std::slice::from_raw_parts(data.cast::<u8>(), length)).ok())
             .flatten()
-            .and_then(Site::read)
+            .and_then(Site::locate)
             .ok_or_else(|| Error::runtime("__l3i_exports: the summary token is malformed"))?;
         let fail = |what: &str| {
             // Only on failure: the specifier, at any length.
@@ -912,8 +996,7 @@ unsafe fn check_module(state: *mut ffi::lua_State) -> Result<c_int> {
         if ffi::lua_type(state, 1) != ffi::LUA_TTABLE || ffi::lua_getreadonly(state, 1) == 0 {
             return Err(fail("the module is not the frozen export table its summary describes"));
         }
-        let needed =
-            c_int::try_from(site.exports.len() + site.edges.len() + site.bound.len() + 16).unwrap_or(c_int::MAX);
+        let needed = c_int::try_from(site.exports + site.edges + site.bound + 16).unwrap_or(c_int::MAX);
         ffi::l3i_checkstack(state, needed, c"checking a module against its summary".as_ptr());
 
         // Whether this table was already found to match this token.
@@ -935,11 +1018,14 @@ unsafe fn check_module(state: *mut ffi::lua_State) -> Result<c_int> {
         let known = ffi::lua_rawequal(state, -1, 2) != 0;
         ffi::lua_pop(state, 1);
         let base = ffi::lua_gettop(state);
+        if !known && !site.valid() {
+            return Err(Error::runtime("__l3i_exports: the summary token is malformed"));
+        }
 
         if !known {
-            for (name, kind, value) in &site.constants {
+            for [name, kind, value] in site.constants() {
                 push_field(state, 1, name);
-                let same = match *kind {
+                let same = match kind {
                     "n" => {
                         ffi::lua_type(state, -1) == ffi::LUA_TNUMBER
                             && u64::from_str_radix(value, 16)
@@ -947,7 +1033,7 @@ unsafe fn check_module(state: *mut ffi::lua_State) -> Result<c_int> {
                     }
                     "b" => {
                         ffi::lua_type(state, -1) == ffi::LUA_TBOOLEAN
-                            && (ffi::lua_toboolean(state, -1) != 0) == (*value == "1")
+                            && (ffi::lua_toboolean(state, -1) != 0) == (value == "1")
                     }
                     "s" => {
                         let mut size = 0usize;
@@ -964,31 +1050,41 @@ unsafe fn check_module(state: *mut ffi::lua_State) -> Result<c_int> {
             }
         }
 
-        // The copied functions reached through the module, then the helpers reached through them,
-        // each verified unless the memo says they were.
+        // The copied functions reached through the module, each at `base + 1 +` its position,
+        // then (on a first match only) the helpers reached through them, each verified unless the
+        // memo says they were.
         let verify = |id: &str, index: c_int| -> bool {
             let mut hash = 0u64;
             known || (ffi::l3i_function_fingerprint(state, index, &mut hash) != 0 && Some(hash) == site.fingerprint(id))
         };
-        let mut slots: Vec<(&str, c_int)> = Vec::with_capacity(site.exports.len() + site.edges.len());
-        for (id, name) in &site.exports {
+        for (id, name) in site.exports() {
             push_field(state, 1, name);
             if !verify(id, -1) {
                 return Err(fail(&format!("the module's function '{name}' is not the summary's")));
             }
-            slots.push((id, ffi::lua_gettop(state)));
         }
+        let export_at = |id: &str| {
+            site.exports()
+                .position(|(export, _)| export == id)
+                .and_then(|k| c_int::try_from(k).ok())
+                .map(|k| base + 1 + k)
+        };
+        // Every function after the first, with its slot: the helpers are found only on a first match.
+        let mut others: Vec<c_int> = Vec::new();
         if !known {
+            others.extend((1..site.exports).filter_map(|k| c_int::try_from(k).ok()).map(|k| base + 1 + k));
             // Each holder's edges found by binary search, in the token's order; each function
             // placed once.
-            let mut edges = site.edges.clone();
+            let mut edges: Vec<(&str, c_int, &str)> = site.edges().collect();
             edges.sort_by_key(|(id, _, _)| *id);
+            let mut slots: Vec<(&str, c_int)> =
+                site.exports().zip(base + 1..).map(|((id, _), index)| (id, index)).collect();
             let mut placed: HashSet<&str> = slots.iter().map(|(id, _)| *id).collect();
             let mut at = 0;
             while at < slots.len() {
                 let (holder, index) = slots[at];
                 let from = edges.partition_point(|(id, _, _)| *id < holder);
-                for (_, upvalue, child) in edges[from..].iter().take_while(|(id, _, _)| *id == holder) {
+                for &(_, upvalue, child) in edges[from..].iter().take_while(|(id, _, _)| *id == holder) {
                     if !placed.insert(child) {
                         continue;
                     }
@@ -996,7 +1092,9 @@ unsafe fn check_module(state: *mut ffi::lua_State) -> Result<c_int> {
                     if !verify(child, -1) {
                         return Err(fail("a function the module's functions call is not the summary's"));
                     }
-                    slots.push((child, ffi::lua_gettop(state)));
+                    let slot = ffi::lua_gettop(state);
+                    slots.push((child, slot));
+                    others.push(slot);
                 }
                 at += 1;
             }
@@ -1004,11 +1102,11 @@ unsafe fn check_module(state: *mut ffi::lua_State) -> Result<c_int> {
 
         // Every global path a copy reads, read in the importer's environment and the module's.
         // The importer's differs per instance, so this is checked each time.
-        if !site.paths.is_empty() {
-            let Some(&(_, module_function)) = slots.first() else {
+        if site.paths > 0 {
+            if site.exports == 0 {
                 return Err(fail("the summary's paths have no function to read them for"));
-            };
-            ffi::lua_getfenv(state, module_function);
+            }
+            ffi::lua_getfenv(state, base + 1);
             let module_env = ffi::lua_gettop(state);
             let mut ar = std::mem::MaybeUninit::<ffi::lua_Debug>::zeroed();
             if ffi::lua_getinfo(state, 1, c"f".as_ptr(), ar.as_mut_ptr()) == 0 {
@@ -1016,17 +1114,15 @@ unsafe fn check_module(state: *mut ffi::lua_State) -> Result<c_int> {
             }
             ffi::lua_getfenv(state, -1);
             let importer_env = ffi::lua_gettop(state);
-            if !known {
-                for (_, index) in &slots[1..] {
-                    ffi::lua_getfenv(state, *index);
-                    let same = ffi::lua_rawequal(state, -1, module_env) != 0;
-                    ffi::lua_pop(state, 1);
-                    if !same {
-                        return Err(fail("the module's functions run in different environments"));
-                    }
+            for &index in &others {
+                ffi::lua_getfenv(state, index);
+                let same = ffi::lua_rawequal(state, -1, module_env) != 0;
+                ffi::lua_pop(state, 1);
+                if !same {
+                    return Err(fail("the module's functions run in different environments"));
                 }
             }
-            for path in &site.paths {
+            for path in site.paths() {
                 // `csrc/export_inlining.cpp` copies no function reading a longer path.
                 let mut buffer = [0u8; 256];
                 let path = unhex_into(path, &mut buffer).ok_or_else(|| fail("the summary token is malformed"))?;
@@ -1044,7 +1140,7 @@ unsafe fn check_module(state: *mut ffi::lua_State) -> Result<c_int> {
             // Every path reads the same: what they read through stays frozen from now on, for the
             // host too (`Table::set_read_only`, `set_read_only_field` refuse a sealed table), so
             // the copies may rely on it for as long as they live.
-            for path in &site.paths {
+            for path in site.paths() {
                 let mut buffer = [0u8; 256];
                 let path = unhex_into(path, &mut buffer).ok_or_else(|| fail("the summary token is malformed"))?;
                 read_path(state, importer_env, path, true);
@@ -1064,15 +1160,15 @@ unsafe fn check_module(state: *mut ffi::lua_State) -> Result<c_int> {
             ffi::lua_rawset(state, memo);
         }
 
-        // The module, then each bound value from its function's upvalue.
+        // The module, then each bound value from its exported function's upvalue.
         ffi::lua_pushvalue(state, 1);
-        for (id, upvalue) in &site.bound {
-            let Some(&(_, index)) = slots.iter().find(|(s, _)| s == id) else {
+        for (id, upvalue) in site.bound() {
+            let Some(index) = export_at(id) else {
                 return Err(fail("a value a copy binds has no function to take it from"));
             };
             ffi::lua_getupvalue(state, index, upvalue + 1);
         }
-        Ok(c_int::try_from(site.bound.len() + 1).unwrap_or(c_int::MAX))
+        Ok(c_int::try_from(site.bound + 1).unwrap_or(c_int::MAX))
     }
 }
 

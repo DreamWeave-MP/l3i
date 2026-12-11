@@ -803,7 +803,7 @@ std::string splice(Luau::ParseResult& result, Luau::AstNameTable& names, Luau::A
         locals += added;
 
         const Luau::Location at = site.stat->location;
-        std::string token = "l3i-exports 1\nspec " + hex(module.specifier) + "\nhash " + module.hash + "\n";
+        std::string token = "l3i-exports 2\nspec " + hex(module.specifier) + "\nhash " + module.hash + "\n";
         std::set<std::string> constants;
         for (Luau::AstExprIndexName* read : uses.reads)
             constants.insert(read->index.value);
@@ -817,16 +817,19 @@ std::string splice(Luau::ParseResult& result, Luau::AstNameTable& names, Luau::A
         std::vector<Luau::AstStat*> statements;
         const std::set<size_t> copied(order.begin(), order.end());
         bool parsed = true;
+        // Each kind of line in a section of its own, in this order, so the guard reads a kind
+        // without passing the others; within a kind, the order of `order`.
+        std::string fLines, vLines, uLines, pLines, bLines;
         for (size_t f : order)
         {
             const Function& function = module.functions[f];
-            token += function.exported ? "f " + function.id + " e " + function.name + "\n" : "f " + function.id + " h\n";
-            token += "v " + function.id + " " + function.fingerprint + " " + function.nups + " " + function.nparams + " " + function.vararg + "\n";
+            fLines += function.exported ? "f " + function.id + " e " + function.name + "\n" : "f " + function.id + " h\n";
+            vLines += "v " + function.id + " " + function.fingerprint + " " + function.nups + " " + function.nparams + " " + function.vararg + "\n";
             for (const auto& [upvalue, child] : function.edges)
                 if (auto dep = module.byId.find(child); dep != module.byId.end() && copied.count(dep->second))
-                    token += "u " + function.id + " " + upvalue + " " + child + "\n";
+                    uLines += "u " + function.id + " " + upvalue + " " + child + "\n";
             for (const auto& path : function.paths)
-                token += "p " + function.id + " " + path + "\n";
+                pLines += "p " + function.id + " " + path + "\n";
 
             // Placeholders are locals of the copy's own parse, then rebound.
             std::string text;
@@ -834,7 +837,7 @@ std::string splice(Luau::ParseResult& result, Luau::AstNameTable& names, Luau::A
             const auto bind = [&](const std::string& placeholder, const std::string& upvalue) {
                 Luau::AstLocal* local = allocator.alloc<Luau::AstLocal>(names.getOrAdd(placeholder.c_str()), at, nullptr, 0, 0, nullptr);
                 vars.push_back(local);
-                token += "b " + function.id + " " + upvalue + "\n";
+                bLines += "b " + function.id + " " + upvalue + "\n";
                 placeholders.push_back({placeholder, local});
             };
             for (const auto& [name, upvalue] : function.bound)
@@ -871,6 +874,7 @@ std::string splice(Luau::ParseResult& result, Luau::AstNameTable& names, Luau::A
         }
         if (!parsed)
             continue;
+        token += fLines + vLines + uLines + pLines + bLines;
 
         // The guard takes what `require` returned and hands back the module and the bound values.
         std::vector<Luau::AstExpr*> args{site.stat->values.data[0],
