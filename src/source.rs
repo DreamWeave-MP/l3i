@@ -55,6 +55,12 @@ pub trait LibraryMembers {
         let _ = (library, member);
         None
     }
+    /// What identifies these answers, for caches of what is compiled with them: two values with
+    /// one identity answer every query alike. `None`, the default, keys nothing: export-inlining
+    /// cache keys ([`crate::exports::cache_key`]) are then refused.
+    fn identity(&self) -> Option<u128> {
+        None
+    }
 }
 
 /// A constant the compiler may fold in place of a library member access.
@@ -268,7 +274,7 @@ pub fn lint_native_annotations(
 
 /// The environment a chunk is compiled for: what its lowering may take as stable
 /// (`csrc/surface_frontend.h`, `Bindings`; `src/seal.rs`).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Environment {
     /// Host initialization's, not sealed: no global is stable.
     Initialization,
@@ -279,6 +285,24 @@ pub(crate) enum Environment {
 impl Environment {
     /// What bytecode compiled for no runtime assumes: sealed, with Luau's standard libraries.
     pub(crate) const STANDARD: Environment = Environment::Sealed(crate::seal::Libraries::STANDARD);
+
+    /// The `sealed` and `libraries` arguments the compiler shims take for it.
+    pub(crate) fn bindings(self) -> (c_int, std::ffi::c_uint) {
+        match self {
+            Environment::Initialization => (0, 0),
+            Environment::Sealed(libraries) => (1, libraries.bits()),
+        }
+    }
+
+    /// The environment [`Environment::bindings`] gave these arguments for; `None` where they
+    /// name none.
+    pub(crate) fn from_bindings(sealed: c_int, libraries: std::ffi::c_uint) -> Option<Environment> {
+        match sealed {
+            0 if libraries == 0 => Some(Environment::Initialization),
+            1 => crate::seal::Libraries::from_bits(libraries).map(Environment::Sealed),
+            _ => None,
+        }
+    }
 }
 
 /// Compiles Luau source to bytecode. A compile error is returned as `Error::Runtime` carrying
@@ -366,6 +390,18 @@ fn compile_native(
     disassemble: bool,
     environment: Environment,
 ) -> Result<Vec<u8>> {
+    compile_with_exports(source, options, disassemble, environment, None).map(|(bytes, _)| bytes)
+}
+
+/// [`compile_native`], copying from the export `summaries` ([`crate::exports`]) where given;
+/// also returns the specifiers it copied from, hex-encoded, one per line.
+pub(crate) fn compile_with_exports(
+    source: &str,
+    options: &CompileOptions,
+    disassemble: bool,
+    environment: Environment,
+    summaries: Option<&str>,
+) -> Result<(Vec<u8>, String)> {
     // Several flags change emitted bytecode; standalone compilation must see the same policy
     // a Runtime would.
     crate::flags::initialize()?;
@@ -404,37 +440,60 @@ fn compile_native(
     let strings = CONSTANT_STRINGS.with(|strings| strings.borrow().len());
     let mut packed_types = Vec::new();
     let erased = c_array(&options.packed_types, &mut packed_types);
-    let (sealed, libraries) = match environment {
-        Environment::Initialization => (0, 0),
-        Environment::Sealed(libraries) => (1, libraries.bits()),
-    };
+    let (sealed, libraries) = environment.bindings();
+    let (mut used, mut used_size) = (ptr::null_mut(), 0usize);
     // SAFETY: every pointer in `raw` and `erased` outlives this call (the CStrings and the
-    // pointer arrays are locals of this function or borrowed from `options`).
-    // The C++ shim owns lowering, mapping, erasure and parsing and catches all compiler
-    // exceptions, reporting failure in-band.
+    // pointer arrays are locals of this function or borrowed from `options`), and `summaries`
+    // is borrowed for it. The C++ shim owns lowering, mapping, erasure and parsing and catches
+    // all compiler exceptions, reporting failure in-band.
     let bytecode = unsafe {
-        ffi::l3i_luau_compile_for(
-            source.as_ptr().cast(),
-            source.len(),
-            &mut raw,
-            erased,
-            &mut size,
-            c_int::from(disassemble),
-            sealed,
-            libraries,
-        )
+        match summaries {
+            Some(summaries) => ffi::l3i_luau_compile_exports(
+                source.as_ptr().cast(),
+                source.len(),
+                &mut raw,
+                erased,
+                summaries.as_ptr().cast(),
+                summaries.len(),
+                c_int::from(disassemble),
+                sealed,
+                libraries,
+                &mut used,
+                &mut used_size,
+                &mut size,
+            ),
+            None => ffi::l3i_luau_compile_for(
+                source.as_ptr().cast(),
+                source.len(),
+                &mut raw,
+                erased,
+                &mut size,
+                c_int::from(disassemble),
+                sealed,
+                libraries,
+            ),
+        }
     };
     if let Some(outer) = outer {
         ACTIVE_MEMBERS.with(|active| *active.borrow_mut() = outer);
         CONSTANT_STRINGS.with(|kept| kept.borrow_mut().truncate(strings));
     }
+    // SAFETY: a non-null list is `used_size` malloc'd bytes, ours to free.
+    let specifiers = if used.is_null() {
+        String::new()
+    } else {
+        let text =
+            String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(used.cast::<u8>(), used_size) }).into_owned();
+        unsafe { ffi::free(used.cast()) };
+        text
+    };
     if bytecode.is_null() {
         return Err(Error::runtime("Luau compiler returned no bytecode"));
     }
     // SAFETY: the selected compiler function returned `size` valid bytes, owned by us until `free`.
     let bytes = unsafe { std::slice::from_raw_parts(bytecode.cast::<u8>(), size) }.to_vec();
     unsafe { ffi::free(bytecode.cast()) };
-    Ok(bytes)
+    Ok((bytes, specifiers))
 }
 
 /// Loading chunks on the thread of any scope: a bound function's `Call`, a frame of a host

@@ -254,6 +254,53 @@ fn main() -> Result<()> {
 }
 ```
 
+## Export inlining
+
+A call into another module's table, `M.f(x)`, costs a lookup and a call Luau cannot inline. When
+the host knows which module each `require` returns, it can compile an importer with the
+module's **summary** instead: calls of the module's small exported functions become calls of
+private copies that Luau's `-O2` inlines, and reads of its `export const` values become literals.
+`l3i::exports` does this; it is opt-in per importer.
+
+```rust
+use l3i::exports::{ExportSummary, ExportsExtension};
+use l3i::extension::RuntimePlan;
+
+// The guard global importers call at each copied `require`.
+let plan = RuntimePlan::builder().extension(ExportsExtension).finalize()?;
+// Once per module revision, with the options the module compiles with.
+let summary = ExportSummary::new(module_source, &options)?;
+// The importer, as its `require` spells the specifier.
+let template = sandbox.load_template_with_exports_in(&scope, "main", importer_source, &[("reader", &summary)])?;
+```
+
+What changes, and what does not:
+
+- Each `require` stays where it was. Modules load once, in the same order, with the same errors.
+  The `require` is wrapped in a guard that checks the module it returned against the summary,
+  once per module table (and, for the global paths a copy reads, once per importer instance),
+  and returns it with the values the copies bind. Nothing is checked after that.
+- Copied are `export function`s with no closures, no `getfenv`/`setfenv` and at most 160 syntax
+  nodes, that read only their parameters, literal module locals, module locals never assigned
+  (bound from that module instance, so an importer instance keeps the instance its `require`
+  returned across a reload) and globals neither side assigns. Anything else stays a call.
+- `M.f` used as a value, a method call, and `M` passed anywhere are the module's own. An
+  importer that assigns `M` is compiled as it is without summaries; so is one with coverage on.
+- A copy raises what the original raises, with the same payload. Error positions, tracebacks and
+  stack depth are the importer's.
+- A copy of a `--!native` or `@native` function makes the function that calls it `@native`, since
+  the inlined body runs as its caller does.
+- Where the guard finds the module is not the summary's (a different revision, a table that is
+  not the frozen export table, a global that reads differently in the two environments), the
+  `require` raises "compile the importer again". `SpecializedChunk::is_current` and
+  `cache_key` let a cache find that out first: the key follows the summaries, not the module's
+  revision, so a private edit that leaves a summary the same keeps the importer's bytecode.
+
+On the spike's benchmark corpus, copies run as fast as the module's code pasted into the
+importer: the cursor reader from 32 to 3.4 ns, `vertexAt` from 21 to 7.8 ns, native. The
+importer's bytecode and its first run grow with the copies; `benches/export-inlining.md` has the
+measurements and the design.
+
 ## Luau's own sandbox
 
 `Runtime::sandbox_globals()` (also `sandbox_luau()`) is `luaL_sandbox`: every library table and

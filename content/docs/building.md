@@ -300,7 +300,7 @@ overrides the global `operator new`. **Never link it into the Rust host.**
 clang++ -std=c++17 -O1 -fuse-ld=lld -Wall -Wextra -Werror -pedantic \
   -isystem luau/Ast/include -isystem luau/Common/include \
   -isystem luau/Compiler/include -isystem luau/Bytecode/include -Icsrc \
-  csrc/compiler_failure_test.cpp csrc/bytecode.cpp csrc/surface_frontend.cpp csrc/surface_constructs.cpp csrc/surface_syntax.cpp \
+  csrc/compiler_failure_test.cpp csrc/bytecode.cpp csrc/export_inlining.cpp csrc/surface_frontend.cpp csrc/surface_constructs.cpp csrc/surface_syntax.cpp \
   csrc/source_map.cpp csrc/source_locations.cpp -Wl,--start-group \
   "$LUAU_OUT/libluaucompiler.a" "$LUAU_OUT/libluauast.a" \
   "$LUAU_OUT/libluaubytecode.a" "$LUAU_OUT/libluaucommon.a" \

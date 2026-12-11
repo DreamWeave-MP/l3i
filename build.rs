@@ -229,6 +229,7 @@ fn main() {
         .include(&compiler_include)
         .file("csrc/extra.cpp")
         .file("csrc/bytecode.cpp")
+        .file("csrc/export_inlining.cpp")
         .file("csrc/source_locations.cpp")
         .compile("l3iextra");
 

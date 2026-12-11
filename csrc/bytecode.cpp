@@ -2,6 +2,7 @@
 #include "Luau/BytecodeBuilder.h"
 #include "Luau/Compiler.h"
 #include "Luau/Parser.h"
+#include "export_inlining.h"
 #include "luacode.h"
 #include "source_locations.h"
 #include "surface_syntax.h"
@@ -498,7 +499,8 @@ std::string lintImpl(const char* source, size_t size, const lua_CompileOptions* 
     }
 }
 
-char* compileImpl(const char* source, size_t size, lua_CompileOptions* options, const char* const* erased, size_t* outsize, bool dump, const L3i::Surface::Bindings& bindings)
+char* compileImpl(const char* source, size_t size, lua_CompileOptions* options, const char* const* erased, size_t* outsize, bool dump,
+    const L3i::Surface::Bindings& bindings, std::string_view summaries = {}, std::string* used = nullptr)
 {
 
     if (!outsize)
@@ -528,6 +530,8 @@ char* compileImpl(const char* source, size_t size, lua_CompileOptions* options, 
             throw parsed.result.errors.front();
         if (!parsed.lowered.map.empty())
             L3i::Surface::orderLocalReads(parsed.result);
+        if (!summaries.empty() && used)
+            *used = L3i::Exports::splice(parsed.result, names, allocator, summaries);
         ErasePackedTypes erase(names, erased);
         if (erase.active())
             parsed.result.root->visit(&erase);
@@ -562,14 +566,15 @@ char* compileImpl(const char* source, size_t size, lua_CompileOptions* options, 
     return result;
 }
 
-char* compile(const char* source, size_t size, lua_CompileOptions* options, const char* const* erased, size_t* outsize, bool dump, const L3i::Surface::Bindings& bindings = {}) noexcept
+char* compile(const char* source, size_t size, lua_CompileOptions* options, const char* const* erased, size_t* outsize, bool dump,
+    const L3i::Surface::Bindings& bindings = {}, std::string_view summaries = {}, std::string* used = nullptr) noexcept
 {
     if (!outsize)
         return nullptr;
     *outsize = 0;
     try
     {
-        return compileImpl(source, size, options, erased, outsize, dump, bindings);
+        return compileImpl(source, size, options, erased, outsize, dump, bindings, summaries, used);
     }
     catch (...)
     {
@@ -608,6 +613,82 @@ extern "C" char* l3i_luau_compile_for(const char* source, size_t size, lua_Compi
     size_t* outsize, int dump, int sealed, unsigned libraries)
 {
     return compile(source, size, options, erased, outsize, dump != 0, {sealed != 0, libraries});
+}
+
+// `l3i_luau_compile_for` with the export summaries `summaries` (`src/exports.rs`): sets `*used`
+// to a malloc'd list of the specifiers it copied from, hex-encoded, one per line, `*usedSize`
+// bytes, or to null where it copied nothing.
+extern "C" char* l3i_luau_compile_exports(const char* source, size_t size, lua_CompileOptions* options, const char* const* erased,
+    const char* summaries, size_t summariesSize, int dump, int sealed, unsigned libraries, char** used, size_t* usedSize, size_t* outsize)
+{
+    *used = nullptr;
+    *usedSize = 0;
+    std::string specifiers;
+    char* bytecode;
+    try
+    {
+        bytecode = compile(source, size, options, erased, outsize, dump != 0, {sealed != 0, libraries},
+            std::string_view(summaries, summariesSize), &specifiers);
+    }
+    catch (...)
+    {
+        return nullptr;
+    }
+    if (bytecode && !specifiers.empty())
+    {
+        *used = static_cast<char*>(std::malloc(specifiers.size()));
+        if (!*used)
+        {
+            std::free(bytecode);
+            return nullptr;
+        }
+        std::memcpy(*used, specifiers.data(), specifiers.size());
+        *usedSize = specifiers.size();
+    }
+    return bytecode;
+}
+
+// What of the module `source`, lowered for the environment `l3i_luau_compile_for` describes with
+// `sealed` and `libraries`, may be copied (`L3i::Exports::candidates`), malloc'd, `*outsize`
+// bytes; a leading NUL and a message where it does not compile, null where even that fails.
+extern "C" char* l3i_export_candidates(const char* source, size_t size, int sealed, unsigned libraries, size_t* outsize)
+{
+    if (!outsize)
+        return nullptr;
+    *outsize = 0;
+    try
+    {
+        std::string out;
+        try
+        {
+            Luau::Allocator allocator;
+            Luau::AstNameTable names(allocator);
+            Parsed parsed = parseForCompile(std::string_view(source, size), names, allocator, {sealed != 0, libraries});
+            if (!parsed.result.errors.empty())
+                throw parsed.result.errors.front();
+            out = L3i::Exports::candidates(parsed.result, parsed.lowered.source, [&] {
+                L3i::Surface::remapLocations(parsed.result, parsed.lowered.map);
+            });
+        }
+        catch (const Luau::ParseError& error)
+        {
+            out = std::string(1, '\0') + ":" + std::to_string(error.getLocation().begin.line + 1) + ": " + error.what();
+        }
+        catch (const std::exception& error)
+        {
+            out = std::string(1, '\0') + error.what();
+        }
+        char* result = static_cast<char*>(std::malloc(out.size() + 1));
+        if (!result)
+            return nullptr;
+        std::memcpy(result, out.data(), out.size());
+        *outsize = out.size();
+        return result;
+    }
+    catch (...)
+    {
+        return nullptr;
+    }
 }
 
 // The native annotation lint (NativeAnnotationLint) over `source` compiled with `options` and
