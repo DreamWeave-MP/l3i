@@ -1103,7 +1103,7 @@ fn luau_assembly(path: &str) {
 #[cfg(target_os = "linux")]
 fn overhead() {
     use crate::counter::{Counter, PERF_COUNT_HW_CPU_CYCLES, PERF_COUNT_HW_INSTRUCTIONS, PERF_TYPE_HARDWARE};
-    use l3i::compute::{AdamW, Map, Pair, Reduce};
+    use l3i::compute::{AdamW, Map, Pair, Reduce, random};
     type Oracle<'a> = Box<dyn Fn(f64, f64, f64) -> f64 + 'a>;
     const CALLS: usize = 2000;
     let open = |config| Counter::open(PERF_TYPE_HARDWARE, config).expect("hardware counters");
@@ -1559,6 +1559,50 @@ fn overhead() {
             allocations as f64 / CALLS as f64
         );
     }
+    // Random fills: a mask for the layer's eight examples, and enough elements to say what one costs.
+    // A uniform element is its word's top bits exactly, and a normal one has the share of the normal
+    // curve below it that its word has of the words, by Abramowitz and Stegun's 7.1.26 for the error
+    // function, which is good to 1.5e-7.
+    let below = |z: f64| {
+        let x = z.abs() / std::f64::consts::SQRT_2;
+        let t = 1.0 / (1.0 + 0.327_591_1 * x);
+        let series =
+            t * (0.254_829_592 + t * (-0.284_496_736 + t * (1.421_413_741 + t * (-1.453_152_027 + t * 1.061_405_429))));
+        let tail = 0.5 * series * (-x * x).exp();
+        if z < 0.0 { tail } else { 1.0 - tail }
+    };
+    for (name, count, normal) in
+        [("uniform_96", 96, false), ("normal_96", 96, true), ("uniform_4096", 4096, false), ("normal_4096", 4096, true)]
+    {
+        let mut out = vec![0u8; count * 4];
+        let fill = |out: &mut [u8]| {
+            if normal { random::normal(out, 7, 3, 0.0, 1.0) } else { random::uniform(out, 7, 3, 0.0, 1.0) }.unwrap()
+        };
+        assert_eq!(fill(&mut out), 3 + count as u64 / 4);
+        for (at, got) in out.as_chunks::<4>().0.iter().map(|bytes| f32::from_le_bytes(*bytes)).enumerate() {
+            let block = 3 + at as u32 / 4;
+            let word = random::philox([block, 0, u32::from(normal), 0], [7, 0])[at % 4];
+            if normal {
+                let quota = (f64::from(word) + 0.5) / 4_294_967_296.0;
+                assert!((below(f64::from(got)) - quota).abs() <= 1.0e-6, "{name}: {got} for a share of {quota}");
+            } else {
+                assert_eq!(f64::from(got), f64::from(word >> 8) / 16_777_216.0, "{name}");
+            }
+        }
+        let mut body = || {
+            for _ in 0..CALLS {
+                black_box(fill(black_box(&mut out)));
+            }
+        };
+        let (c, i) = (median(&cycles, CALLS as f64, &mut body), median(&instructions, CALLS as f64, &mut body));
+        let before = crate::counting_alloc::ALLOCATIONS.load(Ordering::Relaxed);
+        body();
+        let allocations = crate::counting_alloc::ALLOCATIONS.load(Ordering::Relaxed) - before;
+        println!(
+            "{name:<22} cycles={c:<8.0} instructions={i:<8.0} allocations={:.1}",
+            allocations as f64 / CALLS as f64
+        );
+    }
     let runtime = host::runtime().unwrap();
     runtime
         .exec(
@@ -1672,6 +1716,8 @@ fn overhead() {
         ("dense and argmax 8x12x12", "denseBoth:runInto(o96, o8, a96, a144, a12)"),
         ("product dense argmax", "denseThree:runInto(p96, o96, o8, a96, a144, a12)"),
         ("descent step 8x12x12", "descent:runInto(o4, n144, n12, small96, classes, small144, small12)"),
+        ("uniform 96", "compute.uniform(o96, 7, 3)"),
+        ("normal 96", "compute.normal(o96, 7, 3)"),
         (
             "adamw step 8x12x12",
             "adam:runInto(o4, n144, m144, s144, n12, m12, s12, small96, classes, small144, small12, z144, z144, z12, z12, three)",

@@ -1403,6 +1403,65 @@ both betas zero, the step's number is not read and the program has no slot for i
 
 There is no schedule, no gradient clipping beyond `clamp`, and no optimizer but these.
 
+### Random fills
+
+Two functions fill a buffer of f32 with random values that are a function of a seed and a counter and
+of nothing else. There is no generator to create, to pass about or to share between threads, and the
+same call gives the same bytes on every machine.
+
+```luau
+local weights = buffer.create(12 * 12 * 4)
+local after = compute.normal(weights, seed, 0, 0, math.sqrt(2 / 12))   -- mean 0, deviation sqrt(2 / 12)
+
+local mask = buffer.create(8 * 12 * 4)
+compute.uniform(mask, seed, after + step * 24)                         -- from 0 up to 1, anew each step
+```
+
+| Call | Fills with | Gives |
+|---|---|---|
+| `compute.uniform(out, seed, counter, least?, most?)` | values spread evenly from `least`, 0 unless given, up to `most`, 1 unless given | the counter after the fill |
+| `compute.normal(out, seed, counter, mean?, deviation?)` | values from the normal distribution of this `mean`, 0 unless given, and standard `deviation`, 1 unless given | the counter after the fill |
+
+The generator is Philox4x32-10, from Salmon, Moraes, Dror and Shaw's "Parallel random numbers: as easy
+as 1, 2, 3", and its blocks are Random123's, checked against that library's published answers. The seed
+is its key. A counter names a block of four elements, so a fill of `n` elements reads the blocks from
+`counter` up to `counter + ceil(n / 4)`, which is the number it gives back: begin the next fill there
+and the two do not overlap. Element `i` depends only on the seed, on the block `counter + i // 4` and on
+its place in that block. Fills of whole blocks laid end to end are therefore one fill, whichever thread
+or runtime made each and in whatever order, and a part of a long fill can be made again alone.
+
+A seed and a counter are whole numbers that are not negative. A fill whose next counter would pass
+2^53, the last whole number a Luau number holds exactly, is refused, so a counter given back is always
+exact. A fill of one seed and counter is the same values every time: to draw anew, move the counter, as
+the mask above does with its step.
+
+`uniform` takes the top 24 bits of each 32-bit word, `u` from 0 up to but never 1 in steps of 2^-24, and
+gives `least + (most - least) * u` worked in f64 and rounded once. With the usual bounds every element
+is exact. No element is below `least` or above `most`; rounding can make one `most` itself where the
+bounds are far from zero for how far apart they are.
+
+`normal` gives `mean + deviation * z`, worked in f64 and rounded once, where `z` is the standard
+normal's quantile at the word's place among the 2^32, `(word + 0.5) / 2^32`. One word makes one element,
+so there is nothing to reject and no pair to keep. No `z` is further out than 6.338 either way, which is
+where the first and last words fall. The quantile is Wichura's algorithm AS 241 to sixteen digits. Its
+logarithm is this module's own, a fixed sequence of f64 operations, because a platform's `log` is not
+promised to round the same way everywhere. A `uniform` and a `normal` fill of the same seed and counter
+read different blocks, and are unrelated.
+
+Dropout is a mask filled for each step and read as an input:
+
+```luau
+local kept = x:where(compute.constant(keep):sub(mask), compute.constant(0)):scale(1 / keep)
+```
+
+Both functions refuse, with nothing written, a buffer that is not whole f32 elements, bounds that are
+out of order or not finite, and a deviation that is negative or not finite. From Rust they are
+`l3i::compute::random::{uniform, normal}` over bytes, with `philox` for a block itself; there a seed and
+a counter are each all 64 bits.
+
+There are no other distributions, no integers, no shuffle and no fill of a tensor: a tensor is made from
+the buffer once it is filled. This is not a source of secrets: use `bytes-crypto`'s `random` for keys.
+
 ### What is not bound
 
 - **Quantised kernels.** `l3i::compute::quantized` (int8 matrix times vector, int4 with group scales)

@@ -1,0 +1,85 @@
+# Planted bugs for the random fills: the block function, the counters, the uniform and normal fills, the
+# quantile, the logarithm and the binding (scripts/compute_mutate.jsl): labels containing "random: ".
+# No test binary died on a bug without naming a test.
+#
+# The run, at a1b2da3: of 76, 75 were caught by an assertion and none survived, the other being the
+# control.
+#
+# --- at a1b2da3 ---
+1 [control: comment only, must survive] control survived, as it must
+2 [random: philox stops a round short] asserted: a_uniform_fill_is_each_words_top_bits_in_order fills_are_the_same_bits_everywhere philox_gives_the_published_answers
+3 [random: philox's key grows before the first round] asserted: a_uniform_fill_is_each_words_top_bits_in_order fills_are_the_same_bits_everywhere philox_gives_the_published_answers
+4 [random: philox's key never grows] asserted: a_uniform_fill_is_each_words_top_bits_in_order fills_are_the_same_bits_everywhere philox_gives_the_published_answers
+5 [random: philox's multipliers change places] asserted: a_uniform_fill_is_each_words_top_bits_in_order fills_are_the_same_bits_everywhere philox_gives_the_published_answers
+6 [random: philox's key grows by the other word's step] asserted: a_uniform_fill_is_each_words_top_bits_in_order fills_are_the_same_bits_everywhere philox_gives_the_published_answers
+7 [random: philox's second product is of the second word] asserted: a_uniform_fill_is_each_words_top_bits_in_order fills_are_the_same_bits_everywhere fills_laid_end_to_end_are_one_fill philox_gives_the_published_answers long_fills_have_their_distributions_moments
+8 [random: philox's products change places] asserted: a_uniform_fill_is_each_words_top_bits_in_order fills_laid_end_to_end_are_one_fill fills_are_the_same_bits_everywhere philox_gives_the_published_answers long_fills_have_their_distributions_moments
+9 [random: philox mixes the key's words the other way about] asserted: a_uniform_fill_is_each_words_top_bits_in_order fills_are_the_same_bits_everywhere philox_gives_the_published_answers
+10 [random: philox leaves its fourth word out] asserted: a_uniform_fill_is_each_words_top_bits_in_order fills_are_the_same_bits_everywhere philox_gives_the_published_answers long_fills_have_their_distributions_moments
+11 [random: a value's high half is its low half] asserted: a_normal_fill_is_each_words_quantile_scaled_and_rounded_once a_uniform_fill_is_each_words_top_bits_in_order fills_are_the_same_bits_everywhere fills_laid_end_to_end_are_one_fill philox_gives_the_published_answers
+12 [random: a fill takes bytes that are not whole elements] asserted: a_fill_is_refused_with_nothing_written
+13 [random: a fill counts no block for what is left over] asserted: a_normal_fill_is_each_words_quantile_scaled_and_rounded_once a_fill_is_refused_with_nothing_written a_uniform_fill_is_each_words_top_bits_in_order fills_are_the_same_bits_everywhere fills_laid_end_to_end_are_one_fill
+14 [random: a fill counts a block too many] asserted: a_fill_is_refused_with_nothing_written a_uniform_fill_is_each_words_top_bits_in_order fills_laid_end_to_end_are_one_fill long_fills_have_their_distributions_moments
+15 [random: a counter past its end is its end] asserted: a_fill_is_refused_with_nothing_written
+16 [random: a fill's key is its seed's halves the other way about] asserted: a_normal_fill_is_each_words_quantile_scaled_and_rounded_once a_uniform_fill_is_each_words_top_bits_in_order fills_are_the_same_bits_everywhere
+17 [random: a fill's counter is its block's halves the other way about] asserted: a_normal_fill_is_each_words_quantile_scaled_and_rounded_once a_uniform_fill_is_each_words_top_bits_in_order fills_are_the_same_bits_everywhere
+18 [random: both kinds of fill read one block] asserted: a_normal_fill_is_each_words_quantile_scaled_and_rounded_once fills_laid_end_to_end_are_one_fill fills_are_the_same_bits_everywhere
+19 [random: the kind of a fill is its counter's fourth word] asserted: a_normal_fill_is_each_words_quantile_scaled_and_rounded_once fills_are_the_same_bits_everywhere
+20 [random: every block is the first] asserted: a_normal_fill_is_each_words_quantile_scaled_and_rounded_once a_uniform_fill_is_each_words_top_bits_in_order fills_laid_end_to_end_are_one_fill fills_are_the_same_bits_everywhere long_fills_have_their_distributions_moments
+21 [random: a block is three elements] asserted: a_normal_fill_is_each_words_quantile_scaled_and_rounded_once a_uniform_fill_is_each_words_top_bits_in_order fills_are_the_same_bits_everywhere fills_laid_end_to_end_are_one_fill long_fills_have_their_distributions_moments
+22 [random: a block's words are read last first] asserted: a_normal_fill_is_each_words_quantile_scaled_and_rounded_once a_uniform_fill_is_each_words_top_bits_in_order fills_are_the_same_bits_everywhere
+23 [random: elements are written high byte first] asserted: a_normal_fill_is_each_words_quantile_scaled_and_rounded_once a_uniform_fill_is_each_words_top_bits_in_order fills_are_the_same_bits_everywhere fills_laid_end_to_end_are_one_fill long_fills_have_their_distributions_moments
+24 [random: a fill gives back the counter it was given] asserted: a_fill_is_refused_with_nothing_written a_normal_fill_is_each_words_quantile_scaled_and_rounded_once a_uniform_fill_is_each_words_top_bits_in_order fills_are_the_same_bits_everywhere fills_laid_end_to_end_are_one_fill long_fills_have_their_distributions_moments
+25 [random: uniform takes bounds out of order] asserted: a_fill_is_refused_with_nothing_written
+26 [random: uniform refuses bounds that are equal] asserted: a_uniform_fill_is_each_words_top_bits_in_order
+27 [random: uniform takes a least that is not finite] asserted: a_fill_is_refused_with_nothing_written
+28 [random: uniform takes a most that is not finite] asserted: a_fill_is_refused_with_nothing_written
+29 [random: uniform reads a word's low bits] asserted: a_uniform_fill_is_each_words_top_bits_in_order fills_are_the_same_bits_everywhere
+30 [random: uniform reads 23 bits of a word] asserted: a_uniform_fill_is_each_words_top_bits_in_order fills_are_the_same_bits_everywhere long_fills_have_their_distributions_moments
+31 [random: uniform counts down from its most] asserted: a_uniform_fill_is_each_words_top_bits_in_order fills_are_the_same_bits_everywhere
+32 [random: uniform rounds its product before the sum] asserted: a_uniform_fill_is_each_words_top_bits_in_order fills_are_the_same_bits_everywhere
+33 [random: uniform's width is worked in f32] asserted: a_uniform_fill_is_each_words_top_bits_in_order
+34 [random: uniform reaches its most] asserted: a_uniform_fill_is_each_words_top_bits_in_order fills_are_the_same_bits_everywhere
+35 [random: uniform reads the normal fill's blocks] asserted: a_uniform_fill_is_each_words_top_bits_in_order fills_laid_end_to_end_are_one_fill fills_are_the_same_bits_everywhere
+36 [random: normal takes a deviation below zero] asserted: a_fill_is_refused_with_nothing_written
+37 [random: normal takes a mean that is not finite] asserted: a_fill_is_refused_with_nothing_written
+38 [random: normal takes a deviation that is not finite] asserted: a_fill_is_refused_with_nothing_written
+39 [random: normal reads the uniform fill's blocks] asserted: a_normal_fill_is_each_words_quantile_scaled_and_rounded_once fills_are_the_same_bits_everywhere fills_laid_end_to_end_are_one_fill
+40 [random: normal forgets its mean] asserted: a_normal_fill_is_each_words_quantile_scaled_and_rounded_once fills_are_the_same_bits_everywhere
+41 [random: normal forgets its deviation] asserted: a_normal_fill_is_each_words_quantile_scaled_and_rounded_once fills_are_the_same_bits_everywhere
+42 [random: normal rounds its quantile before it is scaled] asserted: a_normal_fill_is_each_words_quantile_scaled_and_rounded_once fills_are_the_same_bits_everywhere
+43 [random: a word's place is where its share begins] asserted: fills_are_the_same_bits_everywhere the_quantile_is_the_normal_distributions
+44 [random: the words are counted one short] asserted: fills_are_the_same_bits_everywhere the_quantile_is_the_normal_distributions
+45 [random: the quantile's middle ends sooner] asserted: fills_are_the_same_bits_everywhere
+46 [random: the quantile's middle reaches further] asserted: fills_are_the_same_bits_everywhere
+47 [random: the quantile's middle is measured from another edge] asserted: fills_are_the_same_bits_everywhere the_quantile_is_the_normal_distributions
+48 [random: the quantile's tails are measured from another start] asserted: fills_are_the_same_bits_everywhere the_quantile_is_the_normal_distributions long_fills_have_their_distributions_moments
+49 [random: the quantile's upper tail reads the share below it] asserted: fills_are_the_same_bits_everywhere the_quantile_is_the_normal_distributions long_fills_have_their_distributions_moments
+50 [random: the quantile's tails are both above] asserted: fills_are_the_same_bits_everywhere the_quantile_is_the_normal_distributions long_fills_have_their_distributions_moments
+51 [random: the quantile's middle ratio is upside down] asserted: fills_are_the_same_bits_everywhere the_quantile_is_the_normal_distributions long_fills_have_their_distributions_moments
+52 [random: the quantile's tail ratio is upside down] asserted: fills_are_the_same_bits_everywhere the_quantile_is_the_normal_distributions long_fills_have_their_distributions_moments
+53 [random: a polynomial is read from its highest term] asserted: a_normal_fill_is_each_words_quantile_scaled_and_rounded_once fills_are_the_same_bits_everywhere the_quantile_is_the_normal_distributions long_fills_have_their_distributions_moments
+54 [random: the middle's first coefficient is off in its fourteenth digit] asserted: fills_are_the_same_bits_everywhere
+55 [random: the tails' first coefficient is off in its twelfth digit] asserted: fills_are_the_same_bits_everywhere
+56 [random: the tails' last divisor is ten times itself] asserted: fills_are_the_same_bits_everywhere the_quantile_is_the_normal_distributions
+57 [random: the logarithm's exponent is one more] asserted: fills_are_the_same_bits_everywhere the_quantile_is_the_normal_distributions the_logarithm_is_the_platforms_to_a_few_units_in_the_last_place long_fills_have_their_distributions_moments
+58 [random: the logarithm does not bring its fraction near one] asserted: fills_are_the_same_bits_everywhere the_logarithm_is_the_platforms_to_a_few_units_in_the_last_place
+59 [random: the logarithm halves its fraction and keeps its exponent] asserted: fills_are_the_same_bits_everywhere the_quantile_is_the_normal_distributions the_logarithm_is_the_platforms_to_a_few_units_in_the_last_place long_fills_have_their_distributions_moments
+60 [random: the logarithm's series is not doubled] asserted: fills_are_the_same_bits_everywhere the_quantile_is_the_normal_distributions the_logarithm_is_the_platforms_to_a_few_units_in_the_last_place
+61 [random: the logarithm's series is a term short] asserted: the_logarithm_is_the_platforms_to_a_few_units_in_the_last_place
+62 [random: the logarithm's series is read from its highest term] asserted: fills_are_the_same_bits_everywhere the_logarithm_is_the_platforms_to_a_few_units_in_the_last_place the_quantile_is_the_normal_distributions
+63 [random: the logarithm's fraction less one is over the fraction] asserted: fills_are_the_same_bits_everywhere the_quantile_is_the_normal_distributions the_logarithm_is_the_platforms_to_a_few_units_in_the_last_place long_fills_have_their_distributions_moments
+64 [random: uniform by script has a least of one unless told] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+65 [random: uniform by script has a most of two unless told] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+66 [random: normal by script has a mean of one unless told] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+67 [random: normal by script has a deviation of two unless told] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+68 [random: uniform by script takes its counter for its seed] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+69 [random: normal by script takes its counter for its seed] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+70 [random: uniform by script takes its bounds the other way about] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+71 [random: normal by script takes its deviation for its mean] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+72 [random: a script's counter may pass 2^53] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+73 [random: a script is refused the counter 2^53 itself] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+74 [random: the last counter a script is given is 2^52] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+75 [random: a script's uniform fill is counted from nothing] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+76 [random: a script's normal fill is counted from nothing] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+of 76: 75 asserted, 0 rejected at compilation, 0 crashed, 0 survived, 1 control

@@ -22,6 +22,7 @@ pub mod kernels;
 pub mod lowering;
 pub mod math;
 pub mod program;
+pub mod random;
 #[cfg(feature = "compute-testing")]
 pub mod reference;
 pub mod storage;
