@@ -554,7 +554,6 @@ fn a_program_is_its_steps_by_name_and_its_outputs_by_step() {
 /// the failing one has made, every way a program runs.
 #[test]
 fn a_row_number_that_names_no_row_writes_no_output() {
-    use crate::compute::gather::NO_ROW;
     let domain = domain();
     let (t, numbers) = (slot(0, 4, 3, &domain), slot(1, 2, 1, &domain));
     // The first output is made before the gather or the scatter, which a later stage reads.
@@ -570,7 +569,7 @@ fn a_row_number_that_names_no_row_writes_no_output() {
                 let tensors = laid(&[(&values, 4, 3), (&[1.0, bad], 2, 1)], 1, false);
                 let views: Vec<View<'_>> = tensors.iter().map(Tensor::borrow).collect();
                 let refused = |ran: crate::Result<()>, how: &str| {
-                    assert!(ran.expect_err(how).to_string().contains(NO_ROW), "{how}");
+                    assert!(ran.expect_err(how).to_string().contains("a row number names no row"), "{how}");
                 };
                 let mut outs = untouched(&program);
                 refused(program.run_into_each(&views, &mut each(&mut outs), &budget, None), "by its own route");
