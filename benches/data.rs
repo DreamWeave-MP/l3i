@@ -573,7 +573,7 @@ const F32_OPS: [(&str, &str, &str); 14] = [
 
 /// What the specialization must not slow: other kinds, strided layouts, overlapping and in-place
 /// spans, and the receivers (Luau IR loops under jit, bound methods without it).
-const F32_CONTROLS: [(&str, &str); 55] = [
+const F32_CONTROLS: [(&str, &str); 56] = [
     ("receiver f32@8 countGt", "local K: dream_data_Kind_f32 = F8 local c = K:countGt(sa, 0, n, 0) return c"),
     ("receiver f32@8 min", "local K: dream_data_Kind_f32 = F8 local m = K:min(sa, 0, n) return m or 0"),
     ("receiver f32@8 sum", "local K: dream_data_Kind_f32 = F8 local t = K:sum(sa, 0, n) return t"),
@@ -629,6 +629,7 @@ const F32_CONTROLS: [(&str, &str); 55] = [
     ("jsl recognized f32 sum", "return sum[for v in a[1:n, 'f32'] => v]"),
     ("jsl recognized f32 count", "return #[for v in a[1:n, 'f32'] if v > 0 => v]"),
     ("jsl recognized f32 any", "return if any[for v in a[1:n, 'f32'] => v > 1000] then 1 else 0"),
+    ("jsl recognized f32 scaled sink", "into(out, 'f32')[for v in a[1:n, 'f32'] => v * 0.5] return n"),
     ("jsl recognized u8 count", "return #[for x in bytes[1:n] if x > 127 => x]"),
     ("receiver f32 selectGt", "local K: dream_data_Kind_f32 = F local s = K:selectGt(a, 0, n, 0, sel) return n"),
     ("receiver f64 min", "local K: dream_data_Kind_f64 = D local m = K:min(da, 0, n) return m or 0"),

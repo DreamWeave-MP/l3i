@@ -355,6 +355,7 @@ max[for x in buf[a:b] => x]                 -- U8:max(buf, a - 1, n)
 any[for x in buf[a:b] => x > 200]           -- U8:anyGt(buf, a - 1, n, 200)
 all[for x in buf[a:b] => x <= limit]        -- U8:allLe(buf, a - 1, n, limit)
 sum[for v in bodies[1:n, "f32@16"] => v]    -- F32_16:sum(bodies, 0, n)
+into(out, "f32")[for v in src[1:n, "f32"] => v * k]  -- data.scale(src, "f32", 0, n, k, out, 0)
 ```
 
 `U8` is the chunk's `dream_data_Kind_u8` receiver, annotated in the prelude, so under `jit`
@@ -367,7 +368,11 @@ same empty-pipeline error before the call, and `any`/`all` over a slice past the
 Recognition is narrow on purpose, because errors and evaluation order are effects. A lone leading
 slice generator; for `sum`, `min`, `max` and `#` a projection that is exactly the binding with at
 most one `binding <op> threshold` filter; for `any` and `all` no filter and a projection that is
-exactly such a comparison. The threshold is a number literal or a name the compiler has verified
+exactly such a comparison. A buffer sink is recognized when its source is a typed slice of the same
+`f32` or `f64` layout, with no filter, and the projection is exactly `binding * factor` or `factor * binding`; it runs on
+the data plane from 16 elements up, and only when every write fits, so a full destination is still
+filled before it raises. A NaN factor stays a loop. Other projections, `=> v * k + c` among them, stay loops: no package we
+looked at writes one that a data operation computes. The threshold or factor is a number literal or a name the compiler has verified
 to be a local, upvalue or parameter declared outside the comprehension, still guarded at run time
 with `typeof(limit) == "number"` so a non-number takes the scalar loop and raises exactly its
 comparison error. A global threshold stays a scalar loop: reading it once rather than per element
