@@ -2,11 +2,11 @@
 //! what is copied, that importers behave as they do without it, the guard, caching and reloads.
 
 use l3i::Runtime;
-#[cfg(feature = "jit")]
 use l3i::debug::DebugScope;
 use l3i::exports::{
     ExportSummary, ExportsExtension, SpecializedChunk, cache_key, compile_with_exports, disassemble_with_exports,
 };
+#[cfg(feature = "jit")]
 use l3i::extension::NativeCodePolicy;
 use l3i::extension::{RuntimePlan, RuntimePolicy};
 #[cfg(feature = "jit")]
