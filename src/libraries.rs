@@ -94,6 +94,10 @@ impl Runtime {
                 frame.push_string(library.global_name())?;
                 frame.raising(2, 0, |state| {
                     ffi::lua_call(state, 1, 0);
+                    // Opening the library made a new metatable, so nothing is in the way.
+                    if matches!(library, Library::Vector) {
+                        let _ = crate::vector_writer::install(state);
+                    }
                     0
                 })
             }

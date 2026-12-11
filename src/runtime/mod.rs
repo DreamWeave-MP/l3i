@@ -484,16 +484,19 @@ impl Runtime {
         &self.debug_roots
     }
 
-    /// Opens every Luau standard library (`luaL_openlibs`). Idempotent in effect; call once.
+    /// Opens every Luau standard library (`luaL_openlibs`), and gives vectors their `writef32x3`
+    /// ([`crate::vector_writer`]). Idempotent in effect; call once.
     ///
     /// # Errors
     /// Running out of memory, under the runtime's memory limit or the system's.
     pub fn open_standard_libraries(&self) -> Result<()> {
-        // SAFETY: live main thread at host level; openlibs raises only on out of memory, which
-        // the protected call turns into `Err`.
+        // SAFETY: live main thread at host level; openlibs and the writer raise only on out of
+        // memory, which the protected call turns into `Err`. Opening the vector library made a
+        // new metatable, so nothing is in the writer's way.
         unsafe {
             crate::raw::protect::protected_call(self.state, 0, 0, |state| {
                 ffi::luaL_openlibs(state);
+                let _ = crate::vector_writer::install(state);
                 0
             })
         }

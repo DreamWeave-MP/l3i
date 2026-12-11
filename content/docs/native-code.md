@@ -212,7 +212,7 @@ The hook sets in the crate:
 
 | Hook set | Lowers |
 |---|---|
-| `native_code::vector_buffer::VectorBufferWriter` | `vector:writef32x3(buffer, offset)` to three native f32 stores; part of the default hook set. Its interpreter half, `Runtime::install_vector_buffer_writer()`, installs the `__namecall` shim on Luau's vector metatable with exactly the semantics of three `buffer.writef32` calls, and is where a failed guard lands |
+| `native_code::vector_buffer::VectorBufferWriter` | `vector:writef32x3(buffer, offset)` to three native f32 stores; part of the default hook set. Its interpreter half, which every runtime has, is behind the `__index` of Luau's vector metatable, with exactly the semantics of three `buffer.writef32` calls, and is where a failed guard lands |
 | `quat::lowering::Lowering` | `dream_quat_Math`'s `rotate`, `mul`, `slerp`, `fromXYZW`, `key`, `keyRotation`, `keyFlags`: light userdata loads and kind checks, double arithmetic, vector, number or light userdata stores, no C call |
 | `raster::lowering::ColorMath` | `dream_raster_Math`'s color arithmetic in both widths |
 | `bytes::lowering::ByteMath` | `dream_bytes_Math`'s 16-, 24-, 32- and 64-bit integer reads and writes (the 64-bit ones as `Bits64`): a tag check, Luau's own bounds check, one load or store, and a byte swap for the big-endian forms |
