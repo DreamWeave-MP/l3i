@@ -931,14 +931,48 @@ mod tests {
     }
     /// The scales multiply each other first. Ordinary values can't show it, because an f64 rounding
     /// difference almost never survives conversion to f32, but scales that only fit once they have
-    /// met each other can.
+    /// met each other can. Rows shorter than sixteen and rows longer take different paths, on each set
+    /// of instructions.
     #[test]
     fn the_scales_multiply_each_other_first() {
-        let mut out = [f32::NAN];
-        matvec(&[-128], &[-128], &[1e305], 1e-305, &mut out).unwrap();
-        assert!((out[0] - 16384.0).abs() < 0.01, "applied one at a time this overflows: {}", out[0]);
-        matvec(&[-128], &[-128], &[1e-305], 1e-20, &mut out).unwrap();
-        assert_eq!(out[0], 0.0, "the product underflows to zero at f32, as it should");
+        for columns in [1usize, 17] {
+            let mut row = vec![0i8; columns];
+            row[0] = -128;
+            for isa in isas() {
+                let mut out = [f32::NAN];
+                matvec_with(&row, &row, &[1e305], 1e-305, &mut out, isa).unwrap();
+                assert!((out[0] - 16384.0).abs() < 0.01, "{columns} {isa:?}: one at a time overflows: {}", out[0]);
+                matvec_with(&row, &row, &[1e-305], 1e-20, &mut out, isa).unwrap();
+                assert_eq!(out[0], 0.0, "{columns} {isa:?}: the product underflows to zero at f32, as it should");
+            }
+        }
+    }
+    /// A scale of zero, one whose product with the activation scale overflows, and an activation scale of
+    /// zero are each refused, among valid scales and wherever they stand, with nothing written.
+    #[test]
+    fn a_zero_scale_or_an_overflowing_product_is_refused_and_writes_nothing() {
+        for bad in [0.0, -0.0, 1e300] {
+            for at in [0usize, 3, 8] {
+                let mut scales = [1.0f64; 9];
+                scales[at] = bad;
+                for isa in isas() {
+                    let mut out = [7.0f32; 9];
+                    assert!(matvec_with(&[1i8; 9], &[1], &scales, 1e10, &mut out, isa).is_err(), "{bad} at {at}");
+                    let groups = Groups { rows: 1, scales: &scales };
+                    assert!(
+                        matvec_i4_with(&[1u8; 9], &[1], groups, 1e10, &mut out, isa).is_err(),
+                        "int4 {bad} at {at}"
+                    );
+                    assert_eq!(out, [7.0; 9], "{bad} at {at}: nothing written");
+                }
+            }
+        }
+        for isa in isas() {
+            let mut out = [7.0f32];
+            assert!(matvec_with(&[1], &[1], &[1.0], 0.0, &mut out, isa).is_err());
+            assert!(matvec_i4_with(&[1], &[1], Groups { rows: 1, scales: &[1.0] }, 0.0, &mut out, isa).is_err());
+            assert_eq!(out, [7.0]);
+        }
     }
     /// Results a f32 can't tell from the exact product, for scales that aren't powers of two.
     #[test]
