@@ -140,6 +140,5 @@ pub mod reduction;
 /// The `@dream/compute` extension.
 pub mod script;
 
-/// Experimental exact-accumulation int8 primitives.
-#[cfg(feature = "compute-testing")]
+/// Exact-accumulation int8 and int4 matrix-vector kernels, bound to Luau over buffers.
 pub mod quantized;
