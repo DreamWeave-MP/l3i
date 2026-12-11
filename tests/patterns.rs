@@ -837,10 +837,16 @@ fn data_plane_availability_never_changes_a_pattern_pipeline() {
 /// pattern comprehensions, nested ones, and statement loops beside them compile in linear time.
 #[test]
 fn many_loop_patterns_compile_in_linear_time() {
+    // Each in a block of its own: thousands of locals shadowing each other in one scope, each
+    // followed by a loop, compile in quadratic time in Luau's own compiler (plain Luau does too),
+    // which would be measured instead of the frontend.
     for (name, line) in [
-        ("pattern comprehensions", "local a = [for {x} in t => x]\n"),
-        ("nested pattern comprehensions", "local a = [for {x} in t => [for {y} in x => y]]\n"),
-        ("pattern comprehensions beside statement loops", "local a = [for {x} in t => x]\nfor {y} in t do end\n"),
+        ("pattern comprehensions", "do local a = [for {x} in t => x] end\n"),
+        ("nested pattern comprehensions", "do local a = [for {x} in t => [for {y} in x => y]] end\n"),
+        (
+            "pattern comprehensions beside statement loops",
+            "do local a = [for {x} in t => x] end\nfor {y} in t do end\n",
+        ),
     ] {
         crate::dialect::compiles_in_linear_time(name, &line.repeat(500), &line.repeat(4_000));
     }
