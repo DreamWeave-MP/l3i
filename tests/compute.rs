@@ -261,6 +261,7 @@ fn run() -> l3i::Result<()> {
     runtime.exec(include_str!("compute/elementwise.jsl"))?;
     runtime.exec(include_str!("compute/outputs.jsl"))?;
     runtime.exec(include_str!("compute/gradients.jsl"))?;
+    runtime.exec(include_str!("compute/training.jsl"))?;
     #[cfg(feature = "jit")]
     assert!(runtime.native_code().unwrap().execution_stats(&runtime.stack()).regular_blocks_executed > 0);
     runtime.collect_garbage();

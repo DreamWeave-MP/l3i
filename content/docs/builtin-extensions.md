@@ -1331,7 +1331,77 @@ passes back by `gather`; a number that names no row fails the run, as it fails a
 value itself. `rmsNorm` and `layerNorm` pass back through the f32 nearest to their epsilon. Where an
 operand is a NaN or an infinity, the gradient is whatever the formula's arithmetic gives.
 
-There are no optimizers or losses here yet: a step is written out, as above.
+### Losses and optimizer steps
+
+```luau
+local scores = x:matmul(w):add(b)
+local loss = scores:crossEntropy(t)
+local gw, gb = loss:gradient(w, b)
+
+local step, rate = compute.slot(8, 1, 1), compute.constant(0.001)
+local nextW, nextMw, nextSw = w:adamw(gw, mw, sw, step, rate)
+local nextB, nextMb, nextSb = b:adamw(gb, mb, sb, step, rate)
+local train = compute.compile(loss, nextW, nextMw, nextSw, nextB, nextMb, nextSb)
+```
+
+A loss or a step is an expression written from the operations above, so it fuses, has a gradient and,
+under `compile`, is the same bits on every CPU. Nothing is held between steps: a step takes the weight
+and what its optimizer remembers as expressions and gives the next of each. One program gives them
+all as outputs, and the caller gives them back as inputs the next time, in two sets of buffers that
+take turns, since an output may not overlap an input.
+
+| Call | Gives |
+|---|---|
+| `scores:crossEntropy(targets)` | the mean over rows of each row's cross-entropy, one element |
+| `scores:logisticLoss(labels)` | the mean over every element of `softplus(score) - score * label`, one element |
+| `values:meanSquaredError(targets)` | the mean over every element of the squared difference, one element |
+| `x:softplus()` | `log(1 + e^x)` of each element |
+| `weight:sgd(gradient, rate)` | `weight - rate * gradient` |
+| `weight:momentum(gradient, velocity, rate, momentum)` | the next weight and the next velocity |
+| `weight:adamw(gradient, first, second, step, rate, decay?, beta1?, beta2?, epsilon?)` | the next weight and the next two means |
+
+Each loss takes its second operand in the shape of its first, and each step its gradient and what it
+remembers in the shape of the weight. A mean over every element is the mean of each row, then the
+mean of those.
+
+A row's cross-entropy is the sum over its columns of the target times what the score is short of
+the log of the sum of e to the row's scores. A row of targets that sum to one, a class or chances,
+is weighed whole; a row of zeros counts for nothing, though it is still one of the rows the mean is
+over; a row may be weighed more or less by scaling its targets.
+
+`softplus` is worked as `x / 2 + |x| / 2 + log(1 + e^-|x|)`. It does not overflow for a large score.
+Far below zero, where the answer is less than an f32's rounding of one, it gives zero. Its gradient
+is the sigmoid everywhere, the half at zero included. `logisticLoss` is the loss of Bradley and Terry's
+model when the score is the difference of two strengths and the label says which won:
+
+```luau
+local strengths = compute.slot(0, players, 1)
+local loss = strengths:gather(first):sub(strengths:gather(second)):logisticLoss(firstWon)
+local next, mean, square = strengths:adamw(loss:gradient(strengths), m, s, step, rate, 0)
+```
+
+The rate is an expression of one element: `compute.constant(0.05)`, or a slot of one element for a
+rate that changes without compiling again. The steps are these, in f32 as written:
+
+```
+momentum   velocity' = momentum * velocity + gradient
+           weight'   = weight - rate * velocity'
+
+adamw      first'  = beta1 * first  + (1 - beta1) * gradient
+           second' = beta2 * second + (1 - beta2) * gradient^2
+           weight' = weight - rate * ((first' / (1 - beta1^step))
+                                      / (sqrt(second' / (1 - beta2^step)) + epsilon)
+                                      + decay * weight)
+```
+
+`step` is an expression of one element holding the number of this step, counted from one, which an
+f32 holds exactly to 16,777,216. The means begin at zero. `decay` is 0.01, `beta1` 0.9, `beta2`
+0.999 and `epsilon` 1e-8 unless given, and a `nil` among them is the usual one. `1 - beta^step` is
+worked from a hyperbolic tangent, `-2 t / (1 - t)` for `t = tanh(step * log(beta) / 2)`, so that it
+does not cancel in the first steps, where `beta^step` is near one. With nothing of either mean kept,
+both betas zero, the step's number is not read and the program has no slot for it.
+
+There is no schedule, no gradient clipping beyond `clamp`, and no optimizer but these.
 
 ### What is not bound
 

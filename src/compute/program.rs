@@ -2674,5 +2674,42 @@ fn materialization_boundaries(steps: &[Step], given: &[bool]) -> Vec<bool> {
             materialized[id] = true;
         }
     }
+    // A smaller value that a loop repeats is worked for every element that reads it, which costs
+    // nothing to speak of unless it takes an exponential or a logarithm: then it is worked once, as a
+    // stage of its own. `varies` is whether a step reads any input, since what does not is folded to
+    // a constant and is no stage; `dear` is whether a loop that ends at the step would work one of
+    // those functions, itself or in what it does not read from a stage.
+    let elementwise = |op: &Instruction| {
+        matches!(
+            op,
+            Instruction::Add(..)
+                | Instruction::Mul(..)
+                | Instruction::Relu(_)
+                | Instruction::Pair(..)
+                | Instruction::Map(..)
+                | Instruction::Clamp(..)
+                | Instruction::Keep(..)
+        )
+    };
+    let (mut varies, mut dear) = (vec![false; steps.len()], vec![false; steps.len()]);
+    for (id, step) in steps.iter().enumerate() {
+        if !elementwise(&step.op) {
+            varies[id] = !matches!(step.op, Instruction::Constant(_));
+            continue;
+        }
+        let read = step.op.reads();
+        for operand in read.into_iter().flatten() {
+            let smaller = steps[operand].shape.dims() != step.shape.dims();
+            if smaller && elementwise(&steps[operand].op) && varies[operand] && dear[operand] {
+                materialized[operand] = true;
+            }
+        }
+        varies[id] = read.into_iter().flatten().any(|operand| varies[operand]);
+        let costly = matches!(
+            step.op,
+            Instruction::Map(Map::Exp | Map::Log | Map::Sigmoid | Map::Tanh | Map::Silu | Map::Gelu, _)
+        );
+        dear[id] = costly || read.into_iter().flatten().any(|operand| !materialized[operand] && dear[operand]);
+    }
     materialized
 }

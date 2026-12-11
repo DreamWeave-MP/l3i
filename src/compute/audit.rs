@@ -916,6 +916,13 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
             // A column for every column of the output is laid out an element at a time, whether it is
             // an input or a stage's result.
             ("a column addend", product.add(&matrix(2, m, 1)).unwrap(), vec![mk, kn, Shape::Matrix(m, 1)], true),
+            // A row's tangent is a stage of its own before the loop that repeats it.
+            (
+                "a product and a row's tangent",
+                product.add(&matrix(2, 1, n).map(Map::Tanh).unwrap()).unwrap(),
+                vec![mk, kn, row],
+                true,
+            ),
             (
                 "a product about its rows' means",
                 product.pair(Pair::Sub, &product.reduce(Reduce::Mean).unwrap()).unwrap(),
@@ -1157,7 +1164,7 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
         }
     }
     if every_product_kept {
-        assert_eq!((kept_once, charged_once), (3 * (10 * 38 + 1 + 1 + 1), 3 * (10 * 34 + 1 + 1 + 1)));
+        assert_eq!((kept_once, charged_once), (3 * (10 * 39 + 1 + 1 + 1), 3 * (10 * 35 + 1 + 1 + 1)));
     }
 }
 

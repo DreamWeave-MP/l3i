@@ -1,0 +1,101 @@
+# Planted bugs for the losses, the steps of the optimizers and their binding, and for the planner's
+# rule that a smaller value taking an exponential is worked once, before the loop that repeats it
+# (scripts/compute_mutate.jsl): labels containing "training: " and "smaller: ". No test binary died on
+# a bug without naming a test.
+#
+# The run, at 5ccae91: of 91, 90 were caught by an assertion and none survived, the other being the
+# control. 81 are of the losses, the steps and their binding, and nine of the planner's rule.
+#
+# --- at 5ccae91 ---
+1 [control: comment only, must survive] control survived, as it must
+2 [smaller: whatever a loop repeats gets a stage] asserted: every_three_steps_in_one_loop_match_the_steps_one_at_a_time polynomials_led_by_a_product_and_a_sum_match_their_steps a_smaller_value_that_takes_an_exponential_is_worked_once sums_of_two_products_match_their_steps
+3 [smaller: a value of the loop's own shape gets a stage] asserted: a_smaller_value_that_takes_an_exponential_is_worked_once
+4 [smaller: a constant's exponential gets a stage] asserted: a_smaller_value_that_takes_an_exponential_is_worked_once
+5 [smaller: no function is dear] asserted: a_smaller_value_that_takes_an_exponential_is_worked_once
+6 [smaller: what reads a stage's result is as dear as the stage] asserted: a_smaller_value_that_takes_an_exponential_is_worked_once
+7 [smaller: every loop varies] asserted: a_smaller_value_that_takes_an_exponential_is_worked_once
+8 [smaller: an input does not vary] asserted: a_smaller_value_that_takes_an_exponential_is_worked_once
+9 [smaller: a tangent is not dear] asserted: a_smaller_value_that_takes_an_exponential_is_worked_once
+10 [smaller: an exponential is not dear] asserted: a_smaller_value_that_takes_an_exponential_is_worked_once
+11 [training: softplus is a relu and its tail] asserted: each_loss_is_its_formula_and_has_its_slope
+12 [training: softplus forgets its tail] asserted: each_loss_is_its_formula_and_has_its_slope
+13 [training: softplus's tail grows with the element] asserted: each_loss_is_its_formula_and_has_its_slope
+14 [training: softplus takes the log of e alone] asserted: each_loss_is_its_formula_and_has_its_slope
+15 [training: a row's mean is its sum] asserted: each_loss_is_its_formula_and_has_its_slope
+16 [training: a column's mean is its sum] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit each_loss_is_its_formula_and_has_its_slope a_network_trained_by_adamw_is_the_same_bits_everywhere
+17 [training: a matrix's mean is the mean of its rows' sums] asserted: each_loss_is_its_formula_and_has_its_slope
+18 [training: a matrix's mean is the sum of its rows' means] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit each_loss_is_its_formula_and_has_its_slope
+19 [training: crossEntropy takes the log of sums from the score] asserted: each_loss_is_its_formula_and_has_its_slope a_network_trained_by_adamw_is_the_same_bits_everywhere
+20 [training: crossEntropy weighs every class alike] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit a_network_trained_by_adamw_is_the_same_bits_everywhere each_loss_is_its_formula_and_has_its_slope
+21 [training: crossEntropy takes the greatest score for the log of sums] asserted: a_network_trained_by_adamw_is_the_same_bits_everywhere each_loss_is_its_formula_and_has_its_slope
+22 [training: crossEntropy takes targets of any shape that repeats] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit
+23 [training: logisticLoss forgets the label] asserted: each_loss_is_its_formula_and_has_its_slope
+24 [training: logisticLoss adds the score times the label] asserted: each_loss_is_its_formula_and_has_its_slope
+25 [training: logisticLoss takes labels of any shape that repeats] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit
+26 [training: meanSquaredError does not square] asserted: each_loss_is_its_formula_and_has_its_slope
+27 [training: meanSquaredError takes targets of any shape that repeats] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit
+28 [training: sgd climbs] asserted: each_optimizer_follows_its_recurrence
+29 [training: sgd forgets its rate] asserted: each_optimizer_follows_its_recurrence
+30 [training: sgd takes a gradient of any shape that repeats] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit
+31 [training: sgd takes a rate of any shape] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit
+32 [training: momentum keeps none of its velocity] asserted: each_optimizer_follows_its_recurrence
+33 [training: momentum scales the gradient and keeps the velocity whole] asserted: each_optimizer_follows_its_recurrence
+34 [training: momentum moves the weight by the gradient alone] asserted: each_optimizer_follows_its_recurrence
+35 [training: momentum gives back the velocity it was given] asserted: each_optimizer_follows_its_recurrence
+36 [training: momentum keeps less than nothing] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit
+37 [training: momentum keeps without bound] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit
+38 [training: momentum takes a gradient of any shape that repeats] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit
+39 [training: momentum takes a velocity of any shape that repeats] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit
+40 [training: momentum takes a rate of any shape] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit
+41 [training: adamw's first mean takes the gradient whole] asserted: each_optimizer_follows_its_recurrence a_network_trained_by_adamw_is_the_same_bits_everywhere
+42 [training: adamw's second mean is of the gradient unsquared] asserted: each_optimizer_follows_its_recurrence a_network_trained_by_adamw_is_the_same_bits_everywhere
+43 [training: adamw keeps the first mean by the second's part] asserted: a_network_trained_by_adamw_is_the_same_bits_everywhere each_optimizer_follows_its_recurrence
+44 [training: adamw keeps the second mean by the first's part] asserted: each_optimizer_follows_its_recurrence a_network_trained_by_adamw_is_the_same_bits_everywhere
+45 [training: adamw makes up the second mean by the first's part] asserted: a_network_trained_by_adamw_is_the_same_bits_everywhere each_optimizer_follows_its_recurrence
+46 [training: adamw makes up the first mean by the second's part] asserted: a_network_trained_by_adamw_is_the_same_bits_everywhere each_optimizer_follows_its_recurrence
+47 [training: adamw does not make up the first mean] asserted: a_network_trained_by_adamw_is_the_same_bits_everywhere each_optimizer_follows_its_recurrence
+48 [training: adamw does not make up the second mean] asserted: a_network_trained_by_adamw_is_the_same_bits_everywhere each_optimizer_follows_its_recurrence
+49 [training: adamw's epsilon is under the root] asserted: a_network_trained_by_adamw_is_the_same_bits_everywhere each_optimizer_follows_its_recurrence
+50 [training: adamw forgets its epsilon] asserted: a_network_trained_by_adamw_is_the_same_bits_everywhere each_optimizer_follows_its_recurrence
+51 [training: adamw forgets its decay] asserted: each_optimizer_follows_its_recurrence a_network_trained_by_adamw_is_the_same_bits_everywhere
+52 [training: adamw decays by the gradient] asserted: a_network_trained_by_adamw_is_the_same_bits_everywhere each_optimizer_follows_its_recurrence
+53 [training: adamw's decay grows the weight] asserted: each_optimizer_follows_its_recurrence a_network_trained_by_adamw_is_the_same_bits_everywhere
+54 [training: adamw forgets its rate] asserted: a_network_trained_by_adamw_is_the_same_bits_everywhere each_optimizer_follows_its_recurrence
+55 [training: adamw gives its means the other way about] asserted: each_optimizer_follows_its_recurrence a_network_trained_by_adamw_is_the_same_bits_everywhere
+56 [training: adamw climbs] asserted: a_network_trained_by_adamw_is_the_same_bits_everywhere each_optimizer_follows_its_recurrence
+57 [training: adamw's log is not halved] asserted: each_optimizer_follows_its_recurrence a_network_trained_by_adamw_is_the_same_bits_everywhere
+58 [training: what a mean is short of has the wrong sign] asserted: a_network_trained_by_adamw_is_the_same_bits_everywhere each_optimizer_follows_its_recurrence
+59 [training: what a mean is short of is over one and the tangent] asserted: a_network_trained_by_adamw_is_the_same_bits_everywhere each_optimizer_follows_its_recurrence
+60 [training: a mean of which nothing is kept reads the step] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+61 [training: adamw keeps the whole of a mean] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit
+62 [training: adamw takes any part for its second mean] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit
+63 [training: adamw takes any part for its first mean] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit
+64 [training: adamw takes an epsilon below zero] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit
+65 [training: adamw takes a decay below zero] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit
+66 [training: adamw takes an epsilon without bound] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit
+67 [training: adamw takes a decay without bound] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit
+68 [training: adamw takes a gradient of any shape that repeats] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit
+69 [training: adamw takes a first mean of any shape that repeats] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit
+70 [training: adamw takes a second mean of any shape that repeats] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit
+71 [training: adamw takes a step of any shape] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit
+72 [training: adamw takes a rate of any shape] asserted: a_loss_or_a_step_is_refused_where_its_operands_do_not_fit
+73 [training: the usual decay is a tenth] asserted: a_network_trained_by_adamw_is_the_same_bits_everywhere
+74 [training: the usual first part kept is eight tenths] asserted: a_network_trained_by_adamw_is_the_same_bits_everywhere
+75 [training: the usual second part kept is 99 hundredths] asserted: a_network_trained_by_adamw_is_the_same_bits_everywhere
+76 [training: the usual epsilon is a thousandth] asserted: a_network_trained_by_adamw_is_the_same_bits_everywhere
+77 [training: momentum by script gives the velocity first] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+78 [training: sgd by script steps the gradient] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+79 [training: softplus by script is a relu] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+80 [training: crossEntropy by script is the logistic loss] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+81 [training: logisticLoss by script is the squared error] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+82 [training: meanSquaredError by script is the cross-entropy] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+83 [training: adamw by script takes one setting for a part kept] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+84 [training: adamw by script takes two settings the other way about] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+85 [training: adamw by script takes its third setting for the epsilon] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+86 [training: adamw by script takes its last two settings the other way about] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+87 [training: adamw by script takes settings past its four] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+88 [training: adamw by script decays nothing unless told] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+89 [training: adamw by script keeps nothing of its first mean unless told] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+90 [training: adamw by script keeps nothing of its second mean unless told] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+91 [training: adamw by script has an epsilon of one unless told] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+of 91: 90 asserted, 0 rejected at compilation, 0 crashed, 0 survived, 1 control

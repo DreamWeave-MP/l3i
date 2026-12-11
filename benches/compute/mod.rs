@@ -1103,7 +1103,7 @@ fn luau_assembly(path: &str) {
 #[cfg(target_os = "linux")]
 fn overhead() {
     use crate::counter::{Counter, PERF_COUNT_HW_CPU_CYCLES, PERF_COUNT_HW_INSTRUCTIONS, PERF_TYPE_HARDWARE};
-    use l3i::compute::{Map, Pair, Reduce};
+    use l3i::compute::{AdamW, Map, Pair, Reduce};
     type Oracle<'a> = Box<dyn Fn(f64, f64, f64) -> f64 + 'a>;
     const CALLS: usize = 2000;
     let open = |config| Counter::open(PERF_TYPE_HARDWARE, config).expect("hardware counters");
@@ -1302,6 +1302,7 @@ fn overhead() {
     let exact = |values: &[f32]| values.iter().map(|v| f64::from(*v)).collect::<Vec<f64>>();
     let (x, t, mut stepped, mut shifted) = (exact(&examples), exact(&classes), exact(&weights), exact(&offsets));
     let (w, b, mut loss) = (stepped.clone(), shifted.clone(), 0.0);
+    let (mut weights_slope, mut offsets_slope) = (vec![0.0f64; 144], vec![0.0f64; 12]);
     for example in 0..8 {
         let logit = |unit: usize| (0..12).map(|k| x[example * 12 + k] * w[k * 12 + unit]).sum::<f64>() + b[unit];
         let logits: Vec<f64> = (0..12).map(logit).collect();
@@ -1312,20 +1313,72 @@ fn overhead() {
         for unit in 0..12 {
             let slope = ((logits[unit] - greatest).exp() / total - t[example * 12 + unit]) / 8.0;
             shifted[unit] -= 0.1 * slope;
+            offsets_slope[unit] += slope;
             for k in 0..12 {
                 stepped[k * 12 + unit] -= 0.1 * slope * x[example * 12 + k];
+                weights_slope[k * 12 + unit] += slope * x[example * 12 + k];
             }
         }
     }
-    let wants = [vec![loss], stepped, shifted];
-    let mut outs: Vec<Vec<u8>> = wants.iter().map(|want| vec![0u8; want.len() * 4]).collect();
-    step.run_into_each(&given, &mut outs.iter_mut().map(Vec::as_mut_slice).collect::<Vec<_>>(), &budget, None).unwrap();
-    for (out, want) in outs.iter().zip(&wants) {
-        for (got, want) in out.as_chunks::<4>().0.iter().map(|bytes| f32::from_le_bytes(*bytes)).zip(want) {
-            assert!((f64::from(got) - want).abs() <= 1.0e-5 * (1.0 + want.abs()), "descent step: {got} for {want}");
+    let checked = |name: &str, program: &Program, views: &[View<'_>], wants: &[Vec<f64>]| -> Vec<Vec<u8>> {
+        let mut outs: Vec<Vec<u8>> = wants.iter().map(|want| vec![0u8; want.len() * 4]).collect();
+        let mut each: Vec<&mut [u8]> = outs.iter_mut().map(Vec::as_mut_slice).collect();
+        program.run_into_each(views, &mut each, &budget, None).unwrap();
+        for (out, want) in outs.iter().zip(wants) {
+            for (got, want) in out.as_chunks::<4>().0.iter().map(|bytes| f32::from_le_bytes(*bytes)).zip(want) {
+                assert!((f64::from(got) - want).abs() <= 1.0e-5 * (1.0 + want.abs()), "{name}: {got} for {want}");
+            }
         }
-    }
-    outputs.push(("descent_step_8x12x12", step, given, outs));
+        outs
+    };
+    let outs = checked("descent step", &step, &given, &[vec![loss], stepped, shifted]);
+    outputs.push(("descent_step_8x12x12", step, given.clone(), outs));
+    // The same loss with the weights and the bias each moved by AdamW as it is usually set, at its
+    // third step from means that are not nothing: the loss, and the next weight and two means for
+    // each, seven outputs of one program. Checked against the same step in f64, as the one above.
+    let set = AdamW::default();
+    let squares = |count: usize, by: usize| small(count, by, 8.0).iter().map(|v| v * v).collect::<Vec<f32>>();
+    let means = [small(144, 41, 64.0), squares(144, 43), small(12, 47, 64.0), squares(12, 53)];
+    let pace = 0.01f32;
+    let kept = means.each_ref().map(|values| bytes_of_floats(values));
+    let counted = bytes_of_floats(&[3.0]);
+    let mut fed = given;
+    fed.extend(
+        kept.iter()
+            .zip([(12, 12), (12, 12), (1, 12), (1, 12)])
+            .map(|(bytes, (rows, cols))| View::contiguous(bytes, Shape::Matrix(rows, cols)).unwrap()),
+    );
+    fed.push(View::contiguous(&counted, Shape::Matrix(1, 1)).unwrap());
+    let adam = {
+        let (x, t, w, b) = (slot(0, 8, 12), slot(1, 8, 12), slot(2, 12, 12), slot(3, 1, 12));
+        let loss = x.matmul(&w).unwrap().add(&b).unwrap().cross_entropy(&t).unwrap();
+        let slopes = loss.gradients(&[&w, &b], None).unwrap();
+        let (number, rate) = (slot(8, 1, 1), Expr::constant(pace, domain.clone()).unwrap());
+        let of_weights = w.adamw(&slopes[0], &slot(4, 12, 12), &slot(5, 12, 12), &number, &rate, &set).unwrap();
+        let of_offsets = b.adamw(&slopes[1], &slot(6, 1, 12), &slot(7, 1, 12), &number, &rate, &set).unwrap();
+        let all: Vec<&Expr> = std::iter::once(&loss).chain(&of_weights).chain(&of_offsets).collect();
+        Expr::compile_each(&all, Numeric::Strict).unwrap()
+    };
+    let adam_of = |weight: &[f64], slope: &[f64], first: &[f32], second: &[f32]| -> [Vec<f64>; 3] {
+        let (keeps, holds) = (f64::from(set.beta1), f64::from(set.beta2));
+        let mut made = [Vec::new(), Vec::new(), Vec::new()];
+        for at in 0..weight.len() {
+            let mean = keeps * f64::from(first[at]) + f64::from(1.0 - set.beta1) * slope[at];
+            let square = holds * f64::from(second[at]) + f64::from(1.0 - set.beta2) * slope[at] * slope[at];
+            let root = (square / (1.0 - holds.powi(3))).sqrt() + f64::from(set.epsilon);
+            let moved = mean / (1.0 - keeps.powi(3)) / root + f64::from(set.decay) * weight[at];
+            made[0].push(weight[at] - f64::from(pace) * moved);
+            made[1].push(mean);
+            made[2].push(square);
+        }
+        made
+    };
+    let wants: Vec<Vec<f64>> = std::iter::once(vec![loss])
+        .chain(adam_of(&w, &weights_slope, &means[0], &means[1]))
+        .chain(adam_of(&b, &offsets_slope, &means[2], &means[3]))
+        .collect();
+    let outs = checked("adamw step", &adam, &fed, &wants);
+    outputs.push(("adamw_step_8x12x12", adam, fed, outs));
     let mut reductions: Vec<(String, Expr, Vec<View<'_>>, Vec<f64>)> = vec![
         ("max_rows_1x12".into(), a.reduce(Reduce::Max).unwrap(), vec![window(mixed)], vec![ramp[11]]),
         ("min_rows_1x12".into(), a.reduce(Reduce::Min).unwrap(), vec![window(mixed)], vec![ramp[0]]),
@@ -1561,13 +1614,21 @@ fn overhead() {
              local loss = scores:logSumExpRows():sub(gt:mul(scores):sumRows()):transpose():meanRows()
              local sw, sb = loss:gradient(gw, gb)
              g.descent = compute.compile(loss, gw:sub(sw:scale(0.1)), gb:sub(sb:scale(0.1)))
+             g.z144, g.z12, g.three = buffer.create(576), buffer.create(48), bytes({3})
+             g.m144, g.s144, g.m12, g.s12 = buffer.create(576), buffer.create(576), buffer.create(48), buffer.create(48)
+             local number, pace = slot(8, 1, 1), compute.constant(0.01)
+             local entropy = gx:matmul(gw):add(gb):crossEntropy(gt)
+             local ew, eb = entropy:gradient(gw, gb)
+             local aw, amw, asw = gw:adamw(ew, slot(4, 12, 12), slot(5, 12, 12), number, pace)
+             local ab, amb, asb = gb:adamw(eb, slot(6, 1, 12), slot(7, 1, 12), number, pace)
+             g.adam = compute.compile(entropy, aw, amw, asw, ab, amb, asb)
              s.g = g",
         )
         .unwrap();
     println!("# per call, from JSL, including the interpreter's loop");
     let loop_of = |call: &str| {
         format!(
-            "local s = shared.state local a, o, o1, t, t2 = s.a, s.o, s.o1, s.t, s.t2 local add, sum, chain, softmax, matmul = s.add, s.sum, s.chain, s.softmax, s.matmul local noop = testing.noop local g = s.g local a12, a48, a96, a144, o8, o12, o32, o96 = g.a12, g.a48, g.a96, g.a144, g.o8, g.o12, g.o32, g.o96 local add12, column, row, heads, dense, columnFast, rowFast, headsFast, denseFast = g.add12, g.column, g.row, g.heads, g.dense, g.columnFast, g.rowFast, g.headsFast, g.denseFast local sub12, where12, sigmoid12, denseSigmoid = g.sub12, g.where12, g.sigmoid12, g.denseSigmoid local argmax12, logSumExp12, top12, denseArgmax, o3 = g.argmax12, g.logSumExp12, g.top12, g.denseArgmax, g.o3 local picks, o144, gather12, scatter12, gatherDense = g.picks, g.o144, g.gather12, g.scatter12, g.gatherDense local a128, b128, o128, each8, one4, a16, o16, nearest = g.a128, g.b128, g.o128, g.each8, g.one4, g.a16, g.o16, g.nearest local denseBoth, denseThree, layer, p96 = g.denseBoth, g.denseThree, g.layer, g.p96 local descent, o4, n144, n12, small96, classes, small144, small12 = g.descent, g.o4, g.n144, g.n12, g.small96, g.classes, g.small144, g.small12 for _ = 1, {CALLS} do {call} end"
+            "local s = shared.state local a, o, o1, t, t2 = s.a, s.o, s.o1, s.t, s.t2 local add, sum, chain, softmax, matmul = s.add, s.sum, s.chain, s.softmax, s.matmul local noop = testing.noop local g = s.g local a12, a48, a96, a144, o8, o12, o32, o96 = g.a12, g.a48, g.a96, g.a144, g.o8, g.o12, g.o32, g.o96 local add12, column, row, heads, dense, columnFast, rowFast, headsFast, denseFast = g.add12, g.column, g.row, g.heads, g.dense, g.columnFast, g.rowFast, g.headsFast, g.denseFast local sub12, where12, sigmoid12, denseSigmoid = g.sub12, g.where12, g.sigmoid12, g.denseSigmoid local argmax12, logSumExp12, top12, denseArgmax, o3 = g.argmax12, g.logSumExp12, g.top12, g.denseArgmax, g.o3 local picks, o144, gather12, scatter12, gatherDense = g.picks, g.o144, g.gather12, g.scatter12, g.gatherDense local a128, b128, o128, each8, one4, a16, o16, nearest = g.a128, g.b128, g.o128, g.each8, g.one4, g.a16, g.o16, g.nearest local denseBoth, denseThree, layer, p96 = g.denseBoth, g.denseThree, g.layer, g.p96 local descent, o4, n144, n12, small96, classes, small144, small12 = g.descent, g.o4, g.n144, g.n12, g.small96, g.classes, g.small144, g.small12 local adam, z144, z12, three, m144, s144, m12, s12 = g.adam, g.z144, g.z12, g.three, g.m144, g.s144, g.m12, g.s12 for _ = 1, {CALLS} do {call} end"
         )
     };
     for (name, call) in [
@@ -1611,6 +1672,10 @@ fn overhead() {
         ("dense and argmax 8x12x12", "denseBoth:runInto(o96, o8, a96, a144, a12)"),
         ("product dense argmax", "denseThree:runInto(p96, o96, o8, a96, a144, a12)"),
         ("descent step 8x12x12", "descent:runInto(o4, n144, n12, small96, classes, small144, small12)"),
+        (
+            "adamw step 8x12x12",
+            "adam:runInto(o4, n144, m144, s144, n12, m12, s12, small96, classes, small144, small12, z144, z144, z12, z12, three)",
+        ),
     ] {
         let source = loop_of(call);
         let mut body = || runtime.exec(&source).unwrap();

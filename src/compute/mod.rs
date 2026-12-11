@@ -44,8 +44,10 @@ mod parallel;
 mod rowwise;
 #[cfg(all(test, feature = "compute-testing"))]
 mod tests;
+#[cfg(all(test, feature = "compute-testing"))]
+mod trained;
 
-pub use graph::{Domain, EXACT_COLUMNS, EXACT_ROWS, Expr, Instruction, Map, Pair, Reduce, Step};
+pub use graph::{AdamW, Domain, EXACT_COLUMNS, EXACT_ROWS, Expr, Instruction, Map, Pair, Reduce, Step};
 pub use kernels::{CHUNK, Isa};
 pub use program::{Numeric, Program};
 pub use storage::{Budget, Shape, Storage, Tensor, View};
