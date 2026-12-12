@@ -1589,14 +1589,14 @@ compute.magnitudes(levels, bins)
   These are the conventions of `@jess/tensor`'s GPU spectrum, which gives the magnitudes alone, so
   the two agree within that one's bound.
 - There is no window: multiply the samples by one before the transform.
-- The same samples give the same bits on every machine. The transform is worked in f64, its sines
+- The same finite samples give the same bits on every machine. The transform is worked in f64, its sines
   and cosines are this module's own fixed polynomials, and each output is rounded once to f32. A bin
   is within about `(log2 n + 2)` units of f64 rounding of the exact transform, times the sum of the
   row's magnitudes, and then rounded.
 - A magnitude is `sqrt(re² + im²)` worked in f64 and rounded once, so an impulse of any size, `1e20` or
   `1e-30`, comes back as itself.
 - A call raises, having written nothing, unless the sizes agree and the output shares no byte with the
-  input. A call keeps scratch of `16·n` bytes while it runs (`32·n` past 4,096 samples),
+  input. A call keeps scratch of `24·n` bytes while it runs (`32·n` past 4,096 samples),
   which is not charged.
 
 ### What is not bound
