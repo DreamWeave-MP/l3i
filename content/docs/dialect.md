@@ -600,12 +600,16 @@ Stage    = Generator { kind: Plain | Enumerate | Range | Zip | Slice } | Filter
 Consumer = Materialize | Count | Sum | Min | Max | Any | All | First | Keyed | Sink
 ```
 
-One recursive emitter walks the plan: each generator evaluates its source once and opens a loop,
-each filter opens an `if`, the consumer's step runs per accepted projection, and the closers
-unwind. Because the walk is recursive a stage may emit the rest of the pipeline more than once: a
-leading slice whose representation is only known at run time emits one specialized loop for
-buffers and one for tables under a single dispatch, instead of testing the representation per
-element (which was measured at 30 percent more instructions and fixed). The plan knows three facts
+One emitter walks the plan: each generator evaluates its source once and opens a loop, each filter
+opens an `if`, the consumer's step runs per accepted projection, and the closers unwind. It takes
+no stack for depth. What is left to write of a pipeline is a work list, and a comprehension or
+slice inside another's expression leaves a hole that a later job fills; the jobs are spliced into
+one text at the end. A stage may emit the rest of the pipeline more than once: a leading slice
+whose representation is only known at run time emits one specialized loop for buffers and one for
+tables under a single dispatch, instead of testing the representation per element (which was
+measured at 30 percent more instructions and fixed). Only the innermost three levels of such
+slices do: two loops at every level would double the text at every level, so the levels around
+them share one loop that tests. The plan knows three facts
 once: whether a lone leading generator is `sized`, so materialization can `table.create(n)`;
 whether it can store at its loop index with no cursor; and otherwise that it needs one. Adding a
 consumer is one reducer name in the frontend, one `Consumer` in the emitter, one node in
