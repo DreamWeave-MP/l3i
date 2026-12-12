@@ -510,6 +510,37 @@ int main()
              "layout L = {x: f32}\nlocal b = buffer.create(9)\nb[L.x @ 0\nb[L.x @ 0] = 1",
          })
         for (int reader = 0; reader < 8; ++reader) L3i::Surface::lower(source, reader & 1, reader & 2, {}, reader & 4, {}, false, true);
+    // Nesting is written as jobs, not on the stack, and as deep as the frontend allows; should
+    // the frontend let a deeper construct by, the emitter refuses it with a diagnostic.
+    {
+        const auto nested = [](int levels) {
+            std::string source = "return ";
+            for (int k = 0; k < levels; ++k) source += "[for x in xs => ";
+            source += "x";
+            for (int k = 0; k < levels; ++k) source += "]";
+            return source;
+        };
+        // A chain nests each slice in the next one's source, which begins where it does.
+        const auto chained = [](int links) {
+            std::string source = "return t";
+            for (int k = 0; k < links; ++k) source += "[1:2]";
+            return source;
+        };
+        assert(L3i::Surface::lower(nested(128), false, true, {}, true).document.errors.empty());
+        assert(L3i::Surface::lower(chained(128), false, true, {}, true).document.errors.empty());
+        assert(!L3i::Surface::lower(chained(129), false, true, {}, true).document.errors.empty());
+        L3i::Surface::emitterNestingLimit = 4;
+        assert(L3i::Surface::lower(nested(4), false, true, {}, true).document.errors.empty());
+        assert(L3i::Surface::lower(chained(4), false, true, {}, true).document.errors.empty());
+        assert(L3i::Surface::lower(chained(5), false, true, {}, true).document.errors.size() == 1);
+        const std::string deep = nested(5);
+        const auto refused = L3i::Surface::lower(deep, false, true, {}, true);
+        assert(refused.document.errors.size() == 1 && refused.document.errors[0].message == "surface nesting limit exceeded (4)");
+        assert(refused.source == deep && refused.sites.empty());
+        const auto recovered = L3i::Surface::lower(deep, true, true);
+        assert(recovered.document.errors.size() == 1 && recovered.source != deep);
+        L3i::Surface::emitterNestingLimit = 128;
+    }
     contains(rewrite("local{x} = t"), "local __");
     const auto strict = L3i::Surface::lower("return [for x in xs =>]");
     assert(!strict.document.errors.empty() && strict.sites.empty());

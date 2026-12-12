@@ -67,6 +67,11 @@ struct SliceSite
 // As `localFilters`: every candidate whose name the source seems to declare.
 inline const std::vector<size_t> assumeLocalFilters{SIZE_MAX};
 
+// How deep the emitter nests constructs: as deep as the frontend lets them nest, which refuses
+// deeper first. A construct past it is refused with a diagnostic, never written. Tests lower it
+// to reach the refusal the frontend leaves no input for.
+inline size_t emitterNestingLimit = 128;
+
 struct LoweredSource
 {
     std::string source;

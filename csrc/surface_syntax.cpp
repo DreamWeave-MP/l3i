@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -39,6 +40,36 @@ void positions(PatternSite& site, const F& at)
             positions(range, at);
 }
 
+template <typename F>
+void positions(std::pair<size_t, PatternSite>& entry, const F& at)
+{
+    positions(entry.second, at);
+}
+
+template <typename F>
+void positions(ComprehensionSite& site, const F& at)
+{
+    for (Range* range : {&site.call, &site.projection, &site.key, &site.sink, &site.sinkOffset})
+        positions(*range, at);
+    for (auto& clause : site.clauses)
+    {
+        for (Range* range : {&clause.binding, &clause.expression, &clause.sliceSource, &clause.sliceFirst, &clause.sliceLast})
+            positions(*range, at);
+        for (auto* list : {&clause.bindings, &clause.rangeArguments, &clause.zipArguments})
+            for (Range& range : *list)
+                positions(range, at);
+        for (auto& pattern : clause.patterns)
+            positions(pattern, at);
+    }
+}
+
+template <typename F>
+void positions(SliceSite& site, const F& at)
+{
+    for (Range* range : {&site.call, &site.source, &site.first, &site.last})
+        positions(*range, at);
+}
+
 struct Text
 {
     std::string text;
@@ -53,13 +84,17 @@ struct Text
     // Where the construct being written began: `apart` treats it as the start of the text, as a
     // construct written into a fresh Text of its own would.
     size_t floor = 0;
+    // Just past the last hole: a byte standing for text written later (`Lowerer::Hole`).
+    size_t holeEnd = SIZE_MAX;
+    // Segments a new one never merges into: those of the job written before this one.
+    size_t sealed = 0;
 
     size_t size() const { return text.size(); }
     void record(Segment segment)
     {
         if (segment.begin == segment.end)
             return;
-        if (!segments.empty())
+        if (segments.size() > sealed)
         {
             auto& previous = segments.back();
             if (previous.end == segment.begin && previous.copied == segment.copied
@@ -98,28 +133,13 @@ struct Text
                 position = floor;
         };
         for (size_t k = from.sites; k < sites.size(); ++k)
-        {
-            ComprehensionSite& site = sites[k];
-            for (Range* range : {&site.call, &site.projection, &site.key, &site.sink, &site.sinkOffset})
-                positions(*range, at);
-            for (auto& clause : site.clauses)
-            {
-                for (Range* range : {&clause.binding, &clause.expression, &clause.sliceSource, &clause.sliceFirst, &clause.sliceLast})
-                    positions(*range, at);
-                for (auto* list : {&clause.bindings, &clause.rangeArguments, &clause.zipArguments})
-                    for (Range& range : *list)
-                        positions(range, at);
-                for (auto& pattern : clause.patterns)
-                    positions(pattern, at);
-            }
-        }
+            positions(sites[k], at);
         for (size_t k = from.slices; k < sliceSites.size(); ++k)
-            for (Range* range : {&sliceSites[k].call, &sliceSites[k].source, &sliceSites[k].first, &sliceSites[k].last})
-                positions(*range, at);
+            positions(sliceSites[k], at);
         for (size_t k = from.locals; k < localSites.size(); ++k)
-            positions(localSites[k].second, at);
+            positions(localSites[k], at);
         for (size_t k = from.parameters; k < parameterSites.size(); ++k)
-            positions(parameterSites[k].second, at);
+            positions(parameterSites[k], at);
     }
     void copy(std::string_view source, Range range)
     {
@@ -244,15 +264,40 @@ public:
     // The holder local of a record pattern, keyed by the record's opening brace.
     std::string holder(const Pattern& record) const { return stem(record.open.begin); }
 
+    // The lowering. The text is written as a rope: what nests in a construct's expression is a
+    // job of its own (`nest`), written after the job that holds it into the same arena, so the
+    // emitter takes no stack for depth; `flatten` splices the jobs into one text.
     Text lower()
     {
-        Text result;
+        Text arena;
+        jobs.push_back({});
+        write(arena);
+        jobs.front().end = ends(arena);
+        for (size_t k = 1; k < jobs.size(); ++k)
+        {
+            depth = jobs[k].depth;
+            arena.anchor = {};
+            arena.holeEnd = SIZE_MAX;
+            arena.sealed = arena.segments.size();
+            const Job::Ends begin = ends(arena);
+            range(arena, jobs[k].input);
+            jobs[k].begin = begin;
+            jobs[k].end = ends(arena);
+        }
+        return holes.empty() ? std::move(arena) : flatten(arena);
+    }
+
+    // Where a construct nested deeper than the frontend allows begins, if the frontend let one by.
+    std::optional<size_t> tooDeep() const { return deepest; }
+
+    void write(Text& result)
+    {
         if (document.comprehensions.empty() && document.slices.empty() && !raises && !usesBuffer && !usesVector)
         {
             // Record patterns alone need no lowering-owned operations, so no prelude.
             preludeStatements = 0;
             range(result, {0, source.size()});
-            return result;
+            return;
         }
         result.anchor = !document.comprehensions.empty() ? document.comprehensions.front().range
             : !document.slices.empty()                   ? document.slices.front().range
@@ -357,7 +402,6 @@ public:
             ++preludeStatements;
         }
         range(result, {prefix, source.size()});
-        return result;
     }
 
     size_t prelude() const { return preludeStatements; }
@@ -556,11 +600,165 @@ private:
         }
     }
 
-    // Keeps generated text apart from a word right before it: `local{x}` has no space.
-    static void apart(Text& out, char first)
+    // A byte standing in the arena for text not written yet: a job's, or a space's.
+    struct Hole
     {
-        const auto part = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; };
-        if (out.text.size() > out.floor && part(out.text.back()) && part(first)) out += " ";
+        size_t at = 0;       // Its byte in the arena.
+        size_t job = 0;      // The job written into it, or SIZE_MAX for a space `apart` decides.
+        size_t segments = 0; // The segments, and then the sites, recorded before it.
+        Text::Marks sites{};
+        size_t floor = 0; // A space's: the floor of the construct that asked for it,
+        Range anchor;     // and what the space is attributed to.
+    };
+    // A range written after the job holding it, one construct deeper.
+    struct Job
+    {
+        Range input;
+        size_t depth = 0;
+        // How far the arena reached when the job began and ended.
+        struct Ends
+        {
+            size_t text = 0, segments = 0, holes = 0;
+            Text::Marks sites{};
+        } begin, end;
+        size_t start = 0; // Where its text begins once flattened.
+    };
+    std::vector<Hole> holes;
+    std::vector<Job> jobs;
+    size_t depth = 0; // The job being written's.
+    std::optional<size_t> deepest;
+
+    static bool part(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
+
+    // Keeps generated text apart from a word right before it: `local{x}` has no space. Right
+    // after a hole that byte is not written yet: a hole of its own decides when flattening.
+    void apart(Text& out, char first)
+    {
+        if (out.text.size() <= out.floor || !part(first))
+            return;
+        if (out.size() == out.holeEnd)
+            hole(out, {out.size(), SIZE_MAX, out.segments.size(), out.marks(), out.floor, out.anchor});
+        else if (part(out.text.back()))
+            out += " ";
+    }
+
+    void hole(Text& out, const Hole& made)
+    {
+        holes.push_back(made);
+        out.text.push_back('\0');
+        out.holeEnd = out.size();
+    }
+
+    // Writes `input` where it stands when no construct begins in it, and otherwise leaves a hole
+    // for a job that writes it later: the depth of nesting is never the depth of the stack.
+    void nest(Text& out, Range input)
+    {
+        const auto comprehension = std::lower_bound(document.comprehensions.begin(), document.comprehensions.end(), input.begin,
+            [](const Comprehension& node, size_t begin) { return node.open.begin < begin; });
+        auto slice = std::lower_bound(document.slices.begin(), document.slices.end(), input.begin,
+            [](const Slice& node, size_t begin) { return node.range.begin < begin; });
+        // A slice begins where its source does: the ones around `input` do not begin in it.
+        while (slice != document.slices.end() && slice->range.begin == input.begin && slice->range.end > input.end) ++slice;
+        if ((comprehension == document.comprehensions.end() || comprehension->open.begin >= input.end) &&
+            (slice == document.slices.end() || slice->range.begin >= input.end))
+        {
+            range(out, input);
+            return;
+        }
+        // Each job is one construct deeper than the one holding it, and the frontend refuses
+        // deeper nesting before the emitter sees it; a construct it let by is refused here.
+        if (depth + 1 >= emitterNestingLimit)
+        {
+            if (!deepest) deepest = input.begin;
+            return;
+        }
+        hole(out, {out.size(), jobs.size(), out.segments.size(), out.marks(), 0, {}});
+        jobs.push_back({input, depth + 1, {}, {}, 0});
+    }
+
+    Job::Ends ends(const Text& arena) const { return {arena.size(), arena.segments.size(), holes.size(), arena.marks()}; }
+
+    // Splices every job into its hole, in one pass over an explicit stack in the order the text
+    // reads: the text into one allocation of its final size, each position moved to where its
+    // text lands, segments recorded and sites listed in the order writing in place gave them.
+    Text flatten(Text& arena)
+    {
+        Text out;
+        const size_t spliced = size_t(std::count_if(holes.begin(), holes.end(), [](const Hole& h) { return h.job != SIZE_MAX; }));
+        out.text.reserve(arena.size() - spliced); // Exact, unless a space `apart` held a hole for is not needed.
+        out.segments.reserve(arena.segments.size());
+        out.sites.reserve(arena.sites.size());
+        out.sliceSites.reserve(arena.sliceSites.size());
+        out.localSites.reserve(arena.localSites.size());
+        out.parameterSites.reserve(arena.parameterSites.size());
+        std::vector<size_t> filled(holes.size()); // Where each hole's text ends once flattened.
+        // A position the job `job` wrote, flattened: only holes before it count, and theirs are placed.
+        const auto at = [&](const Job& job, size_t position) {
+            const auto first = holes.begin() + ptrdiff_t(job.begin.holes), last = holes.begin() + ptrdiff_t(job.end.holes);
+            const auto after = std::lower_bound(first, last, position, [](const Hole& h, size_t p) { return h.at < p; });
+            if (after == first)
+                return job.start + (position - job.begin.text);
+            const size_t k = size_t(after - holes.begin()) - 1;
+            return filled[k] + (position - holes[k].at - 1);
+        };
+        const auto move = [&](const Job& job, auto& from, auto& into, size_t begin, size_t end) {
+            for (size_t k = begin; k < end; ++k)
+            {
+                positions(from[k], [&](size_t& position) { position = at(job, position); });
+                into.push_back(std::move(from[k]));
+            }
+        };
+        struct Frame
+        {
+            size_t job;
+            Job::Ends next; // What of the job is still to splice.
+            size_t fills;   // The hole it fills, or SIZE_MAX for the first.
+        };
+        std::vector<Frame> open{{0, jobs.front().begin, SIZE_MAX}};
+        while (!open.empty())
+        {
+            Frame& frame = open.back();
+            const Job& job = jobs[frame.job];
+            const Hole* next = frame.next.holes < job.end.holes ? &holes[frame.next.holes] : nullptr;
+            const Job::Ends to = next ? Job::Ends{next->at, next->segments, 0, next->sites} : job.end;
+            out.text.append(arena.text, frame.next.text, to.text - frame.next.text);
+            for (size_t k = frame.next.segments; k < to.segments; ++k)
+            {
+                Segment segment = arena.segments[k];
+                segment.begin = at(job, segment.begin);
+                segment.end = at(job, segment.end);
+                out.record(segment);
+            }
+            move(job, arena.sites, out.sites, frame.next.sites.sites, to.sites.sites);
+            move(job, arena.sliceSites, out.sliceSites, frame.next.sites.slices, to.sites.slices);
+            move(job, arena.localSites, out.localSites, frame.next.sites.locals, to.sites.locals);
+            move(job, arena.parameterSites, out.parameterSites, frame.next.sites.parameters, to.sites.parameters);
+            if (!next)
+            {
+                if (frame.fills != SIZE_MAX)
+                    filled[frame.fills] = out.size();
+                open.pop_back();
+                continue;
+            }
+            const size_t index = frame.next.holes;
+            frame.next = {next->at + 1, next->segments, index + 1, next->sites};
+            if (next->job == SIZE_MAX)
+            {
+                // The space `apart` asked for, if the text before the hole, within its construct,
+                // ends in a word.
+                if (out.size() > at(job, next->floor) && part(out.text.back()))
+                {
+                    out.text += ' ';
+                    out.record({out.size() - 1, out.size(), next->anchor.begin, next->anchor.end, false});
+                }
+                filled[index] = out.size();
+                continue;
+            }
+            Job& child = jobs[next->job];
+            child.start = out.size();
+            open.push_back({next->job, child.begin, index}); // `frame` is not used past here.
+        }
+        return out;
     }
 
     // A pattern edit: the holder in place of the pattern, or the field reads after the value
@@ -711,7 +909,7 @@ private:
         if (original.empty())
             out += missing; // Tooling only: strict lowering never reaches a structural hole.
         else
-            range(out, original);
+            nest(out, original);
         if (!suffix.empty())
         {
             out.anchor = {original.end, original.end};
@@ -2131,6 +2329,16 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
     }
     Lowerer lowerer(source, document, recovery, fuseLength, bufferGenerators, dynamicGenerators, localFilters);
     Text output = lowerer.lower();
+    if (const auto deep = lowerer.tooDeep())
+    {
+        document.errors.push_back({{*deep, *deep}, "surface nesting limit exceeded (" + std::to_string(emitterNestingLimit) + ")"});
+        if (!recovery)
+        {
+            result.source = std::string(source);
+            result.document = std::move(document);
+            return result;
+        }
+    }
     result.map = SourceMap(given, output.text, std::move(output.segments));
     result.source = std::move(output.text);
     result.sites = std::move(output.sites);
