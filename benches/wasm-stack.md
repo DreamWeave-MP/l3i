@@ -143,16 +143,17 @@ measured.
 
 ## Lowering time
 
-Nested comprehensions around a 60 KB body, in ms: the median of ten interleaved rounds, each the
-median of 15 samples of 20 lowerings, pinned to one core of a shared machine.
+Nested comprehensions around a 60 KB body, in ms: the mean of 20 paired, interleaved runs, each the
+median of 15 samples of 20 lowerings, with 95% margins. Node runs unpinned, as a page does.
 
-| Depth | Native before | Native after | wasm before | wasm after |
-|---:|---:|---:|---:|---:|
-| 1 | 1.20 | 1.19 | 1.81 | 1.86 |
-| 32 | 2.18 | 1.29 | 2.76 | 2.03 |
-| 128 | 5.28 | 1.72 | 5.85 | 2.54 |
+| Depth | Native before | Native after | Change | wasm before | wasm after | Change |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 1.144 | 1.123 | -1.7% ± 1.6 | 1.695 | 1.665 | -1.7% ± 1.3 |
+| 32 | 2.014 | 1.218 | -39.5% ± 0.6 | 2.592 | 1.846 | -28.8% ± 0.8 |
+| 128 | 4.920 | 1.625 | -67.0% ± 0.4 | 5.527 | 2.346 | -57.5% ± 0.5 |
 
-Most of that is the frontend no longer rescanning a nested comprehension once per level around it;
-the rope takes another 6% off at depth 128, native and wasm. The wasm difference at depth 1 is
-within the spread of the runs, which overlap. Native instruction counts there rise 0.25%, and
-cycles do not.
+Most of that is the frontend no longer rescanning a nested comprehension once per level around it.
+
+Two costs come with it, both V8 compiling 14 KB more wasm. The module's first lowering takes
+11.9 ms, from 11.3. And with all of node pinned to one core, where V8's compiler shares it with the
+code being timed, the first 600 lowerings at depth 1 measure 1.5% slower.
