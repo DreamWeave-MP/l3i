@@ -39,6 +39,7 @@ binder's own C additions are `csrc/extra.cpp`; the shims over the C++-only APIs 
 | `-fno-math-errno` | Release only | Lets the compiler lower `sqrt` to one instruction |
 | `-std=c++17`, Cargo's optimisation level | `-O3` in release, no `-march` | The binary stays portable |
 | `-fexceptions -fwasm-exceptions` | emscripten | `cc` adds `-fno-exceptions` for wasm32; Luau needs exceptions in the ABI Rust uses |
+| `-O2` in unoptimised profiles | emscripten | Unoptimised wasm frames take up to ten times the engine's stack, which a page cannot raise |
 | `/EHs` | MSVC targets | Luau raises errors as C++ exceptions out of its `extern "C"` API too |
 | `-flto=thin` | The verified toolchain, except Apple | Bitcode objects, so the linker's LTO sees Luau and the Rust thunks as one module |
 

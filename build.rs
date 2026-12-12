@@ -164,6 +164,12 @@ fn main() {
         // cc adds -fno-exceptions for wasm32; Luau needs exceptions, in the ABI Rust uses.
         base.flag_if_supported("-fexceptions");
         base.flag_if_supported("-fwasm-exceptions");
+        // A page cannot raise the engine's stack, and unoptimized wasm frames take several times
+        // the room of optimized ones: Luau's own recursion limits only fit in it optimized. Its
+        // assertions stay on in debug builds (benches/wasm-stack.md).
+        if env::var("OPT_LEVEL").as_deref() == Ok("0") {
+            base.opt_level(2);
+        }
     }
     if target.ends_with("-msvc") {
         // cc passes no /EH flag, and clang-cl refuses try and throw without one (cl only warns).
