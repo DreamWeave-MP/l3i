@@ -923,12 +923,14 @@ private:
     // (SIZE_MAX when unclosed); blockEnd[i] is just past the `end` of the block that the
     // `function`, `do`, `repeat` or statement `if` at i opens (SIZE_MAX when none closes it).
     std::vector<size_t> strictClose, anyClose, blockEnd;
+    std::vector<size_t> functions; // The `function` tokens, in order.
     void indexPartners()
     {
         const std::vector<Token>& all = codeTokens();
         strictClose.assign(all.size(), SIZE_MAX);
         anyClose.assign(all.size(), SIZE_MAX);
         blockEnd.assign(all.size(), SIZE_MAX);
+        functions.clear();
         std::vector<std::pair<size_t, int>> strict;
         std::vector<size_t> any, blocks;
         for (size_t i = 0; i < all.size(); ++i)
@@ -955,6 +957,7 @@ private:
                     any.pop_back();
                 }
             }
+            if (t == T::ReservedFunction) functions.push_back(i);
             if (t == T::ReservedFunction || t == T::ReservedDo || t == T::ReservedRepeat ||
                 (t == T::ReservedIf && (i == 0 || !expressionExpected(all[i - 1].type))))
                 blocks.push_back(i);
@@ -1248,22 +1251,12 @@ private:
         }
     }
 
-    // The `function` tokens, in order, once something asks.
-    std::vector<size_t> functions;
-    bool functionsKnown = false;
-
     // The bindings of `c` that always hold numbers: a range's, an enumerate's index and a typed
     // slice's element, each bound once. A function literal anywhere in it could assign one, so then none.
     // Counted, not searched: a comprehension of many clauses lowers in linear time.
     std::unordered_set<std::string_view> numberBindings(const Comprehension& c, size_t openAt, size_t end)
     {
         // Looked up, not searched for: each level of nested comprehensions holds the ones inside.
-        if (!functionsKnown)
-        {
-            functionsKnown = true;
-            for (size_t i = 0; i < tokens.size(); ++i)
-                if (tokens[i].type == T::ReservedFunction) functions.push_back(i);
-        }
         const auto function = std::lower_bound(functions.begin(), functions.end(), openAt);
         if (function != functions.end() && *function < end) return {};
         std::unordered_map<std::string_view, size_t> bound;
