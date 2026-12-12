@@ -1572,13 +1572,59 @@ private:
         }
     }
 
-    void sliceLoop(Text& out, const Stage& stage, const Clause& clause, ClauseSite& site, bool bytes, const SliceLayout* typed = nullptr)
+    // Whether compiling writes the comprehension's body twice, once per representation of the
+    // slice it walks (see `stages`).
+    bool writesBodyTwice(const Comprehension& node) const
+    {
+        if (!dynamicGenerators || node.clauses.empty()) return false;
+        const Clause& first = node.clauses.front();
+        return first.kind == ClauseKind::Generator && !first.sliceSource.empty() && !sliceLayout(first.sliceKind) &&
+            !bufferGenerator(first.sliceSource) &&
+            std::none_of(node.clauses.begin() + 1, node.clauses.end(), [](const Clause& clause) { return clause.kind == ClauseKind::Generator; });
+    }
+    // Whether so many of those nest in the body of comprehension `index` that it is written once,
+    // with a loop that asks at each element. Twice at every level doubles the text at every
+    // level: a few hundred bytes of source would lower to gigabytes.
+    static constexpr size_t bodyTwiceLevels = 3;
+    bool writesBodyOnce(size_t index)
+    {
+        if (twiceLevels.empty())
+        {
+            // Each one's levels, itself included, settled once everything inside it has been.
+            const std::vector<Comprehension>& all = document.comprehensions;
+            twiceLevels.resize(all.size());
+            std::vector<size_t> open;
+            const auto settle = [&] {
+                const size_t inner = open.back();
+                open.pop_back();
+                // Not from a slice's source, which is written once, outside the loops.
+                if (!open.empty() && all[inner].open.begin >= all[open.back()].clauses.front().range.end)
+                    twiceLevels[open.back()] = std::max(twiceLevels[open.back()], twiceLevels[inner] + 1);
+            };
+            for (size_t k = 0; k < all.size(); ++k)
+            {
+                if (!writesBodyTwice(all[k])) continue;
+                while (!open.empty() && all[open.back()].range.end <= all[k].open.begin) settle();
+                twiceLevels[k] = 1;
+                open.push_back(k);
+            }
+            while (!open.empty()) settle();
+        }
+        return twiceLevels[index] > bodyTwiceLevels;
+    }
+    std::vector<size_t> twiceLevels; // By comprehension, once something asks.
+
+    void sliceLoop(Text& out, const Stage& stage, const Clause& clause, ClauseSite& site, bool bytes, const SliceLayout* typed = nullptr,
+        bool either = false)
     {
         const std::string& prefix = stage.prefix;
         out += "for " + prefix + "_i = " + prefix + "_first, " + prefix + "_last do local ";
         bindings(out, clause, site);
         if (typed)
             out += " = " + operations + "_buffer.read" + typed->kind + "(" + prefix + "_src, " + typed->at(prefix + "_i") + ") ";
+        else if (either)
+            out += " = if " + prefix + "_kind == \"buffer\" then " + operations + "_buffer.readu8(" + prefix + "_src, " + prefix +
+                "_i - 1) else " + prefix + "_src[" + prefix + "_i] ";
         else
             out += bytes ? " = " + operations + "_buffer.readu8(" + prefix + "_src, " + prefix + "_i - 1) " : " = " + prefix + "_src[" + prefix + "_i] ";
         slotReads(out, clause, site);
@@ -1961,6 +2007,13 @@ private:
                 // Compilation has no types: dispatch on the runtime representation once, outside
                 // the loop, and traverse each representation with its own specialized loop.
                 sliceSetup(out, stage, clause, site, e, false, true);
+                if (writesBodyOnce(e.index))
+                {
+                    sliceLoop(out, stage, clause, site, false, nullptr, true);
+                    close("end ");
+                    inner(from);
+                    continue;
+                }
                 out += "if " + stage.prefix + "_kind == \"buffer\" then ";
                 const auto op = knownDataOp(e.node, e.pipeline, e.index);
                 if (op)
