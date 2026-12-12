@@ -109,3 +109,16 @@ jobs:
           --skip fs_authenticated::a_racing_writer_can_fail_reads_but_never_change_what_one_returns
           --skip fs_authenticated::through_luau::a_missing_file_is_an_answer_for_a_publisher_too
           --skip syntax::long_shadow_chains_do_not_recurse
+      # What a page gets: the engine's default stack, which it cannot raise, and the 1 MiB shadow
+      # stack the docs tell hosts to link with, checked for overflow. Every nesting limit of the
+      # pipeline, at its edge and past it, in both profiles (benches/wasm-stack.md).
+      - name: Test every nesting limit in a browser's stack
+        timeout-minutes: 30
+        env:
+          CARGO_TARGET_WASM32_UNKNOWN_EMSCRIPTEN_RUNNER: node
+          CARGO_TARGET_WASM32_UNKNOWN_EMSCRIPTEN_RUSTFLAGS: >-
+            -Clink-arg=-sNODERAWFS=1 -Clink-arg=-sSTACK_SIZE=1MB -Clink-arg=-sSTACK_OVERFLOW_CHECK=2
+            -Clink-arg=-sALLOW_MEMORY_GROWTH=1
+        run: |
+          cargo test --target wasm32-unknown-emscripten --test integration --features analysis,syntax -- --ignored --nocapture --test-threads=1 stack_limits::
+          cargo test --release --target wasm32-unknown-emscripten --test integration --features analysis,syntax -- --ignored --nocapture --test-threads=1 stack_limits::
