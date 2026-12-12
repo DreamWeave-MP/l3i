@@ -1513,15 +1513,19 @@ partial load and no appending: a checkpoint is written whole.
 ### Integer kernels
 
 A layer whose weights and input have been quantized to signed bytes, or to four bits a weight, is a
-matrix times a vector in whole numbers, with one rounding at the end. These four calls are over
-buffers, like the random fills: there is no integer tensor and no graph operation, and nothing is
-charged, because nothing is allocated.
+matrix times a vector in whole numbers, with one rounding at the end. These calls are over buffers,
+like the random fills: there is no integer tensor and no graph operation. Only a prepared matrix
+allocates, and it is charged like a tensor.
 
 ```luau
 -- 8 rows of 12 weights, an input of 12, a scale for each row: out is 8 f32.
 compute.matvecInt8(out, weights, input, scales, inputScale)
 -- The same with four bits a weight, six bytes a row, and one scale for every four rows.
 compute.matvecInt4(out, packed, input, groupScales, 4, inputScale)
+
+-- Weights that stay the same from call to call: prepare them once, and each product costs less.
+local layer = compute.prepareInt8(weights, 12, scales)
+layer:matvecInto(out, input, inputScale)
 ```
 
 | Call | Gives |
@@ -1530,6 +1534,9 @@ compute.matvecInt4(out, packed, input, groupScales, 4, inputScale)
 | `compute.dotInt4(packed, input)` | the same for four-bit weights and signed bytes |
 | `compute.matvecInt8(out, weights, input, scales, inputScale)` | each row of `weights` times `input`, scaled, into `out` |
 | `compute.matvecInt4(out, weights, input, scales, groupRows, inputScale)` | the same for four-bit weights, a scale for every `groupRows` rows |
+| `compute.prepareInt8(weights, cols, scales)` | a prepared copy of a matrix of signed bytes, `cols` to a row |
+| `compute.prepareInt4(weights, cols, scales, groupRows)` | the same for four-bit weights |
+| `matrix:matvecInto(out, input, inputScale)` | a prepared matrix times `input`, into `out`: the bits `matvecInt8` or `matvecInt4` gives |
 
 - **Weights and inputs are signed and their zero is zero.** A byte is from -128 to 127 and a four-bit
   weight from -8 to 7. Four-bit weights lie two to a byte, the low half first, and every row begins a
@@ -1550,6 +1557,20 @@ compute.matvecInt4(out, packed, input, groupScales, 4, inputScale)
 Rows of fewer than sixteen weights, a game's layer, go eight at a time with their sums kept in
 registers. For one 8x12 layer from Luau, `matvecInt8` costs a little less than a `matmul` program's
 `runInto` and `matvecInt4` a little more; the f32 product reads four or eight times the weight memory.
+
+**Prepare a matrix you use more than once or twice.** Preparing checks the scales and copies the weights
+with eight rows interleaved, so that a vector of them adds to eight rows' sums at once. For one 8x12 layer
+a prepared product takes about a third of the cycles from Rust, and half those of the f32 product. It
+stays about twice as fast as `matvecInt8` up to the largest size measured, 4096x1024. The exception is a
+matrix of one or two long rows, where most of the eight lanes are empty: `matvecInt8` is faster there.
+
+- A prepared matrix is a copy: writing to the buffers later does not change it.
+- It holds a byte a weight, or two for int8 matrices of up to 64 KiB that way, and twelve bytes a row,
+  with rows filled out to a multiple of eight. Packed four-bit weights double in size. All of it is
+  charged until the matrix is collected.
+- It has from 1 to 65,536 columns. Anything `matvecInt8` refuses, preparing or the product refuses.
+
+From Rust this is `l3i::compute::quantized::Matrix`.
 
 How weights are quantized is the script's: which scale a row takes, whether to clip, how an input is
 scaled. Nothing here quantizes, and nothing says how well a model survives it. For weights from a

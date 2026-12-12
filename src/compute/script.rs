@@ -116,6 +116,12 @@ pub struct ScriptProgram {
     single: bool,
 }
 
+/// An integer matrix prepared for products, as scripts hold it.
+#[derive(Debug)]
+pub struct ScriptIntegerMatrix {
+    matrix: quantized::Matrix,
+}
+
 // SAFETY: these own native payloads with no Lua references, and their destructors only release
 // memory and adjust atomic counters, so a GC finalizer running them never calls the Lua API.
 unsafe impl Userdata for ScriptTensor {
@@ -128,6 +134,10 @@ unsafe impl Userdata for ScriptExpression {
 // SAFETY: as for `ScriptTensor`.
 unsafe impl Userdata for ScriptProgram {
     const NAME: &'static str = "dream.compute.Program";
+}
+// SAFETY: as for `ScriptTensor`.
+unsafe impl Userdata for ScriptIntegerMatrix {
+    const NAME: &'static str = "dream.compute.IntegerMatrix";
 }
 
 impl ScriptTensor {
@@ -1019,6 +1029,78 @@ fn describe_program(d: &mut ExtensionDescriptor) {
         .doc("Runs a program of one output on tensors, writing to out. A call that raises leaves out as it was.");
 }
 
+/// `matrix:matvecInto(out, input, inputScale)`.
+fn matvec_into(
+    matrix: &ScriptIntegerMatrix,
+    mut out: BufferView<'_>,
+    input: BufferView<'_>,
+    input_scale: f64,
+) -> Result<()> {
+    // SAFETY: no Lua runs and nothing else writes either buffer while these slices live: the kernel is
+    // arithmetic that calls nothing, and each view's slot keeps its buffer where it is. The output's
+    // bytes are read here only for where they lie.
+    let (input, target) = unsafe { (input.bytes_unchecked(), out.bytes_unchecked()) };
+    if overlaps(input, target) {
+        return Err(Error::runtime("an integer product's output is not its input"));
+    }
+    // SAFETY: as above, and the output was just shown to share no byte with the input. The matrix holds
+    // a copy of its weights, which no buffer is.
+    let floats = floats_mut(unsafe { out.bytes_mut_unchecked() })?;
+    matrix.matrix.matvec(signed(input), input_scale, floats)?;
+    // The kernels write this machine's f32, and a buffer holds little-endian ones.
+    for value in floats {
+        *value = f32::from_bits(value.to_bits().to_le());
+    }
+    Ok(())
+}
+
+fn describe_integer(d: &mut ExtensionDescriptor) {
+    let mut matrix = d.userdata::<ScriptIntegerMatrix>(ScriptIntegerMatrix::NAME);
+    matrix
+        .tag(TagPolicy::Preferred)
+        .doc("A copy of a matrix of signed bytes or four-bit weights with its scales, laid out and checked once for products with many vectors. Nothing can write it.");
+    matrix
+        .method("matvecInto", matvec_into)
+        .signature("(self, out: buffer, input: buffer, inputScale: number)")
+        .doc("This matrix times a vector of signed bytes, into a buffer of f32: the bits matvecInt8 or matvecInt4 gives for the same weights, sooner. Raises, having written nothing, unless the sizes agree, inputScale is positive and finite and so is its product with every scale.");
+}
+
+/// `compute.prepareInt8` and `compute.prepareInt4`, whose matrices charge `budget`.
+fn install_prepared(module: &mut ModuleInstaller<'_>, budget: &Arc<Budget>) -> Result<()> {
+    let int8_budget = budget.clone();
+    module.function(
+        "prepareInt8",
+        move |call: &Call<'_>, weights: BufferView<'_>, cols: Exact<usize>, scales: BufferView<'_>| {
+            let matrix = collecting(call, &int8_budget, || {
+                // SAFETY: no Lua runs and nothing writes either buffer while these slices live.
+                let (weights, scales) = unsafe { (weights.bytes_unchecked(), scales.bytes_unchecked()) };
+                quantized::Matrix::int8(signed(weights), cols.0, &doubles(scales)?, &int8_budget)
+            })?;
+            Ok::<_, Error>(Owned(ScriptIntegerMatrix { matrix }))
+        },
+    )?;
+    let int4_budget = budget.clone();
+    module.function(
+        "prepareInt4",
+        move |call: &Call<'_>,
+              weights: BufferView<'_>,
+              cols: Exact<usize>,
+              scales: BufferView<'_>,
+              group_rows: Exact<u64>| {
+            // More rows than this machine addresses are more than any matrix has: one group.
+            let rows = usize::try_from(group_rows.0).unwrap_or(usize::MAX);
+            let matrix = collecting(call, &int4_budget, || {
+                // SAFETY: as above.
+                let (weights, scales) = unsafe { (weights.bytes_unchecked(), scales.bytes_unchecked()) };
+                let groups = quantized::Groups { rows, scales: &doubles(scales)? };
+                quantized::Matrix::int4(weights, cols.0, groups, &int4_budget)
+            })?;
+            Ok::<_, Error>(Owned(ScriptIntegerMatrix { matrix }))
+        },
+    )?;
+    Ok(())
+}
+
 /// The integer kernels over buffers: exact dot products, and products of a matrix and a vector.
 fn install_integer(module: &mut ModuleInstaller<'_>) -> Result<()> {
     #[allow(clippy::cast_precision_loss)] // A sum of at most 2^30 products of at most 2^14 each.
@@ -1078,6 +1160,7 @@ impl Extension for ComputeExtension {
         describe_tensor(d);
         describe_expression(d);
         describe_program(d);
+        describe_integer(d);
         let module = d.module(MODULE);
         module.doc("Typed f32 computations compiled once and run on native kernels, with no runtime code generation.");
         module
@@ -1120,6 +1203,12 @@ impl Extension for ComputeExtension {
             .installed("matvecInt4")
             .signature("(out: buffer, weights: buffer, input: buffer, scales: buffer, groupRows: number, inputScale: number) -> ()")
             .doc("As matvecInt8 for weights of four bits, two to a byte with the low half first and each row beginning a byte, with one scale for every groupRows rows, the last group as short as the rows leave it.")
+            .installed("prepareInt8")
+            .signature("(weights: buffer, cols: number, scales: buffer) -> dream_compute_IntegerMatrix")
+            .doc("A copy of rows of cols signed bytes, with a scale for each row from a buffer of f64, ready for products with many vectors, charged until collected. At most 65,536 columns. Raises unless the sizes agree and every scale is positive and finite.")
+            .installed("prepareInt4")
+            .signature("(weights: buffer, cols: number, scales: buffer, groupRows: number) -> dream_compute_IntegerMatrix")
+            .doc("As prepareInt8 for weights of four bits, laid out and grouped as matvecInt4 takes them.")
             .installed("uniform")
             .signature("(out: buffer, seed: number, counter: number, least: number?, most: number?) -> number")
             .doc("Fills a buffer of little-endian f32 with values spread evenly from least, 0 unless given, up to most, 1 unless given, and gives the counter the next fill may begin at. The values are a function of the seed and the counter alone, the same on every machine: Philox4x32-10, a block of four elements to each counter.")
@@ -1175,6 +1264,7 @@ impl Extension for ComputeExtension {
             },
         )?;
         install_integer(module)?;
+        install_prepared(module, &budget)?;
         install_spectral(module)?;
         module.function("save", save_tensors)?;
         let load_budget = budget.clone();

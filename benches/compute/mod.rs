@@ -26,7 +26,7 @@ use crate::counting_alloc::{ALLOCATED as BYTES, ALLOCATIONS};
 use l3i::compute::forward::Model;
 use l3i::compute::reduction::exp_nonpositive;
 use l3i::compute::reference::softmax_platform_exp;
-use l3i::compute::{Budget, CHUNK, Domain, Expr, Isa, Numeric, Program, Shape, Storage, Tensor, View};
+use l3i::compute::{Budget, CHUNK, Domain, Expr, Isa, Limits, Numeric, Program, Shape, Storage, Tensor, View};
 use std::hint::black_box;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -955,9 +955,8 @@ pub fn reductions() {
 }
 
 pub fn quantized() {
-    use l3i::compute::quantized::{Groups, IntegerIsa, dot_with, matvec, matvec_i4, matvec_with};
-    for rows in [1, 64, 1024] {
-        let columns = 1024;
+    use l3i::compute::quantized::{Groups, IntegerIsa, Matrix, dot_with, matvec, matvec_i4, matvec_with};
+    for (rows, columns) in [(32, 32), (64, 64), (256, 256), (1, 1024), (64, 1024), (1024, 1024), (4096, 1024)] {
         let weights: Vec<i8> = (0..rows * columns).map(|i| i8::try_from(i % 15).unwrap() - 7).collect();
         let input: Vec<i8> = (0..columns).map(|i| i8::try_from(i % 13).unwrap() - 6).collect();
         let scales = vec![1.0; rows];
@@ -1003,8 +1002,20 @@ pub fn quantized() {
             matvec_i4(black_box(&narrow), black_box(&input), groups, 1.0, black_box(&mut output)).unwrap();
         });
         assert_eq!(output, exact, "values that fit four bits mean the same in four bits");
-        let budget = Budget::new(64 << 20);
-        let domain = Domain::new(1024, 1024);
+        let budget = Budget::with_elements(64 << 20, 1 << 22);
+        // The same two prepared once.
+        let prepared = Matrix::int8(&weights, columns, &scales, &budget).unwrap();
+        row("int8_prepared_matvec", weights.len(), || {
+            prepared.matvec(black_box(&input), 1.0, black_box(&mut output)).unwrap();
+        });
+        assert_eq!(output, exact, "a prepared matrix gives the same integers");
+        let prepared = Matrix::int4(&narrow, columns, Groups { rows: 32, scales: &group_scales }, &budget).unwrap();
+        row("int4_prepared_matvec", weights.len(), || {
+            prepared.matvec(black_box(&input), 1.0, black_box(&mut output)).unwrap();
+        });
+        assert_eq!(output, exact, "and so does one of four bits");
+        drop(prepared);
+        let domain = Domain::with_limits(1024, 1024, Limits { elements: 1 << 22, ..Limits::default() });
         let bytes = |v: &[i8]| v.iter().flat_map(|v| f32::from(*v).to_le_bytes()).collect::<Vec<_>>();
         let a = Tensor::import(&bytes(&weights), Shape::Matrix(rows, columns), &budget).unwrap();
         let b = Tensor::import(&bytes(&input), Shape::Matrix(columns, 1), &budget).unwrap();
@@ -1648,7 +1659,7 @@ fn overhead() {
     // A layer of 8x12 in whole numbers, int8 and int4 with a scale for every four rows, each output
     // against its row's sum worked here in i64 and scaled and rounded the same way once.
     {
-        use l3i::compute::quantized::{Groups, matvec, matvec_i4};
+        use l3i::compute::quantized::{Groups, Matrix, matvec, matvec_i4};
         let weights: Vec<i8> = (0..96i32).map(|i| i8::try_from((i * 37 % 255) - 127).unwrap()).collect();
         let nibbles: Vec<i8> = (0..96i32).map(|i| i8::try_from((i * 5 % 16) - 8).unwrap()).collect();
         let packed: Vec<u8> =
@@ -1668,6 +1679,24 @@ fn overhead() {
             );
             assert_eq!((bytes_written[row], nibbles_written[row]), (by_bytes, by_nibbles), "row {row}");
         }
+        // The same two prepared, which give the same bits.
+        let budget = Budget::new(1 << 20);
+        let prepared8 = Matrix::int8(&weights, 12, &scales, &budget).unwrap();
+        let prepared4 = Matrix::int4(&packed, 12, Groups { rows: 4, scales: &grouped }, &budget).unwrap();
+        let (mut prepared8_written, mut prepared4_written) = ([0f32; 8], [0f32; 8]);
+        prepared8.matvec(&input, 0.01, &mut prepared8_written).unwrap();
+        prepared4.matvec(&input, 0.01, &mut prepared4_written).unwrap();
+        assert_eq!((prepared8_written, prepared4_written), (bytes_written, nibbles_written));
+        let mut by_prepared8 = || {
+            for _ in 0..CALLS {
+                prepared8.matvec(black_box(&input), 0.01, black_box(&mut prepared8_written)).unwrap();
+            }
+        };
+        let mut by_prepared4 = || {
+            for _ in 0..CALLS {
+                prepared4.matvec(black_box(&input), 0.01, black_box(&mut prepared4_written)).unwrap();
+            }
+        };
         let mut int8 = || {
             for _ in 0..CALLS {
                 matvec(black_box(&weights), black_box(&input), &scales, 0.01, black_box(&mut bytes_written)).unwrap();
@@ -1680,7 +1709,12 @@ fn overhead() {
                     .unwrap();
             }
         };
-        let rows: [(&str, &mut dyn FnMut()); 2] = [("matvec_int8_8x12", &mut int8), ("matvec_int4_8x12", &mut int4)];
+        let rows: [(&str, &mut dyn FnMut()); 4] = [
+            ("matvec_int8_8x12", &mut int8),
+            ("matvec_int4_8x12", &mut int4),
+            ("prepared_int8_8x12", &mut by_prepared8),
+            ("prepared_int4_8x12", &mut by_prepared4),
+        ];
         for (name, body) in rows {
             let (c, i) = (median(&cycles, CALLS as f64, body), median(&instructions, CALLS as f64, body));
             let before = crate::counting_alloc::ALLOCATIONS.load(Ordering::Relaxed);
@@ -1836,6 +1870,7 @@ fn overhead() {
              for i = 0, 11 do buffer.writei8(g.qx, i, (i * 53) % 255 - 127) end
              for r = 0, 7 do buffer.writef64(g.qs, r * 8, 0.001 + r / 997) end
              buffer.writef64(g.qg, 0, 0.003) buffer.writef64(g.qg, 8, 0.007)
+             g.p8, g.p4 = compute.prepareInt8(g.q8, 12, g.qs), compute.prepareInt4(g.q4, 12, g.qg, 4)
              g.samples, g.bins, g.levels = buffer.create(4096), buffer.create(513 * 8), buffer.create(513 * 4)
              for t = 0, 1023 do buffer.writef32(g.samples, t * 4, math.sin(t * 0.37) * 0.5) end
              s.g = g",
@@ -1897,6 +1932,8 @@ fn overhead() {
         ("magnitudes 513", "compute.magnitudes(g.levels, g.bins)"),
         ("matvecInt8 8x12", "compute.matvecInt8(g.q8out, g.q8, g.qx, g.qs, 0.01)"),
         ("matvecInt4 8x12", "compute.matvecInt4(g.q8out, g.q4, g.qx, g.qg, 4, 0.01)"),
+        ("prepared int8 8x12", "g.p8:matvecInto(g.q8out, g.qx, 0.01)"),
+        ("prepared int4 8x12", "g.p4:matvecInto(g.q8out, g.qx, 0.01)"),
         ("save layer", "compute.save(g.held)"),
         ("load layer", "compute.load(g.saved)"),
         ("normal 96", "compute.normal(o96, 7, 3)"),

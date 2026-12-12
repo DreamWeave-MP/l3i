@@ -265,6 +265,30 @@ fn malformed_calls_raise_and_write_nothing() {
         .unwrap();
 }
 
+/// A prepared matrix is small to Luau's collector and charged to the domain: where garbage ones fill it,
+/// the next is made once they are collected, and one that could never fit is refused.
+#[test]
+fn prepared_matrices_give_their_bytes_back_when_the_budget_needs_them() {
+    let runtime = Runtime::from_plan(&limited(4096, 64, 8)).unwrap();
+    runtime
+        .exec(
+            "local weights, scales = buffer.create(256), buffer.create(128)
+             for row = 0, 15 do buffer.writef64(scales, row * 8, 1) end
+             for _ = 1, 50 do
+                 compute.prepareInt8(weights, 16, scales)
+                 compute.prepareInt4(weights, 32, scales, 1)
+             end
+             assert(compute.used() > 0 and compute.used() <= 4096)
+             local large = buffer.create(4096 * 8)
+             for row = 0, 4095 do buffer.writef64(large, row * 8, 1) end
+             local ok, message = pcall(compute.prepareInt8, buffer.create(4096), 1, large)
+             assert(not ok and string.find(tostring(message), 'budget', 1, true), tostring(message))",
+        )
+        .unwrap();
+    runtime.collect_garbage();
+    runtime.exec("assert(compute.used() == 0)").unwrap();
+}
+
 #[test]
 fn the_module_is_frozen_and_exposes_only_the_supported_surface() {
     let runtime = Runtime::from_plan(&limited(1 << 20, 64, 8)).unwrap();

@@ -9,6 +9,9 @@
 #![allow(clippy::inline_always)] // It is how a body gets compiled under each set of target features.
 use crate::compute::error;
 
+mod matrix;
+pub use matrix::Matrix;
+
 /// Longest slice whose i64 total can't overflow, at 2^14 per element.
 const MAX_ELEMENTS: usize = 1 << 48;
 /// Products per i32 partial sum: at most 2^14 each, so 2^30 in all, and a horizontal sum this rarely.
@@ -388,9 +391,27 @@ fn short_row_copied(row: &[i8], x: std::arch::x86_64::__m256i) -> std::arch::x86
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 fn scaled_eight(totals: std::arch::x86_64::__m256i, scales: &[f64; SHARED], input_scale: f64) -> [f32; SHARED] {
+    use std::arch::x86_64::_mm_storeu_ps;
+    let [low, high] = scaled_halves(totals, scales, input_scale);
+    let mut out = [0.0f32; SHARED];
+    // SAFETY: four f32 of an array of eight from each start; these stores tolerate any alignment.
+    unsafe {
+        _mm_storeu_ps(out.as_mut_ptr(), low);
+        _mm_storeu_ps(out[4..].as_mut_ptr(), high);
+    }
+    out
+}
+/// [`scaled_eight`] as two vectors, the first four and the rest.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn scaled_halves(
+    totals: std::arch::x86_64::__m256i,
+    scales: &[f64; SHARED],
+    input_scale: f64,
+) -> [std::arch::x86_64::__m128; 2] {
     use std::arch::x86_64::{
-        _mm_storeu_ps, _mm256_castsi256_si128, _mm256_cvtepi32_pd, _mm256_cvtpd_ps, _mm256_extracti128_si256,
-        _mm256_loadu_pd, _mm256_mul_pd, _mm256_set1_pd,
+        _mm256_castsi256_si128, _mm256_cvtepi32_pd, _mm256_cvtpd_ps, _mm256_extracti128_si256, _mm256_loadu_pd,
+        _mm256_mul_pd, _mm256_set1_pd,
     };
     let factor = _mm256_set1_pd(input_scale);
     // SAFETY: four f64 of an array of eight from each start; these loads tolerate any alignment.
@@ -399,13 +420,7 @@ fn scaled_eight(totals: std::arch::x86_64::__m256i, scales: &[f64; SHARED], inpu
     let low = _mm256_mul_pd(_mm256_cvtepi32_pd(_mm256_castsi256_si128(totals)), _mm256_mul_pd(low_scales, factor));
     let high =
         _mm256_mul_pd(_mm256_cvtepi32_pd(_mm256_extracti128_si256::<1>(totals)), _mm256_mul_pd(high_scales, factor));
-    let mut out = [0.0f32; SHARED];
-    // SAFETY: four f32 of an array of eight from each start; these stores tolerate any alignment.
-    unsafe {
-        _mm_storeu_ps(out.as_mut_ptr(), _mm256_cvtpd_ps(low));
-        _mm_storeu_ps(out[4..].as_mut_ptr(), _mm256_cvtpd_ps(high));
-    }
-    out
+    [_mm256_cvtpd_ps(low), _mm256_cvtpd_ps(high)]
 }
 /// The sum of each of eight vectors of eight i32 lanes, each of which fits one, in lane order.
 #[cfg(target_arch = "x86_64")]
