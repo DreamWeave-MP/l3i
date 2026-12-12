@@ -150,6 +150,7 @@ mod seal;
 #[cfg(feature = "soft-render")]
 mod soft_render;
 mod source;
+mod stack_limits;
 #[cfg(feature = "syntax")]
 mod syntax;
 mod tagged;
