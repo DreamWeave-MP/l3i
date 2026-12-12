@@ -76,3 +76,83 @@ What fails first:
 
 The surface lowering is not the first to fail in either build, but it is the largest part of what
 nested comprehensions and slices take: their lowered text alone compiles in 164 KiB of the 431.
+
+## After
+
+The same measurements with `-sSTACK_SIZE=1MB`, what `content/docs/building.md` tells hosts to link
+with. Every shape passes on node's default stack in both profiles, and CI runs them all that way.
+
+| Shape | Depth | Release shadow | in | Release engine | Debug shadow | in | Debug engine |
+|---|---:|---:|---|---:|---:|---|---:|
+| binary chain | 998 | 396 | type check | 243 | 396 | type check | 243 |
+| calls | 998 | 459 | type check | 592 | 475 | type check | 349 |
+| coalescing | 998 | 26 | type check | 183 | 27 | type check | 198 |
+| comprehension clauses | 86 | 513 | compile | 289 | 513 | compile | 562 |
+| comprehensions | 128 | 207 | luau.parse | 243 | 210 | luau.parse | 319 |
+| concatenation | 998 | 396 | type check | 243 | 396 | type check | 243 |
+| do blocks | 1000 | 318 | luau.parse | 349 | 324 | luau.parse | 456 |
+| first | 128 | 206 | luau.parse | 243 | 209 | luau.parse | 334 |
+| function types | 498 | 405 | type check | 258 | 405 | type check | 349 |
+| functions | 499 | 350 | luau.parse | 425 | 352 | luau.parse | 592 |
+| generic types | 998 | 662 | type check | 379 | 662 | type check | 410 |
+| if expressions | 998 | 280 | luau.parse | 364 | 282 | luau.parse | 547 |
+| ifs | 999 | 396 | luau.parse | 790 | 402 | luau.parse | 517 |
+| indexes | 998 | 194 | type check | 319 | 194 | type check | 349 |
+| local else | 997 | 404 | compile | 562 | 405 | compile | 622 |
+| matches | 499 | 363 | type check | 410 | 364 | type check | 425 |
+| method calls | 998 | 490 | type check | 592 | 521 | type check | 486 |
+| negations | 998 | 194 | type check | 243 | 194 | type check | 228 |
+| nots | 998 | 194 | type check | 243 | 194 | type check | 228 |
+| parentheses | 998 | 342 | luau.parse | 425 | 344 | luau.parse | 653 |
+| powers | 998 | 396 | type check | 243 | 396 | type check | 243 |
+| record patterns | 128 | 66 | luau.parse | 92 | 73 | luau.parse | 137 |
+| repeats | 999 | 302 | luau.parse | 471 | 309 | luau.parse | 517 |
+| safe navigation | 997 | 395 | compile | 790 | 400 | compile | 456 |
+| slices | 128 | 207 | luau.parse | 243 | 210 | luau.parse | 319 |
+| table types | 499 | 342 | luau.parse | 198 | 348 | luau.parse | 289 |
+| tables | 255 | 286 | compile | 364 | 291 | compile | 592 |
+| union types | 999 | 15 | luau.parse | 62 | 17 | luau.parse | 77 |
+| whiles | 999 | 333 | luau.parse | 471 | 340 | luau.parse | 517 |
+
+Shapes that fail, of 29, on node's default stack:
+
+| `STACK_SIZE` | Release, before | Release, after | Debug, before | Debug, after |
+|---|---:|---:|---:|---:|
+| 1 MiB | 0 | 0 | 26 | 0 |
+| 512 KiB | 2 | 2 | 26 | 3 |
+
+What changed it:
+
+- **Debug wasm builds optimize the C++** (`build.rs`). That took the worst engine stack from 5462 KB
+  to 653, and the worst shadow stack from 2191 KiB to 662. Assertions stay on.
+- **The surface emitter writes a rope** instead of recursing. Nested comprehensions took 431 KiB of
+  release shadow stack and take 207; slices took 411 and take 207. What is left is the frontend's
+  own descent, at most 128 levels, and Luau compiling the result.
+
+What did not change, and why:
+
+- **Luau's recursion limits are stock on wasm.** Nothing fails at 1 MiB, and lower limits would
+  refuse source there that compiles everywhere else.
+- **1 MiB, not 512 KiB.** At 512 KiB, type checking nested generic types and refusing too many
+  comprehension clauses still overflow, in Luau's own recursion.
+- **The margin is the host's.** The deepest release shapes take 790 KB of V8's 984: nested `if`s and
+  safe navigation, as before. Host frames below a call into l3i come out of the rest.
+
+These are V8's numbers. Other engines size their stacks and frames differently and were not
+measured.
+
+## Lowering time
+
+Nested comprehensions around a 60 KB body, in ms: the median of ten interleaved rounds, each the
+median of 15 samples of 20 lowerings, pinned to one core of a shared machine.
+
+| Depth | Native before | Native after | wasm before | wasm after |
+|---:|---:|---:|---:|---:|
+| 1 | 1.20 | 1.19 | 1.81 | 1.86 |
+| 32 | 2.18 | 1.29 | 2.76 | 2.03 |
+| 128 | 5.28 | 1.72 | 5.85 | 2.54 |
+
+Most of that is the frontend no longer rescanning a nested comprehension once per level around it;
+the rope takes another 6% off at depth 128, native and wasm. The wasm difference at depth 1 is
+within the spread of the runs, which overlap. Native instruction counts there rise 0.25%, and
+cycles do not.
