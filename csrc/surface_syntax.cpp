@@ -84,8 +84,6 @@ struct Text
     // Where the construct being written began: `apart` treats it as the start of the text, as a
     // construct written into a fresh Text of its own would.
     size_t floor = 0;
-    // Just past the last hole: a byte standing for text written later (`Lowerer::Hole`).
-    size_t holeEnd = SIZE_MAX;
     // Segments a new one never merges into: those of the job written before this one.
     size_t sealed = 0;
 
@@ -245,21 +243,31 @@ public:
         std::stable_sort(edits.begin(), edits.end(), [&](const Edit& a, const Edit& b) {
             return a.begin != b.begin ? a.begin < b.begin : rank(a) < rank(b);
         });
-        // A comprehension inside a sink destination is lowered as part of that destination
-        // expression, so the walk over nodes in opening order must not emit it first.
-        sinkParent.assign(document.comprehensions.size(), SIZE_MAX);
+        // A sink begins at its `into`, before what its parentheses hold and its own bracket: the
+        // two lists are then each other's order only without one.
+        constructs.reserve(document.comprehensions.size() + document.slices.size());
+        bool sinks = false;
         for (size_t k = 0; k < document.comprehensions.size(); ++k)
         {
-            const Comprehension& sink = document.comprehensions[k];
-            if (sink.sinkPrefix.empty()) continue;
-            auto first = std::lower_bound(document.comprehensions.begin(), document.comprehensions.end(), sink.sinkDestination.begin,
-                [](const Comprehension& node, size_t begin) { return node.open.begin < begin; });
-            for (; first != document.comprehensions.end() && first->open.begin < sink.sinkDestination.end; ++first)
-            {
-                const size_t inner = size_t(first - document.comprehensions.begin());
-                if (sinkParent[inner] == SIZE_MAX) sinkParent[inner] = k; // Nearest sink is visited first.
-            }
+            const Comprehension& node = document.comprehensions[k];
+            sinks = sinks || !node.sinkPrefix.empty();
+            constructs.push_back({node.sinkPrefix.empty() ? node.range.begin : node.sinkPrefix.begin, node.range.end, k, false});
         }
+        const auto slices = constructs.size();
+        for (size_t k = 0; k < document.slices.size(); ++k)
+            constructs.push_back({document.slices[k].range.begin, document.slices[k].range.end, k, true});
+        // At one offset, the one that ends last is around the others; but a comprehension is
+        // before the slice of a broken source that begins at its bracket.
+        const auto before = [&](const Construct& a, const Construct& b) {
+            if (a.begin != b.begin) return a.begin < b.begin;
+            const bool aBare = !a.slice && document.comprehensions[a.index].sinkPrefix.empty();
+            const bool bBare = !b.slice && document.comprehensions[b.index].sinkPrefix.empty();
+            return aBare != bBare ? aBare : a.end > b.end;
+        };
+        if (sinks)
+            std::sort(constructs.begin(), constructs.end(), before);
+        else if (slices && slices != constructs.size())
+            std::inplace_merge(constructs.begin(), constructs.begin() + ptrdiff_t(slices), constructs.end(), before);
     }
 
     // The holder local of a record pattern, keyed by the record's opening brace.
@@ -271,21 +279,21 @@ public:
     Text lower()
     {
         Text arena;
-        jobs.push_back({});
         write(arena);
+        if (jobs.empty())
+            return arena;
         jobs.front().end = ends(arena);
         for (size_t k = 1; k < jobs.size(); ++k)
         {
             depth = jobs[k].depth;
             arena.anchor = {};
-            arena.holeEnd = SIZE_MAX;
             arena.sealed = arena.segments.size();
             const Job::Ends begin = ends(arena);
-            range(arena, jobs[k].input);
+            range(arena, jobs[k].input, jobs[k].first);
             jobs[k].begin = begin;
             jobs[k].end = ends(arena);
         }
-        return holes.empty() ? std::move(arena) : flatten(arena);
+        return flatten(arena);
     }
 
     // Where a construct nested deeper than the frontend allows begins, if the frontend let one by.
@@ -297,7 +305,7 @@ public:
         {
             // Record patterns alone need no lowering-owned operations, so no prelude.
             preludeStatements = 0;
-            range(result, {0, source.size()});
+            range(result, {0, source.size()}, 0);
             return;
         }
         result.anchor = !document.comprehensions.empty() ? document.comprehensions.front().range
@@ -402,84 +410,70 @@ public:
             result += "local " + operations + "_table_move = table.move ";
             ++preludeStatements;
         }
-        range(result, {prefix, source.size()});
+        range(result, {prefix, source.size()}, 0);
     }
 
     size_t prelude() const { return preludeStatements; }
 
-    void range(Text& result, Range input)
+    // Lowers `input`, in which no construct before `constructs[k]` begins.
+    void range(Text& result, Range input, size_t k)
     {
         const Nested nested(result);
         size_t copied = input.begin;
-        auto it = std::lower_bound(document.comprehensions.begin(), document.comprehensions.end(), input.begin,
-            [](const Comprehension& node, size_t begin) { return node.open.begin < begin; });
-        auto sliceIt = std::lower_bound(document.slices.begin(), document.slices.end(), input.begin,
-            [](const Slice& node, size_t begin) { return node.range.begin < begin; });
-        while ((it != document.comprehensions.end() && it->open.begin < input.end) ||
-            (sliceIt != document.slices.end() && sliceIt->range.begin < input.end))
+        while (k < constructs.size() && constructs[k].begin < input.end)
         {
-            const bool useComprehension = it != document.comprehensions.end() && it->open.begin < input.end &&
-                (sliceIt == document.slices.end() || sliceIt->range.begin >= it->open.begin);
-            if (useComprehension)
+            const Construct construct = constructs[k];
+            if (construct.begin < copied || construct.end > input.end || construct.end <= construct.begin)
             {
-                const size_t index = size_t(it - document.comprehensions.begin());
-                const size_t parent = sinkParent[index];
-                const bool inDestination = parent != SIZE_MAX && document.comprehensions[parent].sinkPrefix.begin >= input.begin &&
-                    document.comprehensions[parent].range.end <= input.end;
-                if (it->range.begin < copied || it->range.end > input.end || it->range.end <= it->range.begin || inDestination)
-                {
-                    ++it;
-                    continue;
-                }
-                const bool count = fuse && !it->lengthPrefix.empty() && it->lengthPrefix.begin >= copied;
-                const bool sink = !it->sinkPrefix.empty() && it->sinkPrefix.begin >= copied;
-                const Reducer reducer = !it->reducerPrefix.empty() && it->reducerPrefix.begin >= copied ? it->reducer : Reducer::None;
-                const size_t begin = sink ? it->sinkPrefix.begin : reducer != Reducer::None ? it->reducerPrefix.begin : count ? it->lengthPrefix.begin : it->range.begin;
-                copy(result, copied, begin, input, {begin, it->range.end});
-                comprehension(result, size_t(it - document.comprehensions.begin()), count, reducer);
-                copied = it->range.end;
-                ++it;
+                ++k;
+                continue;
             }
-            else
+            if (construct.slice)
             {
-                if (sliceIt->range.begin < copied || sliceIt->range.end > input.end || sliceIt->range.end <= sliceIt->range.begin)
-                {
-                    ++sliceIt;
-                    continue;
-                }
-                const size_t index = size_t(sliceIt - document.slices.begin());
-                if (sliceIt->loop != SIZE_MAX && sliceIt->loop >= copied)
+                const Slice& node = document.slices[construct.index];
+                if (node.loop != SIZE_MAX && node.loop >= copied)
                 {
                     // The whole source of a `for ... in` header is bound to a local just before
                     // the `for`, where the header would have evaluated it: the new solver checks
                     // a function literal called as the source against the iterator protocol, and
                     // reads a local holding its result as the table it is.
-                    const std::string name = stem(sliceIt->range.begin) + "_slice_for";
-                    copy(result, copied, sliceIt->loop, input);
+                    const std::string name = stem(node.range.begin) + "_slice_for";
+                    copy(result, copied, node.loop, input);
                     const Range outer = result.anchor;
-                    result.anchor = sliceIt->range;
+                    result.anchor = node.range;
                     result += "local " + name + " = ";
-                    slice(result, index);
+                    slice(result, k);
                     result += " ";
                     result.anchor = outer;
                     // Past the `for`: what ends right before it was written above.
-                    result.copy(source, {sliceIt->loop, sliceIt->loop + 3});
-                    copy(result, sliceIt->loop + 3, sliceIt->range.begin, input, sliceIt->range);
-                    result.anchor = sliceIt->range;
+                    result.copy(source, {node.loop, node.loop + 3});
+                    copy(result, node.loop + 3, node.range.begin, input, node.range);
+                    result.anchor = node.range;
                     result += name;
                     result.anchor = outer;
                 }
                 else
                 {
-                    copy(result, copied, sliceIt->range.begin, input, sliceIt->range);
-                    slice(result, index);
+                    copy(result, copied, node.range.begin, input, node.range);
+                    slice(result, k);
                 }
-                copied = sliceIt->range.end;
-                ++sliceIt;
             }
+            else
+            {
+                const Comprehension& node = document.comprehensions[construct.index];
+                const bool count = fuse && !node.lengthPrefix.empty() && node.lengthPrefix.begin >= copied;
+                const Reducer reducer = !node.reducerPrefix.empty() && node.reducerPrefix.begin >= copied ? node.reducer : Reducer::None;
+                const size_t begin = !node.sinkPrefix.empty() ? node.sinkPrefix.begin
+                    : reducer != Reducer::None                ? node.reducerPrefix.begin
+                    : count                                   ? node.lengthPrefix.begin
+                                                              : node.range.begin;
+                copy(result, copied, begin, input, {begin, node.range.end});
+                comprehension(result, k, count, reducer);
+            }
+            copied = construct.end;
+            k = firstFrom(k + 1, copied);
         }
         copy(result, copied, input.end, input);
-        return;
     }
 
     // Copies source[from, to) and lowers the record pattern edits inside it. Comprehension and
@@ -536,7 +530,16 @@ private:
     bool raises = false;
     bool usesBuffer = false;
     bool usesVector = false;
-    std::vector<size_t> sinkParent;
+    // A comprehension or a slice by all the source it replaces, in source order: what one holds
+    // follows it.
+    struct Construct
+    {
+        size_t begin, end;
+        size_t index; // Into document.slices or document.comprehensions.
+        bool slice;
+    };
+    std::vector<Construct> constructs;
+    size_t current = 0; // The one being written: what it holds comes after it.
     size_t preludeStatements = 1;
     const std::vector<Range>& bufferGenerators;
     bool dynamicGenerators;
@@ -602,69 +605,53 @@ private:
         }
     }
 
-    // A byte standing in the arena for text not written yet: a job's, or a space's.
-    struct Hole
-    {
-        size_t at = 0;       // Its byte in the arena.
-        size_t job = 0;      // The job written into it, or SIZE_MAX for a space `apart` decides.
-        size_t segments = 0; // The segments, and then the sites, recorded before it.
-        Text::Marks sites{};
-        size_t floor = 0; // A space's: the floor of the construct that asked for it,
-        Range anchor;     // and what the space is attributed to.
-    };
-    // A range written after the job holding it, one construct deeper.
+    // A range written after the one holding it, one construct deeper, for which a byte stands in
+    // the arena until everything is written. The first job is the whole source.
     struct Job
     {
-        Range input;
-        size_t depth = 0;
-        // How far the arena reached when the job began and ended.
+        // How far the arena reached.
         struct Ends
         {
-            size_t text = 0, segments = 0, holes = 0;
+            size_t text = 0, segments = 0, jobs = 1;
             Text::Marks sites{};
-        } begin, end;
-        size_t start = 0; // Where its text begins once flattened.
+        };
+        Range input;
+        size_t first = 0; // Into constructs: none before it begins in `input`.
+        size_t depth = 0;
+        Ends hole;       // Its byte is at `hole.text`.
+        Ends begin, end; // What it wrote; its own holes are those of jobs [begin.jobs, end.jobs).
+        size_t start = 0, filled = 0; // Where its text begins and ends once flattened.
     };
-    std::vector<Hole> holes;
     std::vector<Job> jobs;
     size_t depth = 0; // The job being written's.
     std::optional<size_t> deepest;
 
-    static bool part(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
-
-    // Keeps generated text apart from a word right before it: `local{x}` has no space. Right
-    // after a hole that byte is not written yet: a hole of its own decides when flattening.
-    void apart(Text& out, char first)
+    // Keeps generated text apart from a word right before it: `local{x}` has no space. Only a
+    // copy of the source asks, and what a construct wrote before it ends in a bracket: the byte
+    // before is never a hole's.
+    static void apart(Text& out, char first)
     {
-        if (out.text.size() <= out.floor || !part(first))
-            return;
-        if (out.size() == out.holeEnd)
-            hole(out, {out.size(), SIZE_MAX, out.segments.size(), out.marks(), out.floor, out.anchor});
-        else if (part(out.text.back()))
-            out += " ";
+        const auto part = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; };
+        if (out.text.size() > out.floor && part(out.text.back()) && part(first)) out += " ";
     }
 
-    void hole(Text& out, const Hole& made)
+    // The first construct, not before constructs[k], that begins at `begin` or after.
+    size_t firstFrom(size_t k, size_t begin) const
     {
-        holes.push_back(made);
-        out.text.push_back('\0');
-        out.holeEnd = out.size();
+        if (k >= constructs.size() || constructs[k].begin >= begin) return k;
+        return size_t(std::lower_bound(constructs.begin() + ptrdiff_t(k) + 1, constructs.end(), begin,
+                          [](const Construct& construct, size_t at) { return construct.begin < at; }) - constructs.begin());
     }
 
     // Writes `input` where it stands when no construct begins in it, and otherwise leaves a hole
     // for a job that writes it later: the depth of nesting is never the depth of the stack.
     void nest(Text& out, Range input)
     {
-        const auto comprehension = std::lower_bound(document.comprehensions.begin(), document.comprehensions.end(), input.begin,
-            [](const Comprehension& node, size_t begin) { return node.open.begin < begin; });
-        auto slice = std::lower_bound(document.slices.begin(), document.slices.end(), input.begin,
-            [](const Slice& node, size_t begin) { return node.range.begin < begin; });
-        // A slice begins where its source does: the ones around `input` do not begin in it.
-        while (slice != document.slices.end() && slice->range.begin == input.begin && slice->range.end > input.end) ++slice;
-        if ((comprehension == document.comprehensions.end() || comprehension->open.begin >= input.end) &&
-            (slice == document.slices.end() || slice->range.begin >= input.end))
+        const size_t first = firstFrom(current + 1, input.begin);
+        if (first == constructs.size() || constructs[first].begin >= input.end)
         {
-            range(out, input);
+            const Nested nested(out);
+            copy(out, input.begin, input.end, input);
             return;
         }
         // Each job is one construct deeper than the one holding it, and the frontend refuses
@@ -674,11 +661,18 @@ private:
             if (!deepest) deepest = input.begin;
             return;
         }
-        hole(out, {out.size(), jobs.size(), out.segments.size(), out.marks(), 0, {}});
-        jobs.push_back({input, depth + 1, {}, {}, 0});
+        if (jobs.empty())
+            jobs.emplace_back();
+        Job job;
+        job.input = input;
+        job.first = first;
+        job.depth = depth + 1;
+        job.hole = ends(out);
+        jobs.push_back(job);
+        out.text.push_back('\0');
     }
 
-    Job::Ends ends(const Text& arena) const { return {arena.size(), arena.segments.size(), holes.size(), arena.marks()}; }
+    Job::Ends ends(const Text& arena) const { return {arena.size(), arena.segments.size(), jobs.size(), arena.marks()}; }
 
     // Splices every job into its hole, in one pass over an explicit stack in the order the text
     // reads: the text into one allocation of its final size, each position moved to where its
@@ -686,22 +680,20 @@ private:
     Text flatten(Text& arena)
     {
         Text out;
-        const size_t spliced = size_t(std::count_if(holes.begin(), holes.end(), [](const Hole& h) { return h.job != SIZE_MAX; }));
-        out.text.reserve(arena.size() - spliced); // Exact, unless a space `apart` held a hole for is not needed.
+        out.text.reserve(arena.size() - (jobs.size() - 1));
         out.segments.reserve(arena.segments.size());
         out.sites.reserve(arena.sites.size());
         out.sliceSites.reserve(arena.sliceSites.size());
         out.localSites.reserve(arena.localSites.size());
         out.parameterSites.reserve(arena.parameterSites.size());
-        std::vector<size_t> filled(holes.size()); // Where each hole's text ends once flattened.
-        // A position the job `job` wrote, flattened: only holes before it count, and theirs are placed.
+        // A position `job` wrote, flattened: only holes before it count, and theirs are filled.
         const auto at = [&](const Job& job, size_t position) {
-            const auto first = holes.begin() + ptrdiff_t(job.begin.holes), last = holes.begin() + ptrdiff_t(job.end.holes);
-            const auto after = std::lower_bound(first, last, position, [](const Hole& h, size_t p) { return h.at < p; });
+            const auto first = jobs.begin() + ptrdiff_t(job.begin.jobs), last = jobs.begin() + ptrdiff_t(job.end.jobs);
+            const auto after = std::lower_bound(first, last, position, [](const Job& child, size_t p) { return child.hole.text < p; });
             if (after == first)
                 return job.start + (position - job.begin.text);
-            const size_t k = size_t(after - holes.begin()) - 1;
-            return filled[k] + (position - holes[k].at - 1);
+            const Job& hole = *(after - 1);
+            return hole.filled + (position - hole.hole.text - 1);
         };
         const auto move = [&](const Job& job, auto& from, auto& into, size_t begin, size_t end) {
             for (size_t k = begin; k < end; ++k)
@@ -714,51 +706,37 @@ private:
         {
             size_t job;
             Job::Ends next; // What of the job is still to splice.
-            size_t fills;   // The hole it fills, or SIZE_MAX for the first.
         };
-        std::vector<Frame> open{{0, jobs.front().begin, SIZE_MAX}};
+        std::vector<Frame> open{{0, {}}};
         while (!open.empty())
         {
             Frame& frame = open.back();
-            const Job& job = jobs[frame.job];
-            const Hole* next = frame.next.holes < job.end.holes ? &holes[frame.next.holes] : nullptr;
-            const Job::Ends to = next ? Job::Ends{next->at, next->segments, 0, next->sites} : job.end;
+            Job& job = jobs[frame.job];
+            const size_t child = frame.next.jobs;
+            const Job::Ends& to = child < job.end.jobs ? jobs[child].hole : job.end;
+            // No segment spans a hole, so what lies between two of them moves as one.
+            const size_t moved = out.size() - frame.next.text;
             out.text.append(arena.text, frame.next.text, to.text - frame.next.text);
             for (size_t k = frame.next.segments; k < to.segments; ++k)
             {
                 Segment segment = arena.segments[k];
-                segment.begin = at(job, segment.begin);
-                segment.end = at(job, segment.end);
+                segment.begin += moved;
+                segment.end += moved;
                 out.record(segment);
             }
             move(job, arena.sites, out.sites, frame.next.sites.sites, to.sites.sites);
             move(job, arena.sliceSites, out.sliceSites, frame.next.sites.slices, to.sites.slices);
             move(job, arena.localSites, out.localSites, frame.next.sites.locals, to.sites.locals);
             move(job, arena.parameterSites, out.parameterSites, frame.next.sites.parameters, to.sites.parameters);
-            if (!next)
+            if (child == job.end.jobs)
             {
-                if (frame.fills != SIZE_MAX)
-                    filled[frame.fills] = out.size();
+                job.filled = out.size();
                 open.pop_back();
                 continue;
             }
-            const size_t index = frame.next.holes;
-            frame.next = {next->at + 1, next->segments, index + 1, next->sites};
-            if (next->job == SIZE_MAX)
-            {
-                // The space `apart` asked for, if the text before the hole, within its construct,
-                // ends in a word.
-                if (out.size() > at(job, next->floor) && part(out.text.back()))
-                {
-                    out.text += ' ';
-                    out.record({out.size() - 1, out.size(), next->anchor.begin, next->anchor.end, false});
-                }
-                filled[index] = out.size();
-                continue;
-            }
-            Job& child = jobs[next->job];
-            child.start = out.size();
-            open.push_back({next->job, child.begin, index}); // `frame` is not used past here.
+            frame.next = {to.text + 1, to.segments, child + 1, to.sites};
+            jobs[child].start = out.size();
+            open.push_back({child, jobs[child].begin}); // `frame` is not used past here.
         }
         return out;
     }
@@ -985,8 +963,10 @@ private:
         }
     }
 
-    void slice(Text& out, size_t index)
+    void slice(Text& out, size_t k)
     {
+        current = k;
+        const size_t index = constructs[k].index;
         const Slice& node = document.slices[index];
         const std::string prefix = stem(node.range.begin) + "_slice";
         const Nested nested(out);
@@ -2039,8 +2019,10 @@ private:
         }
     }
 
-    void comprehension(Text& out, size_t index, bool count, Reducer reducer)
+    void comprehension(Text& out, size_t k, bool count, Reducer reducer)
     {
+        current = k;
+        const size_t index = constructs[k].index;
         const Comprehension& node = document.comprehensions[index];
         const std::string name = stem(node.open.begin);
         const Pipeline pipeline = plan(node, name, count, reducer);
