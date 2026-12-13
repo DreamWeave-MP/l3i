@@ -1054,6 +1054,11 @@ mod tests {
             let mut out = [f32::NAN; 2];
             matvec_with(&weights, &input, &[3.0; 2], 1.0, &mut out, isa).unwrap();
             assert_eq!(out.map(f32::to_bits), [0x4c40_0001, 0x4c40_0002], "{isa:?}");
+            let budget = crate::compute::Budget::new(1 << 20);
+            let prepared = Matrix::int8_with(&weights, 2049, &[3.0; 2], &budget, isa).unwrap();
+            out.fill(f32::NAN);
+            prepared.matvec(&input, 1.0, &mut out).unwrap();
+            assert_eq!(out.map(f32::to_bits), [0x4c40_0001, 0x4c40_0002], "prepared {isa:?}");
         }
     }
 
