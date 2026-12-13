@@ -1043,6 +1043,20 @@ mod tests {
         }
     }
 
+    /// Three times 2^24 + 1 and 2^24 + 3, which no f32 is. Rounding the sum first gives `0x4c40_0000`
+    /// and `0x4c40_0003`.
+    #[test]
+    fn a_sum_past_what_f32_counts_is_scaled_whole() {
+        let mut input = vec![-128i8; 2049];
+        input[2048] = 1;
+        let weights = [[vec![-64i8; 2048], vec![1]].concat(), [vec![-64i8; 2048], vec![3]].concat()].concat();
+        for isa in isas() {
+            let mut out = [f32::NAN; 2];
+            matvec_with(&weights, &input, &[3.0; 2], 1.0, &mut out, isa).unwrap();
+            assert_eq!(out.map(f32::to_bits), [0x4c40_0001, 0x4c40_0002], "{isa:?}");
+        }
+    }
+
     /// Results a f32 can't tell from the exact product, for scales that aren't powers of two.
     #[test]
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
