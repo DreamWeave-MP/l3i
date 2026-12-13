@@ -141,6 +141,10 @@ local mutations: { Mutation } = {
 	  old = "let settles = match &work {", new = "let settles = match &work {\n                Work::Each { .. } => false," },
 	{ label = "numbers: pairs: a distance fuses its square", file = "distance.rs",
 	  old = "                        sums[lane] += apart * apart;\n                    }\n                }\n                for (slot, sum) in out", new = "                        sums[lane] = apart.mul_add(apart, sums[lane]);\n                    }\n                }\n                for (slot, sum) in out" },
+	{ label = "numbers: outputs: only the last stage's output settles", file = "program.rs",
+	  old = "stages.iter().map(|stage| !stage.emits.is_empty()).collect();\n        for stage in &stages {", new = "(0..stages.len()).map(|at| at == last).collect();\n        for stage in &stages {" },
+	{ label = "numbers: outputs: a small program settles after it copies", file = "program.rs",
+	  old = "            if step.settles {\n                kernels::settle(target.as_chunks_mut::<4>().0);\n            }\n            if let Some(at) = step.to {", new = "            if step.settles && step.copies.is_empty() {\n                kernels::settle(target.as_chunks_mut::<4>().0);\n            }\n            if let Some(at) = step.to {" },
 
 	-- Exact quantized arithmetic, independent of the f32 graph contract.
 	{ label = "int8: signed values treated as unsigned", file = "quantized.rs",
