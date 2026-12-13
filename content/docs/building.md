@@ -102,8 +102,9 @@ A host linking l3i for a browser passes these to `emcc`:
 | `-sSTACK_OVERFLOW_CHECK=2` | In development: without it, an overflow of that stack silently overwrites other data |
 
 The engine's own stack needs nothing: with 1 MiB, every nesting limit ends in an ordinary error
-on V8's default stack, in debug and release, and CI checks each one. The host's own frames come on
-top of that, so one that calls into l3i from deep recursion needs more.
+on V8's default stack, in debug and release, and CI checks each one, with 120 KB of that stack
+taken away. The host's own frames come out of those, so one that calls into l3i from deep recursion
+needs more.
 [`benches/wasm-stack.md`](https://github.com/DreamWeave-MP/l3i/blob/main/benches/wasm-stack.md)
 has the measurements.
 

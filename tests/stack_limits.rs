@@ -1,61 +1,20 @@
 //! Every depth limit of the pipeline, driven to its edge: for each shape of nesting, the deepest
-//! input that compiles is found by search, and the next is refused with a diagnostic, never a
-//! crash. On emscripten each case also reports how much of the shadow stack it used, so the stack
-//! a browser build needs can be read off one run (`benches/wasm-stack.md`).
+//! input that compiles is found by search and is no shallower than it has been, every stage takes
+//! it, and the next is refused with a diagnostic, never a crash. On emscripten each case also
+//! reports how much of the shadow stack it used, so the stack a browser build needs can be read
+//! off one run (`benches/wasm-stack.md`).
 
 use l3i::source::{CompileOptions, LoweringMode, compile, lowering_snapshot};
 
 /// The deepest a search tries: past every limit the pipeline has.
 const CEILING: usize = 4096;
 
-/// A shape of nesting: its source at depth `n`.
+/// A shape of nesting: its source at depth `n`, a program that runs without raising.
 type Shape = fn(usize) -> String;
 
 fn r(text: &str, n: usize) -> String {
     text.repeat(n)
 }
-
-/// Luau's own limits: its parser counts nesting and refuses past `LuauRecursionLimit`.
-const LUAU: &[(&str, Shape)] = &[
-    ("parentheses", |n| format!("return {}1{}", r("(", n), r(")", n))),
-    ("binary chain", |n| format!("return 1{}", r(" + 1", n))),
-    ("concatenation", |n| format!("return 'a'{}", r(" .. 'a'", n))),
-    ("powers", |n| format!("return 2{}", r(" ^ 2", n))),
-    ("negations", |n| format!("return {}1", r("- ", n))),
-    ("nots", |n| format!("return {}true", r("not ", n))),
-    ("if expressions", |n| format!("local c = true return {}2", r("if c then 1 else ", n))),
-    ("tables", |n| format!("return {}{}", r("{", n), r("}", n))),
-    ("functions", |n| format!("return {}1{}", r("function() return ", n), r(" end", n))),
-    ("do blocks", |n| format!("{}{}", r("do ", n), r("end ", n))),
-    ("ifs", |n| format!("{}{}", r("if true then ", n), r("end ", n))),
-    ("whiles", |n| format!("{}{}", r("while false do ", n), r("end ", n))),
-    ("repeats", |n| format!("{}{}", r("repeat ", n), r("until true ", n))),
-    ("calls", |n| format!("local function f() return f end return f{}", r("()", n))),
-    ("indexes", |n| format!("local a = {{}} return a{}", r(".b", n))),
-    ("method calls", |n| format!("local a = {{}} return a{}", r(":b()", n))),
-    ("table types", |n| format!("local x: {}number{} = nil", r("{", n), r("}", n))),
-    ("union types", |n| format!("local x: number{} = 1", r(" | number", n))),
-    ("generic types", |n| format!("type T<U> = U local x: {}number{} = 1", r("T<", n), r(">", n))),
-    ("function types", |n| format!("local x: {}() = nil", r("() -> ", n))),
-    ("comprehension clauses", |n| {
-        format!(
-            "local xs = [{} => 1]",
-            (0..n).map(|k| format!(" for a{k} in range(1, 2)")).collect::<Vec<_>>().concat()
-        )
-    }),
-];
-
-/// The dialect's own limits, which its frontend counts (128 where it caps them).
-const DIALECT: &[(&str, Shape)] = &[
-    ("comprehensions", |n| format!("local xs = {{1}} return {}xs{}", r("[for x in ", n), r(" => x]", n))),
-    ("record patterns", |n| format!("local {}x{} = nil", r("{n: ", n), r("}", n))),
-    ("slices", |n| format!("local t = {{1, 2}} return t{}", r("[1:2]", n))),
-    ("safe navigation", |n| format!("local a = nil return a{}", r("?.b", n))),
-    ("coalescing", |n| format!("local a = nil return a{}", r(" ?? a", n))),
-    ("matches", |n| format!("local v = 1 {}{}", r("match v when 1 then ", n), r("end ", n))),
-    ("local else", |n| format!("local function f(){}{} end", r(" local a = 1 else", n), r(" return end", n))),
-    ("first", |n| format!("local xs = {{1}} return {}xs{}", r("first[for x in ", n), r(" => x]", n))),
-];
 
 /// How far the shadow stack reached while `run` ran: the bytes below its caller's frame that
 /// `run` wrote. Emscripten only; elsewhere 0.
@@ -110,36 +69,47 @@ fn report(name: &str, what: &str, depth: usize, used: usize) {
     println!("STACK {name} | {what} | depth {depth} | shadow {used}");
 }
 
+/// What the lowering gives for `source`, which is valid: no error among it.
+fn lowered(name: &str, source: &str, mode: LoweringMode) -> String {
+    let snapshot = lowering_snapshot(source, mode).unwrap();
+    let error = snapshot.lines().find(|line| line.starts_with("--error "));
+    assert!(error.is_none(), "{name}, {mode:?}: {}", error.unwrap());
+    snapshot
+}
+
 /// Drives one shape through every stage that reads it: compiling at the deepest depth that
-/// compiles and refusing the next with an error; the lowering alone, and its output compiled as
-/// plain Luau, which split a dialect shape's stack between the two; the tooling lowerings, which
-/// recover instead of refusing, at that depth and well past it; running the deepest program;
-/// and, where built, the type checker and `@dream/luau` at that depth and one past it.
-fn drive(name: &str, shape: Shape) {
+/// compiles, at least `least`, and refusing the next with an error; the lowering alone, and its
+/// output compiled as plain Luau, which split a dialect shape's stack between the two; the
+/// tooling lowerings, which recover instead of refusing, at that depth and well past it; running
+/// the deepest program; and, where built, the type checker and `@dream/luau` at that depth and
+/// one past it. Each takes the deepest without an error; past it, none may crash.
+fn drive(name: &str, least: usize, shape: Shape) {
     let options = CompileOptions::default();
     let mut depth = 0;
     let used = shadow_stack_used(|| depth = deepest(&mut |n| compile(&shape(n), &options).is_ok()));
-    assert!(depth > 0, "{name}: nothing compiles");
     report(name, "compile", depth, used);
-    if depth < CEILING {
-        let error = compile(&shape(depth + 1), &options).unwrap_err().to_string();
-        assert!(!error.is_empty(), "{name}");
-    }
+    assert!(depth >= least, "{name}: {depth} levels compile, where {least} did");
+    assert!(depth < CEILING, "{name}: no limit found");
+    compile(&shape(least), &options).unwrap();
+    let error = compile(&shape(depth + 1), &options).unwrap_err().to_string();
+    assert!(!error.is_empty(), "{name}");
     let source = shape(depth);
     let mut snapshot = String::new();
-    let used = shadow_stack_used(|| snapshot = lowering_snapshot(&source, LoweringMode::Compile).unwrap());
+    let used = shadow_stack_used(|| snapshot = lowered(name, &source, LoweringMode::Compile));
     report(name, "lowering", depth, used);
-    let lowered = snapshot.split("\n--prelude").next().unwrap().to_owned();
-    let used = shadow_stack_used(|| drop(compile(&lowered, &options)));
+    let text = snapshot.split("\n--prelude").next().unwrap();
+    let used = shadow_stack_used(|| drop(compile(text, &options).unwrap()));
     report(name, "lowered text compiled", depth, used);
     for (mode, label) in [(LoweringMode::Analysis, "analysis lowering"), (LoweringMode::Tooling, "tooling lowering")] {
-        for n in [depth, depth + 1, 2 * depth + 64] {
-            let used = shadow_stack_used(|| drop(lowering_snapshot(&shape(n), mode)));
+        let used = shadow_stack_used(|| drop(lowered(name, &source, mode)));
+        report(name, label, depth, used);
+        for n in [depth + 1, 2 * depth + 64] {
+            let used = shadow_stack_used(|| drop(lowering_snapshot(&shape(n), mode).unwrap()));
             report(name, label, n, used);
         }
     }
     let runtime = l3i::Runtime::new().unwrap();
-    let used = shadow_stack_used(|| drop(runtime.exec(&source)));
+    let used = shadow_stack_used(|| runtime.exec(&source).unwrap_or_else(|error| panic!("{name}, run: {error}")));
     report(name, "run", depth, used);
     type_check(name, shape, depth);
     parse_as_data(name, shape, depth);
@@ -147,7 +117,7 @@ fn drive(name: &str, shape: Shape) {
 
 #[cfg(feature = "analysis")]
 fn type_check(name: &str, shape: Shape, depth: usize) {
-    use l3i::analysis::{Analysis, AnalysisOptions, SourceCode, SourceProvider};
+    use l3i::analysis::{Analysis, AnalysisOptions, DiagnosticKind, SourceCode, SourceProvider};
     struct One(String);
     impl SourceProvider for One {
         fn read_source(&self, _: &str) -> Option<SourceCode> {
@@ -156,7 +126,12 @@ fn type_check(name: &str, shape: Shape, depth: usize) {
     }
     for n in [depth, depth + 1] {
         let analysis = Analysis::new(One(shape(n)), AnalysisOptions::default()).unwrap();
-        let used = shadow_stack_used(|| drop(analysis.check("script", true)));
+        let mut syntax = Vec::new();
+        let used = shadow_stack_used(|| {
+            syntax = analysis.check("script", true).diagnostics;
+            syntax.retain(|diagnostic| diagnostic.kind == DiagnosticKind::ParseError);
+        });
+        assert!(syntax.is_empty() || n > depth, "{name}, type checked at {n}: {syntax:?}");
         report(name, "type check", n, used);
     }
 }
@@ -173,12 +148,13 @@ fn parse_as_data(name: &str, shape: Shape, depth: usize) {
         .finalize()
         .unwrap();
     let runtime = l3i::Runtime::from_plan(&plan).unwrap();
-    let parse: l3i::value::Function = runtime.eval("return function(s) return luau.parse(s) end").unwrap();
+    let parse: l3i::value::Function =
+        runtime.eval("return function(s) local e = luau.parse(s).errors[1] return e and e.message or '' end").unwrap();
     for n in [depth, depth + 1] {
         let source = shape(n);
-        let used = shadow_stack_used(|| {
-            let _ = parse.invoke::<l3i::value::Value, _>(&runtime.stack(), (source.as_str(),));
-        });
+        let mut error = String::new();
+        let used = shadow_stack_used(|| error = parse.invoke(&runtime.stack(), (source.as_str(),)).unwrap());
+        assert!(error.is_empty() || n > depth, "{name}, parsed at {n}: {error}");
         report(name, "luau.parse", n, used);
     }
 }
@@ -186,46 +162,53 @@ fn parse_as_data(name: &str, shape: Shape, depth: usize) {
 #[cfg(not(feature = "syntax"))]
 fn parse_as_data(_: &str, _: Shape, _: usize) {}
 
-/// One test per shape, so each can run alone under a given stack.
+/// One test per shape, so each can run alone under a given stack: the depth it has always
+/// compiled at, and its source.
 macro_rules! shapes {
-    ($($test:ident: $group:ident[$index:literal],)*) => {$(
+    ($($test:ident: $least:literal, $shape:expr;)*) => {$(
         #[test]
         #[ignore = "a measurement: run alone, with --nocapture"]
         fn $test() {
-            let (name, shape) = $group[$index];
-            drive(name, shape);
+            drive(&stringify!($test).replace('_', " "), $least, $shape);
         }
     )*};
 }
 
+// Luau's own limits: its parser counts nesting and refuses past `LuauRecursionLimit`.
 shapes! {
-    parentheses: LUAU[0],
-    binary_chain: LUAU[1],
-    concatenation: LUAU[2],
-    powers: LUAU[3],
-    negations: LUAU[4],
-    nots: LUAU[5],
-    if_expressions: LUAU[6],
-    tables: LUAU[7],
-    functions: LUAU[8],
-    do_blocks: LUAU[9],
-    ifs: LUAU[10],
-    whiles: LUAU[11],
-    repeats: LUAU[12],
-    calls: LUAU[13],
-    indexes: LUAU[14],
-    method_calls: LUAU[15],
-    table_types: LUAU[16],
-    union_types: LUAU[17],
-    generic_types: LUAU[18],
-    function_types: LUAU[19],
-    comprehension_clauses: LUAU[20],
-    comprehensions: DIALECT[0],
-    record_patterns: DIALECT[1],
-    slices: DIALECT[2],
-    safe_navigation: DIALECT[3],
-    coalescing: DIALECT[4],
-    matches: DIALECT[5],
-    local_else: DIALECT[6],
-    first: DIALECT[7],
+    parentheses: 998, |n| format!("return {}1{}", r("(", n), r(")", n));
+    binary_chain: 998, |n| format!("return 1{}", r(" + 1", n));
+    concatenation: 998, |n| format!("return 'a'{}", r(" .. 'a'", n));
+    powers: 998, |n| format!("return 2{}", r(" ^ 2", n));
+    negations: 998, |n| format!("return {}1", r("- ", n));
+    nots: 998, |n| format!("return {}true", r("not ", n));
+    if_expressions: 998, |n| format!("local c = true return {}2", r("if c then 1 else ", n));
+    tables: 255, |n| format!("return {}{}", r("{", n), r("}", n));
+    functions: 499, |n| format!("return {}1{}", r("function() return ", n), r(" end", n));
+    do_blocks: 1000, |n| format!("{}{}", r("do ", n), r("end ", n));
+    ifs: 999, |n| format!("{}{}", r("if true then ", n), r("end ", n));
+    whiles: 999, |n| format!("{}{}", r("while false do ", n), r("end ", n));
+    repeats: 999, |n| format!("{}{}", r("repeat ", n), r("until true ", n));
+    calls: 998, |n| format!("local function f() return f end return f{}", r("()", n));
+    indexes: 998, |n| format!("local a = {{}} a.b = a return a{}", r(".b", n));
+    method_calls: 998, |n| format!("local a = {{}} function a:b() return self end return a{}", r(":b()", n));
+    table_types: 499, |n| format!("local x: {}number{} = nil", r("{", n), r("}", n));
+    union_types: 999, |n| format!("local x: number{} = 1", r(" | number", n));
+    generic_types: 998, |n| format!("type T<U> = U local x: {}number{} = 1", r("T<", n), r(">", n));
+    function_types: 498, |n| format!("local x: {}() = nil", r("() -> ", n));
+    comprehension_clauses: 108, |n| {
+        format!("local xs = [{} => 1]", (0..n).map(|k| format!(" for a{k} in range(1, 1)")).collect::<Vec<_>>().concat())
+    };
+}
+
+// The dialect's own limits, which its frontend counts (128 where it caps them).
+shapes! {
+    comprehensions: 128, |n| format!("local xs = {{1}} return {}xs{}", r("[for x in ", n), r(" => x]", n));
+    record_patterns: 128, |n| format!("local t = {{}} t.n = t local {}x{} = t", r("{n: ", n), r("}", n));
+    slices: 128, |n| format!("local t = {{1, 2}} return t{}", r("[1:2]", n));
+    safe_navigation: 997, |n| format!("local a = nil return a{}", r("?.b", n));
+    coalescing: 998, |n| format!("local a = nil return a{}", r(" ?? a", n));
+    matches: 499, |n| format!("local v = 1 {}{}", r("match v when 1 then ", n), r("end ", n));
+    local_else: 997, |n| format!("local function f(){}{} end", r(" local a = 1 else", n), r(" return end", n));
+    first: 128, |n| format!("local xs = {{1}} return {}xs{}", r("first[for x in ", n), r(" => xs]", n));
 }

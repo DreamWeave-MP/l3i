@@ -111,7 +111,9 @@ jobs:
           --skip syntax::long_shadow_chains_do_not_recurse
       # What a page gets: the engine's default stack, which it cannot raise, and the 1 MiB shadow
       # stack the docs tell hosts to link with, checked for overflow. Every nesting limit of the
-      # pipeline, at its edge and past it, in both profiles (benches/wasm-stack.md).
+      # pipeline, at its edge and past it, in both profiles (benches/wasm-stack.md). Then again
+      # on an engine stack 120 KB smaller, which is what a host's own frames can count on. The
+      # count is of the shapes in tests/stack_limits.rs: a filter that selects none passes too.
       - name: Test every nesting limit in a browser's stack
         timeout-minutes: 30
         env:
@@ -120,5 +122,11 @@ jobs:
             -Clink-arg=-sNODERAWFS=1 -Clink-arg=-sSTACK_SIZE=1MB -Clink-arg=-sSTACK_OVERFLOW_CHECK=2
             -Clink-arg=-sALLOW_MEMORY_GROWTH=1
         run: |
-          cargo test --target wasm32-unknown-emscripten --test integration --features analysis,syntax -- --ignored --nocapture --test-threads=1 stack_limits::
-          cargo test --release --target wasm32-unknown-emscripten --test integration --features analysis,syntax -- --ignored --nocapture --test-threads=1 stack_limits::
+          for profile in dev release; do
+            for runner in "node" "node --stack-size=864"; do
+              CARGO_TARGET_WASM32_UNKNOWN_EMSCRIPTEN_RUNNER="$runner" cargo test --profile $profile --target wasm32-unknown-emscripten --test integration --features analysis,syntax -- --ignored --nocapture --test-threads=1 stack_limits:: > stack.log 2>&1 || { cat stack.log; exit 1; }
+              echo "$profile, $runner"
+              grep "^test result\|STACK" stack.log
+              grep -q "^test result: ok. 29 passed; 0 failed" stack.log
+            done
+          done
