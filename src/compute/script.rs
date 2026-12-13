@@ -325,7 +325,11 @@ fn describe_expression(d: &mut ExtensionDescriptor) {
     binary!("matmul", matmul, "The matrix product.");
     unary!("relu", relu, "Each element clamped below at +0.");
     describe_elementwise(&mut expression);
-    unary!("softmax", softmax, "Each row's accurate softmax.");
+    unary!(
+        "softmax",
+        softmax,
+        "Each row's softmax, computed in f64: exp(x - largest) over the sum of those, divided and rounded once to f32."
+    );
     unary!("sumRows", sum_rows, "Each row's sum, added in column order from +0, as a one-column matrix.");
     for operation in Reduce::PLAIN {
         let doc = match operation {
@@ -379,12 +383,12 @@ fn describe_expression(d: &mut ExtensionDescriptor) {
         .method("compile", |a: &ScriptExpression, call: &Call<'_>| a.compile(call, Numeric::Strict))
         .signature("(self): dream_compute_Program")
         .doc(
-            "A reusable program with separately rounded f32 arithmetic in a defined order: the same bits on every CPU.",
+            "A reusable program with separately rounded f32 arithmetic in a defined order: the same bits on every CPU, NaN included.",
         );
     expression
         .method("compileFast", |a: &ScriptExpression, call: &Call<'_>| a.compile(call, Numeric::Fast))
         .signature("(self): dream_compute_Program")
-        .doc("A reusable program that may fuse multiply-add where the CPU has it and reorder the additions of long dot products. Results can differ from compile's and between CPUs with and without FMA, by what any summation order can differ by.");
+        .doc("A reusable program that may fuse multiply-add where the CPU has it and reorder the additions of long dot products. Results can differ from compile's and between CPUs with and without FMA. For finite inputs whose partial sums cannot overflow, both stay within one absolute error bound of the exact result, which the documentation gives; past that they can disagree completely.");
 }
 
 /// The elementwise operations beyond `add`, `mul` and `relu`.

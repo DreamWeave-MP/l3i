@@ -1089,11 +1089,22 @@ local bytes = r:read()              -- An explicit copy into a new buffer.
 
 An expression holds structure and shapes, never data, so one program runs on any inputs of its
 slots' shapes and retains none of them. Expressions have the elementwise operations and the row
-reductions below, and `matmul`, `softmax`, `transpose`, `rmsNorm` and `layerNorm`. `compile` gives separately rounded f32 arithmetic
-in a defined order, the same bits on every CPU. `compileFast` may fuse multiply-add and add the terms
-of long dot products in lanes rather than in order. Its results can differ from `compile`'s, and
-between CPUs with and without FMA, by as much as any summation order can: the bound is about
-`k * 2^-24 * sum(|a[i] * b[i]|)`, which cancellation can make large relative to the result.
+reductions below, and `matmul`, `softmax`, `transpose`, `rmsNorm` and `layerNorm`.
+
+`compile` gives one defined result, the same bits on every CPU, NaN included: separately rounded f32
+arithmetic in a defined order. `compileFast` may fuse multiply-add and add the terms of a long dot
+product in lanes rather than in order, so its results depend on the CPU.
+
+Both are held to the exact result, not to each other. For finite inputs, an element of a matrix
+product over `k` terms, with `A` the exact `sum(|a[i] * b[i]|)` and `g = k * 2^-24 / (1 - k * 2^-24)`,
+is within `g * A + (1 + g) * k * 2^-150` of it, provided `(1 + g) * (A + k * 2^-150)` is a finite f32.
+That is an absolute error, and cancellation can make it large next to the result. The last term is for
+products too small for f32. Where partial sums can overflow there is no bound, and the two modes can
+disagree completely: 64 terms of alternating `±f32::MAX` add to `0` in order and can be NaN in lanes.
+
+[The numbers of @dream/compute](@/docs/compute-numerics.md) is the whole specification: every
+operation's formula, rounding and order, NaN, zeros, infinities and subnormals, and the accuracy of
+softmax and normalization.
 
 A tensor is immutable. `tensor:view(rows, cols, offset, rowStride, colStride)` shares elements
 without copying and can only address elements its parent holds. `prepareRight` and `prepareLeft`
@@ -1132,8 +1143,10 @@ against the other's, and `where` broadcasts its three together.
 | `a:gelu()` | `0.5 x (1 + tanh(sqrt(2 / pi) (x + 0.044715 x^3)))`, the tanh approximation | `-0` at `-0`, at `-inf` and below about -10.8 |
 
 `a > b` as a condition is `a:sub(b)`: a difference is greater than zero exactly where `a` is greater
-than `b`. These give the same bits on every CPU, and `compileFast` changes none of them: it fuses a
-multiplication with the addition after it and nothing else.
+than `b`. These give the same bits on every CPU, NaN included, whose bits are `0x7fc00000` whatever
+came in. `compileFast` changes one of them: the subtraction of a constant from a product may fuse with
+it, as an addition would. [The numbers of @dream/compute](@/docs/compute-numerics.md) has every formula
+step by step.
 
 The last six are approximations, and they are the only ones here. Each is computed in f64 by one fixed
 sequence of IEEE operations and rounded to f32 once, never by the platform's math library, whose
@@ -1169,14 +1182,15 @@ f32 like every other element, so `argmaxRows`, `argminRows` and `meanRows` take 
 16,777,216 columns, every one of which an f32 counts exactly.
 
 `logSumExpRows` is the one approximation: the row's greatest element, plus the logarithm of the sum
-of `e` to each element's exact difference from it, so that neither a large element overflows nor a
+of `e` to each element's difference from it, so that neither a large element overflows nor a
 small one is lost. The sum is at least one. It is computed in f64 by one fixed sequence of IEEE
 operations, in the order `softmax` adds its own, and the result is rounded to f32 once, so it has the
 same bits on every CPU. It is within 0.500001 of an f32 ulp of the exact value, or within a few parts
 in 2^52 of the row's greatest magnitude where that is more: a row whose greatest element and whose
 logarithm nearly cancel, as two elements near `-0.6931` do, has a result near zero that keeps that
 absolute error. The others are exact: an element of the row, a column's number, or IEEE operations
-in a fixed order.
+in a fixed order. A NaN any of them gives is the one NaN, whichever the row held.
+[The numbers of @dream/compute](@/docs/compute-numerics.md) has every step.
 
 Each runs as a stage of its own between the loops on either side of it, and none takes scratch
 memory or allocates.
