@@ -943,6 +943,22 @@ fn the_log_of_a_sum_of_exponentials_has_the_pages_bits() {
     }
 }
 
+/// A row past one block of exponentials, where the greatest element and the logarithm cancel until the
+/// last places of the `f64` total show. Lanes added in pairs, one running sum, and lanes that start
+/// again in a later block each give `0x3110_ba8a`.
+#[test]
+fn the_log_of_a_wide_rows_sum_keeps_its_lanes() {
+    const COLUMNS: u16 = 40;
+    let base = f32::from_bits(0xc035_ecbb);
+    let row: Vec<u32> = (0..COLUMNS).map(|col| (base + -f32::from(col * 34 % 41) / 20.0).to_bits()).collect();
+    let domain = domain();
+    for rows in [1, 3] {
+        let shape = (rows, row.len());
+        let expr = slot(0, shape, &domain).reduce(Reduce::LogSumExp).unwrap();
+        conforms_in_both_modes(&expr, &[(&row.repeat(rows), shape)], &vec![0x3110_ba88; rows], "a wide logSumExpRows");
+    }
+}
+
 /// What a reduction chooses, and the two roundings and the order of a mean.
 #[test]
 fn row_reductions_choose_and_round_as_the_page_says() {
