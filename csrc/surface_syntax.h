@@ -68,9 +68,8 @@ struct SliceSite
 inline const std::vector<size_t> assumeLocalFilters{SIZE_MAX};
 
 // How deep the emitter nests constructs: as deep as the frontend lets them nest, which refuses
-// deeper first. A construct past it is refused with a diagnostic, never written. Tests lower it
-// to reach the refusal the frontend leaves no input for.
-inline size_t emitterNestingLimit = 128;
+// deeper first. A construct past it is refused with a diagnostic, never written.
+constexpr size_t emitterNestingLimit = 128;
 
 struct LoweredSource
 {
@@ -106,9 +105,11 @@ struct LoweredSource
 // that fails. `constructs` also looks for the constructs that stock Luau rejects: a caller asks
 // once its parse of a lowering without them failed and mayHaveConstructs() says one is possible.
 // Syntax tooling then gets the masked source's lowering, whose tree has the source's structure.
+// `nestingLimit` is for a test to lower, to reach the refusal the frontend leaves no input for.
 LoweredSource lower(std::string_view source, bool recovery = false, bool fuseLength = true,
     const std::vector<Range>& bufferGenerators = {}, bool dynamicGenerators = false,
-    const std::vector<size_t>& localFilters = {}, bool estimated = false, bool constructs = false, const Bindings& bindings = {});
+    const std::vector<size_t>& localFilters = {}, bool estimated = false, bool constructs = false, const Bindings& bindings = {},
+    size_t nestingLimit = emitterNestingLimit);
 
 // Whether the source may hold constructs a lowering without them could not parse: that lowering
 // does not parse, and looking is worth it.

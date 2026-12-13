@@ -181,9 +181,10 @@ class Lowerer
 {
 public:
     Lowerer(std::string_view source, const Document& document, bool recovery, bool fuse,
-        const std::vector<Range>& bufferGenerators, bool dynamicGenerators, const std::vector<size_t>& localFilters)
+        const std::vector<Range>& bufferGenerators, bool dynamicGenerators, const std::vector<size_t>& localFilters,
+        size_t nestingLimit)
         : source(source), document(document), recovery(recovery), fuse(fuse), bufferGenerators(bufferGenerators),
-          dynamicGenerators(dynamicGenerators), localFilters(localFilters)
+          dynamicGenerators(dynamicGenerators), localFilters(localFilters), nestingLimit(nestingLimit)
     {
         // Source names spelled like generated ones, found by their prefix rather than by
         // collecting every name. Names are read as before, strings and comments included: in
@@ -540,6 +541,7 @@ private:
     const std::vector<Range>& bufferGenerators;
     bool dynamicGenerators;
     const std::vector<size_t>& localFilters;
+    size_t nestingLimit;
 
 public:
     std::vector<size_t> pendingLocalFilters, assumedLocalFilters;
@@ -667,7 +669,7 @@ private:
         }
         // Each job is one construct deeper than the one holding it, and the frontend refuses
         // deeper nesting before the emitter sees it; a construct it let by is refused here.
-        if (depth + 1 >= emitterNestingLimit)
+        if (depth + 1 >= nestingLimit)
         {
             if (!deepest) deepest = input.begin;
             return;
@@ -2293,7 +2295,8 @@ void merge(std::vector<PatternSite>& sites, std::vector<std::pair<size_t, Patter
 }
 
 LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, const std::vector<Range>& bufferGenerators,
-    bool dynamicGenerators, const std::vector<size_t>& localFilters, bool estimated, bool constructs, const Bindings& bindings)
+    bool dynamicGenerators, const std::vector<size_t>& localFilters, bool estimated, bool constructs, const Bindings& bindings,
+    size_t nestingLimit)
 {
     Candidates candidates;
     if (constructs) candidates = scanConstructs(source);
@@ -2333,7 +2336,7 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
     {
         for (auto& local : document.locals) local.extract = SIZE_MAX;
         for (auto& parameter : document.parameters) parameter.extract = SIZE_MAX;
-        Lowerer first(structure, document, recovery, fuseLength, bufferGenerators, dynamicGenerators, localFilters);
+        Lowerer first(structure, document, recovery, fuseLength, bufferGenerators, dynamicGenerators, localFilters, nestingLimit);
         locate(first.lower(), [&](const Pattern& pattern) { return first.holder(pattern); }, document);
         if (!recovery && !document.errors.empty())
         {
@@ -2347,7 +2350,7 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
         // Recovery, so that a hole elsewhere never hides a construct's structure.
         const std::vector<Range> noBuffers; // The lowerer keeps a reference.
         const std::vector<size_t> noFilters;
-        Lowerer first(structure, document, true, false, noBuffers, false, noFilters);
+        Lowerer first(structure, document, true, false, noBuffers, false, noFilters, nestingLimit);
         const Text text = first.lower();
         std::vector<Rewrite> masks = std::move(document.rewrites);
         document.rewrites.clear();
@@ -2377,14 +2380,14 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
     if (!dynamicGenerators && std::any_of(document.comprehensions.begin(), document.comprehensions.end(),
                                   [](const Comprehension& c) { return c.returned && c.annotation.empty(); }))
     {
-        Lowerer first(source, document, recovery, fuseLength, bufferGenerators, dynamicGenerators, localFilters);
+        Lowerer first(source, document, recovery, fuseLength, bufferGenerators, dynamicGenerators, localFilters, nestingLimit);
         returnTypes(first.lower(), source, document);
     }
-    Lowerer lowerer(source, document, recovery, fuseLength, bufferGenerators, dynamicGenerators, localFilters);
+    Lowerer lowerer(source, document, recovery, fuseLength, bufferGenerators, dynamicGenerators, localFilters, nestingLimit);
     Text output = lowerer.lower();
     if (const auto deep = lowerer.tooDeep())
     {
-        document.errors.push_back({{*deep, *deep}, "surface nesting limit exceeded (" + std::to_string(emitterNestingLimit) + ")"});
+        document.errors.push_back({{*deep, *deep}, "surface nesting limit exceeded (" + std::to_string(nestingLimit) + ")"});
         if (!recovery)
         {
             result.source = std::string(source);
