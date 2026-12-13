@@ -1089,11 +1089,22 @@ local bytes = r:read()              -- An explicit copy into a new buffer.
 
 An expression holds structure and shapes, never data, so one program runs on any inputs of its
 slots' shapes and retains none of them. Expressions have `add`, `mul`, `matmul`, `relu`, `softmax`,
-`sumRows`, `transpose`, `rmsNorm` and `layerNorm`. `compile` gives separately rounded f32 arithmetic
-in a defined order, the same bits on every CPU. `compileFast` may fuse multiply-add and add the terms
-of long dot products in lanes rather than in order. Its results can differ from `compile`'s, and
-between CPUs with and without FMA, by as much as any summation order can: the bound is about
-`k * 2^-24 * sum(|a[i] * b[i]|)`, which cancellation can make large relative to the result.
+`sumRows`, `transpose`, `rmsNorm` and `layerNorm`.
+
+`compile` gives one defined result, the same bits on every CPU, NaN included: separately rounded f32
+arithmetic in a defined order. `compileFast` may fuse multiply-add and add the terms of a long dot
+product in lanes rather than in order, so its results depend on the CPU.
+
+Both are held to the exact result, not to each other. For finite inputs, an element of a matrix
+product over `k` terms, with `A` the exact `sum(|a[i] * b[i]|)` and `g = k * 2^-24 / (1 - k * 2^-24)`,
+is within `g * A + (1 + g) * k * 2^-150` of it, provided `(1 + g) * (A + k * 2^-150)` is a finite f32.
+That is an absolute error, and cancellation can make it large next to the result. The last term is for
+products too small for f32. Where partial sums can overflow there is no bound, and the two modes can
+disagree completely: 64 terms of alternating `±f32::MAX` add to `0` in order and can be NaN in lanes.
+
+[The numbers of @dream/compute](@/docs/compute-numerics.md) is the whole specification: every
+operation's formula, rounding and order, NaN, zeros, infinities and subnormals, and the accuracy of
+softmax and normalization.
 
 A tensor is immutable. `tensor:view(rows, cols, offset, rowStride, colStride)` shares elements
 without copying and can only address elements its parent holds. `prepareRight` and `prepareLeft`

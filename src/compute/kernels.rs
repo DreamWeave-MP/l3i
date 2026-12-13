@@ -3861,8 +3861,8 @@ const RELAXED_FROM: usize = 64;
 
 /// A dot product under `Numeric::Fast`, accumulated in fixed lanes and combined in a fixed order.
 /// The lane count is not the vector width, so this gives the same bits on every fusing CPU. Rounding
-/// differs from an ordered sum's but stays within its bound, `k * u * sum(|a[i] * b[i]|)` to first
-/// order; cancellation can make that large relative to the result, as in any floating-point sum.
+/// differs from an ordered sum's but stays within the bound both have, which
+/// [`crate::compute::Numeric::Fast`] states with its terms and its condition.
 #[inline(always)]
 fn relaxed_dot(a: &[Element], b: &[Element]) -> f32 {
     let (left, left_tail) = a.as_chunks::<RELAXED_LANES>();

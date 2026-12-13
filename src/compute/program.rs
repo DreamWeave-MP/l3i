@@ -782,16 +782,23 @@ pub struct Program {
     shares: bool,
 }
 
-/// What a program promises numerically. Chosen at compile time, never implied.
+/// What a program promises numerically. Chosen at compile time, never implied. The specification is
+/// `content/docs/compute-numerics.md`, "The numbers of @dream/compute"; this is a summary of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Numeric {
-    /// Every add and multiply rounds to f32 separately: the same bits on every instantiation.
+    /// The one result the specification defines: every add and multiply rounds to f32 separately, in a
+    /// defined order, and every NaN that is computed is `0x7fc00000`. The same bits on every CPU.
     #[default]
     Strict,
     /// `a * b + c` may round once, where the host has FMA, and a long dot product may add in lanes
     /// rather than in order. Faster, but results then depend on whether the host has FMA, on how the
-    /// plan was tiled and on whether weights were prepared. Reordered sums stay within the error
-    /// bound of any summation order, which cancellation can make large relative to the result.
+    /// plan was tiled and on whether weights were prepared. NaN is as in `Strict`.
+    ///
+    /// For finite inputs, a sum of `k` products is within `g * A + (1 + g) * k * 2^-150` of the exact
+    /// one in either mode, where `A` is the exact `sum(|a[i] * b[i]|)`, `g = k * u / (1 - k * u)` and
+    /// `u = 2^-24`, provided `(1 + g) * (A + k * 2^-150)` is at most `f32::MAX`. The error is absolute,
+    /// and cancellation can make it large relative to the result. Past the condition partial sums can
+    /// overflow, and the result is whatever this mode's order gives: a number, an infinity or NaN.
     Fast,
 }
 
