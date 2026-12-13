@@ -150,13 +150,21 @@ fn runtime_with_atoms() -> Runtime {
 /// Registers Foo with Lua closure metamethods (so fallbacks are observable), wraps them, and
 /// registers the direct callbacks.
 fn install_foo(runtime: &Runtime) {
-    let index = runtime.load_function("return function(v, k) return 'closure-' .. tostring(k) end").unwrap();
-    let namecall = runtime.load_function("return function(self) return 'closure-call' end").unwrap();
-    let newindex = runtime.load_function("return function(v, k, val) error('closure-newindex', 0) end").unwrap();
+    // Defined at host initialization: loading a chunk would seal the globals before `ud` is bound.
+    runtime
+        .initialize(
+            "FooIndex = function(v, k) return 'closure-' .. tostring(k) end \
+             FooNamecall = function(self) return 'closure-call' end \
+             FooNewindex = function(v, k, val) error('closure-newindex', 0) end",
+        )
+        .unwrap();
+    let index = runtime.global("FooIndex").unwrap();
+    let namecall = runtime.global("FooNamecall").unwrap();
+    let newindex = runtime.global("FooNewindex").unwrap();
     tagged::register::<Foo>(runtime, FOO_TAG, |ty| {
-        ty.metamethod_value("__index", index.value())?;
-        ty.metamethod_value("__namecall", namecall.value())?;
-        ty.metamethod_value("__newindex", newindex.value())?;
+        ty.metamethod_value("__index", &index)?;
+        ty.metamethod_value("__namecall", &namecall)?;
+        ty.metamethod_value("__newindex", &newindex)?;
         ty.direct_dispatch::<Foo>(DirectMetamethods::ALL)
     })
     .unwrap();
@@ -275,9 +283,10 @@ fn direct_callbacks_dispatch_and_shadow_metamethods() {
 fn cache_rejects_cross_tag_poisoning_at_a_shared_site() {
     let runtime = runtime_with_atoms();
     install_foo(&runtime);
-    let index = runtime.load_function("return function(v, k) return 'bar-closure' end").unwrap();
+    runtime.initialize("BarIndex = function(v, k) return 'bar-closure' end").unwrap();
+    let index = runtime.global("BarIndex").unwrap();
     tagged::register::<Bar>(&runtime, BAR_TAG, |ty| {
-        ty.metamethod_value("__index", index.value())?;
+        ty.metamethod_value("__index", &index)?;
         ty.direct_dispatch::<Bar>(DirectMetamethods::INDEX)
     })
     .unwrap();
@@ -383,12 +392,17 @@ impl DirectAccess for Planned {
 fn planned_runtime(tag: u8, atom_base: Atom) -> Runtime {
     let catalogue = AtomCatalogue::try_new([("value", atom_base), ("name", atom_base + 1)]).unwrap();
     let runtime = Runtime::builder().atom_catalogue(catalogue).build().unwrap();
-    let index = runtime.load_function("return function(v, k) return 'fallback-' .. tostring(k) end").unwrap();
-    let newindex =
-        runtime.load_function("return function(v, k, val) error('read-only ' .. tostring(k), 0) end").unwrap();
+    runtime
+        .initialize(
+            "PlannedIndex = function(v, k) return 'fallback-' .. tostring(k) end \
+             PlannedNewindex = function(v, k, val) error('read-only ' .. tostring(k), 0) end",
+        )
+        .unwrap();
+    let index = runtime.global("PlannedIndex").unwrap();
+    let newindex = runtime.global("PlannedNewindex").unwrap();
     tagged::register::<Planned>(&runtime, tag, |ty| {
-        ty.metamethod_value("__index", index.value())?;
-        ty.metamethod_value("__newindex", newindex.value())?;
+        ty.metamethod_value("__index", &index)?;
+        ty.metamethod_value("__newindex", &newindex)?;
         ty.direct_dispatch::<Planned>(DirectMetamethods { index: true, newindex: true, namecall: false })
     })
     .unwrap();

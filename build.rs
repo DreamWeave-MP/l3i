@@ -231,6 +231,7 @@ fn main() {
         .include(&compiler_include)
         .file("csrc/extra.cpp")
         .file("csrc/bytecode.cpp")
+        .file("csrc/export_inlining.cpp")
         .file("csrc/source_locations.cpp")
         .compile("l3iextra");
 
@@ -287,6 +288,7 @@ fn main() {
     let mut surface = luau.base.clone();
     surface
         .include(&ast_include)
+        .file("csrc/surface_constructs.cpp")
         .file("csrc/surface_frontend.cpp")
         .file("csrc/surface_syntax.cpp")
         .file("csrc/source_map.cpp")

@@ -132,14 +132,17 @@ pub(super) fn runtime() -> Result<Runtime> {
         .extension(ComputeTesting { budget })
         .finalize()?;
     let runtime = Runtime::from_plan(&plan)?;
+    // The first chunk loaded seals the globals, so the tables scripts share are made before it.
+    runtime.initialize("shared, kernels = { state = {} }, {}")?;
     let kernels = runtime.stack().load_source(
         "=luau-kernels",
         include_str!("luau-kernels.jsl"),
         &CompileOptions { type_info_level: 1, ..Default::default() },
     )?;
     let kernels: l3i::value::Value = kernels.invoke(&runtime.stack(), ())?;
-    runtime.set_global("kernels", &kernels)?;
-    runtime.exec("shared = { state = {} }")?;
+    let fill =
+        runtime.load_function("return function(made) for name, kernel in made do kernels[name] = kernel end end")?;
+    fill.invoke::<(), _>(&runtime.stack(), (&kernels,))?;
     // Luau's builtin fast paths and JIT guards require a safe environment. Without this, every
     // `buffer.readf32` is a table lookup and a full call, with or without native code.
     runtime.sandbox_globals()?;

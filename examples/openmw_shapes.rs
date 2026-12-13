@@ -171,6 +171,10 @@ fn main() {
         .unwrap();
     runtime.set_global("world", &world_userdata).unwrap();
 
+    // A sandbox for the module below, prepared before the first chunk seals the globals: frozen
+    // library tables, a sealed environment per instance.
+    let sandbox = runtime.sandbox(|line| println!("[script] {line}"), SandboxOptions::default()).unwrap();
+
     // Rust calls a Lua callback it pinned.
     let callback: Function = runtime.load_function("return function(v) return v:length() * 2 end").unwrap();
 
@@ -227,8 +231,7 @@ fn main() {
         .unwrap();
     assert_eq!(doubled, 10.0);
 
-    // The same module inside a sandboxed instance: frozen library tables, private globals.
-    let sandbox = runtime.sandbox(|line| println!("[script] {line}"), SandboxOptions::default()).unwrap();
+    // The same module inside a sandboxed instance.
     let loader = runtime.load_function("return function(name) error('module ' .. name .. ' not found') end").unwrap();
     let instance = sandbox
         .new_instance(&runtime, &InstanceSpec { name: "spike", packages: &[], hidden_data: None, loader: &loader })

@@ -26,7 +26,7 @@ fn connected_runtime() -> (Runtime, Function) {
     let plan = RuntimePlan::builder().policy(policy).finalize().unwrap();
     let runtime = Runtime::from_plan(&plan).unwrap();
     runtime
-        .exec(
+        .initialize(
             "schema = udp.schema{ version = 1, channels = { { name = 'state', delivery = 'unreliableUnordered', capacity = 1024, overflow = 'dropOldest' } }, \
              events = { { name = 'Move', channel = 'state', maxPayload = 32 } } }",
         )
@@ -68,7 +68,7 @@ fn connected_runtime() -> (Runtime, Function) {
         frame.set_global("token").unwrap();
     }
     runtime
-        .exec(
+        .initialize(
             "client = udp.client{ schema = schema } client:connect(token) buf = buffer.create(64) out = buffer.create(32) buffer.writef32(out, 0, 1.5) \
              move = schema:eventId('Move') \
              function pump() server:update() client:update() \

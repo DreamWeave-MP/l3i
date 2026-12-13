@@ -83,12 +83,29 @@ Compiles `source` and pushes the chunk function onto `frame`, which may be on an
 VM; the second form sets the chunk's environment to `env` so its globals resolve through that
 table. A frame from another VM or a chunk name containing NUL is a logic error.
 
+Every load seals the environment it loads into, first: the main globals (or the thread's
+sandbox proxy) for `exec`, `eval`, `load_function` and `load`, and `env` for `load_with_env`.
+Sealing freezes the environment and its `__index` chain, Luau's library tables, and the string
+and vector metatables, removes `setfenv`, and replaces `getfenv` with one that does not mark
+the environment unsafe. A sealed environment takes no new bindings from a script or from the
+host; see [Sealed environments](@/docs/modules-and-sandboxes.md#sealed-environments).
+
+{{ api_signature(value="fn initialize(&self, source: &str) -> Result<()>") }}
+
+{{ api_signature(value="fn is_sealed(&self) -> bool") }}
+
+Runs `source` in the main globals without sealing them, as host setup that may define globals
+and change libraries; it fails once they are sealed. Whether the first chunk loaded has sealed the main globals (not when
+frozen by `sandbox_globals` alone: those are not sealed until a chunk loads).
+
 ```rust
 use l3i::Runtime;
 
 fn main() -> l3i::Result<()> {
     let runtime = Runtime::new()?;
-    runtime.exec("assert(typeof(42) == 'number')")?;
+    runtime.initialize("limit = 3")?;
+    runtime.exec("assert(typeof(42) == 'number' and limit == 3)")?;
+    assert!(runtime.exec("limit = 4").is_err(), "the first chunk sealed the globals");
     let sum: f64 = runtime.eval("return 1 + 1")?;
     assert_eq!(sum, 2.0);
     let double = runtime.load_function("return function(n) return n * 2 end")?;
@@ -108,7 +125,8 @@ returns it pinned. The shapes a callable may take are on [Binding and userdata](
 
 {{ api_signature(value="fn global(&self, name: &str) -> Result<Value>") }}
 
-Stores any pushable value as the global `name` (fails when the globals table is read-only), or
+Stores any pushable value as the global `name` (fails once the globals are sealed or read-only,
+so it belongs before the first chunk loads), or
 pins the global `name` (nil pins as a valid nil).
 
 {{ api_signature(value="fn module(&self, path: &str) -> Result<ModuleBuilder<'_>>") }}
@@ -431,7 +449,7 @@ A prepared sandbox for one VM: the base environment and the generators.
 | `fn new_instance(&self, runtime: &Runtime, spec: &InstanceSpec<'_>) -> Result<Instance>` | One instance environment, built inside an initialization call scope |
 | `fn load_template(&self, runtime: &Runtime, chunk_name: &str, source: &str) -> Result<Template>` | Compiles `source` once and loads it on the loader thread, whose globals are the base env, so Luau resolves the chunk's builtin imports against it. Binary chunks are rejected. With `jit` and a runtime built with native code, the closure is compiled natively and the outcome kept on the template. Takes the root stack |
 | `fn load_template_in(&self, scope: &impl Scope, chunk_name: &str, source: &str) -> Result<Template>` | `load_template` on any scope of the VM, for a `require` loader written in Rust; needs no `Runtime`, since the initialization context and the native code generator live with the VM |
-| `fn instantiate(&self, runtime: &Runtime, template: &Template, env: Option<&Table>) -> Result<Function>` | A fresh closure sharing the template's prototype (`lua_clonefunction` + `lua_setfenv`), running in `env` or the real globals. Takes the root stack |
+| `fn instantiate(&self, runtime: &Runtime, template: &Template, env: Option<&Table>) -> Result<Function>` | A fresh closure sharing the template's prototype (`lua_clonefunction` + `lua_setfenv`), running in `env` or the real globals; the chunk loaded anew where an import the template resolved would read differently in `env` now. Seals `env`. Takes the root stack |
 | `fn instantiate_in(&self, scope: &impl Scope, template: &Template, env: Option<&Table>) -> Result<Function>` | `instantiate` on an existing scope of the template's VM |
 | `fn run(&self, runtime: &Runtime, template: &Template, instance: &Instance, context: CallContext) -> Result<Vec<Value>>` | Instantiates `template` in `instance` and runs it inside a `ScriptCall` scope for `context`, returning everything the chunk returned |
 
