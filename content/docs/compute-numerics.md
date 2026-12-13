@@ -233,6 +233,39 @@ made of has a gradient of `+0`.
 No bound is promised for a gradient beyond those of the operations it is made of. The tests hold each
 rule to the slope of the exact function.
 
+## Losses and optimizer steps
+
+These are expressions too. Each is the operations here, in this order, and `mean(v)` is
+`v:meanRows():transpose():meanRows()`: a matrix of one row needs only the first of those, a matrix of
+one column is turned first and needs only the last, and one element is its own mean.
+
+| Call | Operations |
+|---|---|
+| `x:softplus()` | `(x * 0.5 + m * 0.5) + log(1 + exp(m * -1))`, where `m = abs(x)` |
+| `x:crossEntropy(t)` | `mean((t * (x:logSumExpRows() - x)):sumRows())` |
+| `x:logisticLoss(t)` | `mean(x:softplus() - x * t)` |
+| `x:meanSquaredError(t)` | `mean(d * d)`, where `d = x - t` |
+| `w:sgd(g, rate)` | `w - g * rate` |
+| `w:momentum(g, v, rate, m)` | `v' = v * m + g`, and `w - v' * rate` |
+| `w:adamw(g, f, s, step, rate, decay, b1, b2, e)` | below |
+
+`adamw` gives `f'`, `s'` and the next weight:
+
+```
+f' = f * b1 + g * (1 - b1)
+s' = s * b2 + g * g * (1 - b2)
+d  = f' / short(b1) / (sqrt(s' / short(b2)) + e)
+w' = w - (d + w * decay) * rate
+
+short(b) = t * -2 / (1 - t)        where t = tanh(step * h)
+short(0) = 1
+```
+
+`1 - b1`, `1 - b2` and `h` are worked once, when the expression is made. The first two are differences
+in `f32`. `h` is half of the natural logarithm of `b`, which is worked in `f64` by the sequence `log`
+uses and rounded to `f32` once, after it is halved. The host's own logarithm is never used, because
+nothing says which bits it gives. With a `decay` of zero `w * decay` is not added.
+
 ## Special values
 
 ### NaN
