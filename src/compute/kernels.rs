@@ -95,6 +95,20 @@ pub(crate) fn settle(out: &mut [Element]) {
         settle_each(out);
     }
 }
+/// [`settle`] for values lying as `f32`s.
+pub(crate) fn settle_floats(out: &mut [f32]) {
+    // An `Element` is little-endian wherever it is.
+    if cfg!(target_endian = "big") {
+        for value in out {
+            *value = settled(*value);
+        }
+        return;
+    }
+    // SAFETY: an `Element` is four bytes of any value with an alignment of one, so every `f32` is one
+    // and every four bytes written back are an `f32`. The slice covers the same memory, and `out` stays
+    // mutably borrowed for as long as it lives.
+    settle(unsafe { std::slice::from_raw_parts_mut(out.as_mut_ptr().cast::<Element>(), out.len()) });
+}
 #[cold]
 #[inline(never)]
 fn settle_each(out: &mut [Element]) {
