@@ -34,7 +34,7 @@ engine may compute anything in any way that gives those bits.
 `compileFast` (`Numeric::Fast`) may do two more things, and no others:
 
 1. **Fuse.** `a * b + c`, between elements or inside a matrix product, may round once, as
-   `fma(a, b, c)`.
+   `fma(a, b, c)`. `a:mul(b):sub(constant(c))` may too, as `fma(a, b, -c)`. No other subtraction may.
 2. **Reorder a long dot product.** An element of a matrix product whose inner dimension is at least
    64 may add its terms in another fixed order.
 
@@ -54,7 +54,16 @@ elements were stored. It changes no value.
 | `constant(c)` | `c`, rounded to `f32` |
 | `a:add(b)` | `a + b`, in `f32` |
 | `a:mul(b)` | `a * b`, in `f32` |
+| `a:sub(b)`, `a:div(b)` | `a - b` and `a / b`, in `f32` |
+| `x:scale(k)` | `x * k`, in `f32`, with `k` rounded to `f32` first |
 | `x:relu()` | `+0` if `x <= 0`, otherwise `x` |
+| `a:min(b)`, `a:max(b)` | NaN if either is, otherwise the lesser or the greater. `min` takes `-0` to be less than `+0`, and `max` agrees |
+| `x:clamp(least, most)` | `min(max(x, least), most)`, so `most` where the bounds cross |
+| `x:abs()` | `x` with its sign bit cleared |
+| `x:sqrt()` | `sqrt(x)`, in `f32` |
+| `x:rsqrt()` | `1 / sqrt(x)`, two roundings in `f32` |
+| `a:where(c, b)` | `a` where `c > 0`, otherwise `b`: for a zero of either sign and for NaN |
+| `x:exp()`, `x:log()`, `x:sigmoid()`, `x:tanh()`, `x:silu()`, `x:gelu()` | [below](#the-approximated-operations) |
 | `a:matmul(b)` | `s = +0`, then `s = s + a[i, k] * b[k, j]` for `k` in increasing order: the product rounded, then the sum |
 | `x:sumRows()` | `s = +0`, then `s = s + x[i, j]` for `j` in increasing order, in `f32` |
 | `x:softmax()` | [below](#softmax) |
@@ -98,7 +107,7 @@ Multiplying by `1 / d` rounds twice where this rounds once, and gives other bits
 
 ### The exponential
 
-For `x <= 0`, `exp(x)` is `+0` below `-104`. Otherwise every step is `f64`, in the order written:
+For `-708 <= x <= 708`, every step is `f64`, in the order written:
 
     q = x * 0x1.71547652b82fep+0 + 6755399441055744
     k = q - 6755399441055744
@@ -107,9 +116,39 @@ For `x <= 0`, `exp(x)` is `+0` below `-104`. Otherwise every step is `f64`, in t
     low    = (1/2!  + r * 1/3!)  + r2 * (1/4!  + r * 1/5!)
     middle = (1/6!  + r * 1/7!)  + r2 * (1/8!  + r * 1/9!)
     high   = (1/10! + r * 1/11!) + r2 * (1/12! + r * 1/13!)
-    exp(x) = (1 + (r + r2 * (low + r4 * (middle + r4 * high)))) * 2^k
+    tail(x)  = r + r2 * (low + r4 * (middle + r4 * high))
+    scale(x) = 2^k
+    exp(x)   = (1 + tail(x)) * scale(x)
 
-Each `1/n!` is that quotient rounded to `f64`, and no step is fused.
+Each `1/n!` is that quotient rounded to `f64`, and no step is fused. Softmax takes `exp(x)` as `+0`
+for `x` below `-104`.
+
+### The approximated operations
+
+Each is computed in `f64` from the element `x` and rounded to `f32` once, at the end. `hold(x, l)` is
+`l` where `x > l`, `-l` where `x < -l`, and otherwise `x`. `E(x)` is `exp(x)`, `T(x)` is `tail(x)` and
+`S(x)` is `scale(x)`, from above.
+
+| Operation | Result, before it is rounded |
+|---|---|
+| `exp` | `E(hold(x, 104))` |
+| `sigmoid` | `1 / (1 + E(hold(-x, 104)))` |
+| `tanh` | `x` where `x` is a zero. Otherwise `t / (t + 2)`, where `t = S(w) * T(w) + (S(w) - 1)` and `w = 2 * hold(x, 20)` |
+| `silu` | `-0` where `x < -120`. Otherwise `x / (1 + E(hold(-x, 120)))` |
+| `gelu` | `-0` where `w > 120`. Otherwise `x / (1 + E(hold(w, 120)))`, where `w = -0x1.9884533d43651p+0 * (x + 0x1.6e4e26d4801f7p-5 * ((x * x) * x))` |
+
+`log` is `-inf` at either zero, NaN below zero and `+inf` at `+inf`. Otherwise `x = m * 2^e` exactly,
+with `e` an integer and `m` at least `0x1.6a09ep-1` and less than twice that, and:
+
+    s = (m - 1) / (m + 1),  z = s * s,  z2 = z * z,  z4 = z2 * z2
+    low    = (1/3  + z * 1/5)  + z2 * (1/7  + z * 1/9)
+    middle = (1/11 + z * 1/13) + z2 * (1/15 + z * 1/17)
+    high   = 1/19 + z * 1/21
+    p      = 2 * s + (2 * s) * (z * (low + z4 * (middle + z4 * high)))
+    log(x) = e * 0x1.62e42feep-1 + (p + e * 0x1.a39ef35793c76p-33)
+
+`gelu` is the tanh approximation, `0.5 x (1 + tanh(sqrt(2 / pi) (x + 0.044715 x^3)))`, written so that
+nothing cancels below zero.
 
 ## Special values
 
@@ -120,7 +159,9 @@ in memory its bytes are `00 00 c0 7f`.
 
 **An operation that computes gives that NaN and no other**, whether the NaN came from an input or
 from the arithmetic, and whatever the sign, payload or signaling bit of the one that came in. That is
-every operation except the next group, in both modes. `constant` is one that computes.
+every operation except the next group, in both modes. `constant` is one that computes, and so is
+every elementwise operation: `abs`, `min`, `max`, `clamp` and `where` give the one NaN even where what
+they chose was another.
 
 **An operation that moves elements keeps their bits**, signaling NaNs included: `transpose`, a view,
 a program that returns a slot, importing a tensor, `prepareLeft`, `prepareRight` and `read`.
@@ -134,6 +175,11 @@ see.
 
 - Zeros keep the sign IEEE 754 gives them. A sum starts at `+0`, so a sum of zeros is `+0`, whatever
   their signs. `relu(-0)` is `+0`.
+- `x / 0` is an infinity with the sign IEEE 754 gives it, and `0 / 0` is NaN. `sqrt(-0)` is `-0`, so
+  `rsqrt(-0)` is `-inf`. Either root of anything less than zero is NaN.
+- `exp` is `+0` at `-inf`, `+inf` at `+inf` and `1` at either zero. `sigmoid` is `+0` and `1` at the
+  infinities. `tanh` is `-1` and `1` there and gives a zero back with its sign. `silu` and `gelu` are
+  `-0` at `-inf`, `+inf` at `+inf`, and give a zero back with its sign.
 - Infinities follow IEEE 754. An `f32` result past the largest finite value is an infinity. It is
   not an error, and neither is NaN.
 - Subnormal inputs and results are kept and never flushed. A product or sum that falls below the
@@ -144,8 +190,16 @@ see.
 These bounds are against exact arithmetic on the given inputs, never against the other mode.
 Everything in this section is for finite inputs.
 
-**One operation.** `add`, `mul` and the fused `a * b + c` are the exact result rounded once: within
-half an ulp, which is at most `u` times the result plus `2^-150`, unless it overflows.
+**One operation.** `add`, `sub`, `mul`, `div`, `scale`, `sqrt` and the fused `a * b + c` are the exact
+result rounded once: within half an ulp, which is at most `u` times the result plus `2^-150`, unless
+it overflows. `rsqrt` rounds twice and is within 1.5 ulp. `min`, `max`, `clamp`, `abs`, `relu` and
+`where` are exact.
+
+**The approximated operations.** Each is within `0.500001` ulp of the exact function of `x`, so it is
+the nearest `f32` unless the exact value lies within a few parts in `2^29` of a rounding midpoint.
+That is relative to the function in the table, so `gelu`'s is not a bound on its distance from the
+error function it stands for. The `f64` steps are a few `f64` ulps off at most. The tests check the
+bound against another library's `f64` functions, over random bit patterns and every `f32` near one.
 
 **A sum of products.** For one element of a matrix product with inner dimension `k`, let
 `A` be the exact sum of `|a[i] * b[i]|` and `g = k * u / (1 - k * u)`. While `k * u < 1` and
