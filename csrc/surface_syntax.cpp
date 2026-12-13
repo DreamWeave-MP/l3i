@@ -1994,6 +1994,8 @@ private:
             const char* text = nullptr; // A Close's.
         };
         std::vector<Work> work{{Work::Stage, first}};
+        // Asked once: the answer looks at every clause. Only a lone, leading generator dispatches.
+        const bool either = dispatches(e.node);
         const auto close = [&](const char* text) { work.push_back({Work::Close, 0, text}); };
         const auto inner = [&](size_t from) { work.push_back({Work::Stage, from + 1}); };
         while (!work.empty())
@@ -2050,7 +2052,7 @@ private:
                 inner(from);
                 continue;
             }
-            if (dispatches(e.node))
+            if (either)
             {
                 // Compilation has no types: dispatch on the runtime representation once, outside
                 // the loop, and traverse each representation with its own specialized loop.

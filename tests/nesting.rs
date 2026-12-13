@@ -259,3 +259,23 @@ fn a_comment_in_a_key_or_a_sink_is_written_once() {
         }
     }
 }
+
+#[test]
+fn a_pipeline_is_not_read_again_at_every_generator() {
+    // A slice that filters and then more generators follow is asked once whether it has a loop for
+    // tables and one for buffers. Asking at each generator read every filter again: at this size
+    // that took four to eight times what the same clauses take after a range, where nothing is asked.
+    let clauses = |first: &str| {
+        format!("return #[for a in {first}{}{} => a]", " if a".repeat(24_000), " for b in a".repeat(24_000))
+    };
+    let sources = [clauses("xs[1:2]"), clauses("range(1, 2)")];
+    let mut least = [f64::INFINITY; 2];
+    for _ in 0..3 {
+        for (source, least) in sources.iter().zip(&mut least) {
+            let start = std::time::Instant::now();
+            lowering_snapshot(source, LoweringMode::Compile).unwrap();
+            *least = least.min(start.elapsed().as_secs_f64());
+        }
+    }
+    assert!(least[0] < 3.0 * least[1], "{least:?} seconds, after a slice and after a range");
+}
