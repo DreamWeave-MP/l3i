@@ -83,6 +83,7 @@ fn element(op: Instruction, read: impl Fn(usize) -> f32) -> Option<f32> {
 
 impl Program {
     /// Evaluates the graph one element at a time. Fused when it has no matmul.
+    #[allow(clippy::too_many_lines)] // One arm for each operation.
     pub fn run_reference(&self, inputs: &[View<'_>], budget: &Arc<Budget>) -> Result<Tensor> {
         self.check(inputs)?;
         let shape = self.output_shape();
