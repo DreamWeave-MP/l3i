@@ -420,7 +420,7 @@ fn losses_and_steps_have_the_bits_of_the_operations_the_specification_names() {
                 (&[0.003], 1, 1),
             ];
             let got = every_way(&outputs, &given, Numeric::Strict);
-            for (pair, (name, ..)) in got.chunks_exact(2).zip(&pairs) {
+            for (pair, (name, ..)) in got.as_chunks::<2>().0.iter().zip(&pairs) {
                 let bits = |values: &[f32]| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
                 assert_eq!(bits(&pair[0]), bits(&pair[1]), "{name}, weights {nth}, step {counted}");
             }

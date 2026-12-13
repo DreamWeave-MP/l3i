@@ -154,6 +154,10 @@ local mutations: { Mutation } = {
 	  old = "g.mul(y)?.mul(&one.pair(Pair::Sub, y)?)", new = "g.mul(&y.mul(&one.pair(Pair::Sub, y)?)?)" },
 	{ label = "numbers: gradient: maxRows shares before it takes", file = "graph/gradient.rs",
 	  old = "g.mul(&taken)?.pair(Pair::Div, &taken.sum_rows()?)", new = "g.pair(Pair::Div, &taken.sum_rows()?)?.mul(&taken)" },
+	{ label = "numbers: training: softplus adds its tail first", file = "graph/training.rs",
+	  old = "self.scale(0.5)?.add(&size.scale(0.5)?)?.add(&tail)", new = "self.scale(0.5)?.add(&size.scale(0.5)?.add(&tail)?)" },
+	{ label = "numbers: training: adamw takes what a beta is short of one for its logarithm", file = "graph/training.rs",
+	  old = "let half = (log_wide(f64::from(beta)) / 2.0) as f32;", new = "let half = -(1.0 - beta) / 2.0;" },
 
 	-- Exact quantized arithmetic, independent of the f32 graph contract.
 	{ label = "int8: signed values treated as unsigned", file = "quantized.rs",
@@ -2542,7 +2546,7 @@ local mutations: { Mutation } = {
 	{ label = "training: adamw climbs", file = "graph/training.rs",
 	  old = "Ok([self.pair(Pair::Sub, &moved.mul(rate)?)?, first, second])", new = "Ok([self.add(&moved.mul(rate)?)?, first, second])" },
 	{ label = "training: adamw's log is not halved", file = "graph/training.rs",
-	  old = "(f64::from(beta).ln() / 2.0) as f32", new = "f64::from(beta).ln() as f32" },
+	  old = "(log_wide(f64::from(beta)) / 2.0) as f32", new = "log_wide(f64::from(beta)) as f32" },
 	{ label = "training: what a mean is short of has the wrong sign", file = "graph/training.rs",
 	  old = "tangent.scale(-2.0)?", new = "tangent.scale(2.0)?" },
 	{ label = "training: what a mean is short of is over one and the tangent", file = "graph/training.rs",
