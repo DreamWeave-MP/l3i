@@ -100,7 +100,11 @@ fn drive(name: &str, least: usize, shape: Shape) {
     let text = snapshot.split("\n--prelude").next().unwrap();
     let used = shadow_stack_used(|| drop(compile(text, &options).unwrap()));
     report(name, "lowered text compiled", depth, used);
-    for (mode, label) in [(LoweringMode::Analysis, "analysis lowering"), (LoweringMode::Tooling, "tooling lowering")] {
+    for (mode, label) in [
+        (LoweringMode::Analysis, "analysis lowering"),
+        (LoweringMode::AnalysisBuffers, "analysis lowering with buffers"),
+        (LoweringMode::Tooling, "tooling lowering"),
+    ] {
         let used = shadow_stack_used(|| drop(lowered(name, &source, mode)));
         report(name, label, depth, used);
         for n in [depth + 1, 2 * depth + 64] {
