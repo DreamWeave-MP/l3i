@@ -279,3 +279,54 @@ fn a_pipeline_is_not_read_again_at_every_generator() {
     }
     assert!(least[0] < 3.0 * least[1], "{least:?} seconds, after a slice and after a range");
 }
+
+#[test]
+fn a_shared_loop_raises_where_one_of_its_own_would() {
+    // Six levels of four lines each, so that the outer three share a loop, with one fault in one
+    // of them; and that level alone, covering the same lines, which has a loop for each representation.
+    const SOUND: &str = "[for v in S[1:2]\nif v\n=> select(1, {},\n@)]";
+    const FAULTS: &[(&str, &str)] = &[
+        ("[for v in nothing[1:2]\nif v\n=> select(1, {},\n@)]", "JSL slice source must be a table or buffer"),
+        ("[for v in nothing.x[1:2]\nif v\n=> select(1, {},\n@)]", "attempt to index nil with 'x'"),
+        ("[for v in S[1:nothing]\nif v\n=> select(1, {},\n@)]", "JSL slice last bound must be a finite integer"),
+        ("[for v in S[nothing:2]\nif v\n=> select(1, {},\n@)]", "JSL slice first bound must be a finite integer"),
+        ("[for v in S[1:2]\nif nothing.x\n=> select(1, {},\n@)]", "attempt to index nil with 'x'"),
+        ("[for v in S[1:2]\nif v < {}\n=> select(1, {},\n@)]", "attempt to compare number < table"),
+        ("[for {n} in S[1:2]\nif n\n=> select(1, {},\n@)]", "attempt to index number with 'n'"),
+        ("[for v in S[1:2]\nif v\n=> select(1, nothing.x,\n@)]", "attempt to index nil with 'x'"),
+        ("[for v in S[1:2]\nif v\n=> select(1, nil,\n@)]", "L3i comprehension projection produced nil"),
+        ("first[for v in S[1:2]\nif not v\n=> select(1, {},\n@)]", "JSL first reducer received no elements"),
+        ("sum[for v in S[1:2]\nif v\n=> select(1, {},\n@)]", "attempt to perform arithmetic (add) on number and table"),
+        ("into(nothing)[for v in S[1:2]\nif v\n=> select(1, {},\n@)]", "JSL sink destination must be a table"),
+    ];
+    let runtime = Runtime::new().unwrap();
+    let raised = |text: &str| {
+        let source = format!(
+            "return function() local nothing, numbers, bytes = nil, {{1, 2}}, buffer.fromstring(\"\\1\\2\")\n{text}\nreturn \"\" end"
+        );
+        let function = runtime.load_function(&source).unwrap();
+        function.invoke::<String, _>(&runtime.stack(), ()).expect_err(text).to_string()
+    };
+    for (fault, message) in FAULTS {
+        for at in 0..6 {
+            for walked in ["numbers", "bytes"] {
+                let nest = |levels: &[&str]| {
+                    levels.iter().rev().fold("1".to_owned(), |inside, level| level.replace('@', &inside))
+                };
+                let mut levels = [SOUND; 6];
+                levels[at] = fault;
+                let nested = raised(&format!("local _ = {}", nest(&levels)).replace('S', walked));
+                let alone = raised(
+                    &format!(
+                        "{}local _ = {}",
+                        "\n".repeat(3 * at),
+                        fault.replace('@', &format!("{}1", "\n".repeat(3 * (5 - at))))
+                    )
+                    .replace('S', walked),
+                );
+                assert!(nested.contains(message), "{fault}: {nested}");
+                assert_eq!(nested, alone, "{fault} at level {at} over {walked}");
+            }
+        }
+    }
+}

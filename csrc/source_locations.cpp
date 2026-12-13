@@ -285,10 +285,39 @@ private:
 class LocalReadOrder final : public Luau::AstVisitor
 {
 public:
+    explicit LocalReadOrder(Luau::Allocator& allocator) : allocator(allocator) {}
+
     bool visit(Luau::AstStat* stat) override
     {
         events.push_back({stat, nullptr});
         return true;
+    }
+
+    bool visit(Luau::AstStatLocal* stat) override
+    {
+        // As Luau follows a local to the builtin it holds. It has none for `error`.
+        for (size_t i = 0; i < stat->vars.size && i < stat->values.size; ++i)
+        {
+            Luau::AstExpr* value = stat->values.data[i];
+            Luau::AstExprGlobal* global = value->as<Luau::AstExprGlobal>();
+            if ((global && global->name != "error") || value->is<Luau::AstExprIndexName>() || value->is<Luau::AstExprLocal>())
+                builtins.insert(stat->vars.data[i]);
+        }
+        return visit(static_cast<Luau::AstStat*>(stat));
+    }
+
+    // Luau takes a call's line from the end of what it calls. Where that end is raised, a group
+    // keeps the line: it compiles to what it holds. A builtin would lose its fast call by it.
+    bool visit(Luau::AstExprCall* call) override
+    {
+        Luau::AstExprLocal* callee = call->func->as<Luau::AstExprLocal>();
+        const Luau::Location written = call->func->location;
+        call->func->visit(this);
+        if (callee && callee->location.end.line != written.end.line && !builtins.contains(callee->local))
+            call->func = allocator.alloc<Luau::AstExprGroup>(written, callee);
+        for (Luau::AstExpr* argument : call->args)
+            argument->visit(this);
+        return false;
     }
 
     bool visit(Luau::AstExprFunction* function) override
@@ -330,14 +359,16 @@ private:
         Luau::AstStat* stat;
         Luau::AstExprLocal* read;
     };
+    Luau::Allocator& allocator;
     std::vector<Event> events;
     Luau::DenseHashMap<Luau::AstLocal*, Luau::AstExprLocal*> lastReads;
+    Luau::DenseHashSet<Luau::AstLocal*> builtins; // Locals that may hold one.
 };
 } // namespace
 
-void orderLocalReads(Luau::ParseResult& result)
+void orderLocalReads(Luau::ParseResult& result, Luau::Allocator& allocator)
 {
-    LocalReadOrder order;
+    LocalReadOrder order(allocator);
     if (result.root)
         result.root->visit(&order);
     order.settle();

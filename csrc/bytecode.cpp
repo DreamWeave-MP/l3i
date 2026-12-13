@@ -529,7 +529,7 @@ char* compileImpl(const char* source, size_t size, lua_CompileOptions* options, 
         if (!parsed.result.errors.empty())
             throw parsed.result.errors.front();
         if (!parsed.lowered.map.empty())
-            L3i::Surface::orderLocalReads(parsed.result);
+            L3i::Surface::orderLocalReads(parsed.result, allocator);
         if (!summaries.empty() && used)
             *used = L3i::Exports::splice(parsed.result, names, allocator, summaries);
         ErasePackedTypes erase(names, erased);
