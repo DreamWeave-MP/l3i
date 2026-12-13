@@ -705,6 +705,7 @@ fn approximated_operations_take_the_pages_steps_before_they_round() {
 
 /// Bits from a program written in another language from the page alone.
 #[test]
+#[allow(clippy::too_many_lines)] // Most of them are the fixtures.
 fn approximated_operations_have_the_pages_bits() {
     const INPUTS: [u32; 13] = [
         ONE,

@@ -639,7 +639,9 @@ fn approximated_operations_give_one_elements_bits_on_every_instantiation() {
     let held = tensor(&values, shape, &budget);
     let slot = Expr::slot(0, shape, domain.clone()).unwrap();
     for operation in approximated() {
-        let expected: Vec<f32> = values.iter().map(|value| operation.of(*value)).collect();
+        // A program gives the one NaN, where the function alone may give back the one it was given.
+        let expected: Vec<f32> =
+            values.iter().map(|value| crate::compute::kernels::settled(operation.of(*value))).collect();
         for numeric in [Numeric::Strict, Numeric::Fast] {
             let program = slot.map(operation).unwrap().compile_with(numeric).unwrap();
             assert!(program.keeps_its_loop());
