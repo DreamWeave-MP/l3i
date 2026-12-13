@@ -84,15 +84,15 @@ struct Text
     // Where the construct being written began: `apart` treats it as the start of the text, as a
     // construct written into a fresh Text of its own would.
     size_t floor = 0;
-    // Segments a new one never merges into: those of the job written before this one.
-    size_t sealed = 0;
+    // Whether the next segment begins a job's: it never merges into the one before, another's.
+    bool sealed = false;
 
     size_t size() const { return text.size(); }
     void record(Segment segment)
     {
         if (segment.begin == segment.end)
             return;
-        if (segments.size() > sealed)
+        if (!sealed && !segments.empty())
         {
             auto& previous = segments.back();
             if (previous.end == segment.begin && previous.copied == segment.copied
@@ -105,6 +105,7 @@ struct Text
             }
         }
         segments.push_back(segment);
+        sealed = false;
     }
     Text& operator+=(std::string_view value)
     {
@@ -287,7 +288,7 @@ public:
         {
             depth = jobs[k].depth;
             arena.anchor = {};
-            arena.sealed = arena.segments.size();
+            arena.sealed = true;
             const Job::Ends begin = ends(arena);
             range(arena, jobs[k].input, jobs[k].first);
             jobs[k].begin = begin;
@@ -623,7 +624,9 @@ private:
         size_t start = 0, filled = 0; // Where its text begins and ends once flattened.
     };
     std::vector<Job> jobs;
-    size_t depth = 0; // The job being written's.
+    size_t depth = 0; // Of the construct being written.
+    size_t level = 0; // As `depth`, from where its job began.
+    static constexpr size_t levelsInPlace = 2;
     std::optional<size_t> deepest;
 
     // Keeps generated text apart from a word right before it: `local{x}` has no space. Only a
@@ -643,8 +646,9 @@ private:
                           [](const Construct& construct, size_t at) { return construct.begin < at; }) - constructs.begin());
     }
 
-    // Writes `input` where it stands when no construct begins in it, and otherwise leaves a hole
-    // for a job that writes it later: the depth of nesting is never the depth of the stack.
+    // Writes `input` where it stands, unless the constructs in it are more than a few levels into
+    // the job: those leave a hole for a job that writes them later, so that the stack holds a few
+    // levels however many there are. Most source never leaves one.
     void nest(Text& out, Range input)
     {
         const size_t first = firstFrom(current + 1, input.begin);
@@ -654,11 +658,20 @@ private:
             copy(out, input.begin, input.end, input);
             return;
         }
-        // Each job is one construct deeper than the one holding it, and the frontend refuses
-        // deeper nesting before the emitter sees it; a construct it let by is refused here.
+        // The frontend refuses deeper nesting before the emitter sees it; a construct it let by
+        // is refused here.
         if (depth + 1 >= nestingLimit)
         {
             if (!deepest) deepest = input.begin;
+            return;
+        }
+        if (level < levelsInPlace)
+        {
+            const size_t around = current;
+            ++depth, ++level;
+            range(out, input, first);
+            --depth, --level;
+            current = around;
             return;
         }
         if (jobs.empty())
