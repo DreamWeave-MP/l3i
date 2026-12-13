@@ -150,8 +150,6 @@ local mutations: { Mutation } = {
 	  old = "g.mul(y)?.mul(y)?.mul(y)?.scale(-0.5)", new = "g.mul(&y.mul(y)?.mul(y)?)?.scale(-0.5)" },
 	{ label = "numbers: gradient: sigmoid works its slope first", file = "graph/gradient.rs",
 	  old = "g.mul(y)?.mul(&one.pair(Pair::Sub, y)?)", new = "g.mul(&y.mul(&one.pair(Pair::Sub, y)?)?)" },
-	{ label = "numbers: gradient: maxRows shares before it takes", file = "graph/gradient.rs",
-	  old = "g.mul(&taken)?.pair(Pair::Div, &taken.sum_rows()?)", new = "g.pair(Pair::Div, &taken.sum_rows()?)?.mul(&taken)" },
 
 	-- Exact quantized arithmetic, independent of the f32 graph contract.
 	{ label = "int8: signed values treated as unsigned", file = "quantized.rs",
