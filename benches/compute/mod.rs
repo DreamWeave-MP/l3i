@@ -1004,6 +1004,13 @@ pub fn quantized() {
         assert_eq!(output, exact, "values that fit four bits mean the same in four bits");
         let budget = Budget::with_elements(64 << 20, 1 << 22);
         // The same two prepared once.
+        row("int8_prepare", weights.len(), || {
+            black_box(Matrix::int8(black_box(&weights), columns, &scales, &budget).unwrap());
+        });
+        row("int4_prepare", weights.len(), || {
+            let groups = Groups { rows: 32, scales: &group_scales };
+            black_box(Matrix::int4(black_box(&narrow), columns, groups, &budget).unwrap());
+        });
         let prepared = Matrix::int8(&weights, columns, &scales, &budget).unwrap();
         row("int8_prepared_matvec", weights.len(), || {
             prepared.matvec(black_box(&input), 1.0, black_box(&mut output)).unwrap();
@@ -1709,7 +1716,20 @@ fn overhead() {
                     .unwrap();
             }
         };
-        let rows: [(&str, &mut dyn FnMut()); 4] = [
+        let mut making8 = || {
+            for _ in 0..CALLS {
+                black_box(Matrix::int8(black_box(&weights), 12, &scales, &budget).unwrap());
+            }
+        };
+        let mut making4 = || {
+            for _ in 0..CALLS {
+                let groups = Groups { rows: 4, scales: &grouped };
+                black_box(Matrix::int4(black_box(&packed), 12, groups, &budget).unwrap());
+            }
+        };
+        let rows: [(&str, &mut dyn FnMut()); 6] = [
+            ("prepare_int8_8x12", &mut making8),
+            ("prepare_int4_8x12", &mut making4),
             ("matvec_int8_8x12", &mut int8),
             ("matvec_int4_8x12", &mut int4),
             ("prepared_int8_8x12", &mut by_prepared8),
