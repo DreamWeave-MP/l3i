@@ -2,7 +2,7 @@
 //! alone, charges cover what they account for, kernels stay inside what they were given, and a Fast
 //! dot product honours its error bound against exact arithmetic.
 #![allow(clippy::many_single_char_names, clippy::cast_precision_loss, clippy::cast_possible_wrap)]
-use super::adversarial::{Vector, bytes_of, floats, laid_out};
+use super::adversarial::{Vector, all_one_nan, bytes_of, floats, laid_out, one_nan};
 use crate::compute::kernels::Inline;
 use crate::compute::*;
 use std::sync::Arc;
@@ -857,7 +857,7 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
     };
     let same = |got: &[u8], want: &[u8]| {
         let (got, want) = (floats(got), floats(want));
-        let alike = |(a, b): (&f32, &f32)| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
+        let alike = |(a, b): (&f32, &f32)| a.to_bits() == b.to_bits();
         got.len() == want.len() && got.iter().zip(&want).all(alike)
     };
     let untouched = |bytes: &[u8]| bytes.iter().all(|byte| *byte == 0xa5);
@@ -1219,16 +1219,13 @@ fn one_column_matches_the_ordered_sums_at_every_row_count_and_depth() {
                     a.chunks_exact(k).map(|row| column(&alone, row, &b, 1, k, Some(isa))[0]).collect()
                 } else {
                     let term = |sum: f32, (x, y): (&f32, &f32)| if fused { x.mul_add(*y, sum) } else { sum + x * y };
-                    a.chunks_exact(k).map(|row| row.iter().zip(&b).fold(0.0f32, term).to_bits()).collect()
+                    a.chunks_exact(k)
+                        .map(|row| row.iter().zip(&b).fold(0.0f32, term))
+                        .map(|sum| one_nan(sum).to_bits())
+                        .collect()
                 };
-                // A sum that is not a number is one by either path, whichever of its terms it took after.
-                let same = |got: &[u32]| {
-                    got.iter()
-                        .zip(&want)
-                        .all(|(g, w)| g == w || f32::from_bits(*g).is_nan() && f32::from_bits(*w).is_nan())
-                };
-                assert!(same(&column(&program, &a, &b, m, k, None)), "{label} by its route");
-                assert!(same(&column(&program, &a, &b, m, k, Some(isa))), "{label} by the general path");
+                assert_eq!(column(&program, &a, &b, m, k, None), want, "{label} by its route");
+                assert_eq!(column(&program, &a, &b, m, k, Some(isa)), want, "{label} by the general path");
             }
         }
     }
@@ -1581,13 +1578,13 @@ fn product_column(a: &[f32], b: &[f32], rows: usize, numeric: Numeric, prepare: 
     floats(&out)
 }
 
-/// What the machine's rounding allows a sum whose terms each pass through `depth` fused or plain
-/// operations, written with no first-order approximation: relative error on the exact magnitude, plus
-/// half a subnormal step for each product that underflows and is not rescued by later additions.
-fn dot_bound(depth: usize, k: usize, magnitude: f64) -> f64 {
+/// The numbers page's bound on a sum of products whose terms each pass through `depth` fused or plain
+/// operations, with no first-order approximation: relative error on the exact magnitude, plus half a
+/// subnormal step for each product that underflows, which later additions round along with the rest.
+pub(super) fn dot_bound(depth: usize, k: usize, magnitude: f64) -> f64 {
     let unit = 2f64.powi(-24);
     let growth = depth as f64 * unit / (1.0 - depth as f64 * unit);
-    growth * magnitude + k as f64 * 2f64.powi(-150)
+    growth * magnitude + (1.0 + growth) * k as f64 * 2f64.powi(-150)
 }
 
 /// Against exact arithmetic, for lengths either side of everything `relaxed_dot` divides by: the depth
@@ -1611,7 +1608,8 @@ fn every_path_of_a_dot_product_honours_its_bound_against_exact_arithmetic() {
                 magnitude.add_product(x.abs(), y.abs());
             }
             let magnitude = magnitude.magnitude();
-            assert!(magnitude < f64::from(f32::MAX), "{name}: partial sums may overflow, which the bound excludes");
+            let most = magnitude + dot_bound(k, k, magnitude);
+            assert!(most <= f64::from(f32::MAX), "{name}: partial sums may overflow, which the bound excludes");
             let lanes_depth = k / 32 + 5 + k % 32;
             let check = |result: f32, depth: usize, label: &str| {
                 let mut error = Exact::new();
@@ -1637,6 +1635,47 @@ fn every_path_of_a_dot_product_honours_its_bound_against_exact_arithmetic() {
     }
 }
 
+/// `sumRows` in both modes against exact arithmetic: the same bound, with no term for underflow, since
+/// adding two f32 values loses nothing below the smallest subnormal.
+#[test]
+fn a_row_sum_honours_its_bound_against_exact_arithmetic() {
+    let mut state = 0x9e37_79b9_u32;
+    let mut rng = move || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state
+    };
+    let budget = Budget::new(1 << 24);
+    let domain = Domain::new(1 << 10, 1 << 10);
+    for k in [1, 2, 7, 8, 9, 64, 1000, 65_549] {
+        // Every family's terms, and the same scaled among the subnormals.
+        for (name, a, _) in dot_families(k, &mut rng) {
+            for scale in [1.0f32, 2f32.powi(-126)] {
+                let row: Vec<f32> = a.iter().map(|v| v * scale).collect();
+                let (mut exact, mut magnitude) = (Exact::new(), Exact::new());
+                for value in &row {
+                    exact.add_product(*value, 1.0);
+                    magnitude.add_product(value.abs(), 1.0);
+                }
+                let shape = Shape::Matrix(1, k);
+                let input = Tensor::import(&bytes_of(&row), shape, &budget).unwrap();
+                let sum = Expr::slot(0, shape, domain.clone()).unwrap().sum_rows().unwrap();
+                for numeric in [Numeric::Strict, Numeric::Fast] {
+                    let program = sum.compile_with(numeric).unwrap();
+                    let result = floats(&program.run(&[&input], &budget).unwrap().readback().unwrap())[0];
+                    let mut error = Exact::new();
+                    error.0 = exact.0;
+                    error.subtract(result);
+                    let unit = k as f64 * 2f64.powi(-24);
+                    let bound = unit / (1.0 - unit) * magnitude.magnitude();
+                    assert!(error.magnitude() <= bound, "{name} k={k} scale {scale:e} {numeric:?}: {result}");
+                }
+            }
+        }
+    }
+}
+
 /// Past `f32::MAX` partial sums overflow, and where they do depends on the order, so the bound stops
 /// holding. A reordered sum's answer there is its own, fixed by its tree: infinities that meet make NaN
 /// where an ordered sum of the same terms stays finite. This records that, as the contract says.
@@ -1649,7 +1688,7 @@ fn past_overflow_a_reordered_sum_answers_for_its_own_order() {
     // Two of each lane's terms fill it; the next lane over holds their negation.
     let a: Vec<f32> = (0..64).map(|i| if i % 2 == 0 { big } else { -big }).collect();
     let b = vec![1.0f32; 64];
-    assert!(product_column(&a, &b, 1, Numeric::Fast, false, Isa::Fma)[0].is_nan(), "lanes overflowed apart");
+    assert!(all_one_nan(&product_column(&a, &b, 1, Numeric::Fast, false, Isa::Fma)), "lanes overflowed apart");
     let ordered = product_column(&a, &b, 1, Numeric::Strict, false, Isa::detect())[0];
     assert_eq!(ordered, 0.0, "in order, each pair cancels before the next");
     // Nothing is lost when no sum overflows: all of this is exact.
@@ -1673,13 +1712,13 @@ fn special_values_mean_the_same_on_every_path_of_a_dot_product() {
                     for at in [0, 1, k / 2, k - 1] {
                         let mut a = ones.clone();
                         a[at] = f32::NAN;
-                        assert!(run(&a, &ones).is_nan(), "NaN {k} {isa:?} {numeric:?} {prepare}");
+                        assert!(all_one_nan(&[run(&a, &ones)]), "NaN {k} {isa:?} {numeric:?} {prepare}");
                         a[at] = f32::INFINITY;
                         assert_eq!(run(&a, &ones), f32::INFINITY, "inf {k} {isa:?} {numeric:?} {prepare}");
-                        assert!(run(&a, &zeros).is_nan(), "inf*0 {k} {isa:?} {numeric:?} {prepare}");
+                        assert!(all_one_nan(&[run(&a, &zeros)]), "inf*0 {k} {isa:?} {numeric:?} {prepare}");
                         let mut opposed = a.clone();
                         opposed[(at + 1) % k] = f32::NEG_INFINITY;
-                        assert!(run(&opposed, &ones).is_nan(), "inf-inf {k} {isa:?} {numeric:?} {prepare}");
+                        assert!(all_one_nan(&[run(&opposed, &ones)]), "inf-inf {k} {isa:?} {numeric:?} {prepare}");
                     }
                     // Every sum starts from +0, and +0 + -0 is +0.
                     let negative = vec![-0.0f32; k];

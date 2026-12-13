@@ -160,6 +160,8 @@ pub(crate) struct Elementwise {
     pub(crate) registers: usize,
     /// Operations before tiling: what the work bound charges per element.
     pub(crate) operations: usize,
+    /// [`Stage::settles`], where the loop can do it a chunk at a time.
+    pub(crate) settles: bool,
 }
 /// A materialized value: a caller's input, or an earlier stage's result.
 #[derive(Clone, Copy, Debug)]
@@ -301,6 +303,9 @@ struct Stage {
     live: bool,
     /// The outputs this stage's result is, by position: none where only later stages read it.
     emits: Vec<u16>,
+    /// Whether any NaN in the result must be made the one NaN ([`kernels::settle`]): it was computed
+    /// rather than moved, and its bits can be seen, by the caller or through a stage that moves them.
+    settles: bool,
 }
 
 /// How a lone product is computed, chosen when its program is compiled.
@@ -394,6 +399,7 @@ impl Lone {
         let a = a.bytes[a.offset..a.offset + m * k * 4].as_chunks::<4>().0;
         let b = b.bytes[b.offset..b.offset + k * n * 4].as_chunks::<4>().0;
         how.product(isa, a, b, (m, k, n), out);
+        kernels::settle(out.as_chunks_mut::<4>().0);
         true
     }
 }
@@ -458,7 +464,7 @@ impl Direct {
             }
             *slot = source;
         }
-        let looped = kernels::DirectLoop::new(tile, fused, isa);
+        let looped = kernels::DirectLoop::new(tile, fused, isa, e.settles);
         let mut reads = [0; TILE_SOURCES];
         for (read, source) in reads.iter_mut().zip(looped.reads()) {
             *read = of_source[source];
@@ -617,6 +623,8 @@ struct Staged {
     out: u16,
     /// The outputs the result is copied to from its place in the arena.
     copies: Vec<u16>,
+    /// [`Stage::settles`], unless the stage's own loop does it.
+    settles: bool,
 }
 /// Bytes of an arena given out stage by stage, each range for the stages it is alive in: the lowest
 /// offset no range still alive holds, on a cache line.
@@ -820,7 +828,7 @@ impl Small {
                             });
                             *operand = Operand::Source(u16::try_from(number).ok()?);
                         }
-                        let looped = kernels::DirectLoop::new(&bound, fused, isa);
+                        let looped = kernels::DirectLoop::new(&bound, fused, isa, e.settles && into.is_none());
                         let mut places = [Place::Arena(0); TILE_SOURCES];
                         for (place, number) in places.iter_mut().zip(looped.reads()) {
                             *place = read[number];
@@ -908,7 +916,8 @@ impl Small {
             let alive = (0..=index).filter(|temp| until[*temp] >= index).map(|temp| charged[temp]);
             peak = peak.max(alive.sum::<usize>() + room);
             let (out, copies) = if direct { (stage.emits[0], Vec::new()) } else { (0, stage.emits.clone()) };
-            steps.push(Staged { does, to, bytes, out, copies });
+            let settles = stage.settles && !matches!(does, Does::Loop { .. });
+            steps.push(Staged { does, to, bytes, out, copies, settles });
         }
         let mut outs = vec![0; stages.iter().map(|stage| stage.emits.len()).sum()];
         for (stage, step) in stages.iter().zip(&steps) {
@@ -1086,6 +1095,10 @@ impl Small {
                     Source::bind(turned, *shape).materialize(target);
                 }
             }
+            // Before any output is a copy of it.
+            if step.settles {
+                kernels::settle(target.as_chunks_mut::<4>().0);
+            }
             if let Some(at) = step.to {
                 for which in &step.copies {
                     outs[*which as usize].copy_from_slice(held(at, step.bytes));
@@ -1151,16 +1164,23 @@ pub struct Program {
     shares: bool,
 }
 
-/// What a program promises numerically. Chosen at compile time, never implied.
+/// What a program promises numerically. Chosen at compile time, never implied. The specification is
+/// `content/docs/compute-numerics.md`, "The numbers of @dream/compute"; this is a summary of it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Numeric {
-    /// Every add and multiply rounds to f32 separately: the same bits on every instantiation.
+    /// The one result the specification defines: every add and multiply rounds to f32 separately, in a
+    /// defined order, and every NaN that is computed is `0x7fc00000`. The same bits on every CPU.
     #[default]
     Strict,
     /// `a * b + c` may round once, where the host has FMA, and a long dot product may add in lanes
     /// rather than in order. Faster, but results then depend on whether the host has FMA, on how the
-    /// plan was tiled and on whether weights were prepared. Reordered sums stay within the error
-    /// bound of any summation order, which cancellation can make large relative to the result.
+    /// plan was tiled and on whether weights were prepared. NaN is as in `Strict`.
+    ///
+    /// For finite inputs, a sum of `k` products is within `g * A + (1 + g) * k * 2^-150` of the exact
+    /// one in either mode, where `A` is the exact `sum(|a[i] * b[i]|)`, `g = k * u / (1 - k * u)` and
+    /// `u = 2^-24`, provided `(1 + g) * (A + k * 2^-150)` is at most `f32::MAX`. The error is absolute,
+    /// and cancellation can make it large relative to the result. Past the condition partial sums can
+    /// overflow, and the result is whatever this mode's order gives: a number, an infinity or NaN.
     Fast,
 }
 
@@ -1293,7 +1313,7 @@ fn products(code: &[Kernel], uses: &[usize], index: usize, numeric: Numeric) -> 
 }
 
 /// Merges single-operation kernels into tiles wherever one kernel's only reader is the next one.
-/// Add and multiply commute, except for NaN payload bits, which are not promised.
+/// Add and multiply commute, except for the payload of a NaN, which [`kernels::settle`] replaces.
 fn tile(code: &[Kernel], numeric: Numeric) -> Vec<Tile> {
     let limit = if numeric == Numeric::Fast { FAST_TILE_STEPS } else { TILE_STEPS };
     let binary = |kernel: &Kernel| matches!(kernel.kind, Kind::Add | Kind::Mul);
@@ -1583,7 +1603,7 @@ fn plan_elementwise(steps: &[Step], root: usize, boundary: &[Option<Value>], num
     let mut registers = allocate(&mut tiles);
     let mut fast = if numeric == Numeric::Fast { tile(&code, Numeric::Fast) } else { Vec::new() };
     registers = registers.max(allocate(&mut fast));
-    Elementwise { shape: steps[root].shape, sources, tiles, fast, registers, operations: code.len() }
+    Elementwise { shape: steps[root].shape, sources, tiles, fast, registers, operations: code.len(), settles: false }
 }
 
 impl Program {
@@ -1714,10 +1734,23 @@ impl Program {
                 boundary[id] = Some(Value::Temp(temps));
             }
             temps += 1;
+            // Until the stages that read it are known, this says only whether it computes.
+            let settles = match &work {
+                Work::Transpose { .. } | Work::Gather { .. } | Work::Stack { .. } | Work::Slice { .. } => false,
+                // Its kernels give the one NaN themselves, and never another.
+                Work::RowMap { .. } => false,
+                Work::Elementwise(_) => !matches!(steps[id].op, Instruction::Slot(_)),
+                Work::MatMul { .. }
+                | Work::SumRows { .. }
+                | Work::Reduce { .. }
+                | Work::Scatter { .. }
+                | Work::Each { .. }
+                | Work::Distances { .. } => true,
+            };
             let position =
                 |(nth, root): (usize, &usize)| (*root == id).then(|| u16::try_from(nth).expect("bounded by MAX_NODES"));
             let emits = if given[id] { roots.iter().enumerate().filter_map(position).collect() } else { Vec::new() };
-            stages.push(Stage { work, release: Vec::new(), live: false, emits });
+            stages.push(Stage { work, release: Vec::new(), live: false, emits, settles });
         }
         // A temporary's number is its stage's index. Stages only read earlier ones, so one backward
         // pass finds everything an output depends on. Input validation is independent of this:
@@ -1737,6 +1770,28 @@ impl Program {
                 for t in read {
                     stages[t].live = true;
                 }
+            }
+        }
+        // Only the caller and the stages that move elements can tell one NaN from another.
+        let mut seen: Vec<bool> = stages.iter().map(|stage| !stage.emits.is_empty()).collect();
+        for stage in &stages {
+            let moved = match stage.work {
+                Work::Transpose { source, .. } | Work::Slice { source, .. } => [Some(source), None],
+                // A gather's numbers are read and never copied.
+                Work::Gather { table, .. } => [Some(table), None],
+                Work::Stack { above, below, .. } => [Some(above), Some(below)],
+                _ => [None; 2],
+            };
+            for value in moved.into_iter().flatten() {
+                if let Value::Temp(t) = value {
+                    seen[t as usize] = true;
+                }
+            }
+        }
+        for (stage, seen) in stages.iter_mut().zip(seen) {
+            stage.settles &= seen;
+            if let Work::Elementwise(e) = &mut stage.work {
+                e.settles = stage.settles;
             }
         }
         // Bound the work one invocation may perform, from what the stages actually execute.
@@ -2114,6 +2169,7 @@ impl Program {
     }
 
     /// Runs a program that is one product needing nothing but its operands, and says whether it was one.
+    /// The caller settles its NaNs.
     /// [`Self::execute`] gives the same result, but its setup for every kind of stage costs a small product
     /// more than the arithmetic does.
     #[allow(clippy::many_single_char_names)] // The matmul names are the mathematics'.
@@ -2166,6 +2222,7 @@ impl Program {
             && let [out] = &mut *outs
             && self.lone_product(inputs, out, isa)
         {
+            kernels::settle(out.as_chunks_mut::<4>().0);
             return Ok(());
         }
         if executor.is_none()
@@ -2404,6 +2461,10 @@ impl Program {
                         kernels::with_scratch(needed, |scratch| kernels::matmul(&operands, target, scratch, isa))?;
                     }
                 }
+            }
+            // An elementwise stage did this a chunk at a time.
+            if stage.settles && !matches!(stage.work, Work::Elementwise(_)) {
+                kernels::settle(target.as_chunks_mut::<4>().0);
             }
             if let Some(allocation) = allocation {
                 temps[index] = Some(Tensor::contiguous(allocation, shape)?);
