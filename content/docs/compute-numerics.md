@@ -266,6 +266,37 @@ in `f32`. `h` is half of the natural logarithm of `b`, which is worked in `f64` 
 uses and rounded to `f32` once, after it is halved. The host's own logarithm is never used, because
 nothing says which bits it gives. With a `decay` of zero `w * decay` is not added.
 
+## Random fills
+
+A fill has the same bits on every machine. It is not an operation of a program, and strict and fast
+modes do not apply to it.
+
+Element `i` of a fill takes word `i % 4` of block `counter + floor(i / 4)`. The block is
+Philox4x32-10, as its authors publish it, of the 128-bit counter whose words from the least are the low
+and the high half of the block's number, then `0` for `uniform` or `1` for `normal`, then `0`. The key's
+words are the low and the high half of the seed. All that follows is in `f64`, with the arguments
+converted from `f32`, and the element is the result rounded to `f32` once.
+
+`uniform` gives `least + (most - least) * (floor(word / 256) * 2^-24)`.
+
+`normal` gives `mean + deviation * z`. With `p = (word + 0.5) * 2^-32` and `q = p - 0.5`:
+
+    z = q * A(r) / B(r)            where |q| <= 0.425, with r = 0.180625 - q * q
+    z = C(r) / D(r), or its negation where q < 0, and otherwise, with r = sqrt(-ln(t)) - 1.6
+                                   and t = p where q < 0, and 1 - p elsewhere
+
+`A` and `B` are the first pair of polynomials of Wichura's algorithm AS 241, routine PPND16, and `C` and
+`D` the second, with the coefficients as published. Each is worked by Horner's rule from the highest
+power and begins from zero. `ln(x)` writes `x = m * 2^e` with `m` from `1` up to `2`, and where `m`
+exceeds `sqrt(2)`, rounded to `f64`, halves it and raises `e` by one. Then, with `s = (m - 1) / (m + 1)`:
+
+    ln(x) = e * 0x1.62e42fefa39efp-1 + (2 * s) * (1 + 1/3 s^2 + 1/5 s^4 + ... + 1/19 s^18)
+
+where the sum is worked by Horner's rule in `s * s` in the same way. This is not the function `log` uses.
+
+A fill never gives a NaN. One whose mean or deviation is near the limit of `f32` may give an infinity,
+where the exact value rounds to one.
+
 ## Special values
 
 ### NaN
