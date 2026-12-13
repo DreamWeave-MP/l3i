@@ -974,6 +974,49 @@ mod tests {
             assert_eq!(out, [7.0]);
         }
     }
+    /// Worked by hand from the specification: the sums are whole, and the bits are what its one formula
+    /// gives.
+    #[test]
+    fn each_element_has_the_bits_the_specification_gives() {
+        // 2^24 + 1, 2^24 + 3 and their negations: each halfway between two f32s, and rounded to the
+        // even one.
+        let mut input = vec![-128i8; 2049];
+        input[2048] = 1;
+        let rows = [(-64i8, 1i8), (-64, 3), (64, -1), (64, -3)];
+        let weights: Vec<i8> = rows.iter().flat_map(|(most, last)| [vec![*most; 2048], vec![*last]].concat()).collect();
+        for isa in isas() {
+            let mut out = [f32::NAN; 4];
+            matvec_with(&weights, &input, &[1.0; 4], 1.0, &mut out, isa).unwrap();
+            assert_eq!(out.map(f32::to_bits), [0x4b80_0000, 0x4b80_0002, 0xcb80_0000, 0xcb80_0002], "{isa:?}");
+        }
+        // A sum, two scales and the element.
+        for (sum, scale, input_scale, want) in [
+            // Nothing is +0, and less than nothing that rounds to it is -0: in f32, and in the scales.
+            (0i8, 1.0f64, 1.0f64, 0x0000_0000u32),
+            (-3, 1.0e-50, 1.0, 0x8000_0000),
+            (-3, f64::from_bits(1), 0.5, 0x8000_0000),
+            (3, f64::from_bits(1), 0.5, 0x0000_0000),
+            // Half the least subnormal rounds to zero, and three halves of it to two.
+            (1, f64::from_bits(0x3690_0000_0000_0000), 1.0, 0x0000_0000),
+            (3, f64::from_bits(0x3690_0000_0000_0000), 1.0, 0x0000_0002),
+            // Past the largest f32, and past the largest f64.
+            (1, 1.0e39, 1.0, 0x7f80_0000),
+            (-128, 1.0e308, 1.0, 0xff80_0000),
+        ] {
+            for isa in isas() {
+                let mut out = [f32::NAN];
+                matvec_with(&[sum], &[1], &[scale], input_scale, &mut out, isa).unwrap();
+                assert_eq!(out[0].to_bits(), want, "int8 {sum} {scale:e} {input_scale:e} {isa:?}");
+                if (-8..8).contains(&sum) {
+                    let groups = Groups { rows: 1, scales: &[scale] };
+                    let packed = packed_i4(&[sum]);
+                    matvec_i4_with(&packed, &[1], groups, input_scale, &mut out, isa).unwrap();
+                    assert_eq!(out[0].to_bits(), want, "int4 {sum} {scale:e} {input_scale:e} {isa:?}");
+                }
+            }
+        }
+    }
+
     /// Results a f32 can't tell from the exact product, for scales that aren't powers of two.
     #[test]
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]

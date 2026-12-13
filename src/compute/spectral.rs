@@ -10,6 +10,7 @@
 //! gives the same bits on every machine.
 use crate::Result;
 use crate::compute::error;
+use crate::compute::kernels::{ARITHMETIC_NAN, settled};
 
 /// The longest row: a power of two, so that a call's scratch of `24·n` bytes stays at 24 MiB.
 pub const MAX_SAMPLES: usize = 1 << 20;
@@ -142,12 +143,23 @@ pub fn rfft(samples: &[f32], n: usize, out: &mut [f32]) -> Result<()> {
             }
             half *= 2;
         }
+        if poisoned(work[0]) {
+            bins_out.fill(ARITHMETIC_NAN);
+            continue;
+        }
         #[allow(clippy::cast_possible_truncation)] // One rounding to f32 is the contract.
         for (bin, pair) in bins_out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             *pair = [work[2 * bin] as f32, work[2 * bin + 1] as f32];
         }
     }
     Ok(())
+}
+
+/// Whether the row whose bin 0 has this real part held a NaN or an infinity, which leaves no bin of it
+/// known. That part is the sum of the samples, and a sum in f64 of 2^20 finite f32s is finite, while
+/// no sum that takes in a NaN or an infinity is.
+fn poisoned(sum: f64) -> bool {
+    !sum.is_finite()
 }
 
 /// The magnitude of each complex bin of `spectrum`, real and imaginary parts interleaved, into `out`:
@@ -160,7 +172,7 @@ pub fn magnitudes(spectrum: &[f32], out: &mut [f32]) -> Result<()> {
     #[allow(clippy::cast_possible_truncation)] // One rounding to f32 is the contract.
     for ([re, im], magnitude) in pairs.iter().zip(out.iter_mut()) {
         let (re, im) = (f64::from(*re), f64::from(*im));
-        *magnitude = (re * re + im * im).sqrt() as f32;
+        *magnitude = settled((re * re + im * im).sqrt() as f32);
     }
     Ok(())
 }
@@ -368,9 +380,152 @@ mod tests {
         rfft(&[], 8, &mut []).unwrap();
         assert!(magnitudes(&[1.0, 2.0, 3.0], &mut [0.0]).unwrap_err().to_string().contains("two f32"));
         assert!(magnitudes(&[1.0, 2.0], &mut [0.0, 0.0]).is_err());
-        // A NaN in a row is NaN in every bin it reaches.
-        let mut row = vec![0.0f32; 8];
-        row[3] = f32::NAN;
-        assert!(transform(&row).iter().any(|x| x.is_nan()));
+    }
+
+    fn bits(values: &[f32]) -> Vec<u32> {
+        values.iter().map(|value| value.to_bits()).collect()
+    }
+
+    /// Bits from an implementation of the specification's text that shares nothing with this one: each
+    /// row's samples, its bins and their magnitudes.
+    #[test]
+    fn a_spectrum_has_the_bits_the_specification_gives() {
+        let wide = [
+            3.0e38, 1.0e-40, -0.0, 3.1e38, 1.0e20, -1.0e-30, 2.5e38, 1.0, 3.0e38, 0.0, 1.0e-45, 2.2e38, -1.0e38, 7.0,
+            0.1, 1.0e30,
+        ];
+        let sixteen = [0.1, 0.2, -0.3, 0.7, -1.1, 1.3, 0.9, -0.6, 0.33, -0.21, 1.7, 2.3, -0.9, 0.05, -1.9, 0.4];
+        let cases: [(&[f32], &[u32], &[u32]); 6] = [
+            (&[0.1, -0.7], &[0xbf19_9999, 0, 0x3f4c_cccd, 0], &[0x3f19_9999, 0x3f4c_cccd]),
+            (&[-0.0, -0.0], &[0, 0, 0x8000_0000, 0], &[0, 0]),
+            (
+                &[0.1, 0.2, -0.3, 0.7, -1.1, 1.3, 0.9, -0.6],
+                &[
+                    0x3f99_9998,
+                    0,
+                    0xbefe_7e27,
+                    0x3f87_7f81,
+                    0xbfcc_cccd,
+                    0xbfb3_3333,
+                    0x4039_695f,
+                    0xbfab_b3b2,
+                    0xc000_0000,
+                    0,
+                ],
+                &[0x3f99_9998, 0x3f95_b11a, 0x4008_10dd, 0x404c_52aa, 0x4000_0000],
+            ),
+            (&[-0.0; 8], &[0; 10], &[0; 5]),
+            (
+                &sixteen,
+                &[
+                    0x403e_147b,
+                    0,
+                    0xc05a_5faf,
+                    0x3e3b_dbd5,
+                    0xbf4b_5e3f,
+                    0xc06c_de70,
+                    0x40ca_c6ae,
+                    0xbeb5_85b2,
+                    0xbffc_28f6,
+                    0x3fba_e147,
+                    0xbc0b_b7bd,
+                    0x3f96_a289,
+                    0x40b4_f0e7,
+                    0x3f8c_a987,
+                    0xc075_833c,
+                    0x3f6a_3210,
+                    0xc0a9_eb85,
+                    0,
+                ],
+                &[
+                    0x403e_147b,
+                    0x405a_b06e,
+                    0x4072_438e,
+                    0x40cb_17dd,
+                    0x401c_ee39,
+                    0x3f96_a38c,
+                    0x40b8_5398,
+                    0x407c_65b9,
+                    0x40a9_eb85,
+                ],
+            ),
+            // Sums past the largest f32, beside the least of them all.
+            (
+                &wide,
+                &[
+                    0x7f80_0000,
+                    0,
+                    0xfed6_2985,
+                    0xff80_0000,
+                    0x7f74_adad,
+                    0xfebb_ba57,
+                    0x7e8c_e004,
+                    0xfdfe_cbb0,
+                    0x7f3c_1440,
+                    0x7f80_0000,
+                    0x7f43_8be7,
+                    0x7ea7_57b3,
+                    0x7f80_0000,
+                    0xff80_0000,
+                    0xff1e_e726,
+                    0x7f11_ab4e,
+                    0x7f25_8276,
+                    0,
+                ],
+                &[
+                    0x7f80_0000,
+                    0x7f80_0000,
+                    0x7f80_0000,
+                    0x7e9a_9b66,
+                    0x7f80_0000,
+                    0x7f54_b203,
+                    0x7f80_0000,
+                    0x7f57_9175,
+                    0x7f25_8276,
+                ],
+            ),
+        ];
+        for (row, spectrum, sizes) in cases {
+            let got = transform(row);
+            let mut magnitude = vec![0.0; bins(row.len())];
+            magnitudes(&got, &mut magnitude).unwrap();
+            assert_eq!((bits(&got), bits(&magnitude)), (spectrum.to_vec(), sizes.to_vec()), "{row:?}");
+        }
+    }
+
+    /// One sample that is not finite leaves no bin of its row known and no other row changed.
+    #[test]
+    fn a_row_that_is_not_finite_is_the_one_nan_and_no_other_row_is() {
+        for n in [2usize, 4, 8, 16, 64, 512] {
+            let mut next = generator(n as u64);
+            let samples: Vec<f32> = (0..3 * n).map(|_| next()).collect();
+            for poison in [0x7f80_0000u32, 0xff80_0000, 0x7fc0_0000, 0xffc1_2345, 0x7f80_0001, 0xffbf_ffff] {
+                for at in [0, 1, n / 2, n - 1] {
+                    let mut row = samples.clone();
+                    row[n + at] = f32::from_bits(poison);
+                    // The infinity's opposite, whose sum with it is no infinity.
+                    if at == 1 {
+                        row[n] = -f32::from_bits(poison);
+                    }
+                    let mut out = vec![0.0; 3 * 2 * bins(n)];
+                    rfft(&row, n, &mut out).unwrap();
+                    let (first, rest) = out.split_at(2 * bins(n));
+                    let (middle, last) = rest.split_at(2 * bins(n));
+                    assert!(bits(middle).iter().all(|b| *b == 0x7fc0_0000), "{n} {poison:#x} at {at}: {middle:?}");
+                    assert_eq!(bits(first), bits(&transform(&samples[..n])), "{n} {poison:#x} at {at}");
+                    assert_eq!(bits(last), bits(&transform(&samples[2 * n..])), "{n} {poison:#x} at {at}");
+                }
+            }
+        }
+        // Finite samples never make one, however large.
+        for n in [2usize, 8, 64] {
+            let row: Vec<f32> = (0..n).map(|t| if t % 3 == 0 { -f32::MAX } else { f32::MAX }).collect();
+            assert!(!transform(&row).iter().any(|x| x.is_nan()), "{n}");
+        }
+        // A magnitude: a NaN in either part, whatever the other, and an infinity in either.
+        let (nan, inf) = (f32::from_bits(0xffc1_2345), f32::INFINITY);
+        let mut sizes = [0.0; 7];
+        magnitudes(&[nan, 0.0, 1.0, nan, nan, inf, -inf, nan, -inf, 2.0, 0.0, -inf, -0.0, -0.0], &mut sizes).unwrap();
+        assert_eq!(bits(&sizes), [0x7fc0_0000, 0x7fc0_0000, 0x7fc0_0000, 0x7fc0_0000, 0x7f80_0000, 0x7f80_0000, 0]);
     }
 }
