@@ -14,7 +14,13 @@
 //! was written at every level. `time` and `run` alternate which of the two goes first, and report
 //! the median change over the pairs, the quartiles around it, and the least and greatest of any
 //! pair. Each run counts its least sample: anything else on the machine only adds. A last argument
-//! keeps the cases whose name holds it, for more pairs of one in question.
+//! keeps the cases whose name holds it, for more pairs of one in question. Two builds are compared
+//! only over the same cases with the same source: anything else is an error.
+//!
+//! What `time` calls a snapshot is all of `lowering_snapshot`: parsing the source, lowering it, and
+//! printing the result with its segments and sites. It is several times the lowering alone, whose
+//! instructions `benches/wasm-stack.md` counts. Compiled is all of `compile`, Luau's compiler
+//! included.
 
 use std::fmt::Write as _;
 use std::hint::black_box;
@@ -67,6 +73,13 @@ fn chosen() -> Vec<(String, String)> {
         ("sink parts", "into(ts[1:1][1], \"u8\", #[for a in xs[1:1] => a])[for b in into({})[for c in xs => c] => b]"),
         ("loops", "for _, v in [for a in xs[1:2] => a][1:2] do for w in v[1:2] do f(w[1:1]) end end"),
         ("statements", "xs[1:2] f() [for a in xs => a] (g)() into(t)[for a in xs => a]"),
+        ("leading sink", "into(t)[for a in xs => a]"),
+        ("leading buffer sink", "into(buf, \"u8\", #[for a in xs[1:2] => a])[for a in xs => a]"),
+        ("leading slice", "xs[1:2][1:1]:f()"),
+        ("leading parenthesis", "(f)() return xs[1:2]"),
+        ("default, parenthesis", "local a = b ?? 1 (f)() local c = b ?? {} -- why\n(g)()"),
+        ("key comments", "return keyed[for a in xs => --[[a]] #(keyed[for b in xs[1:2] => --[[b]] b, b]), --[[c]] a]"),
+        ("sink comments", "f(into(--[[a]] t[1:2], --[[b]] \"u8\", --[[c]] #(--[[d]] t))[for a in xs => a])"),
     ] {
         add(name.to_owned(), source.to_owned());
     }
@@ -119,6 +132,9 @@ impl Random {
             "{A, k = B}",
             "(A + B)",
             "[for x in A => B -- c\n]",
+            "keyed[for x in A => --[[c]] B, --[[d]] x]",
+            "(into(--[[c]] A, \"u8\", B --[[d]])[for x in t => x])",
+            "(A ?? 1)",
             "(A ?? B)",
             "A?.y",
             "function({n}) local {a, b: {c}} = A return B end",
@@ -143,6 +159,8 @@ impl Random {
                 "return A",
                 "return[for x in A=>x]",
                 "x = A local {d} = y",
+                "x = A ?? 1 (f)(A)",
+                "(f)(A)",
                 "x ??= A",
                 "local v = A else return end",
                 "print(A)",
@@ -213,6 +231,17 @@ fn workloads() -> Vec<(&'static str, String)> {
         (
             "slice nesting 3",
             lines(50, &|_| format!("f({})", &nested("[for a in xs[1:2] => ", "]", 3)["return ".len()..])),
+        ),
+        // Clauses that nest no deeper than Luau parses.
+        (
+            "slice, filters, generators",
+            lines(20, &|_| format!("f(#[for a in xs[1:2]{}{} => a])", " if a".repeat(60), " for b in a".repeat(30))),
+        ),
+        (
+            "commented",
+            lines(100, &|k| {
+                format!("local v{k} = [for --[[a]] x in xs --[[b]] if x --[[c]] => --[[d]] #[for --[[e]] y in x => y]]")
+            }),
         ),
     ]
 }
@@ -309,8 +338,12 @@ fn one(action: &str, rest: &[String]) {
             for (name, source) in cases(rest[0].parse().unwrap()) {
                 let mut line = name;
                 for (mode, _) in MODES {
-                    let text = lowering_snapshot(&source, mode).unwrap_or_default();
-                    write!(line, "\t{}:{:016x}", text.len(), digest(&text)).unwrap();
+                    // A refusal is told apart from every text, and by what it says.
+                    let (what, text) = match lowering_snapshot(&source, mode) {
+                        Ok(text) => (format!("{} bytes", text.len()), text),
+                        Err(error) => ("refused".to_owned(), error.to_string()),
+                    };
+                    write!(line, "\t{what}:{:016x}", digest(&text)).unwrap();
                 }
                 println!("{line}");
             }
@@ -325,16 +358,15 @@ fn one(action: &str, rest: &[String]) {
             let options = CompileOptions::default();
             for (name, source) in workloads().into_iter().filter(|(name, _)| name.contains(&rest[0])) {
                 for (mode, label) in [MODES[0], MODES[3]] {
-                    println!(
-                        "{name}, {label} lowering\t{}",
-                        least(|| drop(black_box(lowering_snapshot(&source, mode).unwrap())))
-                    );
+                    let time = least(|| drop(black_box(lowering_snapshot(&source, mode).unwrap())));
+                    println!("{name}, {label} snapshot\t{:016x}\t{time}", digest(&source));
                 }
                 // Luau takes seconds to compile the deepest functions in functions.
                 if name.starts_with("slice chain") || name == "nested 128" {
                     continue;
                 }
-                println!("{name}, compiled\t{}", least(|| drop(black_box(compile(&source, &options).unwrap()))));
+                let time = least(|| drop(black_box(compile(&source, &options).unwrap())));
+                println!("{name}, compiled\t{:016x}\t{time}", digest(&source));
             }
         }
         "runs" => {
@@ -343,7 +375,8 @@ fn one(action: &str, rest: &[String]) {
                 let function = runtime.load_function(&source).unwrap();
                 let stack = runtime.stack();
                 let call = || function.invoke::<f64, _>(&stack, ()).unwrap();
-                println!("{name} = {}\t{}", call(), least(|| _ = black_box(call())));
+                let (result, time) = (call(), least(|| _ = black_box(call())));
+                println!("{name} = {result}\t{:016x}\t{time}", digest(&source));
             }
         }
         _ => panic!("diff, time or run, and two commands"),
@@ -360,19 +393,23 @@ fn output(command: &str, arguments: &[&str]) -> Vec<(String, String)> {
 
 fn diff(base: &str, head: &str, random: &str) -> bool {
     let (left, right) = (output(base, &["digests", random]), output(head, &["digests", random]));
-    assert_eq!(left.len(), right.len());
-    let mut differing = 0;
+    assert_eq!(left.len(), right.len(), "the two builds lowered different cases");
+    assert!(!left.is_empty(), "nothing was compared");
+    let (mut differing, mut refused) = (0, 0);
     for ((name, before), (same, after)) in left.iter().zip(&right) {
-        assert_eq!(name, same);
-        for (((_, mode), before), after) in MODES.iter().zip(before.split('\t')).zip(after.split('\t')) {
+        assert_eq!(name, same, "the two builds lowered different cases");
+        let (before, after): (Vec<_>, Vec<_>) = (before.split('\t').collect(), after.split('\t').collect());
+        assert!(before.len() == MODES.len() && after.len() == MODES.len(), "{name}: not every mode was lowered");
+        for (((_, mode), before), after) in MODES.iter().zip(before).zip(after) {
+            refused += usize::from(before.starts_with("refused"));
             if before != after {
                 differing += 1;
-                let size = |text: &str| text.split(':').next().unwrap().to_owned();
-                println!("{name}\t{mode}\t{} bytes, then {}", size(before), size(after));
+                let what = |text: &str| text.split(':').next().unwrap().to_owned();
+                println!("{name}\t{mode}\t{}, then {}", what(before), what(after));
             }
         }
     }
-    println!("{} sources in {} modes: {differing} differ", left.len(), MODES.len());
+    println!("{} sources in {} modes: {differing} differ; {refused} refused before", left.len(), MODES.len());
     differing == 0
 }
 
@@ -383,13 +420,18 @@ fn paired(action: &str, base: &str, head: &str, pairs: usize, only: &str) {
         let (first, second) = if pair % 2 == 0 { (base, head) } else { (head, base) };
         let (first, second) = (output(first, &[action, only]), output(second, &[action, only]));
         let (before, after) = if pair % 2 == 0 { (first, second) } else { (second, first) };
+        if pair == 0 {
+            names.extend(before.iter().map(|(name, _)| name.clone()));
+            measured.resize(names.len(), Vec::new());
+            assert!(!names.is_empty(), "nothing was measured");
+        }
+        assert!(before.len() == names.len() && after.len() == names.len(), "pair {pair}: a case is missing");
         for (k, ((name, before), (same, after))) in before.into_iter().zip(after).enumerate() {
             // A program's name holds what it returned: the two must agree on that too.
-            assert_eq!(name, same);
-            if pair == 0 {
-                names.push(name);
-                measured.push(Vec::new());
-            }
+            assert!(name == names[k] && same == names[k], "pair {pair}: {name} against {same}, after {}", names[k]);
+            let ((source, before), (other, after)) =
+                (before.split_once('\t').unwrap(), after.split_once('\t').unwrap());
+            assert_eq!(source, other, "{name}: the two builds measured different sources");
             measured[k].push((before.parse().unwrap(), after.parse().unwrap()));
         }
     }
