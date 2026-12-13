@@ -313,6 +313,7 @@ every operation that looks at a value to choose one: `abs`, `min`, `max`, `clamp
 **An operation that moves elements keeps their bits**, signaling NaNs included: `transpose`,
 `gather`, `concatRows`, `sliceRows`, a view,
 a program that returns a slot, importing a tensor, `prepareLeft`, `prepareRight` and `read`.
+A checkpoint keeps them too, when it is saved and when it is loaded.
 
 CPUs disagree about the NaN they make: `inf - inf` is `0xffc00000` on x86-64 and `0x7fc00000` on
 AArch64, and which operand's payload survives depends on the order they were given in. Whether a
