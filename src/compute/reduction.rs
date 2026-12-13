@@ -160,11 +160,40 @@ fn softmax_body<L: Lane>(values: &[L], out: &mut [L], exponentials: &mut [f64]) 
     }
     let exponentials = &padded[..values.len()];
     let total = lane_total(exponentials);
-    // A total of at least one, so the reciprocal is exact to half an ulp and well away from
-    // underflow. One more f64 rounding per element cannot reach the f32 result but rarely.
+    quotients(exponentials, total, out);
+}
+
+/// Each of `terms` divided by `total` in f64 and then rounded to f32, for terms that are +0 or at least
+/// `exp(EXP_CUTOFF)` and a total from 1 to the longest row's.
+///
+/// A product with one reciprocal is several times faster and not the same: it rounds once more, which
+/// reaches the f32 where the quotient lies against a rounding midpoint. So this takes two products, with
+/// a reciprocal a little low and one a little high. Let `t / total` be the exact quotient. `1.0 / total`
+/// is within `2^-53` of its own, relatively, and so is each rounding after it, so `low` is under and
+/// `high` over the exact reciprocal by at least `2^-51 - 2^-52 - 2^-100`. Then `t * low <= t / total <=
+/// t * high` exactly, and rounding keeps that order, to f64 and again to f32. Where the two ends agree,
+/// the divided result is between them and is the same f32. Where any in the row disagree, about one
+/// element in `2^27`, the row is divided.
+#[inline(always)]
+fn quotients<L: Lane>(terms: &[f64], total: f64, out: &mut [L]) {
+    const APART: f64 = 4.440_892_098_500_626e-16; // 2^-51
     let inverse = 1.0 / total;
-    for (slot, exponential) in out.iter_mut().zip(exponentials) {
-        *slot = L::put((*exponential * inverse) as f32);
+    let (low, high) = (inverse * (1.0 - APART), inverse * (1.0 + APART));
+    let mut apart = 0;
+    for (slot, term) in out.iter_mut().zip(terms) {
+        let (under, over) = ((*term * low) as f32, (*term * high) as f32);
+        apart |= under.to_bits() ^ over.to_bits();
+        *slot = L::put(under);
+    }
+    if apart != 0 {
+        divided(terms, total, out);
+    }
+}
+#[cold]
+#[inline(never)]
+fn divided<L: Lane>(terms: &[f64], total: f64, out: &mut [L]) {
+    for (slot, term) in out.iter_mut().zip(terms) {
+        *slot = L::put((*term / total) as f32);
     }
 }
 
@@ -315,7 +344,7 @@ pub fn sum(values: &[f32]) -> f32 {
 /// Any NaN poisons the row. Positive infinities share probability equally; all negative infinities
 /// (an all-masked row) produce zeros. Empty rows produce an empty result. Finite rows subtract the
 /// row's maximum in f64, take [`exp_nonpositive`] once per element, accumulate in f64 and round each
-/// probability to f32. This accurate contract is distinct from strict-f32 arithmetic.
+/// quotient to f32. This accurate contract is distinct from strict-f32 arithmetic.
 pub fn softmax(values: &[f32], out: &mut [f32], exponentials: &mut [f64]) {
     softmax_body(values, out, exponentials);
 }
@@ -364,6 +393,40 @@ mod tests {
         assert!(out.iter().all(|v| v.is_nan()));
         softmax_alloc(&[f32::MAX, 0.0, -f32::MAX], &mut out);
         assert_eq!(out.map(f32::to_bits), [1.0f32.to_bits(), 0, 0]);
+    }
+
+    /// Terms built so that their quotients lie on an f32 rounding midpoint or within a few f64 ulps of
+    /// one, among the normal and the subnormal f32s: the bracket must never settle for other bits than
+    /// the division's, and a plain reciprocal must give some.
+    #[test]
+    fn quotients_are_divisions_at_rounding_midpoints() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut reciprocal_differs = 0u32;
+        for _ in 0..100_000 {
+            let total = 1.0 + (next() >> 12) as f64 * 2f64.powi(-52 + (next() % 20) as i32);
+            let terms: [f64; 8] = std::array::from_fn(|_| {
+                // Any f32 from the smallest subnormal up to 1, and the point halfway to the next.
+                let bits = (next() % 0x3f80_0000) as u32;
+                let middle = f64::midpoint(f64::from(f32::from_bits(bits)), f64::from(f32::from_bits(bits + 1)));
+                let term = (middle * total).min(1.0);
+                let moved = f64::from_bits(term.to_bits() + next() % 9 - 4).min(1.0);
+                if moved < exp_nonpositive(EXP_CUTOFF) { 0.0 } else { moved }
+            });
+            let mut out = [0.0f32; 8];
+            quotients(&terms, total, &mut out);
+            for (term, actual) in terms.iter().zip(out) {
+                let expected = (term / total) as f32;
+                assert_eq!(actual.to_bits(), expected.to_bits(), "{term:e} / {total:e}");
+                reciprocal_differs += u32::from(((term * (1.0 / total)) as f32).to_bits() != expected.to_bits());
+            }
+        }
+        assert!(reciprocal_differs > 1000, "the terms must be ones a reciprocal gets wrong: {reciprocal_differs}");
     }
 
     #[test]
