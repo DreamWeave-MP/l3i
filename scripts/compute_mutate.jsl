@@ -169,7 +169,7 @@ local mutations: { Mutation } = {
 	{ label = "numbers: spectra: only a NaN leaves a row unknown", file = "spectral.rs",
 	  old = "    !sum.is_finite()\n", new = "    sum.is_nan()\n" },
 	{ label = "numbers: spectra: a magnitude keeps its NaN", file = "spectral.rs",
-	  old = "settled((re * re + im * im).sqrt() as f32)", new = "(re * re + im * im).sqrt() as f32" },
+	  old = "    settle_floats(out);\n", new = "" },
 
 	-- Exact quantized arithmetic, independent of the f32 graph contract.
 	{ label = "int8: signed values treated as unsigned", file = "quantized.rs",
