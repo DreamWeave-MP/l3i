@@ -344,6 +344,22 @@ return a  or  b or c
 --segment 9 13 9 11 synthetic
 --segment 13 20 11 18 copied
 --error 7 18 '??' cannot be mixed with 'and' or 'or' without parentheses
+==== coalesce_before_parenthesis
+local x = a ?? b ?? 1 -- why
+(f)() local y = a ?? c
+(g)()
+----
+local x = a  or  b  or  1 -- why
+(f)() local y = a  or  c
+(g)()
+--prelude 0
+--segment 0 12 0 12 copied
+--segment 12 16 12 14 synthetic
+--segment 16 19 14 17 copied
+--segment 19 23 17 19 synthetic
+--segment 23 51 19 47 copied
+--segment 51 55 47 49 synthetic
+--segment 55 63 49 57 copied
 ==== coalesce_types
 local x: number? = (y :: number?) ?? 1
 ----

@@ -342,6 +342,31 @@ return a ?? b or c
 return a ?? b or c
 --prelude 0
 --error 7 18 '??' cannot be mixed with 'and' or 'or' without parentheses
+==== coalesce_before_parenthesis
+local x = a ?? b ?? 1 -- why
+(f)() local y = a ?? c
+(g)()
+----
+local x = (function() local __l3i_comp_12 = a  if __l3i_comp_12 == nil then __l3i_comp_12 =  b  end if __l3i_comp_12 == nil then __l3i_comp_12 =  1 end return __l3i_comp_12 end)(); -- why
+(f)() local y = (function() local __l3i_comp_47 = a  if __l3i_comp_47 == nil then __l3i_comp_47 =  c end return __l3i_comp_47 end)()
+(g)()
+--prelude 0
+--segment 0 10 0 10 copied
+--segment 10 44 12 13 synthetic
+--segment 44 46 10 12 copied
+--segment 46 92 12 14 synthetic
+--segment 92 95 14 17 copied
+--segment 95 145 17 19 synthetic
+--segment 145 147 19 21 copied
+--segment 147 179 12 13 synthetic
+--segment 179 180 21 21 synthetic
+--segment 180 204 21 45 copied
+--segment 204 238 47 48 synthetic
+--segment 238 240 45 47 copied
+--segment 240 286 47 49 synthetic
+--segment 286 288 49 51 copied
+--segment 288 320 47 48 synthetic
+--segment 320 326 51 57 copied
 ==== coalesce_types
 local x: number? = (y :: number?) ?? 1
 ----

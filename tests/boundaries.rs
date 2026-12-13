@@ -76,3 +76,33 @@ fn a_chunk_may_begin_with_any_construct() {
         check(source, expected);
     }
 }
+
+#[test]
+fn a_default_ends_where_luau_ends_it() {
+    // A parenthesis cannot call the last operand, so it begins a statement: it may not call what
+    // the operator lowers to either.
+    for operand in ["1", "0x1F", "'q'", "`q{1}`", "nil", "true", "{}", "function() end", "-1", "1 + 1", "a :: any"] {
+        for between in ["", " ", "\n", " -- why\n", " --[[ why ]] "] {
+            // `truef`, `nilf` would be names: the parenthesis itself follows `between`.
+            for before in
+                ["local x = a ?? ", "local x = f() ?? ", "local x = a?.b ?? a ?? ", "a ??= a ?? ", "a = a ?? f() ?? "]
+            {
+                let source = format!(
+                    "local a = nil local function f() return nil end {before}{operand}{between}(function() note('ran') end)()"
+                );
+                check(&source, "ran");
+            }
+        }
+    }
+    check("local a = nil local {x} = a ?? {x = 'x'} (function() note('ran') end)() note(x)", "ran x");
+    check("local a = nil repeat until a ?? true (function() note('ran') end)()", "ran");
+    check("local a = nil local x = a ?? if a then 1 else a ?? 2 (function() note('ran') end)()", "ran");
+    // Here it does call it, as it would with `or`.
+    check("local a, f = nil, function() return note end local x = a ?? f ('f') ('called')", "called");
+    check("local a = nil local x = (a ?? note) ('called')", "called");
+    // And where a line break leaves that in doubt, Luau says so for both.
+    for operator in ["or", "??"] {
+        let error = notes(&format!("local a, f = nil, note local x = a {operator} f\n(note)('ran')")).unwrap_err();
+        assert!(error.contains("Ambiguous syntax"), "{operator}: {error}");
+    }
+}

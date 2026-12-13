@@ -2577,6 +2577,22 @@ public:
             }
             pieces.push_back(std::move(piece));
         }
+        std::unordered_set<size_t> uncallable; // Where a group's last operand ends.
+        // Whether Luau would call what ends in `expr` if a parenthesis followed.
+        const auto callable = [](const Luau::AstExpr* expr) {
+            for (;;)
+                if (const auto* binary = expr->as<Luau::AstExprBinary>()) expr = binary->right;
+                else if (const auto* unary = expr->as<Luau::AstExprUnary>()) expr = unary->expr;
+                else if (const auto* choice = expr->as<Luau::AstExprIfElse>()) expr = choice->falseExpr;
+                else break;
+            return expr->is<Luau::AstExprLocal>() || expr->is<Luau::AstExprGlobal>() || expr->is<Luau::AstExprCall>() ||
+                expr->is<Luau::AstExprIndexName>() || expr->is<Luau::AstExprIndexExpr>() || expr->is<Luau::AstExprGroup>();
+        };
+        for (const Group& group : groups)
+        {
+            const Luau::AstExpr* right = coalesces[group.links.back()].node->right;
+            if (!callable(right)) uncallable.insert(map.end(right->location.end));
+        }
         std::stable_sort(pieces.begin(), pieces.end(), [](const Piece& a, const Piece& b) {
             return a.range.begin != b.range.begin ? a.range.begin < b.range.begin
                 : a.range.end != b.range.end      ? a.range.end > b.range.end
@@ -2587,7 +2603,8 @@ public:
             document.rewrites.push_back({{piece.range.begin, piece.range.begin}, Rewrite::Open, anchor(piece.at), piece.open, piece.range, piece.policy});
         // The last to open is the first to close.
         for (auto it = pieces.rbegin(); it != pieces.rend(); ++it)
-            document.rewrites.push_back({{it->range.end, it->range.end}, Rewrite::Close, anchor(it->at), it->close, it->range, it->policy});
+            document.rewrites.push_back({{it->range.end, it->range.end}, Rewrite::Close, anchor(it->at), it->close, it->range, it->policy,
+                uncallable.count(it->range.end) != 0});
         std::sort(ends.begin(), ends.end(), [](const Rewrite& a, const Rewrite& b) { return a.span.begin > b.span.begin; });
         for (Rewrite& end : ends) document.rewrites.push_back(std::move(end));
         for (const auto& [node, at] : assigns)

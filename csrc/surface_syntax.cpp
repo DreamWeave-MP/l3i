@@ -503,6 +503,13 @@ public:
             if (it->begin > from) out.copy(source, {from, it->begin});
             edit(out, *it);
             from = std::max(from, it->end);
+            if (it->rewrite && document.rewrites[it->index].uncallable && endsStatement(it))
+            {
+                const Range outer = out.anchor;
+                out.anchor = {it->end, it->end};
+                out += ";";
+                out.anchor = outer;
+            }
         }
         out.copy(source, {from, to});
     }
@@ -531,6 +538,23 @@ private:
         int rewrite = 0;       // Indexes document.rewrites, when not 0.
     };
     std::vector<Edit> edits;
+    // Whether a statement beginning with a parenthesis follows `closer`, the last thing written
+    // where it stands; a pattern's reads end their own statement.
+    bool endsStatement(std::vector<Edit>::const_iterator closer) const
+    {
+        const auto next = closer + 1;
+        if (next != edits.end() && next->begin == closer->end && (next->rewrite == closer->rewrite || next->extract)) return false;
+        size_t at = closer->end;
+        auto comment = std::lower_bound(document.comments.begin(), document.comments.end(), at,
+            [](Range comment, size_t begin) { return comment.begin < begin; });
+        for (;; ++comment)
+        {
+            while (at < source.size() && std::isspace(static_cast<unsigned char>(source[at]))) ++at;
+            if (comment == document.comments.end() || comment->begin != at) break;
+            at = comment->end;
+        }
+        return at < source.size() && source[at] == '(';
+    }
     // What the rewrites need of the prelude.
     bool raises = false;
     bool usesBuffer = false;

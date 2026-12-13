@@ -38,6 +38,7 @@ const CORPUS: &[(&str, &str)] = &[
     ("coalesce_slice_group", "return (xs[2:2] ?? a)[1].v, (a ?? xs)[1:1][1].v"),
     ("coalesce_consumer", "return first[for x in xs => x] ?? 1"),
     ("coalesce_mixed", "return a ?? b or c"),
+    ("coalesce_before_parenthesis", "local x = a ?? b ?? 1 -- why\n(f)() local y = a ?? c\n(g)()"),
     ("coalesce_types", "local x: number? = (y :: number?) ?? 1"),
     ("assign_local", "local a a ??= f()"),
     ("assign_field", "local a a.b ??= 1 a.b.c ??= 2"),

@@ -289,6 +289,9 @@ struct Rewrite
     Range span{};
     // The lowering it belongs to: types and the program may be told the same thing differently.
     enum Policy { Both, Compile, Types } policy = Both;
+    // A Close after an operand nothing can call, as the 1 of `a ?? 1`: a parenthesis that follows
+    // begins a statement, and would call what this closes.
+    bool uncallable = false;
 };
 
 struct Document

@@ -445,6 +445,31 @@ return (function() local __l3i_comp_9 = a  return if __l3i_comp_9 ~= nil then __
 --segment 98 105 9 10 synthetic
 --segment 105 110 13 18 copied
 --error 7 18 '??' cannot be mixed with 'and' or 'or' without parentheses
+==== coalesce_before_parenthesis
+local x = a ?? b ?? 1 -- why
+(f)() local y = a ?? c
+(g)()
+----
+local x = (function() local __l3i_comp_12 = a  local __l3i_comp_17 = if __l3i_comp_12 ~= nil then __l3i_comp_12 else  b  return if __l3i_comp_17 ~= nil then __l3i_comp_17 else  1 end)(); -- why
+(f)() local y = (function() local __l3i_comp_47 = a  return if __l3i_comp_47 ~= nil then __l3i_comp_47 else  c end)()
+(g)()
+--prelude 0
+--segment 0 10 0 10 copied
+--segment 10 44 12 13 synthetic
+--segment 44 46 10 12 copied
+--segment 46 117 12 14 synthetic
+--segment 117 120 14 17 copied
+--segment 120 176 17 19 synthetic
+--segment 176 178 19 21 copied
+--segment 178 185 12 13 synthetic
+--segment 185 186 21 21 synthetic
+--segment 186 210 21 45 copied
+--segment 210 244 47 48 synthetic
+--segment 244 246 45 47 copied
+--segment 246 302 47 49 synthetic
+--segment 302 304 49 51 copied
+--segment 304 311 47 48 synthetic
+--segment 311 317 51 57 copied
 ==== coalesce_types
 local x: number? = (y :: number?) ?? 1
 ----
