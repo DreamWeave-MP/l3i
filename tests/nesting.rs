@@ -200,3 +200,62 @@ fn nested_programs_do_what_they_do_level_by_level() {
     }
     assert!(ran > 400, "only {ran} programs ran to their end; others raised {raised:#?}");
 }
+
+/// Nests `outer` around `inner` by turns, `depth` pairs of them, around `leaf`.
+fn pairs(outer: &str, inner: &str, depth: usize, leaf: &str) -> String {
+    let pair = outer.replace('@', inner);
+    format!("return {}", (0..depth).fold(leaf.to_owned(), |inside, _| pair.replace('@', &inside)))
+}
+
+#[test]
+fn no_nesting_repeats_a_comment() {
+    const MARKER: &str = "--[[MARKER]]";
+    // Wherever a comment stands, in an expression or in a construct's own punctuation, it is
+    // written as often as the text around it: eight times at most, once where nothing is doubled.
+    let commented = |place: &str| {
+        place.replace("[for", "[for--[[own]]").replace(" => ", " --[[own]] => ").replace(", @", ", --[[own]] @")
+    };
+    for (outer_name, outer) in PLACES {
+        for (inner_name, inner) in PLACES {
+            for (mode, most) in [
+                (LoweringMode::Compile, 8),
+                (LoweringMode::Analysis, 1),
+                (LoweringMode::AnalysisBuffers, 1),
+                (LoweringMode::Tooling, 1),
+            ] {
+                let source = pairs(&commented(outer), &commented(inner), 4, &format!("({MARKER} xs)"));
+                let snapshot = lowering_snapshot(&source, mode).unwrap();
+                let text = snapshot.split("\n--prelude").next().unwrap();
+                let copies = text.matches(MARKER).count();
+                assert!(
+                    (1..=most).contains(&copies),
+                    "{outer_name} around {inner_name}, {mode:?}: {copies} copies\n{source}\n{text}"
+                );
+                let (own, written) = (source.matches("--[[own]]").count(), text.matches("--[[own]]").count());
+                assert!(
+                    written <= most * own,
+                    "{outer_name} around {inner_name}, {mode:?}: {written} of {own}\n{text}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_comment_in_a_key_or_a_sink_is_written_once() {
+    for (source, markers) in [
+        ("return keyed[for x in {1} => #(keyed[for y in {1} => #(--[[M]] {1}), y]), x]", 1),
+        ("return keyed[for x in {1} => #(keyed[for y in {1} => --[[M]] y, --[[M]] y]), --[[M]] x --[[M]]]", 4),
+        ("return into(into({--[[M]]})[for x in {1} => x])[for x in {1} => x]", 1),
+        ("return (into(b, \"u8\", #(--[[M]] {1}))[for x in {1} => x])", 1),
+        ("return (into(--[[M]] b, --[[M]] \"u8\" --[[M]], --[[M]] 1 --[[M]])--[[M]][for x in {1} --[[M]] => x])", 7),
+    ] {
+        for mode in
+            [LoweringMode::Compile, LoweringMode::Analysis, LoweringMode::AnalysisBuffers, LoweringMode::Tooling]
+        {
+            let snapshot = lowering_snapshot(source, mode).unwrap();
+            let text = snapshot.split("\n--prelude").next().unwrap();
+            assert_eq!(text.matches("--[[M]]").count(), markers, "{source}, {mode:?}\n{text}");
+        }
+    }
+}

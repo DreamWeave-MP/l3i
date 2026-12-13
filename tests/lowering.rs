@@ -305,6 +305,15 @@ const CORPUS: &[(&str, &str)] = &[
         "pattern_generator_dependent",
         "return [for {children, enabled} in parents if enabled for {id} in children => id]",
     ),
+    (
+        "comments_in_a_key",
+        "return keyed[for --[[a]] x in xs => --[[b]] #(keyed[for y in ys => --[[c]] y, --[[d]] y]) --[[e]], --[[f]] x --[[g]]]",
+    ),
+    (
+        "comments_in_a_sink",
+        "local b = into( --[[a]] f(--[[b]] t)[1:2] --[[c]], --[[d]] \"u8\" --[[e]], --[[f]] #[for --[[g]] y in ys => y] --[[h]] )\n\
+         [for --[[i]] x in xs --[[j]] => x]",
+    ),
     ("pattern_local_unclosed", "local {position: {x"),
     ("pattern_local_missing_value", "local {x}: P"),
     ("pattern_parameter_unclosed", "function f({x,"),

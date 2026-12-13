@@ -6830,6 +6830,177 @@ local __l3i_comp_81_error = error return (function() local __l3i_comp_7_out = {}
 --clause binding=41,41 expression=386,393
 --clause binding=544,557 expression=429,437
 --slot holder=544,557 target=605,607 read=610,626
+==== comments_in_a_key
+return keyed[for --[[a]] x in xs => --[[b]] #(keyed[for y in ys => --[[c]] y, --[[d]] y]) --[[e]], --[[f]] x --[[g]]]
+----
+local __l3i_comp_117_error = error return (function() 
+--[[a]]
+--[[b]]
+--[[e]]
+--[[f]]
+--[[g]]
+local __l3i_comp_12_g0_src = (xs) local __l3i_comp_12_g0_len = #__l3i_comp_12_g0_src local __l3i_comp_12_out = {} for __l3i_comp_12_g0_i = 1, __l3i_comp_12_g0_len do local x = __l3i_comp_12_g0_src[__l3i_comp_12_g0_i] local __l3i_comp_12_key = (#((function() 
+--[[c]]
+--[[d]]
+local __l3i_comp_51_g0_src = (ys) local __l3i_comp_51_g0_len = #__l3i_comp_51_g0_src local __l3i_comp_51_out = {} for __l3i_comp_51_g0_i = 1, __l3i_comp_51_g0_len do local y = __l3i_comp_51_g0_src[__l3i_comp_51_g0_i] local __l3i_comp_51_key = (y) local __l3i_comp_51_value = (y) if __l3i_comp_51_key == nil then __l3i_comp_117_error("JSL keyed reducer produced a nil key") end if __l3i_comp_51_value == nil then __l3i_comp_117_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_51_out[__l3i_comp_51_key] = __l3i_comp_51_value end return __l3i_comp_51_out end)())) local __l3i_comp_12_value = (x) if __l3i_comp_12_key == nil then __l3i_comp_117_error("JSL keyed reducer produced a nil key") end if __l3i_comp_12_value == nil then __l3i_comp_117_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_12_out[__l3i_comp_12_key] = __l3i_comp_12_value end return __l3i_comp_12_out end)()
+--prelude 1
+--segment 0 35 12 117 synthetic
+--segment 35 42 0 7 copied
+--segment 42 55 7 117 synthetic
+--segment 55 62 17 24 copied
+--segment 62 63 7 117 synthetic
+--segment 63 70 36 43 copied
+--segment 70 71 7 117 synthetic
+--segment 71 78 90 97 copied
+--segment 78 79 7 117 synthetic
+--segment 79 86 99 106 copied
+--segment 86 87 7 117 synthetic
+--segment 87 94 109 116 copied
+--segment 94 95 7 117 synthetic
+--segment 95 124 13 32 synthetic
+--segment 124 125 30 30 synthetic
+--segment 125 127 30 32 copied
+--segment 127 128 32 32 synthetic
+--segment 128 267 30 32 synthetic
+--segment 267 268 25 26 copied
+--segment 268 312 30 32 synthetic
+--segment 312 338 44 89 synthetic
+--segment 338 339 44 44 synthetic
+--segment 339 341 44 46 copied
+--segment 341 354 46 88 synthetic
+--segment 354 361 67 74 copied
+--segment 361 362 46 88 synthetic
+--segment 362 369 78 85 copied
+--segment 369 370 46 88 synthetic
+--segment 370 399 52 63 synthetic
+--segment 399 400 61 61 synthetic
+--segment 400 402 61 63 copied
+--segment 402 403 63 63 synthetic
+--segment 403 542 61 63 synthetic
+--segment 542 543 56 57 copied
+--segment 543 587 61 63 synthetic
+--segment 587 613 75 76 synthetic
+--segment 613 614 75 75 synthetic
+--segment 614 615 75 76 copied
+--segment 615 616 76 76 synthetic
+--segment 616 617 75 76 synthetic
+--segment 617 645 86 87 synthetic
+--segment 645 646 86 86 synthetic
+--segment 646 647 86 87 copied
+--segment 647 648 87 87 synthetic
+--segment 648 649 86 87 synthetic
+--segment 649 747 75 76 synthetic
+--segment 747 934 86 87 synthetic
+--segment 934 969 87 88 synthetic
+--segment 969 970 88 89 copied
+--segment 970 971 89 89 synthetic
+--segment 971 972 44 89 synthetic
+--segment 972 1000 107 108 synthetic
+--segment 1000 1001 107 107 synthetic
+--segment 1001 1002 107 108 copied
+--segment 1002 1003 108 108 synthetic
+--segment 1003 1004 107 108 synthetic
+--segment 1004 1102 44 89 synthetic
+--segment 1102 1289 107 108 synthetic
+--segment 1289 1324 116 117 synthetic
+--site 1 call=341,969 projection=646,647 key=614,615
+--clause binding=542,543 expression=400,402
+--site 0 call=42,1324 projection=1001,1002 key=339,970
+--clause binding=267,268 expression=125,127
+==== comments_in_a_sink
+local b = into( --[[a]] f(--[[b]] t)[1:2] --[[c]], --[[d]] "u8" --[[e]], --[[f]] #[for --[[g]] y in ys => y] --[[h]] )
+[for --[[i]] x in xs --[[j]] => x]
+----
+local __l3i_comp_153_error = error local __l3i_comp_153_typeof = typeof local __l3i_comp_153_rawequal = rawequal local __l3i_comp_153_buffer = buffer local __l3i_comp_153_table_create = table.create local __l3i_comp_153_table_move = table.move local b = (function() 
+--[[a]]
+--[[c]]
+--[[d]]
+--[[e]]
+--[[f]]
+--[[h]]
+--[[i]]
+--[[j]]
+local __l3i_comp_119_into = ((function() local __l3i_comp_24_slice_src = (f(--[[b]] t)) local __l3i_comp_24_slice_first = (1) local __l3i_comp_24_slice_last = (2) local __l3i_comp_24_slice_kind = __l3i_comp_153_typeof(__l3i_comp_24_slice_src) if __l3i_comp_24_slice_kind ~= "table" and __l3i_comp_24_slice_kind ~= "buffer" then __l3i_comp_153_error("JSL slice source must be a table or buffer") end local __l3i_comp_24_slice_len = 0 if __l3i_comp_24_slice_kind == "buffer" then __l3i_comp_24_slice_len = __l3i_comp_153_buffer.len(__l3i_comp_24_slice_src :: any) else __l3i_comp_24_slice_len = #(__l3i_comp_24_slice_src :: any) end if __l3i_comp_24_slice_first < 1 then __l3i_comp_24_slice_first = 1 end if __l3i_comp_24_slice_last > __l3i_comp_24_slice_len then __l3i_comp_24_slice_last = __l3i_comp_24_slice_len end local __l3i_comp_24_slice_n = 0 if __l3i_comp_24_slice_last >= __l3i_comp_24_slice_first then __l3i_comp_24_slice_n = __l3i_comp_24_slice_last - __l3i_comp_24_slice_first + 1 end if __l3i_comp_24_slice_kind == "buffer" then local __l3i_comp_24_slice_out = (__l3i_comp_153_buffer.create(__l3i_comp_24_slice_n) :: any) :: typeof(__l3i_comp_24_slice_src) if __l3i_comp_24_slice_n > 0 then __l3i_comp_153_buffer.copy(__l3i_comp_24_slice_out :: any, 0, __l3i_comp_24_slice_src :: any, __l3i_comp_24_slice_first - 1, __l3i_comp_24_slice_n) end return __l3i_comp_24_slice_out else local __l3i_comp_24_slice_out = (__l3i_comp_153_table_create(__l3i_comp_24_slice_n) :: any) :: typeof(__l3i_comp_24_slice_src) if __l3i_comp_24_slice_n > 0 then __l3i_comp_153_table_move(__l3i_comp_24_slice_src :: any, __l3i_comp_24_slice_first, __l3i_comp_24_slice_last, 1, __l3i_comp_24_slice_out :: any) end return __l3i_comp_24_slice_out end end)()) if __l3i_comp_153_typeof(__l3i_comp_119_into) ~= "buffer" then __l3i_comp_153_error("JSL sink buffer destination must be a buffer") end local __l3i_comp_119_into_len = __l3i_comp_153_buffer.len(__l3i_comp_119_into) local __l3i_comp_119_into_at = (#(function() 
+--[[g]]
+local __l3i_comp_82_g0_src = (ys) local __l3i_comp_82_g0_len = #__l3i_comp_82_g0_src local __l3i_comp_82_out = __l3i_comp_153_table_create(__l3i_comp_82_g0_len) :: typeof({}) for __l3i_comp_82_g0_i = 1, __l3i_comp_82_g0_len do local y = __l3i_comp_82_g0_src[__l3i_comp_82_g0_i] local __l3i_comp_82_value = (y) if __l3i_comp_82_value == nil then __l3i_comp_153_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_82_out[__l3i_comp_82_g0_i] = __l3i_comp_82_value end return __l3i_comp_82_out end)()) if __l3i_comp_153_typeof(__l3i_comp_119_into_at) ~= "number" or __l3i_comp_119_into_at % 1 ~= 0 or __l3i_comp_119_into_at < 0 then __l3i_comp_153_error("JSL sink buffer offset must be a non-negative integer") end local __l3i_comp_119_g0_src = (xs) local __l3i_comp_119_g0_len = #__l3i_comp_119_g0_src if __l3i_comp_153_rawequal(__l3i_comp_119_g0_src, __l3i_comp_119_into) then __l3i_comp_153_error("JSL sink destination must not be a pipeline source") end local __l3i_comp_119_n = 0 for __l3i_comp_119_g0_i = 1, __l3i_comp_119_g0_len do local x = __l3i_comp_119_g0_src[__l3i_comp_119_g0_i] local __l3i_comp_119_value = (x) if __l3i_comp_119_value == nil then __l3i_comp_153_error("L3i comprehension projection produced nil; filter nil explicitly") end if __l3i_comp_119_into_at + __l3i_comp_119_n * 1 + 1 > __l3i_comp_119_into_len then __l3i_comp_153_error("JSL sink buffer destination is full") end __l3i_comp_153_buffer.writeu8(__l3i_comp_119_into, __l3i_comp_119_into_at + __l3i_comp_119_n * 1, __l3i_comp_119_value) __l3i_comp_119_n += 1 end return __l3i_comp_119_into, __l3i_comp_119_n end)()
+--prelude 6
+--segment 0 244 82 108 synthetic
+--segment 244 254 0 10 copied
+--segment 254 267 10 153 synthetic
+--segment 267 274 16 23 copied
+--segment 274 275 10 153 synthetic
+--segment 275 282 42 49 copied
+--segment 282 283 10 153 synthetic
+--segment 283 290 51 58 copied
+--segment 290 291 10 153 synthetic
+--segment 291 298 64 71 copied
+--segment 298 299 10 153 synthetic
+--segment 299 306 73 80 copied
+--segment 306 307 10 153 synthetic
+--segment 307 314 109 116 copied
+--segment 314 315 10 153 synthetic
+--segment 315 322 124 131 copied
+--segment 322 323 10 153 synthetic
+--segment 323 330 140 147 copied
+--segment 330 331 10 153 synthetic
+--segment 331 359 24 41 synthetic
+--segment 359 360 24 24 synthetic
+--segment 360 404 24 41 synthetic
+--segment 404 405 24 24 synthetic
+--segment 405 417 24 36 copied
+--segment 417 418 36 36 synthetic
+--segment 418 453 24 36 synthetic
+--segment 453 454 37 37 synthetic
+--segment 454 455 37 38 copied
+--segment 455 456 38 38 synthetic
+--segment 456 490 37 38 synthetic
+--segment 490 491 39 39 synthetic
+--segment 491 492 39 40 copied
+--segment 492 493 40 40 synthetic
+--segment 493 494 39 40 synthetic
+--segment 494 2074 24 36 synthetic
+--segment 2074 2075 41 41 synthetic
+--segment 2075 2291 24 41 synthetic
+--segment 2291 2322 81 108 synthetic
+--segment 2322 2323 81 81 synthetic
+--segment 2323 2324 81 82 copied
+--segment 2324 2337 82 108 synthetic
+--segment 2337 2344 87 94 copied
+--segment 2344 2345 82 108 synthetic
+--segment 2345 2374 83 102 synthetic
+--segment 2374 2375 100 100 synthetic
+--segment 2375 2377 100 102 copied
+--segment 2377 2378 102 102 synthetic
+--segment 2378 2578 100 102 synthetic
+--segment 2578 2579 95 96 copied
+--segment 2579 2623 100 102 synthetic
+--segment 2623 2651 106 107 synthetic
+--segment 2651 2652 106 106 synthetic
+--segment 2652 2653 106 107 copied
+--segment 2653 2654 107 107 synthetic
+--segment 2654 2843 106 107 synthetic
+--segment 2843 2878 107 108 synthetic
+--segment 2878 2879 108 108 synthetic
+--segment 2879 3093 81 108 synthetic
+--segment 3093 3123 120 139 synthetic
+--segment 3123 3124 137 137 synthetic
+--segment 3124 3126 137 139 copied
+--segment 3126 3127 139 139 synthetic
+--segment 3127 3423 137 139 synthetic
+--segment 3423 3424 132 133 copied
+--segment 3424 3470 137 139 synthetic
+--segment 3470 3499 151 152 synthetic
+--segment 3499 3500 151 151 synthetic
+--segment 3500 3501 151 152 copied
+--segment 3501 3502 152 152 synthetic
+--segment 3502 3922 151 152 synthetic
+--segment 3922 3977 152 153 synthetic
+--site 0 call=2324,2878 projection=2652,2653
+--clause binding=2578,2579 expression=2375,2377
+--site 1 call=254,3977 projection=3500,3501
+--clause binding=3423,3424 expression=3124,3126
+--sink destination=360,2074 offset=2323,2878
+--slice 0 call=360,2074 source=405,417 first=454,455 last=491,492
 ==== pattern_local_unclosed
 local {position: {x
 ----

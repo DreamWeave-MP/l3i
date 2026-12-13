@@ -1077,26 +1077,35 @@ private:
 
     void comments(Text& out, const Comprehension& node, size_t begin)
     {
-        // Preserve trivia removed with surface punctuation. Comments inside expressions
-        // remain copied there; nested expressions preserve their own clause trivia.
-        auto it = std::lower_bound(document.comments.begin(), document.comments.end(), begin,
-            [](Range comment, size_t at) { return comment.begin < at; });
+        // Preserve trivia removed with surface punctuation. One inside an expression is copied
+        // with it, and is that expression's to keep: the walk goes from one expression to the next
+        // and never looks inside, so what nests there costs it nothing.
+        const auto starts = [](Range comment, size_t at) { return comment.begin < at; };
+        const auto last = document.comments.end();
+        auto it = std::lower_bound(document.comments.begin(), last, begin, starts);
+        if (it == last || it->end > node.range.end) return;
         bool newline = false;
-        for (; it != document.comments.end() && it->end <= node.range.end; ++it)
-        {
-            bool copied = it->begin >= node.projection.begin && it->end <= node.projection.end;
-            for (const Clause& clause : node.clauses)
-                copied = copied || (it->begin >= clause.expression.begin && it->end <= clause.expression.end);
-            if (copied)
-                continue;
-            if (!newline)
+        const auto until = [&](size_t end) {
+            for (; it != last && it->begin < end; ++it)
             {
-                out += "\n";
+                if (!newline) out += "\n";
                 newline = true;
+                out.copy(source, *it);
+                out += "\n";
             }
-            out.copy(source, *it);
-            out += "\n";
-        }
+        };
+        // Every expression written apart, in source order.
+        const auto past = [&](Range expression) {
+            if (expression.empty()) return;
+            until(expression.begin);
+            it = std::lower_bound(it, last, expression.end, starts);
+        };
+        past(node.sinkDestination);
+        past(node.sinkOffset);
+        for (const Clause& clause : node.clauses) past(clause.expression);
+        past(node.key);
+        past(node.projection);
+        until(node.range.end);
     }
 
     // What a generator iterates. Every surface source form is one of these; lowering a
