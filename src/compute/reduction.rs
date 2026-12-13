@@ -1,13 +1,15 @@
 //! Row kernels: ordered sums, accurate softmax and accurate normalization. Nothing here allocates
 //! or generates code, and every instantiation produces the same bits, because the kernels use only
-//! IEEE addition, multiplication, division, square root and narrowing, in an order the source fixes.
+//! IEEE addition, multiplication, division, square root and narrowing, in the order
+//! `content/docs/compute-numerics.md` fixes. A rearrangement that is closer to the true value, or as
+//! close, is still wrong here: the reference interpreter takes the same steps one at a time.
 //!
 //! Sums over a row's f64 values accumulate into `LANES` independent totals by index modulo
 //! `LANES`, then add those in lane order. That order is part of the contract: it is what lets the
 //! loops vectorize without reassociation, and it loses no accuracy to a single ordered sum.
 // `inline(always)` is how a body gets compiled under each instantiation's target features.
 #![allow(clippy::inline_always, clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-use crate::compute::kernels::{Element, Isa};
+use crate::compute::kernels::{ARITHMETIC_NAN, Element, Isa, settled};
 
 /// Independent f64 accumulators per row.
 pub(crate) const LANES: usize = 4;
@@ -136,7 +138,7 @@ fn lane_total(values: &[f64]) -> f64 {
 fn softmax_body<L: Lane>(values: &[L], out: &mut [L], exponentials: &mut [f64]) {
     assert_eq!(values.len(), out.len());
     let max = match classify(values) {
-        RowClass::Nan => return out.fill(L::put(f32::NAN)),
+        RowClass::Nan => return out.fill(L::put(ARITHMETIC_NAN)),
         RowClass::AllMasked => return out.fill(L::put(0.0)),
         RowClass::Infinities(count) => {
             #[allow(clippy::cast_precision_loss)] // Past 2^53 infinities, the share isn't a number f32 has either.
@@ -231,6 +233,13 @@ fn normalize_body<L: Lane>(values: &[L], out: &mut [L], epsilon: f64, center: bo
     let divisor = (variance + epsilon).sqrt();
     for (slot, value) in out.iter_mut().zip(values) {
         *slot = L::put(((f64::from(value.get()) - mean) / divisor) as f32);
+    }
+    // Any NaN or infinity in the row makes the variance one, and a finite row's is finite: the square of
+    // an f32, times any row's width, is far inside f64. So a finite divisor has divided only numbers.
+    if !divisor.is_finite() {
+        for slot in out {
+            *slot = L::put(settled(slot.get()));
+        }
     }
 }
 
@@ -336,7 +345,7 @@ pub(crate) fn sum_rows(rows: &[Element], stride: usize, cols: usize, out: &mut [
 /// Ordered f32 reduction, with one rounding after every addition. Starts at +0.
 #[must_use]
 pub fn sum(values: &[f32]) -> f32 {
-    ordered_sum(values)
+    settled(ordered_sum(values))
 }
 
 /// Stable softmax of one row. `exponentials` is scratch of at least [`softmax_scratch`] elements.
@@ -351,7 +360,8 @@ pub fn softmax(values: &[f32], out: &mut [f32], exponentials: &mut [f64]) {
 
 /// Accurate row normalization, without affine weights. Uses f64 statistics and f32 outputs.
 /// `center` selects population layer normalization; false selects RMS normalization.
-/// Nonfinite inputs propagate through IEEE arithmetic. Empty rows are accepted.
+/// Nonfinite inputs propagate through IEEE arithmetic, and every NaN result is the one NaN. Empty rows
+/// are accepted.
 /// Epsilon must be finite and strictly positive; validation happens before any output write.
 pub fn normalize(values: &[f32], out: &mut [f32], epsilon: f64, center: bool) -> crate::Result<()> {
     if values.len() != out.len() || !epsilon.is_finite() || epsilon <= 0.0 {
@@ -376,7 +386,7 @@ mod tests {
         assert_eq!(sum(&[]).to_bits(), 0);
         assert_eq!(sum(&[-0.0]).to_bits(), 0);
         assert_eq!(sum(&[16_777_216.0, 1.0, -16_777_216.0]).to_bits(), 0);
-        assert!(sum(&[f32::INFINITY, f32::NEG_INFINITY]).is_nan());
+        assert_eq!(sum(&[f32::INFINITY, f32::NEG_INFINITY]).to_bits(), 0x7fc0_0000);
         assert_eq!(sum(&[f32::from_bits(1), f32::from_bits(1)]).to_bits(), 2);
     }
 
@@ -390,7 +400,9 @@ mod tests {
         softmax_alloc(&[f32::INFINITY, 0.0, f32::INFINITY], &mut out);
         assert_eq!(out.map(f32::to_bits), [0.5f32.to_bits(), 0, 0.5f32.to_bits()]);
         softmax_alloc(&[0.0, f32::NAN, 1.0], &mut out);
-        assert!(out.iter().all(|v| v.is_nan()));
+        assert_eq!(out.map(f32::to_bits), [0x7fc0_0000; 3]);
+        normalize(&[0.0, f32::from_bits(0xffc0_0001), 1.0], &mut out, 1e-5, true).unwrap();
+        assert_eq!(out.map(f32::to_bits), [0x7fc0_0000; 3]);
         softmax_alloc(&[f32::MAX, 0.0, -f32::MAX], &mut out);
         assert_eq!(out.map(f32::to_bits), [1.0f32.to_bits(), 0, 0]);
     }

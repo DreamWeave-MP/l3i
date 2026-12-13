@@ -30,6 +30,8 @@ mod adversarial;
 #[cfg(all(test, feature = "compute-testing"))]
 mod audit;
 #[cfg(all(test, feature = "compute-testing"))]
+mod conformance;
+#[cfg(all(test, feature = "compute-testing"))]
 mod parallel;
 #[cfg(all(test, feature = "compute-testing"))]
 mod tests;

@@ -1,8 +1,10 @@
-//! The per-element reference interpreter, kept as the testing oracle and the benchmark baseline.
+//! The per-element reference interpreter, kept as the testing oracle and the benchmark baseline. It takes
+//! the steps of `content/docs/compute-numerics.md` one at a time, and that page decides where they differ.
 //! It dispatches every instruction for every output element through the checked `View::at`,
 //! exactly as the first prototype did. It is deliberately not an optimized path.
 use crate::Result;
 use crate::compute::graph::Instruction;
+use crate::compute::kernels::settled;
 use crate::compute::program::Program;
 use crate::compute::reduction::{LANES, exp_nonpositive};
 use crate::compute::{Budget, Tensor, View};
@@ -51,6 +53,8 @@ impl Program {
             let (rows, cols) = step.shape.dims();
             let mut output = budget.allocate(step.shape.elements()? * 4)?;
             let value = |id: usize| values[id].borrow();
+            // Every other operation computes, and gives one NaN.
+            let moves = matches!(step.op, Instruction::Transpose(_));
             for row in 0..rows {
                 for col in 0..cols {
                     let result = match step.op {
@@ -105,6 +109,7 @@ impl Program {
                         }
                         Instruction::Slot(_) => unreachable!("input already materialized"),
                     };
+                    let result = if moves { result } else { settled(result) };
                     let at = (row * cols + col) * 4;
                     output.bytes[at..at + 4].copy_from_slice(&result.to_le_bytes());
                 }
@@ -122,7 +127,7 @@ impl Program {
         for row in 0..rows {
             for col in 0..cols {
                 for (i, step) in self.steps.iter().enumerate() {
-                    registers[i] = match step.op {
+                    let value = match step.op {
                         Instruction::Slot(id) => inputs[id].at(row, col),
                         Instruction::Constant(v) => v,
                         Instruction::Add(a, b) => registers[a] + registers[b],
@@ -136,6 +141,7 @@ impl Program {
                             unreachable!("fused graphs have no matmul")
                         }
                     };
+                    registers[i] = if matches!(step.op, Instruction::Slot(_)) { value } else { settled(value) };
                 }
                 let at = (row * cols + col) * 4;
                 out[at..at + 4].copy_from_slice(&registers[registers.len() - 1].to_le_bytes());

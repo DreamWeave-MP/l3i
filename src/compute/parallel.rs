@@ -22,7 +22,7 @@ impl Executor for Threads {
 }
 /// Runs tasks backward on one thread, to show order can't matter.
 #[derive(Debug)]
-struct Backward(usize);
+pub(crate) struct Backward(pub(crate) usize);
 impl Executor for Backward {
     fn workers(&self) -> usize {
         self.0
