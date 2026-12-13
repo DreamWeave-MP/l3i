@@ -1,8 +1,10 @@
-//! The per-element reference interpreter, kept as the testing oracle and the benchmark baseline.
+//! The per-element reference interpreter, kept as the testing oracle and the benchmark baseline. It takes
+//! the steps of `content/docs/compute-numerics.md` one at a time, and that page decides where they differ.
 //! It dispatches every instruction for every output element through the checked `View::at`,
 //! exactly as the first prototype did. It is deliberately not an optimized path.
 use crate::Result;
 use crate::compute::graph::{Instruction, Map, Pair, Reduce};
+use crate::compute::kernels::settled;
 use crate::compute::program::Program;
 use crate::compute::reduction::{LANES, exp_nonpositive};
 use crate::compute::{Budget, Tensor, View, math};
@@ -85,6 +87,7 @@ fn element(op: Instruction, read: impl Fn(usize) -> f32) -> Option<f32> {
 
 impl Program {
     /// Evaluates the graph one element at a time. Fused when it has no matmul.
+    #[allow(clippy::too_many_lines)] // One arm for each operation.
     pub fn run_reference(&self, inputs: &[View<'_>], budget: &Arc<Budget>) -> Result<Tensor> {
         self.check(inputs)?;
         let shape = self.output_shape();
@@ -116,6 +119,14 @@ impl Program {
             refuse_unnamed(step.op, &values, rows, cols)?;
             let mut output = budget.allocate(step.shape.elements()? * 4)?;
             let value = |id: usize| values[id].borrow();
+            // Every other operation computes, and gives one NaN.
+            let moves = matches!(
+                step.op,
+                Instruction::Transpose(_)
+                    | Instruction::Gather(..)
+                    | Instruction::ConcatRows(..)
+                    | Instruction::SliceRows(..)
+            );
             for row in 0..rows {
                 for col in 0..cols {
                     let elementwise = element(step.op, |id| value(id).at(row, col));
@@ -173,6 +184,7 @@ impl Program {
                             _ => unreachable!("an input is already materialized, and the rest are elementwise"),
                         }
                     };
+                    let result = if moves { result } else { settled(result) };
                     let at = (row * cols + col) * 4;
                     output.bytes[at..at + 4].copy_from_slice(&result.to_le_bytes());
                 }
@@ -190,10 +202,11 @@ impl Program {
         for row in 0..rows {
             for col in 0..cols {
                 for (i, step) in self.steps.iter().enumerate() {
-                    registers[i] = match step.op {
+                    let value = match step.op {
                         Instruction::Slot(id) => inputs[id].at(row, col),
                         op => element(op, |id| registers[id]).expect("fused graphs have no matmul"),
                     };
+                    registers[i] = if matches!(step.op, Instruction::Slot(_)) { value } else { settled(value) };
                 }
                 let at = (row * cols + col) * 4;
                 out[at..at + 4].copy_from_slice(&registers[registers.len() - 1].to_le_bytes());

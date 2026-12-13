@@ -23,7 +23,7 @@ fn table(rows: usize, cols: usize) -> Vec<f32> {
 
 /// `program` run every way one runs, on inputs given as their values, rows and columns: the
 /// reference, its own route over inputs lying whole, and every strict instantiation's general path
-/// over each layout. All agree to the bit, a NaN with any NaN, and that result is returned.
+/// over each layout. All agree to the bit, and that result is returned.
 fn every_way(program: &Program, inputs: &[(&[f32], usize, usize)]) -> Vec<f32> {
     let budget = Budget::new(1 << 22);
     let laid = |spacing: usize, transposed: bool| -> Vec<Tensor> {

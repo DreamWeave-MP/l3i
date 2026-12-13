@@ -1,6 +1,7 @@
 //! Contract tests. The chunked kernels are compared with an independent scalar evaluator written
 //! here and with the per-element reference interpreter, on both kernel instantiations.
 #![allow(clippy::many_single_char_names, clippy::cast_precision_loss, clippy::float_cmp)]
+use super::adversarial::one_nan;
 use crate::compute::*;
 use std::sync::Arc;
 
@@ -19,9 +20,9 @@ pub(super) fn floats(bytes: &[u8]) -> Vec<f32> {
 pub(super) fn read(t: &Tensor) -> Vec<f32> {
     floats(&t.readback().unwrap())
 }
-/// Bitwise equal, except that any NaN equals any NaN: payload bits are not promised.
+/// Equal to the bit, NaNs included: arithmetic has one NaN, and moving elements keeps the one it moves.
 fn same(a: f32, b: f32) -> bool {
-    (a.is_nan() && b.is_nan()) || a.to_bits() == b.to_bits()
+    a.to_bits() == b.to_bits()
 }
 pub(super) fn assert_same(actual: &[f32], expected: &[f32], context: &str) {
     assert_eq!(actual.len(), expected.len(), "{context}");
@@ -157,7 +158,7 @@ fn evaluate(model: &[Model], inputs: &[(Vec<f32>, (usize, usize))], row: usize, 
                 if condition > 0.0 { values[a] } else { values[other] }
             }
         };
-        values.push(value);
+        values.push(if matches!(node, Model::Slot(_)) { value } else { one_nan(value) });
     }
     *values.last().unwrap()
 }
@@ -319,7 +320,7 @@ fn reference_matmul(a: &[f32], b: &[f32], m: usize, k: usize, n: usize) -> Vec<f
             for p in 0..k {
                 sum += a[i * k + p] * b[p * n + j];
             }
-            out[i * n + j] = sum;
+            out[i * n + j] = one_nan(sum);
         }
     }
     out
@@ -635,7 +636,7 @@ fn strict_f32_edges_are_exact_on_every_instantiation() {
     let many: Vec<f32> = specials.iter().copied().cycle().take(41).collect();
     let relu = Expr::slot(0, Shape::Matrix(1, 41), domain.clone()).unwrap().relu().unwrap().compile().unwrap();
     let t = tensor(&many, Shape::Matrix(1, 41), &budget);
-    let expected: Vec<f32> = many.iter().map(|v| if *v <= 0.0 { 0.0 } else { *v }).collect();
+    let expected: Vec<f32> = many.iter().map(|v| one_nan(if *v <= 0.0 { 0.0 } else { *v })).collect();
     for isa in isas() {
         let mut out = vec![0x55u8; 41 * 4];
         relu.run_with(&[t.borrow()], &mut out, &budget, isa, CHUNK).unwrap();
@@ -659,7 +660,7 @@ fn strict_f32_edges_are_exact_on_every_instantiation() {
         .unwrap();
     let (zero, inf) =
         (tensor(&[0.0], Shape::Matrix(1, 1), &budget), tensor(&[f32::INFINITY], Shape::Matrix(1, 1), &budget));
-    assert!(read(&mm.run(&[&zero, &inf], &budget).unwrap())[0].is_nan());
+    assert_same(&read(&mm.run(&[&zero, &inf], &budget).unwrap()), &[one_nan(f32::NAN)], "0 * inf");
     // -0 * 1 added to the +0 start is +0.
     let (neg, one) = (tensor(&[-0.0], Shape::Matrix(1, 1), &budget), tensor(&[1.0], Shape::Matrix(1, 1), &budget));
     assert_eq!(read(&mm.run(&[&neg, &one], &budget).unwrap())[0].to_bits(), 0);

@@ -57,18 +57,26 @@ do
   {'topRows of one',y:topRows(1),{7,-0,nan,inf}},
   {'topRows of all',y:topRows(4),{7,7,3,-1, -0,0,0,-5, nan,nan,9,2, inf,4,4,-inf}},
  }
+ -- Every NaN a reduction gives is the same one, to the bit.
+ local function floats_of(result)
+  for at=0,buffer.len(result)-4,4 do
+   local v=buffer.readf32(result,at)
+   assert(v==v or buffer.readu32(result,at)==0x7fc00000)
+  end
+  return floats(result)
+ end
  local tensor=compute.f32(rows,4,4)
  for _,case in cases do
   local name,program,want=case[1],case[2]:compile(),case[3]
   local into=buffer.create(#want*4)
   program:runInto(into,rows)
-  same(floats(into),want,name..' by runInto')
+  same(floats_of(into),want,name..' by runInto')
   buffer.fill(into,0,0x55)
   program:runTensorsInto(into,tensor)
-  same(floats(into),want,name..' by runTensorsInto')
-  same(floats(program:run(tensor):read()),want,name..' by run')
-  same(floats(program:runReference(tensor):read()),want,name..' by the reference')
-  same(floats(case[2]:compileFast():run(tensor):read()),want,name..' compiled fast')
+  same(floats_of(into),want,name..' by runTensorsInto')
+  same(floats_of(program:run(tensor):read()),want,name..' by run')
+  same(floats_of(program:runReference(tensor):read()),want,name..' by the reference')
+  same(floats_of(case[2]:compileFast():run(tensor):read()),want,name..' compiled fast')
  end
  -- The log of a sum of exponentials is the greatest element and a correction: no overflow, and
  -- one element alone is itself.
