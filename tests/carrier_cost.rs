@@ -28,7 +28,7 @@ const SCENARIOS: [(&str, &str, &str); 7] = [
     ("vector", "bound (Vector3) -> f64", "s = take_vector(v)"),
     ("color", "bound (Packed<Color>) -> f64", "s = take_color(c)"),
     ("bits", "bound (Bits64) -> f64", "s = take_bits(b)"),
-    ("make_color", "binder returns a packed Color", "c = make_color()"),
+    ("make_color", "binder returns a packed Color", "local c = make_color()"),
 ];
 
 unsafe extern "C-unwind" fn raw_number(state: *mut l3i::ffi::lua_State) -> std::ffi::c_int {
@@ -63,7 +63,7 @@ fn runtime() -> Runtime {
         runtime.bind_function("dreamweave.cost.make_color", || Packed(Color { r: 7, g: 8, b: 9, a: 10 })).unwrap(),
     );
     global("make_bits", runtime.bind_function("dreamweave.cost.make_bits", || Bits64(0x1234_5678_9ABC_DEF0)).unwrap());
-    runtime.exec("c = make_color() b = make_bits() v = vector.create(1, 2, 3)").unwrap();
+    runtime.initialize("c = make_color() b = make_bits() v = vector.create(1, 2, 3)").unwrap();
     runtime
 }
 
