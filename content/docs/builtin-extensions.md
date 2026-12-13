@@ -1348,6 +1348,8 @@ passes back by `gather`; a number that names no row fails the run, as it fails a
 value itself. `rmsNorm` and `layerNorm` pass back through the f32 nearest to their epsilon. Where an
 operand is a NaN or an infinity, the gradient is whatever the formula's arithmetic gives.
 
+[The specification](@/docs/compute-numerics.md) has every rule as the operations it is made of.
+
 There are no optimizers or losses here yet: a step is written out, as above.
 
 ### What is not bound

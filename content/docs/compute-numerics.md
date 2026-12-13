@@ -176,6 +176,63 @@ nothing cancels below zero.
 
 `log` is the function above, before its rounding to `f32`.
 
+## Gradients
+
+A gradient is an expression, so its bits are whatever the operations below give it under the rules
+above. There is nothing else to its arithmetic, and these rules are as much the specification as a
+kernel's.
+
+The operations that the value is made of are numbered depth first, each after what it reads, its
+operands in the order they are written. Each has an adjoint. The value's is the seed, or `1`. From the
+last number to the first, each operation adds a part to the adjoint of each operand, in the order of
+the table. An adjoint is the first part it is given, and then `adjoint:add(part)` for each part after.
+
+In the table `y` is the operation and `g` its adjoint, repeated to the shape of `y` wherever a row
+needs whole rows. Arithmetic groups from the left unless it is written otherwise. `0` and `1` are
+constants.
+
+| Operation | Part given to each operand |
+|---|---|
+| `a + b` | `g` to each |
+| `a - b` | `g` to `a`, `g * -1` to `b` |
+| `a * b` | `g * b` to `a`, `g * a` to `b` |
+| `a / b` | `g / b` to `a`, `g * y / b * -1` to `b` |
+| `min(a, b)` | with `f = b - a`: `g:where(f, 0)` to `a`, `0:where(f, g)` to `b`. `max` has `f = a - b` |
+| `relu(a)` | `g:where(a, 0)` |
+| `clamp(a, l, h)` | `0:where(l - a, 0:where(a - h, g))` |
+| `abs(a)` | `g:where(a, (g * -1):where(a * -1, 0))` |
+| `a:where(c, b)` | `g:where(c, 0)` to `a`, `0:where(c, g)` to `b`, nothing to `c` |
+| `sqrt(a)` | `g * 0.5 / y` |
+| `rsqrt(a)` | `g * y * y * y * -0.5` |
+| `exp(a)`, `log(a)` | `g * y`, and `g / a` |
+| `sigmoid(a)` | `g * y * (1 - y)` |
+| `tanh(a)` | `g * (1 - y * y)` |
+| `silu(a)` | `g * s * (1 + a * (1 - s))`, where `s = sigmoid(a)` |
+| `gelu(a)` | `g * (s + a * s * (1 - s) * ((1 + q * T) * C))`, where `q = a * a`, `s = sigmoid((a + a * q * K) * C)`, `C` is `0x3fcc422a` as bits, `K` is `0.044715` in `f32` and `T` is `3 * K` in `f32` |
+| `matmul(a, b)` | `g:matmul(b:transpose())` to `a`, `a:transpose():matmul(g)` to `b` |
+| `matmulEach` | as `matmul`, pair by pair, the parts one above another |
+| `squaredDistances(a, b)` | `(a * g:sumRows() - g:matmul(b)) * 2` to `a`. The same to `b` with `a` and `b` exchanged and `g` transposed |
+| `sumRows(a)` | `g` |
+| `meanRows(a)` | `g / k`, for `k` columns |
+| `maxRows(a)` | with `t = 0:where(y - a, 1)`: `g * t / t:sumRows()`. `minRows` has `t = 0:where(a - y, 1)` |
+| `logSumExpRows(a)` | `g * a:softmax()` |
+| `softmax(a)` | with `w = g * y`: `w - y * w:sumRows()` |
+| `rmsNorm(a, e)` | `(g - y * (g * y):meanRows()) / s`, where `s = sqrt((a * a):meanRows() + e)` and `e` is rounded to `f32` |
+| `layerNorm(a, e)` | `(g - y * (g * y):meanRows() - g:meanRows()) / s`, where `d = a - a:meanRows()` and `s = sqrt((d * d):meanRows() + e)` |
+| `transpose(a)` | `g:transpose()` |
+| `t:gather(n)` | `g:scatterAdd(n, rows)` to `t` |
+| `x:scatterAdd(n, rows)` | `g:gather(n)` to `x` |
+| `a:concatRows(b)` | the rows of `g` that each had |
+| `x:sliceRows(f, c)` | `g`, with rows of `+0` above and below it |
+| `argmaxRows`, `argminRows`, and any row number | nothing |
+
+An elementwise operand that was repeated to the shape of `y` is given the sum of its part over what
+was repeated, as `sumRows` adds: over the columns first, and then over the rows. What the value is not
+made of has a gradient of `+0`.
+
+No bound is promised for a gradient beyond those of the operations it is made of. The tests hold each
+rule to the slope of the exact function.
+
 ## Special values
 
 ### NaN
