@@ -30,19 +30,25 @@ end
 end
 shared.state.shader_artifact=testSource.."print('same graph: CPU oracle, chunked kernels, Luau native and Jess shader verified across three input sets')\n"
 print('rebindable graph verified across the reference, chunked and generated native executors')
--- Strict native f32 edge cases must match the reference bitwise, except NaN payloads.
+-- Strict native f32 edge cases must match the reference bitwise, NaNs included.
 do
  local p=compute.slot(0,1,8):relu():compile()
  local kernel=p:native()
  local a,out,direct=buffer.create(32),buffer.create(32),buffer.create(32)
- local bits={0,0x80000000,1,0x80000001,0x7f800000,0xff800000,0x7fc00001,0x3f800001}
+ local bits={0,0x80000000,1,0x80000001,0x7f800000,0xff800000,0xffc00001,0x3f800001}
  for i,v in bits do buffer.writeu32(a,(i-1)*4,v) end
  local t=compute.f32(a,1,8)
  local expected=p:runReference(t):read();kernel({a},out);p:runInto(direct,a)
- for i=0,7 do local x,y,z=buffer.readf32(out,i*4),buffer.readf32(expected,i*4),buffer.readf32(direct,i*4)
-  assert((x~=x and y~=y) or buffer.readu32(out,i*4)==buffer.readu32(expected,i*4))
-  assert((z~=z and y~=y) or buffer.readu32(direct,i*4)==buffer.readu32(expected,i*4))
+ for i=0,7 do
+  assert(buffer.readu32(out,i*4)==buffer.readu32(expected,i*4))
+  assert(buffer.readu32(direct,i*4)==buffer.readu32(expected,i*4))
  end
+ assert(buffer.readu32(direct,24)==0x7fc00000,'a computed NaN is the one NaN')
+ -- A slot alone moves its elements, and keeps even a signaling NaN.
+ local moved=compute.slot(0,1,8):compile()
+ buffer.writeu32(a,24,0xff800001)
+ moved:native()({a},out);moved:runInto(direct,a)
+ for i=0,7 do assert(buffer.readu32(out,i*4)==buffer.readu32(a,i*4) and buffer.readu32(direct,i*4)==buffer.readu32(a,i*4)) end
  local a,b,out=buffer.create(4),buffer.create(4),buffer.create(4)
  buffer.writeu32(a,0,0x3f800001); buffer.writeu32(b,0,0x3f7ffffe)
  local p=compute.slot(0,1,1):mul(compute.slot(1,1,1)):add(compute.constant(-1)):compile()

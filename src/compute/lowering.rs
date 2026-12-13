@@ -133,6 +133,18 @@ fn lane_sum(lines: &mut String, target: &str, count: usize, term: &str) {
     .unwrap();
 }
 
+/// Whether `op` moves elements and looks at none, which keeps every bit of a NaN.
+const fn moves(op: Instruction) -> bool {
+    matches!(
+        op,
+        Instruction::Slot(_)
+            | Instruction::Transpose(_)
+            | Instruction::SliceRows(..)
+            | Instruction::ConcatRows(..)
+            | Instruction::Gather(..)
+    )
+}
+
 /// The refusal of an operation the shader's integer-exact mode has no exact lowering for.
 fn unlowered(name: &str) -> String {
     format!("shader integer-exact mode does not lower {name}")
@@ -229,7 +241,8 @@ impl Program {
     /// One scalar Luau loop over Luau buffers, compiled by L3i's native code generator, for a program
     /// that is elementwise over slots of one shape; for any other program of one output, a loop for
     /// each step, see [`Self::staged_source`]. Strict f32 either way: the bits of every number are the
-    /// strict reference's, and a NaN is a NaN, though not always with the reference's payload.
+    /// strict reference's, NaN's among them: the one NaN from what computes, and the bits it was given
+    /// from what only moves elements.
     pub fn native_source(&self) -> Result<String> {
         let Ok((_, n)) = self.elementwise_slots() else { return self.staged_source() };
         let mut source = String::from("--!native\n");
@@ -257,8 +270,35 @@ impl Program {
             };
             writeln!(source, "local v{id}: number = {value}").unwrap();
         }
-        writeln!(source, "buffer.writef32(output,i*4,v{})\nend\nend", self.steps.len() - 1).unwrap();
+        let root = self.steps.len() - 1;
+        match self.steps[root].op {
+            // Reading an f32 as a number makes a signaling NaN quiet.
+            Instruction::Slot(slot) => {
+                writeln!(source, "buffer.writeu32(output,i*4,buffer.readu32(s{slot},i*4))\nend\nend").unwrap();
+            }
+            _ => writeln!(
+                source,
+                "if v{root} == v{root} then buffer.writef32(output,i*4,v{root}) else buffer.writeu32(output,i*4,0x7fc00000) end\nend\nend"
+            )
+            .unwrap(),
+        }
         Ok(source)
+    }
+
+    /// For each step, whether the bits of any NaN in its value can be seen: it is the output, or what
+    /// sees it only moves elements.
+    fn seen(&self) -> Vec<bool> {
+        let mut seen = vec![false; self.steps.len()];
+        seen[self.steps.len() - 1] = true;
+        for id in (0..self.steps.len()).rev().filter(|id| moves(self.steps[*id].op)) {
+            // A gather's row numbers are read as numbers, and so is nothing else a move reads.
+            let operands = self.steps[id].op.operands();
+            let moved = if matches!(self.steps[id].op, Instruction::Gather(..)) { &operands[..1] } else { &operands };
+            for operand in moved.iter().flatten() {
+                seen[*operand] |= seen[id];
+            }
+        }
+        seen
     }
 
     /// Luau with a loop for each step, each writing its whole value to a buffer of its own before the
@@ -287,15 +327,20 @@ impl Program {
             )
             .unwrap();
         }
+        let seen = self.seen();
         let shapes: Vec<Shape> = self.steps.iter().map(|step| step.shape).collect();
         // Element `row`, `col` of the value step `id` made, for the step reading it: a dimension of one
         // repeats, as it does for every elementwise operation.
-        let read = |id: usize, row: &str, col: &str| {
+        let place = |id: usize, row: &str, col: &str| {
             let (rows, cols) = shapes[id].dims();
             let row = if rows == 1 { "0".to_string() } else { format!("({row})*{cols}") };
             let col = if cols == 1 { "0".to_string() } else { format!("({col})") };
-            format!("buffer.readf32(b{id},({row}+{col})*4)")
+            format!("(b{id},({row}+{col})*4)")
         };
+        let read = |id: usize, row: &str, col: &str| format!("buffer.readf32{}", place(id, row, col));
+        // The same element as its bits, for a step that moves it: reading an f32 as a number makes a
+        // signaling NaN quiet.
+        let carried = |id: usize, row: &str, col: &str| format!("buffer.readu32{}", place(id, row, col));
         // The run fails before a step that moves rows by number writes anything, if one of its `count`
         // numbers names no row of `table` rows: a whole number from 0, -0 among them, to one less. A
         // result of no elements is no work, as it is for the kernels, so its numbers are not read.
@@ -334,7 +379,7 @@ impl Program {
                 "s".to_string()
             };
             let value = match step.op {
-                Instruction::Slot(_) => read(id, "r", "c"),
+                Instruction::Slot(_) => carried(id, "r", "c"),
                 Instruction::Constant(v) => literal(v),
                 Instruction::MatMul(a, b) => {
                     let inner = shapes[a].dims().1;
@@ -432,21 +477,21 @@ impl Program {
                         }
                     }
                 }
-                Instruction::Transpose(a) => read(a, "c", "r"),
-                Instruction::SliceRows(a, first) => read(a, &format!("r+{first}"), "c"),
+                Instruction::Transpose(a) => carried(a, "c", "r"),
+                Instruction::SliceRows(a, first) => carried(a, &format!("r+{first}"), "c"),
                 Instruction::ConcatRows(above, below) => {
                     let over = shapes[above].dims().0;
                     format!(
                         "if r < {over} then {} else {}",
-                        read(above, "r", "c"),
-                        read(below, &format!("r-{over}"), "c")
+                        carried(above, "r", "c"),
+                        carried(below, &format!("r-{over}"), "c")
                     )
                 }
                 Instruction::Gather(table, indices) => {
                     // Every number names a row, or the run fails before the step writes anything.
                     named(&mut body, indices, rows, shapes[table].dims().0, rows * cols);
                     writeln!(lines, "local x: number = {}", read(indices, "r", "0")).unwrap();
-                    read(table, "x", "c")
+                    carried(table, "x", "c")
                 }
                 Instruction::ScatterAdd(updates, indices) => {
                     let count = shapes[updates].dims().0;
@@ -505,9 +550,20 @@ impl Program {
                 op => Self::elementwise_value(op, id, &|a| read(a, "r", "c"), &mut lines)?
                     .expect("every other instruction is elementwise"),
             };
+            let element = format!("{target},(r*{cols}+c)*4");
+            let written = if moves(step.op) {
+                format!("buffer.writeu32({element},{value})")
+            } else if seen[id] {
+                format!(
+                    "local v: number = {value}\n\
+                     if v == v then buffer.writef32({element},v) else buffer.writeu32({element},0x7fc00000) end"
+                )
+            } else {
+                format!("buffer.writef32({element},{value})")
+            };
             writeln!(
                 body,
-                "for r = 0, {} do\nfor c = 0, {} do\n{lines}buffer.writef32({target},(r*{cols}+c)*4,{value})\nend\nend",
+                "for r = 0, {} do\nfor c = 0, {} do\n{lines}{written}\nend\nend",
                 i64::try_from(rows).expect("bounded") - 1,
                 i64::try_from(cols).expect("bounded") - 1
             )
