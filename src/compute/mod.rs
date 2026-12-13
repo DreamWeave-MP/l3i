@@ -1,5 +1,8 @@
 //! Typed f32 computations compiled once and run against any compatible inputs.
 //!
+//! What every result must be is specified in `content/docs/compute-numerics.md`, "The numbers of
+//! @dream/compute". A kernel or the reference interpreter that disagrees with that page is wrong.
+//!
 //! The `compute` feature is the engine. `compute-testing` adds what only its tests and benches
 //! need: the per-element oracle, generated-code comparators and the workloads they share.
 //!
@@ -34,6 +37,8 @@ mod adversarial;
 mod audit;
 #[cfg(all(test, feature = "compute-testing"))]
 mod batched;
+#[cfg(all(test, feature = "compute-testing"))]
+mod conformance;
 #[cfg(all(test, feature = "compute-testing"))]
 mod elementwise;
 #[cfg(all(test, feature = "compute-testing"))]

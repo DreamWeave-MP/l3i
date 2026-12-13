@@ -136,8 +136,9 @@ fn squared_distances_keep_their_rules_for_special_values() {
     // A row is no distance from one equal to it, whichever zeros they hold, and that is `+0`.
     assert_eq!(at(0, 0).to_bits(), 0);
     // A NaN in either row is a NaN, and so is an infinity measured from itself.
-    assert!((0..6).all(|other| at(1, other).is_nan()) && (0..5).all(|row| at(row, 5).is_nan()));
-    assert!(at(2, 1).is_nan());
+    let one_nan = |value: f32| value.to_bits() == 0x7fc0_0000;
+    assert!((0..6).all(|other| one_nan(at(1, other))) && (0..5).all(|row| one_nan(at(row, 5))));
+    assert!(one_nan(at(2, 1)));
     // An infinity is infinitely far from everything else, and a square too great for f32 is too.
     assert_eq!((at(2, 0), at(2, 2), at(0, 1), at(0, 2)), (INF, INF, INF, INF));
     assert_eq!((at(3, 3), at(3, 0), at(4, 3)), (INF, INF, INF));

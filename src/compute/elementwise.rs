@@ -40,7 +40,7 @@ fn every_isa() -> Vec<Isa> {
 
 /// `build` of `values`, each given in its form, run every way a program runs: the reference, the kept
 /// route, and each instantiation's kernels a chunk of several sizes at a time, strict and fast. Every
-/// element of every result is `expected`, bit for bit unless it is NaN.
+/// element of every result is `expected`, bit for bit, and `NAN` here is the one NaN arithmetic gives.
 fn check(name: &str, build: &dyn Fn(&[Expr]) -> Expr, values: &[f32], given: &[Form], expected: f32) {
     let budget = Budget::new(1 << 20);
     let domain = domain();
@@ -183,7 +183,7 @@ fn the_lesser_and_the_greater_give_nan_for_nan_and_order_the_zeros_in_every_form
 #[test]
 fn magnitudes_and_roots_keep_the_contracts_words_in_every_form() {
     maps(Map::Abs, &[(1.5, 1.5), (-1.5, 1.5), (-0.0, 0.0), (0.0, 0.0), (-INF, INF), (NAN, NAN), (-TINY, TINY)]);
-    // A NaN keeps its payload and loses its sign.
+    // Only the sign goes, here. A program then gives the one NaN, as `conformance` has it.
     assert_eq!(math::abs(f32::from_bits(0xffc0_0001)).to_bits(), 0x7fc0_0001);
     maps(
         Map::Sqrt,
@@ -639,7 +639,9 @@ fn approximated_operations_give_one_elements_bits_on_every_instantiation() {
     let held = tensor(&values, shape, &budget);
     let slot = Expr::slot(0, shape, domain.clone()).unwrap();
     for operation in approximated() {
-        let expected: Vec<f32> = values.iter().map(|value| operation.of(*value)).collect();
+        // A program gives the one NaN, where the function alone may give back the one it was given.
+        let expected: Vec<f32> =
+            values.iter().map(|value| crate::compute::kernels::settled(operation.of(*value))).collect();
         for numeric in [Numeric::Strict, Numeric::Fast] {
             let program = slot.map(operation).unwrap().compile_with(numeric).unwrap();
             assert!(program.keeps_its_loop());

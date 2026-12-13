@@ -231,6 +231,249 @@ fn differentiated((name, given, build): Case) {
     }
 }
 
+/// What the specification's table gives an operand: written there as operations on the operands and
+/// the adjoint, and written again here the same way.
+type Part = fn(&[Expr; 3]) -> crate::Result<Expr>;
+
+/// Every gradient has the bits of the operations the specification names for it, in its order. The
+/// tests above hold the rules to the slopes; this holds their roundings, their zeros and their NaNs.
+#[test]
+#[allow(clippy::too_many_lines)] // One line for each row of the specification's table.
+fn a_gradient_has_the_bits_of_the_operations_the_specification_names() {
+    fn one(like: &Expr) -> Expr {
+        Expr::constant(1.0, like.domain()).unwrap()
+    }
+    fn zero(like: &Expr) -> Expr {
+        Expr::constant(0.0, like.domain()).unwrap()
+    }
+    fn less(a: &Expr, b: &Expr) -> crate::Result<Expr> {
+        a.pair(Pair::Sub, b)
+    }
+    fn over(a: &Expr, b: &Expr) -> crate::Result<Expr> {
+        a.pair(Pair::Div, b)
+    }
+    // The value of the operands `a` and `b`, the operand a gradient is for, and the part it is given.
+    let cases: &[(&str, Build, usize, Part)] = &[
+        ("add", |s| s[0].add(&s[1]), 1, |[_, _, g]| Ok(g.clone())),
+        ("sub to a", |s| less(&s[0], &s[1]), 0, |[_, _, g]| Ok(g.clone())),
+        ("sub to b", |s| less(&s[0], &s[1]), 1, |[_, _, g]| g.scale(-1.0)),
+        ("mul to a", |s| s[0].mul(&s[1]), 0, |[_, b, g]| g.mul(b)),
+        ("mul to b", |s| s[0].mul(&s[1]), 1, |[a, _, g]| g.mul(a)),
+        ("mul by itself", |s| s[0].mul(&s[0]), 0, |[a, _, g]| g.mul(a)?.add(&g.mul(a)?)),
+        ("div to a", |s| over(&s[0], &s[1]), 0, |[_, b, g]| over(g, b)),
+        ("div to b", |s| over(&s[0], &s[1]), 1, |[a, b, g]| over(&g.mul(&over(a, b)?)?, b)?.scale(-1.0)),
+        ("min to a", |s| s[0].pair(Pair::Min, &s[1]), 0, |[a, b, g]| g.keep(&less(b, a)?, &zero(a))),
+        ("min to b", |s| s[0].pair(Pair::Min, &s[1]), 1, |[a, b, g]| zero(a).keep(&less(b, a)?, g)),
+        ("max to a", |s| s[0].pair(Pair::Max, &s[1]), 0, |[a, b, g]| g.keep(&less(a, b)?, &zero(a))),
+        ("max to b", |s| s[0].pair(Pair::Max, &s[1]), 1, |[a, b, g]| zero(a).keep(&less(a, b)?, g)),
+        ("relu", |s| s[0].relu(), 0, |[a, _, g]| g.keep(a, &zero(a))),
+        (
+            "clamp",
+            |s| s[0].clamp(-0.5, 0.75),
+            0,
+            |[a, _, g]| {
+                let (least, most) = (one(a).scale(-0.5)?, one(a).scale(0.75)?);
+                zero(a).keep(&less(&least, a)?, &zero(a).keep(&less(a, &most)?, g)?)
+            },
+        ),
+        ("abs", |s| s[0].map(Map::Abs), 0, |[a, _, g]| g.keep(a, &g.scale(-1.0)?.keep(&a.scale(-1.0)?, &zero(a))?)),
+        ("where to a", |s| s[0].keep(&s[1], &s[1]), 0, |[a, c, g]| g.keep(c, &zero(a))),
+        ("where to b", |s| s[0].keep(&s[0], &s[1]), 1, |[a, _, g]| zero(a).keep(a, g)),
+        ("sqrt", |s| s[0].map(Map::Sqrt), 0, |[a, _, g]| over(&g.scale(0.5)?, &a.map(Map::Sqrt)?)),
+        (
+            "rsqrt",
+            |s| s[0].map(Map::Rsqrt),
+            0,
+            |[a, _, g]| {
+                let y = a.map(Map::Rsqrt)?;
+                g.mul(&y)?.mul(&y)?.mul(&y)?.scale(-0.5)
+            },
+        ),
+        ("exp", |s| s[0].map(Map::Exp), 0, |[a, _, g]| g.mul(&a.map(Map::Exp)?)),
+        ("log", |s| s[0].map(Map::Log), 0, |[a, _, g]| over(g, a)),
+        (
+            "sigmoid",
+            |s| s[0].map(Map::Sigmoid),
+            0,
+            |[a, _, g]| {
+                let y = a.map(Map::Sigmoid)?;
+                g.mul(&y)?.mul(&less(&one(a), &y)?)
+            },
+        ),
+        (
+            "tanh",
+            |s| s[0].map(Map::Tanh),
+            0,
+            |[a, _, g]| {
+                let y = a.map(Map::Tanh)?;
+                g.mul(&less(&one(a), &y.mul(&y)?)?)
+            },
+        ),
+        (
+            "silu",
+            |s| s[0].map(Map::Silu),
+            0,
+            |[a, _, g]| {
+                let s = a.map(Map::Sigmoid)?;
+                g.mul(&s)?.mul(&one(a).add(&a.mul(&less(&one(a), &s)?)?)?)
+            },
+        ),
+        (
+            "gelu",
+            |s| s[0].map(Map::Gelu),
+            0,
+            |[a, _, g]| {
+                let (c, k) = (f32::from_bits(0x3fcc_422a), 0.044_715f32);
+                let q = a.mul(a)?;
+                let s = a.add(&a.mul(&q)?.scale(k)?)?.scale(c)?.map(Map::Sigmoid)?;
+                let slope = one(a).add(&q.scale(3.0 * k)?)?.scale(c)?;
+                g.mul(&s.add(&a.mul(&s)?.mul(&less(&one(a), &s)?)?.mul(&slope)?)?)
+            },
+        ),
+        (
+            "logSumExpRows",
+            |s| s[0].reduce(Reduce::LogSumExp)?.mul(&s[1]),
+            0,
+            |[a, b, g]| g.mul(b)?.sum_rows()?.mul(&a.softmax()?),
+        ),
+        (
+            "softmax",
+            |s| s[0].softmax(),
+            0,
+            |[a, _, g]| {
+                let y = a.softmax()?;
+                let w = g.mul(&y)?;
+                less(&w, &y.mul(&w.sum_rows()?)?)
+            },
+        ),
+        (
+            "rmsNorm",
+            |s| s[0].normalize(1.0e-5, false),
+            0,
+            |[a, _, g]| {
+                let y = a.normalize(1.0e-5, false)?;
+                let s = a.mul(a)?.reduce(Reduce::Mean)?.add(&one(a).scale(1.0e-5)?)?.map(Map::Sqrt)?;
+                over(&less(g, &y.mul(&g.mul(&y)?.reduce(Reduce::Mean)?)?)?, &s)
+            },
+        ),
+        (
+            "layerNorm",
+            |s| s[0].normalize(1.0e-5, true),
+            0,
+            |[a, _, g]| {
+                let y = a.normalize(1.0e-5, true)?;
+                let d = less(a, &a.reduce(Reduce::Mean)?)?;
+                let s = d.mul(&d)?.reduce(Reduce::Mean)?.add(&one(a).scale(1.0e-5)?)?.map(Map::Sqrt)?;
+                let inner = less(g, &y.mul(&g.mul(&y)?.reduce(Reduce::Mean)?)?)?;
+                over(&less(&inner, &g.reduce(Reduce::Mean)?)?, &s)
+            },
+        ),
+        (
+            "matmul",
+            |s| s[0].matmul(&s[1].transpose()?)?.matmul(&s[1]),
+            0,
+            |[_, b, g]| g.matmul(&b.transpose()?)?.matmul(&b.transpose()?.transpose()?),
+        ),
+        (
+            "matmul to b",
+            |s| s[0].matmul(&s[0].transpose()?)?.matmul(&s[1]),
+            1,
+            |[a, _, g]| a.matmul(&a.transpose()?)?.transpose()?.matmul(g),
+        ),
+        (
+            "squaredDistances to b",
+            |s| s[0].squared_distances(&s[1])?.matmul(&s[0]),
+            1,
+            |[a, b, g]| {
+                let g = g.matmul(&a.transpose()?)?.transpose()?;
+                less(&b.mul(&g.sum_rows()?)?, &g.matmul(a)?)?.scale(2.0)
+            },
+        ),
+        (
+            "squaredDistances",
+            |s| s[0].squared_distances(&s[1])?.matmul(&s[1]),
+            0,
+            |[a, b, g]| {
+                let g = g.matmul(&b.transpose()?)?;
+                less(&a.mul(&g.sum_rows()?)?, &g.matmul(b)?)?.scale(2.0)
+            },
+        ),
+        (
+            "maxRows",
+            |s| s[0].reduce(Reduce::Max)?.mul(&s[1]),
+            0,
+            |[a, b, g]| {
+                let t = zero(a).keep(&less(&a.reduce(Reduce::Max)?, a)?, &one(a))?;
+                over(&g.mul(b)?.sum_rows()?.mul(&t)?, &t.sum_rows()?)
+            },
+        ),
+        (
+            "minRows",
+            |s| s[0].reduce(Reduce::Min)?.mul(&s[1]),
+            0,
+            |[a, b, g]| {
+                let t = zero(a).keep(&less(a, &a.reduce(Reduce::Min)?)?, &one(a))?;
+                over(&g.mul(b)?.sum_rows()?.mul(&t)?, &t.sum_rows()?)
+            },
+        ),
+        (
+            "meanRows",
+            |s| s[0].reduce(Reduce::Mean)?.mul(&s[1]),
+            0,
+            |[a, b, g]| over(&g.mul(b)?.sum_rows()?, &one(a).scale(5.0)?),
+        ),
+        // Over the columns first, and then over the rows.
+        (
+            "one element repeated",
+            |s| s[0].mul(&s[1].sum_rows()?.transpose()?.sum_rows()?),
+            1,
+            |[a, _, g]| g.mul(a)?.sum_rows()?.transpose()?.sum_rows(),
+        ),
+        (
+            "a row repeated",
+            |s| s[0].mul(&s[1].slice_rows(0, 1)?),
+            1,
+            |[a, _, g]| {
+                let part = g.mul(a)?.transpose()?.sum_rows()?.transpose()?;
+                part.concat_rows(&zero(a).keep(&a.slice_rows(1, 3)?, &zero(a))?)
+            },
+        ),
+    ];
+    let domain = domain();
+    let s = [slot(0, 4, 5, &domain), slot(1, 4, 5, &domain), slot(2, 4, 5, &domain)];
+    let finite = |seed| mixed(20, seed).iter().map(|value| value * 0.3).collect::<Vec<f32>>();
+    // Rows of ordinary values, then each value with a special meaning in each operand, two rows of them
+    // apart from the rest, since a row's normalization or sum gives a NaN to the whole row.
+    let special = [0.0, -0.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, 1.0e-42, f32::MAX, -f32::MAX, 0.75, -0.5];
+    let placed = |seed, by: usize| {
+        let mut values = finite(seed);
+        for (at, value) in values[10..].iter_mut().enumerate() {
+            *value = special[(at * 3 + by) % special.len()];
+        }
+        values
+    };
+    for (first, second, third) in [
+        (finite(3), finite(5), finite(7)),
+        (placed(3, 0), finite(5), finite(7)),
+        (finite(3), placed(5, 1), finite(7)),
+        (finite(3), finite(5), placed(7, 2)),
+        (placed(3, 4), placed(5, 5), placed(7, 9)),
+    ] {
+        let inputs: [Given<'_>; 3] = [(&first, 4, 5), (&second, 4, 5), (&third, 4, 5)];
+        for (name, build, of, part) in cases {
+            let value = build(&s).unwrap();
+            let gradient = value.gradients(&[&s[*of]], Some(&s[2])).unwrap().pop().unwrap();
+            let named = part(&s).unwrap().keep(&s[0], &part(&s).unwrap()).unwrap();
+            // Beside what reads every slot, as a program has to.
+            let read = s[0].add(&s[1]).unwrap().add(&s[2]).unwrap();
+            let whole = gradient.keep(&s[0], &gradient).unwrap();
+            let got = every_way(&[&read, &whole, &named], &inputs, Numeric::Strict);
+            let bits = |values: &[f32]| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(&got[1]), bits(&got[2]), "{name}, of {first:?}, {second:?} and {third:?}");
+        }
+    }
+}
+
 const WHOLE: (usize, usize, Kind) = (3, 4, Kind::Any);
 const ROW: (usize, usize, Kind) = (1, 4, Kind::Any);
 const COLUMN: (usize, usize, Kind) = (3, 1, Kind::Any);
