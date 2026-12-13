@@ -74,6 +74,12 @@ elements were stored. It changes no value.
 | `x:softmax()` | [below](#softmax) |
 | `x:rmsNorm(e)`, `x:layerNorm(e)` | [below](#normalization) |
 | `x:transpose()` | the bits of `x[j, i]` |
+| `t:gather(n)` | the bits of `t[n[i], j]` |
+| `a:concatRows(b)`, `x:sliceRows(f, c)` | the bits of `a`'s rows and then `b`'s, and of `x[f + i, j]` |
+| `x:scatterAdd(n, rows)` | `s = +0`, then `s = s + x[r, j]` for each `r` with `n[r] = i`, in increasing order, in `f32` |
+
+A row number names a row if it is a whole number from 0 to one less than the number of rows, `-0`
+among them. Any other, NaN included, fails the run, which is an error and not a value.
 
 An empty sum or product is `+0`. No term is skipped because a factor is zero: `0 * inf` is NaN.
 
@@ -177,7 +183,8 @@ every operation except the next group, in both modes. `constant` is one that com
 every operation that looks at a value to choose one: `abs`, `min`, `max`, `clamp`, `where`, `maxRows`,
 `minRows` and `topRows` give the one NaN even where what they chose was another.
 
-**An operation that moves elements keeps their bits**, signaling NaNs included: `transpose`, a view,
+**An operation that moves elements keeps their bits**, signaling NaNs included: `transpose`,
+`gather`, `concatRows`, `sliceRows`, a view,
 a program that returns a slot, importing a tensor, `prepareLeft`, `prepareRight` and `read`.
 
 CPUs disagree about the NaN they make: `inf - inf` is `0xffc00000` on x86-64 and `0x7fc00000` on
@@ -223,7 +230,8 @@ bound against another library's `f64` functions, over random bit patterns and ev
 
 in **both** modes: strict order is one of the orders this covers. `sumRows` over `k` columns has the
 same bound with `A` the sum of `|x[j]|`, and needs no second term, because adding two `f32` values
-never loses a bit below the smallest subnormal.
+never loses a bit below the smallest subnormal. So does each element of a `scatterAdd`, with `k` the
+number of updates its row is given.
 
 **A mean.** `meanRows` over `k` columns is within `((1 + g) * (1 + u) - 1) * A / k + 2^-150` of the
 exact mean, with `A` and the condition of `sumRows`. The sum can overflow where the mean would not.
