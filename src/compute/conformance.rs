@@ -423,6 +423,28 @@ fn constants_and_what_folds_to_one_give_the_one_nan() {
     conforms_in_both_modes(&constant(INF).mul(&constant(0)).unwrap(), &[], &[NAN], "folded inf * 0");
 }
 
+/// The row functions a host calls itself, outside any program, keep the same rule.
+#[test]
+fn the_public_row_functions_give_the_one_nan() {
+    for bits in NANS {
+        for cols in [1, 3, 8, 13] {
+            let mut row = vec![1.0f32; cols];
+            row[cols - 1] = f32::from_bits(bits);
+            assert_eq!(reduction::sum(&row).to_bits(), NAN, "{bits:#010x} at the end of {cols}");
+            let mut out = vec![0.0f32; cols];
+            reduction::softmax(&row, &mut out, &mut vec![0.0; reduction::softmax_scratch(cols)]);
+            assert_eq!(bits_of(&bytes_of(&out)), vec![NAN; cols], "softmax of {bits:#010x} at the end of {cols}");
+            for center in [true, false] {
+                out.fill(0.0);
+                reduction::normalize(&row, &mut out, 1e-5, center).unwrap();
+                assert_eq!(bits_of(&bytes_of(&out)), vec![NAN; cols], "{center} of {bits:#010x} at the end of {cols}");
+            }
+        }
+    }
+    let opposed = [f32::INFINITY, 1.0, f32::NEG_INFINITY];
+    assert_eq!(reduction::sum(&opposed).to_bits(), NAN, "inf - inf");
+}
+
 /// `(a, b, a + b, a * b)`: ties go to even, subnormals stay, and overflow is an infinity.
 #[test]
 fn one_rounding_of_a_sum_and_of_a_product() {
