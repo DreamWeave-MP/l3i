@@ -158,6 +158,10 @@ local mutations: { Mutation } = {
 	  old = "self.scale(0.5)?.add(&size.scale(0.5)?)?.add(&tail)", new = "self.scale(0.5)?.add(&size.scale(0.5)?.add(&tail)?)" },
 	{ label = "numbers: training: adamw takes what a beta is short of one for its logarithm", file = "graph/training.rs",
 	  old = "let half = (log_wide(f64::from(beta)) / 2.0) as f32;", new = "let half = -(1.0 - beta) / 2.0;" },
+	{ label = "numbers: integers: a sum rounds to f32 before it is scaled", file = "quantized.rs",
+	  old = "(accumulator as f64 * (scale * input_scale)) as f32", new = "(f64::from(accumulator as f32) * (scale * input_scale)) as f32" },
+	{ label = "numbers: integers: an element that rounds to zero loses its sign", file = "quantized.rs",
+	  old = "(accumulator as f64 * (scale * input_scale)) as f32", new = "(accumulator as f64 * (scale * input_scale)) as f32 + 0.0" },
 
 	-- Exact quantized arithmetic, independent of the f32 graph contract.
 	{ label = "int8: signed values treated as unsigned", file = "quantized.rs",
