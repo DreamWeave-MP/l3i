@@ -163,8 +163,22 @@ itself, whose levels alternate between a body and a source:
 | 12 | 543 | 21,944,145 | 49,639 |
 | 54 | 2,433 | | 194,444 |
 
+Comments are text like any other. One inside an expression is written with that expression, and one
+in a construct's own punctuation by that construct, so the bound holds for them and only the two
+loops of a slice write one again. A comment in a key, a sink's destination or its offset used to be
+written by every construct around it too. With 1 KB of comment under `#(keyed[for y in xs => @, y])`
+nested in itself, in bytes lowered and copies of the comment:
+
+| Times | Source | Before | Copies | Now | Copies |
+|---:|---:|---:|---:|---:|---:|
+| 4 | 1,150 | 7,363 | 5 | 3,251 | 1 |
+| 16 | 1,486 | 26,000 | 17 | 9,552 | 1 |
+| 100 | 3,838 | 157,308 | 101 | 54,508 | 1 |
+| 100, over `xs[1:2]` | 4,338 | 282,935 | 112 | 176,023 | 8 |
+
 `tests/nesting.rs` holds every one of 36 places an expression can stand, inside every other, to the
-bound, and runs nested programs against the same programs written a function per level.
+bound, counts a comment in each of them, and runs nested programs against the same programs written
+a function per level. Those raise the same errors, on the same lines.
 
 ## Lowering time
 
@@ -186,12 +200,18 @@ to within 0.1%, or 1% for the tooling column of nested comprehensions.
 | slices chained 128 | 12,384 | 11,127 | -10.1% | 12,643 | 11,497 | -9.1% |
 | slice generators nested 3 | 14,581 | 14,417 | -1.1% | 5,933 | 5,845 | -1.5% |
 | patterns of 100 fields | 12,804 | 12,895 | +0.7% | 12,804 | 12,895 | +0.7% |
+| a slice, 60 filters, 30 generators | 16,767 | 16,609 | -0.9% | 16,996 | 16,805 | -1.1% |
+| a slice, 4,000 and 4,000 | 75,200 | 74,283 | -1.2% | 75,508 | 74,567 | -1.2% |
+| a comment in every gap | 6,299 | 6,282 | -0.3% | 6,622 | 6,601 | -0.3% |
 
-A pattern pays for one test each time text is appended.
+A pattern pays for one test each time text is appended. Whether a slice dispatches is asked once for
+its pipeline: asked at each generator, 4,000 and 4,000 clauses took 158,403.
 
 `examples/lowering_probe.rs` measures two builds against each other in time, in pairs, natively or on
-wasm, and compares what they write. On wasm, against main, 128 levels lower in 10% less time and
-no other row moves: the two that seemed to, over 20 pairs, measured 0.1% and 0.0% over 60.
+wasm, and compares what they write. Its times are of whole snapshots, which also parse the source
+and print the result, so they move less than these counts do. On wasm, against main, 128 levels
+lower in 10% less time and no other row moves: the two that seemed to, over 20 pairs, measured 0.1%
+and 0.0% over 60.
 
 Around a 60 KB body, at `afcb7e5`, in ms: the mean of 20 paired, interleaved runs, each the median of
 15 samples of 20 lowerings, with 95% margins. Node runs unpinned, as a page does.
