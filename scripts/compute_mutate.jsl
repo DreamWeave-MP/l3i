@@ -112,7 +112,7 @@ local mutations: { Mutation } = {
 	{ label = "numbers: elementwise: the logarithm's series regrouped", file = "math.rs",
 	  old = "2.0 * s + 2.0 * s * (z * series)", new = "2.0 * s * (1.0 + z * series)" },
 	{ label = "numbers: elementwise: gelu's cube multiplied from the right", file = "math.rs",
-	  old = "-2.0 * ROOT * (wide + 0.044_715 * (wide * wide * wide))", new = "-2.0 * ROOT * (wide + 0.044_715 * wide * wide * wide)" },
+	  old = "-2.0 * GELU_ROOT * (wide + 0.044_715 * (wide * wide * wide))", new = "-2.0 * GELU_ROOT * (wide + 0.044_715 * wide * wide * wide)" },
 	{ label = "numbers: elementwise: the sigmoid is one less its complement", file = "math.rs",
 	  old = "    1.0 / (1.0 + scale * (1.0 + tail))\n", new = "    1.0 - scale * (1.0 + tail) / (1.0 + scale * (1.0 + tail))\n" },
 	{ label = "numbers: rows: a reduction is not settled", file = "program.rs",

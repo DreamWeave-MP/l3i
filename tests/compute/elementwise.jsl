@@ -75,7 +75,7 @@ do
   program:runInto(kernels,values)
   for i=0,count-1 do
    local got,want=buffer.readf32(lowered,i*4),buffer.readf32(kernels,i*4)
-   assert((got~=got and want~=want) or buffer.readu32(lowered,i*4)==buffer.readu32(kernels,i*4),
+   assert(buffer.readu32(lowered,i*4)==buffer.readu32(kernels,i*4),
     `{name} of {buffer.readf32(values,i*4)}: {got}, not {want}`)
   end
  end
