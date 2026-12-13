@@ -10,7 +10,7 @@
 //! gives the same bits on every machine.
 use crate::Result;
 use crate::compute::error;
-use crate::compute::kernels::{ARITHMETIC_NAN, settled};
+use crate::compute::kernels::{ARITHMETIC_NAN, settle_floats};
 
 /// The longest row: a power of two, so that a call's scratch of `24·n` bytes stays at 24 MiB.
 pub const MAX_SAMPLES: usize = 1 << 20;
@@ -172,8 +172,9 @@ pub fn magnitudes(spectrum: &[f32], out: &mut [f32]) -> Result<()> {
     #[allow(clippy::cast_possible_truncation)] // One rounding to f32 is the contract.
     for ([re, im], magnitude) in pairs.iter().zip(out.iter_mut()) {
         let (re, im) = (f64::from(*re), f64::from(*im));
-        *magnitude = settled((re * re + im * im).sqrt() as f32);
+        *magnitude = (re * re + im * im).sqrt() as f32;
     }
+    settle_floats(out);
     Ok(())
 }
 
