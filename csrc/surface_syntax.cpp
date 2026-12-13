@@ -411,7 +411,11 @@ public:
             result += "local " + operations + "_table_move = table.move ";
             ++preludeStatements;
         }
+        const size_t first = result.size();
         range(result, {prefix, source.size()}, 0);
+        // The last declaration above ends in a name, which a chunk that begins with a parenthesis
+        // would call: a sink, or one of the source's own.
+        if (first < result.size() && result.text[first] == '(') result.text[first - 1] = ';';
     }
 
     size_t prelude() const { return preludeStatements; }

@@ -372,6 +372,20 @@ fn lowering_snapshots_are_unchanged() {
 }
 
 #[test]
+fn no_prelude_calls_what_follows_it() {
+    const HELD: &[&str] =
+        &["error", "typeof", "rawequal", "__l3i_data", "else nil", "buffer", "vector", "table.create", "table.move"];
+    for (name, source) in CORPUS {
+        for (mode, _) in MODES {
+            let text = lowering_snapshot(source, *mode).unwrap();
+            for held in HELD {
+                assert!(!text.contains(&format!(" = {held} (")), "{name}, {mode:?}: calls {held}\n{text}");
+            }
+        }
+    }
+}
+
+#[test]
 fn every_corpus_case_has_a_unique_name() {
     let mut names: Vec<&str> = CORPUS.iter().map(|(name, _)| *name).collect();
     names.sort_unstable();

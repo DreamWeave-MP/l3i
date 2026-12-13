@@ -91,6 +91,7 @@ mod analysis;
 #[cfg(feature = "audio")]
 mod audio;
 mod bits64;
+mod boundaries;
 #[cfg(feature = "bytes")]
 mod bytes;
 mod call;
