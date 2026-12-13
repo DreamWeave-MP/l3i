@@ -106,6 +106,7 @@ mod dialect;
 mod direct;
 #[cfg(feature = "dns")]
 mod dns;
+mod excellence;
 #[cfg(all(feature = "jit", feature = "syntax"))]
 mod export_inlining;
 mod exports;

@@ -1,0 +1,548 @@
+--!strict
+--[[
+  THE EXCELLENCE OF EXECUTION
+
+  Every extension in the l3i dialect, abused. Nothing here is advice. All of it is valid, all of it
+  is checked as it runs, and none of it should ever be copied into anything.
+
+  Luau's type checker accepts everything except the tower in section 3, which it calls "too complex".
+  It is right.
+]]
+
+layout Abyss = {
+  layout: u8,
+  match: i8,
+  when: u16,
+  sum: i16 @ 4,
+  into: u32,
+  range: i32,
+  first: f32,
+  any: f64,
+  keyed: f32x3,
+  raw: u32 @ 6, -- the same four bytes as `into`, because we can
+}
+
+type Point = { x: number, y: number }
+type Shape =
+  { kind: 'circle', r: number }
+  | { kind: 'square', side: number }
+  | { kind: 'line', length: number }
+
+local claims = 0
+
+-- Deep equality for arrays and scalars, recursing through a short-circuiting reducer.
+local function same(a: any, b: any): boolean
+  if type(a) ~= 'table' or type(b) ~= 'table' then return a == b end
+  return #a == #b and all[for i, value in enumerate(a) => same(value, b[i])]
+end
+
+local function claim(what: string, got: any, want: any)
+  claims += 1
+  if not same(got, want) then
+    error(`{what}: got {if type(got) == 'table' then table.concat([for x in got => tostring(x)], ' ') else got}`, 2)
+  end
+end
+
+local nothing: any = nil
+local function explode(): any error 'this was never supposed to run' end
+
+--------------------------------------------------------------------------------------------------
+-- 1. None of these words are reserved, so here they all are as parameters, in use as syntax.
+--------------------------------------------------------------------------------------------------
+
+local function Nobody(match: any, when: any, layout: any, sum: number, range: number, into: any, first: number, any: any, all: any, min: number, max: number, keyed: any, enumerate: any, zipStrict: any, zipShortest: any): any
+  match match
+  when when if any[for any in any => any == when] then
+    return sum[for sum in range(first, range) => sum * max]
+  when layout, keyed.keyed if not all[for all in all => all] then
+    return into(into)[for enumerate, zipStrict in enumerate(enumerate) if enumerate > min => zipStrict]
+  else
+    return [for zipShortest, zipStrict in zipStrict(zipShortest, zipStrict) => zipShortest .. zipStrict]
+  end
+end
+
+local function nobody(match: any): any
+  return Nobody(match, 'when', 'layout', 0, 4, { 9, 9, 9, 9 }, 1, { 'if', 'when' }, { true, false }, 1, 10, { keyed = 'keyed' }, { 'a', 'b', 'c' }, { 'x', 'y' }, { 'p', 'q' })
+end
+
+claim('a match on match when when', nobody 'when', 100)
+claim('into into', nobody 'layout', { 'b', 'c' })
+claim('the same arm by a dotted path', nobody 'keyed', { 'b', 'c' })
+claim('zip zips', nobody 'else', { 'px', 'qy' })
+
+--------------------------------------------------------------------------------------------------
+-- 2. Programs that should have been programs, as single expressions.
+--------------------------------------------------------------------------------------------------
+
+claim(
+  'primes',
+  [for n in range(2, 50) if not any[for d in range(2, n // 2) => n % d == 0] => n],
+  { 2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47 }
+)
+
+claim(
+  'pythagorean triples, perimeter by perimeter',
+  [for p in range(1, 40)
+    for a in range(1, p // 3)
+    for b in range(a, (p - a) // 2)
+    for c in { p - a - b }
+    if a * a + b * b == c * c
+    if any[for d in range(2, 3) => a % d == 0]
+    => `{a}-{b}-{c}`],
+  { '3-4-5', '6-8-10', '9-12-15', '8-15-17' }
+)
+
+-- Eight queens: each recursion is a comprehension over a comprehension over an `all`.
+local function queens(row: number): { { number } }
+  if row == 0 then return { {} } end
+
+  return [for board in queens(row - 1)
+    for column in range(1, 8)
+    if all[for r, c in enumerate(board) => c ~= column and math.abs(c - column) ~= row - r]
+    => [for r in range(1, row) => board[r] ?? column]]
+end
+
+claim('eight queens, all of them', #[for _ in queens(8) => 'a solution nobody keeps'], 92)
+
+-- Mandelbrot. The patterns are the complex numbers.
+local function escape({x, y}: Point, {x: cx, y: cy}: Point, fuel: number): number
+  if fuel == 0 or x * x + y * y > 4 then return fuel end
+  return escape({ x = x * x - y * y + cx, y = 2 * x * y + cy }, { x = cx, y = cy }, fuel - 1)
+end
+
+local mandelbrot = table.concat(
+  [for {y} in [for row in range(-5, 5) => { y = row / 4 }]
+    => table.concat([for {x} in [for column in range(-34, 12) => { x = column / 16 }]
+      for fuel in { escape({ x = 0, y = 0 }, { x = x, y = y }, 40) }
+      => string.sub(' .:-=+*%@', 9 - fuel // 5, 9 - fuel // 5) ?? '?'])],
+  '\n'
+)
+
+print(mandelbrot)
+claim('the set is its own reflection', string.split(mandelbrot, '\n'), [for i in range(11, 1, -1) => string.split(mandelbrot, '\n')[i]])
+
+-- Life, on a torus, in a buffer, one generation per sink.
+local Side = 8
+
+local function generation(world: buffer): buffer
+  return (into(buffer.create(Side * Side), 'u8')[for row in range(0, Side - 1)
+    for column in range(0, Side - 1)
+    for near in {
+      sum[for down in range(-1, 1)
+        for across in range(-1, 1)
+        if down ~= 0 or across ~= 0
+        => buffer.readu8(world, (row + down) % Side * Side + (column + across) % Side)],
+    }
+    => if near == 3 or near == 2 and buffer.readu8(world, row * Side + column) == 1 then 1 else 0])
+end
+
+local function cells(world: buffer): { number }
+  return [for i, alive in enumerate([for byte in world[1:64] => byte]) if alive == 1 => i]
+end
+
+local glider = buffer.create(64)
+
+for _, cell in { 2, 11, 17, 18, 19 } do
+  buffer.writeu8(glider, cell - 1, 1)
+end
+
+claim('a glider glides', cells(generation(generation(generation(generation(glider))))), [for cell in cells(glider) => cell + 9])
+
+--------------------------------------------------------------------------------------------------
+-- 3. Depth.
+--------------------------------------------------------------------------------------------------
+
+-- A tower that counts its own floors. 128 is as deep as the language goes; 129 is a diagnostic.
+claim(
+  'the tower',
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 +
+  sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1 + sum[for _ in range(1, 1) => 1]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]],
+  128
+)
+
+-- Every level doubles for tables and buffers, alternating a body and a source. Six
+-- levels once lowered to half a megabyte, and now to 45 KB. Compilers without that fix are why there
+-- are not sixty.
+local ones = { 1 }
+local bodies = [for a in ones[1:1] => [for b in ([for a in ones[1:1] => [for b in ([for a in ones[1:1] => [for b in ([for a in ones[1:1] => [for b in ([for a in ones[1:1] => [for b in ([for a in ones[1:1] => [for b in ({ 1 })[1:1] => b]])[1:1] => b]])[1:1] => b]])[1:1] => b]])[1:1] => b]])[1:1] => b]]
+
+claim('exponential output is heresy', bodies, { { { { { { { 1 } } } } } } })
+
+-- Four representations deep, where the outer loops are shared, and nobody knows what is a buffer.
+local either: { any } = { { 1, 2, 3 }, buffer.fromstring '\1\2\3' }
+claim(
+  'tables and buffers, every way round',
+  [for a in either for b in either for c in either for d in either
+    => sum[for w in a[1:2] => sum[for x in b[2:3] => max[for y in c[1:w] => min[for z in d[y:3] => w * x * y * z]]]]],
+  [for _ in range(1, 16) => 45]
+)
+
+--------------------------------------------------------------------------------------------------
+-- 4. Record patterns.
+--------------------------------------------------------------------------------------------------
+
+local reads = {}
+local spy: any = setmetatable({}, {
+  __index = function(self: any, key: string): any
+    table.insert(reads, key)
+    return self
+  end,
+})
+
+do
+  local {the: {quick: {brown: {fox: {jumps: {over: {the: {lazy: {dog: {}}}}}}}}}} = spy
+  local {} = spy
+  claim('a pattern that binds nothing at all, at length', reads, { 'the', 'quick', 'brown', 'fox', 'jumps', 'over', 'the', 'lazy', 'dog' })
+end
+
+do
+  local x = 10
+  local {x, y}: Point = { x = x + 1, y = x }
+  local {x: y, y: x} = { x = x, y = y }
+  claim('swapped, shadowed and swapped', { x, y }, { 10, 11 })
+end
+
+local function tangle({a: {b: {c}}, d}: any, {c: e, d: {a: f}}: any, ...: any): any
+  local {length: g} = { length = select('#', ...) }
+  return sum[for {n} in [for value in { c, d, e, f, g, ... } => { n = value }] => n]
+end
+
+claim('patterns all the way down', tangle({ a = { b = { c = 1 } }, d = 2 }, { c = 4, d = { a = 8 } }, 16, 32), 1 + 2 + 4 + 8 + 2 + 16 + 32)
+claim(
+  'patterns in every slot a zip has',
+  [for {p: {q}}, {q: r}, s in zipShortest({ { p = { q = 1 } }, { p = { q = 2 } } }, { { q = 10 }, { q = 20 }, { q = 30 } }, range and { 100, 200, 300 } or { 100, 200, 300 }) => q + r + s],
+  { 111, 222 }
+)
+
+--------------------------------------------------------------------------------------------------
+-- 5. `else`, where no `else` has gone before.
+--------------------------------------------------------------------------------------------------
+
+local function gauntlet(limit: number): (string, number?)
+  local steps = 0
+
+  while true do
+    steps += 1
+    local early = if steps > limit then nil else steps else break end
+    local odd = if early % 2 == 1 then early else nil else continue end
+    local small, why = if odd < 7 then odd else nil, 'too big' else return why, steps end
+    local _ = small ?? explode()
+  end
+
+  local verdict = nothing?.verdict else return 'fell off the end', steps end
+  return verdict, nil
+end
+
+claim('three ways out of a loop', { gauntlet(100) }, { 'too big', 7 } :: { any })
+claim('and the one after it', { gauntlet(4) }, { 'fell off the end', 5 } :: { any })
+
+--------------------------------------------------------------------------------------------------
+-- 6. Nil.
+--------------------------------------------------------------------------------------------------
+
+claim('a chain that calls nothing', nothing?.a.b.c(explode(), explode())[explode()]:d(explode()) ?? 'nothing', 'nothing')
+claim('false is not nil', { false ?? explode(), nothing ?? false }, { false, false })
+claim('ten nothings', nothing ?? nothing?.a ?? nothing?['b'] ?? nothing?:c() ?? nothing?.d.e ?? nothing?[explode()] ?? nothing?:f(explode()) ?? (nothing)?.g ?? nothing?.h?.i?.j ?? 10, 10)
+
+do
+  local trace = {}
+  local function at(name: string, value: any): any
+    table.insert(trace, name)
+    return value
+  end
+  local box: any = {}
+
+  at('table', box)[at('key', 'k')] ??= at('value', { deep = {} })
+  at('table', box)[at('key', 'k')] ??= at('never', 'never')
+  box.k.deep[#trace] ??= [for name in trace if name ~= 'never' => name]
+  claim('evaluated once each, the second time not at all', box.k.deep[5], { 'table', 'key', 'value', 'table', 'key' })
+
+  local rows: any = { xs = { 1, 2, 3, 4 } }
+  claim('a slice on the end of a question', rows?.xs[2:3], { 2, 3 })
+  claim('and on the end of no answer', nothing?.xs[2:3] ?? 'none', 'none')
+end
+
+--------------------------------------------------------------------------------------------------
+-- 7. `match`, including matches.
+--------------------------------------------------------------------------------------------------
+
+local Kind = { Pair = 'pair', Deep = { Er = { Still = 'still' } } }
+
+local function describe(thing: any): string
+  match thing
+  when nil then
+    return 'nil'
+  when true, false if thing then
+    return 'yes'
+  when false then
+    return 'no'
+  when 0, 0x10, 0b11, 1_000 if thing > 0 and first[for n in { 3, 16, 1000 } if n == thing => true] then
+    return 'a number I know'
+  when Kind.Pair, Kind.Deep.Er.Still then
+    match #thing when 4 then return 'pair' when 5 then return 'still' else explode() end
+  else
+    match typeof(thing)
+    when 'table' if any[for x in thing => x == thing[1]] then
+      return `[{table.concat([for x in thing => describe(x)], ', ')}]`
+    when 'number', 'string' then
+      return `the {typeof(thing)} {thing}`
+    else
+      return 'a mystery'
+    end
+  end
+
+  return 'unreachable'
+end
+
+claim(
+  'describe',
+  describe({ true, false, 16, 0, 'pair', 'still', { 3, { 'x' } }, {} } :: { any }),
+  '[yes, no, a number I know, the number 0, pair, still, [a number I know, [the string x]], a mystery]'
+)
+claim('describe nothing', describe(nil), 'nil')
+
+-- No `else`: the checker knows there are three.
+local function area(shape: Shape): number
+  match shape.kind
+  when 'circle' then return 3 * shape.r * shape.r
+  when 'square' then return shape.side * shape.side
+  when 'line' then return 0
+  end
+end
+
+local Shapes: { Shape } = { { kind = 'circle', r = 1 }, { kind = 'square', side = 2 }, { kind = 'line', length = 9 } }
+claim('areas', [for shape in Shapes => area(shape)], { 3, 4, 0 })
+
+--------------------------------------------------------------------------------------------------
+-- 8. Slices.
+--------------------------------------------------------------------------------------------------
+
+local digits = [for i in range(0x1, 0b1010) => i]
+local mixed: { { [string | number]: string | number } } = [for i in digits[1:2] => { i, 'a' }]
+claim('an annotation the projection could never have earned', mixed, { { 1, 'a' }, { 2, 'a' } } :: { any })
+
+local function low(): number return 2 end
+local function high(): number return 4 end
+
+claim('slices of slices of slices', digits[1:9][2:8][low():5][(low()):(high())][1:0x2], { 4, 5 })
+claim('clamped from far away', { #digits[-1_000:1_000], #digits[7:3], #digits[11:99] }, { 10, 0, 0 })
+claim('a slice indexed by a slice', digits[digits[3:3][1]:(digits[5:5][1])], { 3, 4, 5 })
+claim('bytes', { buffer.tostring((buffer.fromstring 'excellence')[3:6]) }, { 'cell' })
+
+do
+  local total = 0
+  for i, digit in digits[2:4] do
+    total += i * digit
+  end
+  claim('a slice at the head of a for', total, 2 + 6 + 12)
+end
+
+--------------------------------------------------------------------------------------------------
+-- 9. Sinks, as statements, as expressions, and as each other's destinations.
+--------------------------------------------------------------------------------------------------
+
+do
+  local spare = { 7, 7, 7, 7, 7, 7 }
+  into(spare)[for x in digits if x > 8 => x]
+  claim('a sink empties what it does not fill', spare, { 9, 10 })
+  claim(
+    'a sink into a sink into a sink',
+    into(into(into(spare)[for x in digits => x])[for x in digits[1:3] => x * 2])[for x in digits[4:5] => x * 3],
+    { 12, 15 }
+  )
+
+  local packed = buffer.create(64)
+  local _, written = into(packed, 'f32@16+4', #[for _ in range(1, 8) => true] * 2)[for i, x in enumerate(digits[1:3]) => i * x]
+  claim('every third field of nobody asked', [for v in packed[2:4, 'f32@16+4'] => v], { 1, 4, 9 })
+  claim('and it says how many', written, 3)
+  claim('read back as a slice of a slice', sum[for v in packed[2:4, 'f32@16+4'][2:3, 'f32'] => v], 13)
+end
+
+--------------------------------------------------------------------------------------------------
+-- 10. Layouts. `Abyss` overlaps itself and its fields are all keywords.
+--------------------------------------------------------------------------------------------------
+
+do
+  local memory = buffer.create(Abyss.size * 3)
+  local asked = 0
+  local function summon(): buffer
+    asked += 1
+    return memory
+  end
+  -- A vector is whatever has a `writef32x3`.
+  local impostor = {
+    writef32x3 = function(_: any, target: buffer, offset: number)
+      into(target, 'f32', offset)[for i in range(1, 3) => i * 11]
+    end,
+  }
+
+  for slot in digits[1:3] do
+    memory[Abyss @ (slot - 1) * Abyss.size] = {
+      layout = slot,
+      match = -slot,
+      when = #[for _ in digits => slot],
+      sum = sum[for x in digits[1:slot] => x],
+      into = 0xFFFF_FFFF,
+      range = min[for x in digits => -x],
+      first = first[for x in digits if x > slot => x],
+      any = if any[for x in digits => x > 9] then 0.1 else 0,
+      keyed = impostor :: any,
+    }
+    memory[Abyss.sum @ (slot - 1) * Abyss.size] *= -1
+  end
+
+  local {layout, match, when, sum: total, into: before, range, first, any: tenth, raw} = memory[Abyss @ 2 * Abyss.size]
+  claim('read a keyword', { layout, match, when, total, before, range, first, tenth, raw }, { 3, -3, 10, -6, 0xFFFF_FFFF, -10, 4, 0.1, 0xFFFF_FFFF })
+
+  summon()[Abyss.raw @ asked * Abyss.size] -= 0xFFFF_FFFE
+  claim('two names for four bytes', { memory[Abyss.into @ Abyss.size], asked }, { 1, 1 })
+
+  local depths = memory[Abyss.keyed @ Abyss.size]
+  claim('the impostor wrote a vector', { depths.x, depths.y, depths.z }, { 11, 22, 33 })
+  claim('a layout read as a typed slice', [for v in memory[1:3, 'u32@38+6'] => v], { 0xFFFF_FFFF, 1, 0xFFFF_FFFF })
+end
+
+--------------------------------------------------------------------------------------------------
+-- 11. The data plane, or the loop it would have been: the answers may not differ.
+--------------------------------------------------------------------------------------------------
+
+do
+  local bytes = (into(buffer.create(256), 'u8')[for i in range(0, 255) => i * 167 % 256])
+  local from, to, limit = 9, 200, 127
+  local plain = [for b in bytes[from:to] => b]
+  claim('reduced from bytes and from a table', {
+    sum[for b in bytes[from:to] => b], #[for b in bytes[from:to] => b], #[for b in bytes[from:to] if b > limit => b],
+    sum[for b in bytes[from:to] if b >= limit => b], min[for b in bytes[from:to] if b ~= 0 => b], max[for b in bytes[from:to] => b],
+    any[for b in bytes[from:to] => b > 254], all[for b in bytes[from:to] => b <= limit],
+  }, {
+    sum[for b in plain => b], #[for b in plain => b], #[for b in plain if b > limit => b],
+    sum[for b in plain if b >= limit => b], min[for b in plain if b ~= 0 => b], max[for b in plain => b],
+    any[for b in plain => b > 254], all[for b in plain => b <= limit],
+  } :: { any })
+
+  local singles = (into(buffer.create(256), 'f32')[for b in bytes[1:64] => b / 4])
+  local scaled = (into(buffer.create(256), 'f32')[for v in singles[1:64, 'f32'] => v * 4])
+  claim('scaled there and back', [for v in scaled[1:64, 'f32'] => v], [for b in bytes[1:64] => b])
+end
+
+--------------------------------------------------------------------------------------------------
+-- 12. Everything it refuses to do, politely, in alphabetical order of regret.
+--------------------------------------------------------------------------------------------------
+
+local sparse: any = setmetatable({}, { __len = function() return 3 end })
+local Refusals: { { says: string, to: () -> ...any } } = {
+  { says = 'L3i comprehension projection produced nil', to = function() return [for _ in digits => nothing] end },
+  { says = 'L3i comprehension projection produced nil', to = function() return [for hole in sparse => hole] end },
+  { says = 'L3i comprehension projection produced nil', to = function() return keyed[for x in digits => x, nothing] end },
+  { says = 'JSL keyed reducer produced a nil key', to = function() return keyed[for x in digits => nothing, x] end },
+  { says = 'JSL min reducer received no elements', to = function() return min[for x in digits if x < 1 => x] end },
+  { says = 'JSL max reducer received no elements', to = function() return max[for x in digits if x > 10 => x] end },
+  { says = 'JSL first reducer received no elements', to = function() return first[for x in digits[7:3] => x] end },
+  { says = 'JSL range step must not be zero', to = function() return [for i in range(1, 2, low() - low()) => i] end },
+  { says = 'JSL zipStrict inputs must have equal lengths', to = function() return [for a, b in zipStrict(digits, { 1 }) => a + b] end },
+  { says = 'JSL sink destination must be a table', to = function() return into(nothing)[for x in digits => x] end },
+  { says = 'JSL sink destination must not be a pipeline source', to = function() return into(digits)[for x in digits => x] end },
+  { says = 'JSL sink buffer destination is full', to = function() return into(buffer.create(3), 'u16')[for x in digits => x] end },
+  { says = 'JSL typed slice source must be a buffer', to = function() return (digits :: any)[1:2, 'u8'] end },
+  { says = 'JSL match had no matching case', to = function() return area({ kind = 'blob' } :: any) end },
+  {
+    says = 'JSL local-else handler must leave the scope',
+    to = function()
+      local door = nothing else tostring 'stays' end
+      return door
+    end,
+  },
+}
+
+claim(
+  'every refusal is the documented one',
+  [for {says, to} in Refusals
+    -- Each of these exists to throw.
+    for outcome in { { pcall(to) } :: { any } }
+    if outcome[1] or not string.find(tostring(outcome[2]), says, 1, true)
+    => `{says}, not {outcome[2]}`],
+  {}
+)
+
+--------------------------------------------------------------------------------------------------
+-- 13. All of it at once: a machine for another language, whose program is written by a
+-- comprehension, whose registers are a layout, and whose brackets find each other with reducers.
+--------------------------------------------------------------------------------------------------
+
+layout Machine = { counter: u32, head: u32 }
+
+local function execute(program: string): string
+  local ops = [for byte in (buffer.fromstring(program))[1:#program] => string.char(byte)]
+  local weigh = { ['['] = 1, [']'] = -1 } :: { [string]: number }
+  local partner = keyed[for i, op in enumerate(ops)
+    if weigh[op]
+    => i, first[for j in range(i, if op == '[' then #ops else 1, weigh[op] ?? 1)
+      if sum --[[ of the brackets between, which is none of them ]] [for k in range(math.min(i, j), math.max(i, j)) => weigh[ops[k]] ?? 0] == 0
+      => j]]
+
+  local machine = buffer.create(Machine.size)
+  local tape: { [number]: number } = {}
+  local said: { number } = {}
+
+  while true do
+    machine[Machine.counter @ 0] += 1
+
+    local {counter, head} = machine[Machine @ 0]
+    local op = ops[counter] else return table.concat([for byte in said => string.char(byte)]) end
+
+    tape[head] ??= 0
+
+    match op
+    when '>' then machine[Machine.head @ 0] += 1
+    when '<' then machine[Machine.head @ 0] -= 1
+    when '+' then tape[head] += 1
+    when '-' then tape[head] -= 1
+    when '.' then said[# [for _ in said => true] + 1] = tape[head]
+    when '[' if tape[head] == 0 then machine[Machine @ 0] = { counter = partner[counter] }
+    when ']' if tape[head] ~= 0 then machine[Machine @ 0] = { counter = partner[counter] }
+    when '[', ']' then continue
+    else return explode()
+    end
+  end
+end
+
+local function program(words: string): string
+  return table.concat([for byte in (buffer.fromstring(words))[1:#words]
+    => `{string.rep('+', byte // 10)}[>++++++++++<-]>{string.rep('+', byte % 10)}.[-]<`])
+end
+
+local words = execute(program 'THE EXCELLENCE OF EXECUTION')
+claim('it says the words', words, 'THE EXCELLENCE OF EXECUTION')
+print(`{words}: {claims} claims, all true`)
+
+export local {words: proclamation, claims: {total}} = { words = words, claims = { total = claims } }
