@@ -830,6 +830,13 @@ std::string dumpImpl(std::string_view source, bool recovery, bool fuseLength, bo
                     dumpPattern(out, pattern);
                 }
         }
+        if (!site.sink.empty())
+        {
+            out += "\n--sink";
+            dumpRange(out, "destination", site.sink);
+            if (!site.sinkOffset.empty())
+                dumpRange(out, "offset", site.sinkOffset);
+        }
     }
     for (size_t k = 0; k < lowered.localSites.size(); ++k)
     {

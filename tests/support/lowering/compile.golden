@@ -2517,6 +2517,7 @@ local __l3i_comp_38_error = error local __l3i_comp_38_typeof = typeof local __l3
 --segment 974 1125 37 38 synthetic
 --site 0 call=153,1125 projection=762,767
 --clause binding=689,690 expression=400,402
+--sink destination=192,195
 ==== sink_filtered
 return into(out)[for x in xs if p(x) => f(x)]
 ----
@@ -2543,6 +2544,7 @@ local __l3i_comp_45_error = error local __l3i_comp_45_typeof = typeof local __l3
 --site 0 call=153,1141 projection=775,779
 --clause binding=689,690 expression=400,402
 --clause binding=153,153 expression=737,741
+--sink destination=192,195
 ==== sink_range
 into(out)[for i in range(1, n) => i]
 ----
@@ -2566,6 +2568,7 @@ local __l3i_comp_36_error = error local __l3i_comp_36_typeof = typeof local __l3
 --segment 737 882 35 36 synthetic
 --site 0 call=146,882 projection=660,661
 --clause binding=567,568 expression=146,146 range=412,413 range=441,442
+--sink destination=184,187
 ==== sink_slice
 into(out)[for x in xs[a:b] => x]
 ----
@@ -2601,6 +2604,7 @@ local __l3i_comp_32_error = error local __l3i_comp_32_typeof = typeof local __l3
 --segment 2478 2627 31 32 synthetic
 --site 0 call=146,2627 projection=2275,2276
 --clause binding=1813,1814 binding=2205,2206 expression=146,146 sliceSource=388,390 sliceFirst=421,422 sliceLast=452,453
+--sink destination=184,187
 ==== sink_zip
 into(out)[for a, b in zipShortest(xs, ys) => a + b]
 ----
@@ -2626,6 +2630,7 @@ local __l3i_comp_51_error = error local __l3i_comp_51_typeof = typeof local __l3
 --segment 1368 1513 50 51 synthetic
 --site 0 call=146,1513 projection=1161,1166
 --clause binding=1046,1047 binding=1049,1050 expression=146,146 zip=389,391 zip=622,624
+--sink destination=184,187
 ==== sink_enumerate
 into(out)[for i, v in enumerate(xs) => i * v]
 ----
@@ -2649,6 +2654,7 @@ local __l3i_comp_45_error = error local __l3i_comp_45_typeof = typeof local __l3
 --segment 969 1114 44 45 synthetic
 --site 0 call=146,1114 projection=762,767
 --clause binding=670,671 binding=673,674 expression=388,390
+--sink destination=184,187
 ==== sink_nested
 into(out)[for x in xs for y in x.items if y.ok => y]
 ----
@@ -2680,6 +2686,7 @@ local __l3i_comp_52_error = error local __l3i_comp_52_typeof = typeof local __l3
 --clause binding=670,671 expression=413,415
 --clause binding=1003,1004 expression=741,748
 --clause binding=146,146 expression=1049,1053
+--sink destination=184,187
 ==== sink_destination_expression
 into(scratch.buffers[kind] or make())[for x in xs => x]
 ----
@@ -2701,6 +2708,7 @@ local __l3i_comp_55_error = error local __l3i_comp_55_typeof = typeof local __l3
 --segment 991 1142 54 55 synthetic
 --site 0 call=146,1142 projection=783,784
 --clause binding=710,711 expression=421,423
+--sink destination=185,216
 ==== sink_destination_with_comprehension
 into([for i in range(1, n) => 0])[for x in xs => x]
 ----
@@ -2734,6 +2742,7 @@ local __l3i_comp_51_error = error local __l3i_comp_51_typeof = typeof local __l3
 --clause binding=432,433 expression=185,185 range=277,278 range=306,307
 --site 1 call=146,1561 projection=1202,1203
 --clause binding=1129,1130 expression=840,842
+--sink destination=185,635
 ==== sink_inside_comprehension
 return [for row in rows => into(row.out)[for x in row => x]]
 ----
@@ -2764,6 +2773,7 @@ local __l3i_comp_60_error = error local __l3i_comp_60_typeof = typeof local __l3
 --segment 1541 1575 59 60 synthetic
 --site 1 call=510,1483 projection=1124,1125
 --clause binding=1051,1052 expression=761,764
+--sink destination=549,556
 --site 0 call=201,1575 projection=510,1483
 --clause binding=438,441 expression=241,245
 ==== sink_length
@@ -2788,6 +2798,7 @@ local __l3i_comp_35_error = error local __l3i_comp_35_typeof = typeof local __l3
 --segment 971 1122 34 35 synthetic
 --site 0 call=154,1122 projection=763,764
 --clause binding=690,691 expression=401,403
+--sink destination=193,196
 ==== sink_buffer
 return into(out, "f32")[for x in xs if x > 0 => x * 2]
 ----
@@ -2815,6 +2826,7 @@ local __l3i_comp_54_error = error local __l3i_comp_54_typeof = typeof local __l3
 --site 0 call=153,1521 projection=1050,1055
 --clause binding=963,964 expression=674,676
 --clause binding=153,153 expression=1011,1016
+--sink destination=192,195
 ==== sink_buffer_offset
 local written = into(out, "u8", 4)[for x in xs => x]
 ----
@@ -2840,6 +2852,7 @@ local __l3i_comp_52_error = error local __l3i_comp_52_typeof = typeof local __l3
 --segment 1454 1507 51 52 synthetic
 --site 0 call=162,1507 projection=1045,1046
 --clause binding=972,973 expression=683,685
+--sink destination=201,204 offset=444,445
 ==== sink_buffer_strided
 into(bodies, "f32@16", 8)[for v in velocities => v]
 ----
@@ -2864,6 +2877,7 @@ local __l3i_comp_51_error = error local __l3i_comp_51_typeof = typeof local __l3
 --segment 1452 1505 50 51 synthetic
 --site 0 call=146,1505 projection=1040,1041
 --clause binding=967,968 expression=670,680
+--sink destination=185,191 offset=431,432
 ==== sink_buffer_from_slice
 return into(out, "i32")[for x in src[a:b] => x]
 ----
@@ -2901,6 +2915,7 @@ local __l3i_comp_47_error = error local __l3i_comp_47_typeof = typeof local __l3
 --segment 3223 3280 46 47 synthetic
 --site 0 call=153,3280 projection=2813,2814
 --clause binding=2135,2136 binding=2740,2741 expression=153,153 sliceSource=674,677 sliceFirst=709,710 sliceLast=741,742
+--sink destination=192,195
 ==== sink_buffer_scaled
 into(out, "f32@16", 8)[for v in src[a:b, "f32@16+4"] => v * 2]
 ----
@@ -2932,6 +2947,7 @@ local __l3i_comp_62_error = error local __l3i_comp_62_typeof = typeof local __l3
 --segment 2682 2739 61 62 synthetic
 --site 0 call=184,2739 projection=2393,2398
 --clause binding=2275,2276 expression=184,184 sliceSource=705,708 sliceFirst=740,741 sliceLast=772,773
+--sink destination=223,226 offset=466,467
 ==== sink_buffer_scaled_by_local
 local k = 2 into(out, "f64")[for v in src[a:b, "f64"] => v * k]
 ----
@@ -2962,6 +2978,7 @@ local __l3i_comp_63_error = error local __l3i_comp_63_typeof = typeof local __l3
 --segment 2846 2903 62 63 synthetic
 --site 0 call=197,2903 projection=2432,2437
 --clause binding=2319,2320 expression=196,196 sliceSource=718,721 sliceFirst=753,754 sliceLast=785,786
+--sink destination=236,239
 ==== sink_buffer_scaled_by_global
 into(out, "f64")[for v in src[a:b, "f64"] => v * k]
 ----
@@ -2991,6 +3008,7 @@ local __l3i_comp_51_error = error local __l3i_comp_51_typeof = typeof local __l3
 --segment 2415 2468 50 51 synthetic
 --site 0 call=146,2468 projection=2001,2006
 --clause binding=1888,1889 expression=146,146 sliceSource=667,670 sliceFirst=702,703 sliceLast=734,735
+--sink destination=185,188
 ==== sink_buffer_bad_kind
 return into(out, "f16")[for x in xs => x]
 ----
@@ -3042,6 +3060,7 @@ local __l3i_comp_26_into = out if __l3i_comp_44_typeof(__l3i_comp_26_into) ~= "t
 --segment 979 1130 43 44 synthetic
 --site 0 call=153,1130 projection=771,772
 --clause binding=698,699 expression=409,411
+--sink destination=201,204
 ==== sink_after_statement
 local function fill(xs)
     prepare()
@@ -3071,6 +3090,7 @@ end
 --segment 1157 1161 69 73 copied
 --site 0 call=189,1157 projection=798,799
 --clause binding=725,726 expression=436,438
+--sink destination=228,231
 ==== sink_opens_function_body
 local function fill(xs)
     into(out)[for x in xs => x]
@@ -3098,6 +3118,7 @@ end
 --segment 1142 1146 55 59 copied
 --site 0 call=174,1142 projection=783,784
 --clause binding=710,711 expression=421,423
+--sink destination=213,216
 ==== sink_opens_typed_function_body
 local function fill(xs: {number}): {number}
     into(out)[for x in xs => x]
@@ -3127,6 +3148,7 @@ end
 --segment 1162 1181 75 94 copied
 --site 0 call=194,1162 projection=803,804
 --clause binding=730,731 expression=441,443
+--sink destination=233,236
 ==== sink_opens_pack_typed_function_body
 return function<T>(xs: {T}): (number, {T}?)
     into(out, "f32")[for x in xs => x]
@@ -3157,6 +3179,7 @@ end
 --segment 1554 1576 82 104 copied
 --site 0 call=198,1554 projection=1088,1089
 --clause binding=1015,1016 expression=724,726
+--sink destination=237,240
 ==== sink_after_statement_in_typed_function_body
 function M.fill(xs): number
     prepare()
@@ -3188,6 +3211,7 @@ end
 --segment 1161 1181 73 93 copied
 --site 0 call=193,1161 projection=802,803
 --clause binding=729,730 expression=440,442
+--sink destination=232,235
 ==== member_into_is_not_a_sink
 return t.into(out)[for x in xs => x]
 ----
