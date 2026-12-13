@@ -35,6 +35,7 @@ mod adversarial;
 mod audit;
 #[cfg(all(test, feature = "compute-testing"))]
 mod batched;
+#[cfg(all(test, feature = "compute-testing"))]
 mod conformance;
 #[cfg(all(test, feature = "compute-testing"))]
 mod elementwise;
