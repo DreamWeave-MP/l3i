@@ -241,10 +241,10 @@ type Part = fn(&[Expr; 3]) -> crate::Result<Expr>;
 #[allow(clippy::too_many_lines)] // One line for each row of the specification's table.
 fn a_gradient_has_the_bits_of_the_operations_the_specification_names() {
     fn one(like: &Expr) -> Expr {
-        Expr::constant(1.0, like.0.lease.domain.clone()).unwrap()
+        Expr::constant(1.0, like.domain()).unwrap()
     }
     fn zero(like: &Expr) -> Expr {
-        Expr::constant(0.0, like.0.lease.domain.clone()).unwrap()
+        Expr::constant(0.0, like.domain()).unwrap()
     }
     fn less(a: &Expr, b: &Expr) -> crate::Result<Expr> {
         a.pair(Pair::Sub, b)
@@ -439,7 +439,7 @@ fn a_gradient_has_the_bits_of_the_operations_the_specification_names() {
             },
         ),
     ];
-    let domain = Domain::new(256, 1 << 14);
+    let domain = domain();
     let s = [slot(0, 4, 5, &domain), slot(1, 4, 5, &domain), slot(2, 4, 5, &domain)];
     let finite = |seed| mixed(20, seed).iter().map(|value| value * 0.3).collect::<Vec<f32>>();
     // Rows of ordinary values, then each value with a special meaning in each operand, two rows of them

@@ -215,6 +215,11 @@ impl Expr {
         }
         Ok(Self(Arc::new(Node { shape, op, depth, lease: Lease::acquire(domain, false)? })))
     }
+    /// The domain this was made in, for a test that makes more of one.
+    #[cfg(all(test, feature = "compute-testing"))]
+    pub(super) fn domain(&self) -> Arc<Domain> {
+        self.0.lease.domain.clone()
+    }
     /// The shape of this value.
     #[must_use]
     pub fn shape(&self) -> Shape {

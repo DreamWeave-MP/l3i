@@ -145,6 +145,15 @@ local mutations: { Mutation } = {
 	  old = "stages.iter().map(|stage| !stage.emits.is_empty()).collect();\n        for stage in &stages {", new = "(0..stages.len()).map(|at| at == last).collect();\n        for stage in &stages {" },
 	{ label = "numbers: outputs: a small program settles after it copies", file = "program.rs",
 	  old = "            if step.settles {\n                kernels::settle(target.as_chunks_mut::<4>().0);\n            }\n            if let Some(at) = step.to {", new = "            if step.settles && step.copies.is_empty() {\n                kernels::settle(target.as_chunks_mut::<4>().0);\n            }\n            if let Some(at) = step.to {" },
+	-- The same slopes, rounded otherwise than the specification says.
+	{ label = "numbers: gradient: div works its quotient of the adjoint first", file = "graph/gradient.rs",
+	  old = "g.mul(y)?.pair(Pair::Div, b)?.scale(-1.0)", new = "g.pair(Pair::Div, b)?.mul(y)?.scale(-1.0)" },
+	{ label = "numbers: gradient: rsqrt cubes first", file = "graph/gradient.rs",
+	  old = "g.mul(y)?.mul(y)?.mul(y)?.scale(-0.5)", new = "g.mul(&y.mul(y)?.mul(y)?)?.scale(-0.5)" },
+	{ label = "numbers: gradient: sigmoid works its slope first", file = "graph/gradient.rs",
+	  old = "g.mul(y)?.mul(&one.pair(Pair::Sub, y)?)", new = "g.mul(&y.mul(&one.pair(Pair::Sub, y)?)?)" },
+	{ label = "numbers: gradient: maxRows shares before it takes", file = "graph/gradient.rs",
+	  old = "g.mul(&taken)?.pair(Pair::Div, &taken.sum_rows()?)", new = "g.pair(Pair::Div, &taken.sum_rows()?)?.mul(&taken)" },
 
 	-- Exact quantized arithmetic, independent of the f32 graph contract.
 	{ label = "int8: signed values treated as unsigned", file = "quantized.rs",
