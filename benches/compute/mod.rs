@@ -906,7 +906,7 @@ pub fn softmax_strategies() {
 }
 
 pub fn reductions() {
-    use l3i::compute::reduction::{normalize, softmax, sum};
+    use l3i::compute::reduction::{normalize, softmax, softmax_scratch, sum};
     println!("\n# Row kernels: preallocated, accurate normalization, ordered f32 sum");
     for n in [1, 16, 1024, 65_536, 1_048_576] {
         let values: Vec<f32> = (0..n).map(|i| (i % 127) as f32 * 0.125 - 8.0).collect();
@@ -930,7 +930,7 @@ pub fn reductions() {
         row("accurate_softmax_program", n, || {
             softmax_plan.run_into(black_box(&[tensor.borrow()]), black_box(&mut softmax_bytes), &budget).unwrap();
         });
-        let mut exponentials = vec![0.0; n];
+        let mut exponentials = vec![0.0; softmax_scratch(n)];
         row("accurate_softmax_kernel", n, || {
             softmax(black_box(&values), black_box(&mut out), black_box(&mut exponentials));
         });
