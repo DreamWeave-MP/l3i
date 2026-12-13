@@ -1,0 +1,202 @@
+//! Constructs inside constructs, every way they go: the lowered text grows linearly with the
+//! source, and a nested program does what the same program does with each level in a function of
+//! its own, where nothing nests.
+
+use std::fmt::Write as _;
+
+use l3i::Runtime;
+use l3i::source::{LoweringMode, lowering_snapshot};
+
+/// Every place an expression can stand inside a construct: `@` is where.
+const PLACES: &[(&str, &str)] = &[
+    ("slice projection", "[for a in xs[1:1] => @]"),
+    ("slice source", "[for a in (@)[1:1] => a]"),
+    ("slice first bound", "[for a in xs[(#(@)):2] => a]"),
+    ("slice last bound", "[for a in xs[1:(#(@))] => a]"),
+    ("slice filter", "[for a in xs[1:1] if @ => a]"),
+    ("typed projection", "[for a in bs[1:1, \"u8\"] => @]"),
+    ("typed source", "[for a in (@)[1:1, \"u8\"] => a]"),
+    ("plain projection", "[for a in xs => @]"),
+    ("plain source", "[for a in @ => a]"),
+    ("enumerate source", "[for i, a in enumerate(@) => a]"),
+    ("zip source", "[for a, b in zipShortest(xs, @) => b]"),
+    ("range bound", "[for a in range(1, #(@)) => a]"),
+    ("second generator", "[for a in xs[1:1] for b in @ => b]"),
+    ("projection of two", "[for a in xs[1:1] for b in xs[1:1] => @]"),
+    ("counted", "#[for a in xs[1:1] => @]"),
+    ("summed", "sum[for a in xs[1:1] => #(@)]"),
+    ("least", "min[for a in xs[1:1] => #(@)]"),
+    ("any", "any[for a in xs[1:1] => @]"),
+    ("all", "all[for a in xs[1:1] => @]"),
+    ("first", "first[for a in xs[1:1] => @]"),
+    ("key", "keyed[for a in xs[1:1] => #(@), a]"),
+    ("keyed value", "keyed[for a in xs[1:1] => a, @]"),
+    ("sink destination", "into(@)[for a in xs[1:1] => a]"),
+    ("sink projection", "into({})[for a in xs[1:1] => @]"),
+    ("buffer sink offset", "(into(bs, \"u8\", #(@))[for a in xs[1:1] => a])"),
+    ("slice", "(@)[1:1]"),
+    ("slice bound", "xs[1:(#(@))]"),
+    ("coalesced", "(f() ?? @)"),
+    ("coalesced first", "((@) ?? xs)"),
+    ("safe navigation", "(@)?.x"),
+    ("safe argument", "f()?.x(@)"),
+    ("function", "(function() return @ end)()"),
+    ("pattern function", "(function({n}) return @ end)(t)"),
+    ("match subject", "(function() match @ when 1 then return xs else return bs end end)()"),
+    ("match arm", "(function() match f() when 1 then return @ else return xs end end)()"),
+    ("local else", "(function() local v = @ else return xs end return v end)()"),
+];
+
+/// The size of everything the lowering gives for `depth` of `outer` and `inner` in turn.
+fn size(outer: &str, inner: &str, depth: usize, mode: LoweringMode) -> usize {
+    let nested = (0..depth).fold("xs".to_owned(), |nested, _| outer.replace('@', &inner.replace('@', &nested)));
+    let source = format!("local xs, bs, t, f = ...\nreturn {nested}");
+    let snapshot = lowering_snapshot(&source, mode).unwrap();
+    assert!(!snapshot.contains("\n--error "), "{source}\n{}", snapshot.lines().last().unwrap());
+    snapshot.len()
+}
+
+#[test]
+fn no_two_nestings_multiply_the_lowered_text() {
+    let mut failures = Vec::new();
+    for (outer_name, outer) in PLACES {
+        for (inner_name, inner) in PLACES {
+            let mut modes = vec![LoweringMode::Compile];
+            if outer_name == inner_name || *inner_name == "function" {
+                modes.extend([LoweringMode::Analysis, LoweringMode::AnalysisBuffers, LoweringMode::Tooling]);
+            }
+            for mode in modes {
+                // At most three bodies written twice are around any text: it is written eight
+                // times at most, where one that doubles at every level is 1,024 times by the
+                // tenth. The fourth is looked at first, so that failing takes little memory.
+                let level = size(outer, inner, 1, mode) - size(outer, inner, 0, mode);
+                for depth in [4, 10] {
+                    let got = size(outer, inner, depth, mode);
+                    if got > 8 * depth * level {
+                        failures.push(format!(
+                            "{outer_name} around {inner_name}, {mode:?}: {got} bytes at {depth} levels, {level} at one"
+                        ));
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{} nestings multiply:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// One level of a nested program, giving a table: `S` is what it walks, `V` the variable it
+/// binds, `@` the level inside. `note` records what is evaluated and gives it back. The flag
+/// says whether `V` is bound where `@` stands.
+const LEVELS: &[(&str, bool)] = &[
+    ("[for V in S[1:2] => @]", true),
+    ("[for V in (@)[1:2] => V]", false),
+    ("[for V in S[#(@):3] => {V}]", false),
+    ("[for V in S[1:3] if note(V) ~= 2 and #(@) > 0 => {V}]", true),
+    ("{any[for V in S[1:3] => note(V) == 2 and #(@) > 0]}", true),
+    ("{all[for V in S[1:3] => note(V) < 2 and #(@) > 0]}", true),
+    ("first[for V in S[2:3] if note(V) > 2 => @]", true),
+    ("{sum[for V in S[1:2] => note(V) + #(@)]}", true),
+    ("{max[for V in S[1:3] => V + #(@)]}", true),
+    ("{#[for V in S[1:3] => @]}", true),
+    ("keyed[for V in S[1:2] => note(V), @]", true),
+    ("into(@)[for V in S[1:2] => {V}]", false),
+    ("into({})[for V in S[1:2] => @]", true),
+    ("{select(2, into(buffer.create(99), \"u8\", #(@))[for V in S[1:2] => V])}", false),
+    ("[for V in S[1:1] for W in S[1:2] => @]", true),
+    ("[for V in bytes[1:2, \"u8\"] => @]", true),
+    ("(@)[1:1]", false),
+];
+
+const HELPERS: &str = r#"
+local trace = {}
+local numbers, bytes = {1, 2, 3}, buffer.fromstring("\1\2\3")
+local function note(value) trace[#trace + 1] = tostring(value) return value end
+local function show(value)
+    if type(value) ~= "table" then return tostring(value) end
+    local keys, parts = {}, {}
+    for key in value do keys[#keys + 1] = key end
+    table.sort(keys)
+    for k, key in keys do parts[k] = key .. "=" .. show(value[key]) end
+    return "{" .. table.concat(parts, ",") .. "}"
+end
+"#;
+
+/// The program of `levels`, outermost first, each an index into `LEVELS` and whether it walks a
+/// buffer: once nested, and once with every level a function given the variables bound around it.
+fn programs(levels: &[(usize, bool)]) -> (String, String) {
+    let mut bound = Vec::new();
+    let mut texts = Vec::new();
+    for (k, &(level, buffer)) in levels.iter().enumerate() {
+        let (shape, binds) = LEVELS[level];
+        let text = shape.replace('S', if buffer { "bytes" } else { "numbers" });
+        texts.push((text.replace('V', &format!("v{k}")).replace('W', &format!("w{k}")), bound.join(", ")));
+        if binds {
+            bound.push(format!("v{k}"));
+        }
+    }
+    let all = bound.join(", ");
+    let leaf = format!("{{note({})}}", if bound.is_empty() { "7" } else { bound.last().unwrap() });
+    let nested = texts.iter().rev().fold(leaf.clone(), |inside, (text, _)| text.replace('@', &inside));
+    let mut apart = format!("local function f{}({all}) return {leaf} end\n", levels.len());
+    let mut arguments = all;
+    for (k, (text, around)) in texts.iter().enumerate().rev() {
+        let call = format!("f{}({arguments})", k + 1);
+        writeln!(apart, "local function f{k}({around}) return {} end", text.replace('@', &call)).unwrap();
+        arguments.clone_from(around);
+    }
+    (format!("{HELPERS}local result = {nested}\n"), format!("{HELPERS}{apart}local result = f0()\n"))
+}
+
+#[test]
+fn nested_programs_do_what_they_do_level_by_level() {
+    let runtime = Runtime::new().unwrap();
+    let run = |program: &str| {
+        let source = format!("return function()\n{program}return show(result) .. ' ' .. table.concat(trace, ' ') end");
+        runtime.load_function(&source).and_then(|function| function.invoke::<String, _>(&runtime.stack(), ()))
+    };
+    let mut raised = std::collections::BTreeMap::<String, usize>::new();
+    let mut check = |levels: &[(usize, bool)]| {
+        let (nested, apart) = programs(levels);
+        // One that raises, as a slice with a first bound past the end may, raises both ways.
+        match (run(&nested), run(&apart)) {
+            (Ok(left), Ok(right)) => assert_eq!(left, right, "{nested}"),
+            (Err(left), Err(right)) => {
+                // The same complaint, though not at the same line.
+                let complaint = |error: l3i::Error| error.to_string().rsplit(": ").next().unwrap().to_owned();
+                let (left, right) = (complaint(left), complaint(right));
+                assert_eq!(left, right, "{nested}");
+                assert!(!left.contains("expected") && !left.contains("Expected"), "{left}\n{nested}");
+                *raised.entry(left).or_insert(0) += 1;
+                return false;
+            }
+            (left, right) => panic!("{left:?} nested, {right:?} level by level\n{nested}"),
+        }
+        true
+    };
+    // Every level around every other, walking a table and a buffer, deep enough that the outer
+    // ones share a loop.
+    let mut ran = 0;
+    for outer in 0..LEVELS.len() {
+        for inner in 0..LEVELS.len() {
+            for (left, right) in [(false, true), (true, false)] {
+                let levels =
+                    [(outer, left), (inner, right), (outer, right), (inner, left), (outer, left), (inner, right)];
+                ran += usize::from(check(&levels));
+            }
+        }
+    }
+    // And arbitrary mixtures, the same ones every run.
+    let mut state = 91_u32;
+    let mut next = |bound: usize| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state as usize % bound
+    };
+    for _ in 0..300 {
+        let levels: Vec<_> = (0..2 + next(6)).map(|_| (next(LEVELS.len()), next(2) == 1)).collect();
+        ran += usize::from(check(&levels));
+    }
+    assert!(ran > 400, "only {ran} programs ran to their end; others raised {raised:#?}");
+}

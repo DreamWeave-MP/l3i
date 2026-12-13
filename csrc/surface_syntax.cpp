@@ -1554,59 +1554,75 @@ private:
         }
     }
 
-    // Whether compiling writes the comprehension's body twice, once per representation of the
-    // slice it walks (see `stages`).
-    bool writesBodyTwice(const Comprehension& node) const
+    // Whether compiling may write the comprehension's body twice, once per representation of the
+    // slice it walks: a lone generator's, when nothing but the running program knows which.
+    bool dispatches(const Comprehension& node) const
     {
         if (!dynamicGenerators || node.clauses.empty()) return false;
         const Clause& first = node.clauses.front();
-        return first.kind == ClauseKind::Generator && !first.sliceSource.empty() && !sliceLayout(first.sliceKind) &&
+        return first.kind == ClauseKind::Generator && kindOf(first) == SourceKind::Slice && first.sliceKind.empty() &&
             !bufferGenerator(first.sliceSource) &&
             std::none_of(node.clauses.begin() + 1, node.clauses.end(), [](const Clause& clause) { return clause.kind == ClauseKind::Generator; });
     }
-    // Whether so many of those nest in the body of comprehension `index` that it is written once,
-    // with a loop that asks at each element. Twice at every level doubles the text at every
-    // level: a few hundred bytes of source would lower to gigabytes.
-    static constexpr size_t bodyTwiceLevels = 3;
+    // Two loops at every level would double the text at every level: a few hundred bytes of source
+    // would lower to gigabytes. So at most this many bodies written twice are around any text, the
+    // innermost ones, and no text is written more than 2^3 times. One further out is written
+    // once, with a loop that asks at each element.
+    static constexpr size_t twiceWithin = 3;
     bool writesBodyOnce(size_t index)
     {
-        if (twiceLevels.empty())
+        if (!onceKnown)
         {
-            // Each one's levels, itself included, settled once everything inside it has been.
-            const std::vector<Comprehension>& all = document.comprehensions;
-            twiceLevels.resize(all.size());
-            std::vector<size_t> open;
-            const auto settle = [&] {
-                const size_t inner = open.back();
-                open.pop_back();
-                // Not from a slice's source, which is written once, outside the loops.
-                if (!open.empty() && all[inner].open.begin >= all[open.back()].clauses.front().range.end)
-                    twiceLevels[open.back()] = std::max(twiceLevels[open.back()], twiceLevels[inner] + 1);
-            };
-            for (size_t k = 0; k < all.size(); ++k)
+            onceKnown = true;
+            once.assign(document.comprehensions.size(), false);
+            // The most bodies written twice around any text of what is open: in its own body, and
+            // in what it writes once whatever its loops do, its source, bounds and destination.
+            struct Open
             {
-                if (!writesBodyTwice(all[k])) continue;
-                while (!open.empty() && all[open.back()].range.end <= all[k].open.begin) settle();
-                twiceLevels[k] = 1;
-                open.push_back(k);
+                const Construct* construct;
+                size_t body = 0, beside = 0;
+            };
+            std::vector<Open> open;
+            const auto close = [&] {
+                const Open done = open.back();
+                open.pop_back();
+                const bool single = done.body >= twiceWithin;
+                once[done.construct->index] = single;
+                if (open.empty()) return;
+                Open& around = open.back();
+                const Clause& first = document.comprehensions[around.construct->index].clauses.front();
+                size_t& levels = done.construct->begin >= first.range.end ? around.body : around.beside;
+                levels = std::max({levels, done.beside, done.body + !single});
+            };
+            for (const Construct& construct : constructs)
+            {
+                // What is between two of them is written as often as the place it stands in.
+                if (construct.slice || !dispatches(document.comprehensions[construct.index])) continue;
+                while (!open.empty() && open.back().construct->end <= construct.begin) close();
+                open.push_back({&construct});
             }
-            while (!open.empty()) settle();
+            while (!open.empty()) close();
         }
-        return twiceLevels[index] > bodyTwiceLevels;
+        return once[index];
     }
-    std::vector<size_t> twiceLevels; // By comprehension, once something asks.
+    std::vector<bool> once; // By comprehension, once something asks.
+    bool onceKnown = false;
 
     void sliceLoop(Text& out, const Stage& stage, const Clause& clause, ClauseSite& site, bool bytes, const SliceLayout* typed = nullptr,
         bool either = false)
     {
         const std::string& prefix = stage.prefix;
+        // Testing a local that holds the table costs a table's element nothing over a loop of
+        // its own; comparing the kind's name at each costs a third more.
+        if (either)
+            out += "local " + prefix + "_table = if " + prefix + "_kind == \"table\" then " + prefix + "_src else nil ";
         out += "for " + prefix + "_i = " + prefix + "_first, " + prefix + "_last do local ";
         bindings(out, clause, site);
         if (typed)
             out += " = " + operations + "_buffer.read" + typed->kind + "(" + prefix + "_src, " + typed->at(prefix + "_i") + ") ";
         else if (either)
-            out += " = if " + prefix + "_kind == \"buffer\" then " + operations + "_buffer.readu8(" + prefix + "_src, " + prefix +
-                "_i - 1) else " + prefix + "_src[" + prefix + "_i] ";
+            out += " = if " + prefix + "_table then " + prefix + "_table[" + prefix + "_i] else " + operations + "_buffer.readu8(" +
+                prefix + "_src, " + prefix + "_i - 1) ";
         else
             out += bytes ? " = " + operations + "_buffer.readu8(" + prefix + "_src, " + prefix + "_i - 1) " : " = " + prefix + "_src[" + prefix + "_i] ";
         slotReads(out, clause, site);
@@ -1984,7 +2000,7 @@ private:
                 inner(from);
                 continue;
             }
-            if (stage.kind == SourceKind::Slice && e.sized && dynamicGenerators && !bufferGenerator(clause.sliceSource))
+            if (dispatches(e.node))
             {
                 // Compilation has no types: dispatch on the runtime representation once, outside
                 // the loop, and traverse each representation with its own specialized loop.

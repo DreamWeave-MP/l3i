@@ -4830,6 +4830,209 @@ local __l3i_comp_42_error = error local __l3i_comp_42_typeof = typeof local __l3
 --site 0 call=113,1641 projection=1431,1432
 --clause binding=1308,1309 expression=113,113 sliceSource=154,158 sliceFirst=190,193 sliceLast=224,227
 --clause binding=113,113 expression=1390,1395
+==== slice_generators_four_deep
+return any[for a in xs[1:2] => any[for b in a[1:2] => any[for c in b[1:2] => any[for d in c[1:2] => d]]]]
+----
+local __l3i_comp_105_error = error local __l3i_comp_105_typeof = typeof local __l3i_comp_105_buffer = buffer return (function() local __l3i_comp_10_g0_src = (xs) local __l3i_comp_10_g0_first = (1) local __l3i_comp_10_g0_last = (2) local __l3i_comp_10_g0_kind = __l3i_comp_105_typeof(__l3i_comp_10_g0_src) if __l3i_comp_10_g0_kind ~= "table" and __l3i_comp_10_g0_kind ~= "buffer" then __l3i_comp_105_error("JSL slice source must be a table or buffer") end local __l3i_comp_10_g0_len = __l3i_comp_105_buffer.len(__l3i_comp_10_g0_src) if __l3i_comp_10_g0_first < 1 then __l3i_comp_10_g0_first = 1 end if __l3i_comp_10_g0_last > __l3i_comp_10_g0_len then __l3i_comp_10_g0_last = __l3i_comp_10_g0_len end local __l3i_comp_10_g0_n = 0 if __l3i_comp_10_g0_last >= __l3i_comp_10_g0_first then __l3i_comp_10_g0_n = __l3i_comp_10_g0_last - __l3i_comp_10_g0_first + 1 end for __l3i_comp_10_g0_i = __l3i_comp_10_g0_first, __l3i_comp_10_g0_last do local a = __l3i_comp_105_buffer.readu8(__l3i_comp_10_g0_src, __l3i_comp_10_g0_i - 1) local __l3i_comp_10_value = ((function() local __l3i_comp_34_g0_src = (a) local __l3i_comp_34_g0_first = (1) local __l3i_comp_34_g0_last = (2) local __l3i_comp_34_g0_kind = __l3i_comp_105_typeof(__l3i_comp_34_g0_src) if __l3i_comp_34_g0_kind ~= "table" and __l3i_comp_34_g0_kind ~= "buffer" then __l3i_comp_105_error("JSL slice source must be a table or buffer") end local __l3i_comp_34_g0_len = __l3i_comp_105_buffer.len(__l3i_comp_34_g0_src) if __l3i_comp_34_g0_first < 1 then __l3i_comp_34_g0_first = 1 end if __l3i_comp_34_g0_last > __l3i_comp_34_g0_len then __l3i_comp_34_g0_last = __l3i_comp_34_g0_len end local __l3i_comp_34_g0_n = 0 if __l3i_comp_34_g0_last >= __l3i_comp_34_g0_first then __l3i_comp_34_g0_n = __l3i_comp_34_g0_last - __l3i_comp_34_g0_first + 1 end for __l3i_comp_34_g0_i = __l3i_comp_34_g0_first, __l3i_comp_34_g0_last do local b = __l3i_comp_105_buffer.readu8(__l3i_comp_34_g0_src, __l3i_comp_34_g0_i - 1) local __l3i_comp_34_value = ((function() local __l3i_comp_57_g0_src = (b) local __l3i_comp_57_g0_first = (1) local __l3i_comp_57_g0_last = (2) local __l3i_comp_57_g0_kind = __l3i_comp_105_typeof(__l3i_comp_57_g0_src) if __l3i_comp_57_g0_kind ~= "table" and __l3i_comp_57_g0_kind ~= "buffer" then __l3i_comp_105_error("JSL slice source must be a table or buffer") end local __l3i_comp_57_g0_len = __l3i_comp_105_buffer.len(__l3i_comp_57_g0_src) if __l3i_comp_57_g0_first < 1 then __l3i_comp_57_g0_first = 1 end if __l3i_comp_57_g0_last > __l3i_comp_57_g0_len then __l3i_comp_57_g0_last = __l3i_comp_57_g0_len end local __l3i_comp_57_g0_n = 0 if __l3i_comp_57_g0_last >= __l3i_comp_57_g0_first then __l3i_comp_57_g0_n = __l3i_comp_57_g0_last - __l3i_comp_57_g0_first + 1 end for __l3i_comp_57_g0_i = __l3i_comp_57_g0_first, __l3i_comp_57_g0_last do local c = __l3i_comp_105_buffer.readu8(__l3i_comp_57_g0_src, __l3i_comp_57_g0_i - 1) local __l3i_comp_57_value = ((function() local __l3i_comp_80_g0_src = (c) local __l3i_comp_80_g0_first = (1) local __l3i_comp_80_g0_last = (2) local __l3i_comp_80_g0_kind = __l3i_comp_105_typeof(__l3i_comp_80_g0_src) if __l3i_comp_80_g0_kind ~= "table" and __l3i_comp_80_g0_kind ~= "buffer" then __l3i_comp_105_error("JSL slice source must be a table or buffer") end local __l3i_comp_80_g0_len = __l3i_comp_105_buffer.len(__l3i_comp_80_g0_src) if __l3i_comp_80_g0_first < 1 then __l3i_comp_80_g0_first = 1 end if __l3i_comp_80_g0_last > __l3i_comp_80_g0_len then __l3i_comp_80_g0_last = __l3i_comp_80_g0_len end local __l3i_comp_80_g0_n = 0 if __l3i_comp_80_g0_last >= __l3i_comp_80_g0_first then __l3i_comp_80_g0_n = __l3i_comp_80_g0_last - __l3i_comp_80_g0_first + 1 end for __l3i_comp_80_g0_i = __l3i_comp_80_g0_first, __l3i_comp_80_g0_last do local d = __l3i_comp_105_buffer.readu8(__l3i_comp_80_g0_src, __l3i_comp_80_g0_i - 1) local __l3i_comp_80_value = (d) if __l3i_comp_80_value == nil then __l3i_comp_105_error("L3i comprehension projection produced nil; filter nil explicitly") end if __l3i_comp_80_value then return true end end return false end)()) if __l3i_comp_57_value == nil then __l3i_comp_105_error("L3i comprehension projection produced nil; filter nil explicitly") end if __l3i_comp_57_value then return true end end return false end)()) if __l3i_comp_34_value == nil then __l3i_comp_105_error("L3i comprehension projection produced nil; filter nil explicitly") end if __l3i_comp_34_value then return true end end return false end)()) if __l3i_comp_10_value == nil then __l3i_comp_105_error("L3i comprehension projection produced nil; filter nil explicitly") end if __l3i_comp_10_value then return true end end return false end)()
+--prelude 3
+--segment 0 109 10 105 synthetic
+--segment 109 116 0 7 copied
+--segment 116 128 7 105 synthetic
+--segment 128 157 11 27 synthetic
+--segment 157 158 20 20 synthetic
+--segment 158 160 20 22 copied
+--segment 160 161 22 22 synthetic
+--segment 161 193 20 22 synthetic
+--segment 193 194 23 23 synthetic
+--segment 194 195 23 24 copied
+--segment 195 196 24 24 synthetic
+--segment 196 227 23 24 synthetic
+--segment 227 228 25 25 synthetic
+--segment 228 229 25 26 copied
+--segment 229 230 26 26 synthetic
+--segment 230 231 25 26 synthetic
+--segment 231 941 20 22 synthetic
+--segment 941 942 15 16 copied
+--segment 942 1020 20 22 synthetic
+--segment 1020 1048 31 104 synthetic
+--segment 1048 1049 31 31 synthetic
+--segment 1049 1061 31 104 synthetic
+--segment 1061 1090 35 50 synthetic
+--segment 1090 1091 44 44 synthetic
+--segment 1091 1092 44 45 copied
+--segment 1092 1093 45 45 synthetic
+--segment 1093 1125 44 45 synthetic
+--segment 1125 1126 46 46 synthetic
+--segment 1126 1127 46 47 copied
+--segment 1127 1128 47 47 synthetic
+--segment 1128 1159 46 47 synthetic
+--segment 1159 1160 48 48 synthetic
+--segment 1160 1161 48 49 copied
+--segment 1161 1162 49 49 synthetic
+--segment 1162 1163 48 49 synthetic
+--segment 1163 1873 44 45 synthetic
+--segment 1873 1874 39 40 copied
+--segment 1874 1952 44 45 synthetic
+--segment 1952 1980 54 103 synthetic
+--segment 1980 1981 54 54 synthetic
+--segment 1981 1993 54 103 synthetic
+--segment 1993 2022 58 73 synthetic
+--segment 2022 2023 67 67 synthetic
+--segment 2023 2024 67 68 copied
+--segment 2024 2025 68 68 synthetic
+--segment 2025 2057 67 68 synthetic
+--segment 2057 2058 69 69 synthetic
+--segment 2058 2059 69 70 copied
+--segment 2059 2060 70 70 synthetic
+--segment 2060 2091 69 70 synthetic
+--segment 2091 2092 71 71 synthetic
+--segment 2092 2093 71 72 copied
+--segment 2093 2094 72 72 synthetic
+--segment 2094 2095 71 72 synthetic
+--segment 2095 2805 67 68 synthetic
+--segment 2805 2806 62 63 copied
+--segment 2806 2884 67 68 synthetic
+--segment 2884 2912 77 102 synthetic
+--segment 2912 2913 77 77 synthetic
+--segment 2913 2925 77 102 synthetic
+--segment 2925 2954 81 96 synthetic
+--segment 2954 2955 90 90 synthetic
+--segment 2955 2956 90 91 copied
+--segment 2956 2957 91 91 synthetic
+--segment 2957 2989 90 91 synthetic
+--segment 2989 2990 92 92 synthetic
+--segment 2990 2991 92 93 copied
+--segment 2991 2992 93 93 synthetic
+--segment 2992 3023 92 93 synthetic
+--segment 3023 3024 94 94 synthetic
+--segment 3024 3025 94 95 copied
+--segment 3025 3026 95 95 synthetic
+--segment 3026 3027 94 95 synthetic
+--segment 3027 3737 90 91 synthetic
+--segment 3737 3738 85 86 copied
+--segment 3738 3816 90 91 synthetic
+--segment 3816 3844 100 101 synthetic
+--segment 3844 3845 100 100 synthetic
+--segment 3845 3846 100 101 copied
+--segment 3846 3847 101 101 synthetic
+--segment 3847 4020 100 101 synthetic
+--segment 4020 4043 101 102 synthetic
+--segment 4043 4044 102 102 synthetic
+--segment 4044 4217 77 102 synthetic
+--segment 4217 4240 102 103 synthetic
+--segment 4240 4241 103 103 synthetic
+--segment 4241 4414 54 103 synthetic
+--segment 4414 4437 103 104 synthetic
+--segment 4437 4438 104 104 synthetic
+--segment 4438 4611 31 104 synthetic
+--segment 4611 4634 104 105 synthetic
+--site 3 call=2913,4043 projection=3845,3846
+--clause binding=3737,3738 expression=2913,2913 sliceSource=2954,2957 sliceFirst=2989,2992 sliceLast=3023,3026
+--site 2 call=1981,4240 projection=2913,4043
+--clause binding=2805,2806 expression=1981,1981 sliceSource=2022,2025 sliceFirst=2057,2060 sliceLast=2091,2094
+--site 1 call=1049,4437 projection=1981,4240
+--clause binding=1873,1874 expression=1049,1049 sliceSource=1090,1093 sliceFirst=1125,1128 sliceLast=1159,1162
+--site 0 call=116,4634 projection=1049,4437
+--clause binding=941,942 expression=116,116 sliceSource=157,161 sliceFirst=193,196 sliceLast=227,230
+==== slice_generators_around_safe_navigation
+return any[for a in xs[1:2] => any[for b in a[1:2] => any[for c in b[1:2] => [for d in c => d]?.y]]]
+----
+local __l3i_comp_100_error = error local __l3i_comp_100_typeof = typeof local __l3i_comp_100_buffer = buffer local __l3i_comp_100_table_create = table.create return (function() local __l3i_comp_10_g0_src = (xs) local __l3i_comp_10_g0_first = (1) local __l3i_comp_10_g0_last = (2) local __l3i_comp_10_g0_kind = __l3i_comp_100_typeof(__l3i_comp_10_g0_src) if __l3i_comp_10_g0_kind ~= "table" and __l3i_comp_10_g0_kind ~= "buffer" then __l3i_comp_100_error("JSL slice source must be a table or buffer") end local __l3i_comp_10_g0_len = __l3i_comp_100_buffer.len(__l3i_comp_10_g0_src) if __l3i_comp_10_g0_first < 1 then __l3i_comp_10_g0_first = 1 end if __l3i_comp_10_g0_last > __l3i_comp_10_g0_len then __l3i_comp_10_g0_last = __l3i_comp_10_g0_len end local __l3i_comp_10_g0_n = 0 if __l3i_comp_10_g0_last >= __l3i_comp_10_g0_first then __l3i_comp_10_g0_n = __l3i_comp_10_g0_last - __l3i_comp_10_g0_first + 1 end for __l3i_comp_10_g0_i = __l3i_comp_10_g0_first, __l3i_comp_10_g0_last do local a = __l3i_comp_100_buffer.readu8(__l3i_comp_10_g0_src, __l3i_comp_10_g0_i - 1) local __l3i_comp_10_value = ((function() local __l3i_comp_34_g0_src = (a) local __l3i_comp_34_g0_first = (1) local __l3i_comp_34_g0_last = (2) local __l3i_comp_34_g0_kind = __l3i_comp_100_typeof(__l3i_comp_34_g0_src) if __l3i_comp_34_g0_kind ~= "table" and __l3i_comp_34_g0_kind ~= "buffer" then __l3i_comp_100_error("JSL slice source must be a table or buffer") end local __l3i_comp_34_g0_len = __l3i_comp_100_buffer.len(__l3i_comp_34_g0_src) if __l3i_comp_34_g0_first < 1 then __l3i_comp_34_g0_first = 1 end if __l3i_comp_34_g0_last > __l3i_comp_34_g0_len then __l3i_comp_34_g0_last = __l3i_comp_34_g0_len end local __l3i_comp_34_g0_n = 0 if __l3i_comp_34_g0_last >= __l3i_comp_34_g0_first then __l3i_comp_34_g0_n = __l3i_comp_34_g0_last - __l3i_comp_34_g0_first + 1 end for __l3i_comp_34_g0_i = __l3i_comp_34_g0_first, __l3i_comp_34_g0_last do local b = __l3i_comp_100_buffer.readu8(__l3i_comp_34_g0_src, __l3i_comp_34_g0_i - 1) local __l3i_comp_34_value = ((function() local __l3i_comp_57_g0_src = (b) local __l3i_comp_57_g0_first = (1) local __l3i_comp_57_g0_last = (2) local __l3i_comp_57_g0_kind = __l3i_comp_100_typeof(__l3i_comp_57_g0_src) if __l3i_comp_57_g0_kind ~= "table" and __l3i_comp_57_g0_kind ~= "buffer" then __l3i_comp_100_error("JSL slice source must be a table or buffer") end local __l3i_comp_57_g0_len = __l3i_comp_100_buffer.len(__l3i_comp_57_g0_src) if __l3i_comp_57_g0_first < 1 then __l3i_comp_57_g0_first = 1 end if __l3i_comp_57_g0_last > __l3i_comp_57_g0_len then __l3i_comp_57_g0_last = __l3i_comp_57_g0_len end local __l3i_comp_57_g0_n = 0 if __l3i_comp_57_g0_last >= __l3i_comp_57_g0_first then __l3i_comp_57_g0_n = __l3i_comp_57_g0_last - __l3i_comp_57_g0_first + 1 end for __l3i_comp_57_g0_i = __l3i_comp_57_g0_first, __l3i_comp_57_g0_last do local c = __l3i_comp_100_buffer.readu8(__l3i_comp_57_g0_src, __l3i_comp_57_g0_i - 1) local __l3i_comp_57_value = ((function() local __l3i_comp_94 = (function() local __l3i_comp_77_g0_src = (c) local __l3i_comp_77_g0_len = #__l3i_comp_77_g0_src local __l3i_comp_77_out = __l3i_comp_100_table_create(__l3i_comp_77_g0_len) :: typeof({}) for __l3i_comp_77_g0_i = 1, __l3i_comp_77_g0_len do local d = __l3i_comp_77_g0_src[__l3i_comp_77_g0_i] local __l3i_comp_77_value = (d) if __l3i_comp_77_value == nil then __l3i_comp_100_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_77_out[__l3i_comp_77_g0_i] = __l3i_comp_77_value end return __l3i_comp_77_out end)() return if __l3i_comp_94 == nil then nil else __l3i_comp_94.y end)()) if __l3i_comp_57_value == nil then __l3i_comp_100_error("L3i comprehension projection produced nil; filter nil explicitly") end if __l3i_comp_57_value then return true end end return false end)()) if __l3i_comp_34_value == nil then __l3i_comp_100_error("L3i comprehension projection produced nil; filter nil explicitly") end if __l3i_comp_34_value then return true end end return false end)()) if __l3i_comp_10_value == nil then __l3i_comp_100_error("L3i comprehension projection produced nil; filter nil explicitly") end if __l3i_comp_10_value then return true end end return false end)()
+--prelude 4
+--segment 0 158 10 100 synthetic
+--segment 158 165 0 7 copied
+--segment 165 177 7 100 synthetic
+--segment 177 206 11 27 synthetic
+--segment 206 207 20 20 synthetic
+--segment 207 209 20 22 copied
+--segment 209 210 22 22 synthetic
+--segment 210 242 20 22 synthetic
+--segment 242 243 23 23 synthetic
+--segment 243 244 23 24 copied
+--segment 244 245 24 24 synthetic
+--segment 245 276 23 24 synthetic
+--segment 276 277 25 25 synthetic
+--segment 277 278 25 26 copied
+--segment 278 279 26 26 synthetic
+--segment 279 280 25 26 synthetic
+--segment 280 990 20 22 synthetic
+--segment 990 991 15 16 copied
+--segment 991 1069 20 22 synthetic
+--segment 1069 1097 31 99 synthetic
+--segment 1097 1098 31 31 synthetic
+--segment 1098 1110 31 99 synthetic
+--segment 1110 1139 35 50 synthetic
+--segment 1139 1140 44 44 synthetic
+--segment 1140 1141 44 45 copied
+--segment 1141 1142 45 45 synthetic
+--segment 1142 1174 44 45 synthetic
+--segment 1174 1175 46 46 synthetic
+--segment 1175 1176 46 47 copied
+--segment 1176 1177 47 47 synthetic
+--segment 1177 1208 46 47 synthetic
+--segment 1208 1209 48 48 synthetic
+--segment 1209 1210 48 49 copied
+--segment 1210 1211 49 49 synthetic
+--segment 1211 1212 48 49 synthetic
+--segment 1212 1922 44 45 synthetic
+--segment 1922 1923 39 40 copied
+--segment 1923 2001 44 45 synthetic
+--segment 2001 2029 54 98 synthetic
+--segment 2029 2030 54 54 synthetic
+--segment 2030 2042 54 98 synthetic
+--segment 2042 2071 58 73 synthetic
+--segment 2071 2072 67 67 synthetic
+--segment 2072 2073 67 68 copied
+--segment 2073 2074 68 68 synthetic
+--segment 2074 2106 67 68 synthetic
+--segment 2106 2107 69 69 synthetic
+--segment 2107 2108 69 70 copied
+--segment 2108 2109 70 70 synthetic
+--segment 2109 2140 69 70 synthetic
+--segment 2140 2141 71 71 synthetic
+--segment 2141 2142 71 72 copied
+--segment 2142 2143 72 72 synthetic
+--segment 2143 2144 71 72 synthetic
+--segment 2144 2854 67 68 synthetic
+--segment 2854 2855 62 63 copied
+--segment 2855 2933 67 68 synthetic
+--segment 2933 2961 77 97 synthetic
+--segment 2961 2962 77 77 synthetic
+--segment 2962 2996 94 95 synthetic
+--segment 2996 3008 77 94 synthetic
+--segment 3008 3037 78 88 synthetic
+--segment 3037 3038 87 87 synthetic
+--segment 3038 3039 87 88 copied
+--segment 3039 3040 88 88 synthetic
+--segment 3040 3240 87 88 synthetic
+--segment 3240 3241 82 83 copied
+--segment 3241 3285 87 88 synthetic
+--segment 3285 3313 92 93 synthetic
+--segment 3313 3314 92 92 synthetic
+--segment 3314 3315 92 93 copied
+--segment 3315 3316 93 93 synthetic
+--segment 3316 3505 92 93 synthetic
+--segment 3505 3540 93 94 synthetic
+--segment 3540 3599 94 95 synthetic
+--segment 3599 3601 95 97 copied
+--segment 3601 3608 94 95 synthetic
+--segment 3608 3609 97 97 synthetic
+--segment 3609 3782 77 97 synthetic
+--segment 3782 3805 97 98 synthetic
+--segment 3805 3806 98 98 synthetic
+--segment 3806 3979 54 98 synthetic
+--segment 3979 4002 98 99 synthetic
+--segment 4002 4003 99 99 synthetic
+--segment 4003 4176 31 99 synthetic
+--segment 4176 4199 99 100 synthetic
+--site 3 call=2996,3540 projection=3314,3315
+--clause binding=3240,3241 expression=3038,3039
+--site 2 call=2030,3805 projection=2962,3608
+--clause binding=2854,2855 expression=2030,2030 sliceSource=2071,2074 sliceFirst=2106,2109 sliceLast=2140,2143
+--site 1 call=1098,4002 projection=2030,3805
+--clause binding=1922,1923 expression=1098,1098 sliceSource=1139,1142 sliceFirst=1174,1177 sliceLast=1208,1211
+--site 0 call=165,4199 projection=1098,4002
+--clause binding=990,991 expression=165,165 sliceSource=206,210 sliceFirst=242,245 sliceLast=276,279
 ==== slice_generator_call_source
 return [for x in source()[2:4] => x * 2]
 ----

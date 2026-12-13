@@ -214,6 +214,14 @@ const CORPUS: &[(&str, &str)] = &[
     ("slice_generator_filtered", "return [for x in xs[first:last] if p(x) => f(x)]"),
     ("slice_generator_count", "return #[for x in xs[2:limit] => x]"),
     ("slice_generator_sum", "return sum[for x in xs[a:b] if x > 0 => x]"),
+    (
+        "slice_generators_four_deep",
+        "return any[for a in xs[1:2] => any[for b in a[1:2] => any[for c in b[1:2] => any[for d in c[1:2] => d]]]]",
+    ),
+    (
+        "slice_generators_around_safe_navigation",
+        "return any[for a in xs[1:2] => any[for b in a[1:2] => any[for c in b[1:2] => [for d in c => d]?.y]]]",
+    ),
     ("slice_generator_call_source", "return [for x in source()[2:4] => x * 2]"),
     ("slice_generator_parenthesized_bounds", "return [for x in xs[(first()):(last())] => x]"),
     ("slice_standalone", "return xs[first:last]"),

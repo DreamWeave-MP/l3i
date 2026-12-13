@@ -135,6 +135,7 @@ mod metatable;
 mod module;
 #[cfg(feature = "jit")]
 mod native_code;
+mod nesting;
 mod nil_guard;
 mod packed_carrier;
 mod patterns;

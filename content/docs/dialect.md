@@ -607,9 +607,11 @@ slice inside another's expression leaves a hole that a later job fills; the jobs
 one text at the end. A stage may emit the rest of the pipeline more than once: a leading slice
 whose representation is only known at run time emits one specialized loop for buffers and one for
 tables under a single dispatch, instead of testing the representation per element (which was
-measured at 30 percent more instructions and fixed). Only the innermost three levels of such
-slices do: two loops at every level would double the text at every level, so the levels around
-them share one loop that tests. The plan knows three facts
+measured at 30 percent more instructions and fixed). Two loops at every level would double the
+text at every level, so whatever is nested in whatever, at most three bodies written twice are
+around any text, the innermost ones, and nothing is written more than eight times. A slice around
+three of those shares one loop between its representations, which tests at each element. Only a
+body counts: a slice in another's source or bounds is written once. The plan knows three facts
 once: whether a lone leading generator is `sized`, so materialization can `table.create(n)`;
 whether it can store at its loop index with no cursor; and otherwise that it needs one. Adding a
 consumer is one reducer name in the frontend, one `Consumer` in the emitter, one node in
