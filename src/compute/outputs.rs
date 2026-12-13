@@ -24,8 +24,8 @@ fn each(outs: &mut [Vec<u8>]) -> Vec<&mut [u8]> {
 
 /// `program` run every way one runs, on inputs given as their values, rows and columns: the
 /// reference, its own route over inputs lying whole, fresh tensors, and every strict instantiation's
-/// general path over each layout. All agree to the bit, a NaN with any NaN, on every output, and
-/// those are returned. An output whose expression reads every input is also what that expression's
+/// general path over each layout. All agree to the bit on every output, and those
+/// are returned. An output whose expression reads every input is also what that expression's
 /// own program gives.
 pub(super) fn every_way(outputs: &[&Expr], inputs: &[Given<'_>], numeric: Numeric) -> Vec<Vec<f32>> {
     let program = Expr::compile_each(outputs, numeric).unwrap();
@@ -585,6 +585,41 @@ fn a_row_number_that_names_no_row_writes_no_output() {
             assert_eq!(budget.used(), 0);
             // Numbers that name rows run every way to the same bits.
             every_way(&outputs, &[(&values, 4, 3), (&[1.0, 3.0], 2, 1)], numeric);
+        }
+    }
+}
+
+/// Each output computed gives the one NaN, wherever among the stages it is and whatever reads it, and
+/// each that only moves elements keeps their bits.
+#[test]
+fn every_output_gives_the_one_nan_unless_it_moves_another() {
+    const ONE_NAN: u32 = 0x7fc0_0000;
+    let domain = domain();
+    let kept = [0xffc1_2345u32, 0x7f80_0001, 0xffff_ffff, 0x7fc0_0000, 0xff80_0001];
+    for cols in [1, 5, 40] {
+        let elements: Vec<u32> = (0..cols).map(|at| kept[at % kept.len()]).collect();
+        let (given, ones) = (elements.iter().map(|bits| f32::from_bits(*bits)).collect::<Vec<_>>(), vec![1.0; cols]);
+        let (x, y) = (slot(0, 1, cols, &domain), slot(1, 1, cols, &domain));
+        let sum = x.add(&y).unwrap();
+        let outputs = [
+            &sum,
+            &x,
+            &sum.relu().unwrap(),
+            &sum.transpose().unwrap(),
+            &x.transpose().unwrap(),
+            &sum,
+            &sum.sum_rows().unwrap(),
+            &x.matmul(&y.transpose().unwrap()).unwrap(),
+            &x.slice_rows(0, 1).unwrap(),
+        ];
+        let moved = [1, 4, 8];
+        for numeric in [Numeric::Strict, Numeric::Fast] {
+            let got = every_way(&outputs, &[(&given, 1, cols), (&ones, 1, cols)], numeric);
+            for (nth, output) in got.iter().enumerate() {
+                let bits: Vec<u32> = output.iter().map(|value| value.to_bits()).collect();
+                let want = if moved.contains(&nth) { elements.clone() } else { vec![ONE_NAN; bits.len()] };
+                assert_eq!(bits, want, "output {nth} of {cols} columns, {numeric:?}");
+            }
         }
     }
 }

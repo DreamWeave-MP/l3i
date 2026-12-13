@@ -8,6 +8,7 @@
 use super::{Expr, Map, Pair, Reduce};
 use crate::Result;
 use crate::compute::error;
+use crate::compute::math::log_wide;
 
 /// What [`Expr::adamw`] is set by. The default is the usual: a hundredth of the weight decayed, nine
 /// tenths of the gradient's mean and 999 thousandths of its square's kept, and an epsilon of `1e-8`.
@@ -142,8 +143,9 @@ impl Expr {
             if beta == 0.0 {
                 return self.number(1.0);
             }
-            #[allow(clippy::cast_possible_truncation)] // The nearest f32 to half the log.
-            let half = (f64::from(beta).ln() / 2.0) as f32;
+            #[allow(clippy::cast_possible_truncation)]
+            // Rounded once, from the engine's own logarithm: no host's is specified.
+            let half = (log_wide(f64::from(beta)) / 2.0) as f32;
             let tangent = step.scale(half)?.map(Map::Tanh)?;
             tangent.scale(-2.0)?.pair(Pair::Div, &self.number(1.0)?.pair(Pair::Sub, &tangent)?)
         };

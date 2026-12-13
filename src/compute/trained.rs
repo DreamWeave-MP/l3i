@@ -352,3 +352,78 @@ fn a_network_trained_by_adamw_is_the_same_bits_everywhere() {
     let pinned = (0xca7b_c6cd_55d3_2b2f_u64, 0x3f90_5a36_u32, 0x3c58_b080_u32);
     assert_eq!((hash, first.to_bits(), last.to_bits()), pinned, "the state's hash, the first loss and the last");
 }
+
+/// Every loss and step has the bits of the operations the specification names for it, in its order,
+/// written again here from that page.
+#[test]
+fn losses_and_steps_have_the_bits_of_the_operations_the_specification_names() {
+    let domain = domain();
+    let one = |value: f32| Expr::constant(value, domain.clone()).unwrap();
+    let less = |a: &Expr, b: &Expr| a.pair(Pair::Sub, b).unwrap();
+    let over = |a: &Expr, b: &Expr| a.pair(Pair::Div, b).unwrap();
+    let mean = |v: &Expr| v.reduce(Reduce::Mean).unwrap().transpose().unwrap().reduce(Reduce::Mean).unwrap();
+    let matrix = |id| slot(id, 3, 5, &domain);
+    let (x, t, f, s) = (matrix(0), matrix(1), matrix(2), matrix(3));
+    let (step, rate) = (slot(4, 1, 1, &domain), slot(5, 1, 1, &domain));
+    let (b1, b2, decay, epsilon) = (0.9f32, 0.999f32, 0.01f32, 1.0e-8f32);
+    let set = AdamW::default();
+    assert_eq!((set.beta1, set.beta2, set.decay, set.epsilon), (b1, b2, decay, epsilon));
+
+    let m = x.map(Map::Abs).unwrap();
+    let tail = one(1.0).add(&m.scale(-1.0).unwrap().map(Map::Exp).unwrap()).unwrap().map(Map::Log).unwrap();
+    let softplus = x.scale(0.5).unwrap().add(&m.scale(0.5).unwrap()).unwrap().add(&tail).unwrap();
+    let short_of = less(&x.reduce(Reduce::LogSumExp).unwrap(), &x);
+    let entropies = t.mul(&short_of).unwrap().sum_rows().unwrap();
+    let difference = less(&x, &t);
+    let velocity = f.scale(0.9).unwrap().add(&t).unwrap();
+    let (rolled, rolling) = x.momentum(&t, &f, &rate, 0.9).unwrap();
+
+    // The f32s nearest to half the natural logarithms of 0.9 and 0.999, themselves rounded to f32:
+    // -0.052680271... and -0.000500243..., from 21 terms of the series for the inverse hyperbolic tangent.
+    const HALF_LOGS: [u32; 2] = [0xbd57_c745, 0xba03_22ca];
+    let short = |half: u32| {
+        let t = step.scale(f32::from_bits(half)).unwrap().map(Map::Tanh).unwrap();
+        over(&t.scale(-2.0).unwrap(), &less(&one(1.0), &t))
+    };
+    let first = f.scale(b1).unwrap().add(&t.scale(1.0 - b1).unwrap()).unwrap();
+    let second = s.scale(b2).unwrap().add(&t.mul(&t).unwrap().scale(1.0 - b2).unwrap()).unwrap();
+    let root = over(&second, &short(HALF_LOGS[1])).map(Map::Sqrt).unwrap().add(&one(epsilon)).unwrap();
+    let moved = over(&over(&first, &short(HALF_LOGS[0])), &root).add(&x.scale(decay).unwrap()).unwrap();
+    let [weight, mean1, mean2] = x.adamw(&t, &f, &s, &step, &rate, &set).unwrap();
+
+    let pairs = [
+        ("softplus", x.softplus().unwrap(), softplus.clone()),
+        ("crossEntropy", x.cross_entropy(&t).unwrap(), entropies.transpose().unwrap().reduce(Reduce::Mean).unwrap()),
+        ("logisticLoss", x.logistic_loss(&t).unwrap(), mean(&less(&softplus, &x.mul(&t).unwrap()))),
+        ("meanSquaredError", x.mean_squared_error(&t).unwrap(), mean(&difference.mul(&difference).unwrap())),
+        ("sgd", x.sgd(&t, &rate).unwrap(), less(&x, &t.mul(&rate).unwrap())),
+        ("momentum's weight", rolled, less(&x, &velocity.mul(&rate).unwrap())),
+        ("momentum's velocity", rolling, velocity),
+        ("adamw's weight", weight, less(&x, &moved.mul(&rate).unwrap())),
+        ("adamw's first mean", mean1, first),
+        ("adamw's second mean", mean2, second),
+    ];
+    // Every slot is read, whichever outputs are asked for.
+    let outputs: Vec<&Expr> = pairs.iter().flat_map(|(_, call, named)| [call, named]).collect();
+    let mut strange = mixed(15, 3);
+    strange[..6].copy_from_slice(&[f32::NAN, f32::INFINITY, -0.0, 1.0e-42, f32::MAX, f32::NEG_INFINITY]);
+    for (nth, weights) in [mixed(15, 3), strange].iter().enumerate() {
+        let (gradient, firsts) = (mixed(15, 5), mixed(15, 7));
+        let seconds: Vec<f32> = mixed(15, 9).iter().map(|value| value.abs() * 0.3).collect();
+        for counted in [1.0f32, 2.0, 1000.0] {
+            let given: [Given<'_>; 6] = [
+                (weights, 3, 5),
+                (&gradient, 3, 5),
+                (&firsts, 3, 5),
+                (&seconds, 3, 5),
+                (&[counted], 1, 1),
+                (&[0.003], 1, 1),
+            ];
+            let got = every_way(&outputs, &given, Numeric::Strict);
+            for (pair, (name, ..)) in got.as_chunks::<2>().0.iter().zip(&pairs) {
+                let bits = |values: &[f32]| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
+                assert_eq!(bits(&pair[0]), bits(&pair[1]), "{name}, weights {nth}, step {counted}");
+            }
+        }
+    }
+}

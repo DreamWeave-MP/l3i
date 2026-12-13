@@ -489,6 +489,40 @@ mod tests {
     }
     const PINNED: (u64, u64, u64) = (0xe3fa_b089_c159_1977, 0x6550_5fe8_ff52_010e, 0xd37c_9db6_bb36_d3ed);
 
+    /// Bits from an implementation of the specification's text that shares nothing with this one: a
+    /// seed whose halves differ, and a counter that carries into its high word after one block.
+    #[test]
+    fn fills_have_the_bits_the_specification_gives() {
+        let (seed, counter) = (0x0123_4567_89ab_cdef, 0xffff_ffff);
+        let bits = |values: Vec<f32>| values.iter().map(|value| value.to_bits()).collect::<Vec<_>>();
+        assert_eq!(
+            bits(uniforms(7, seed, counter, -0.3, 1.7)),
+            [0xbe79_9324, 0x3f62_1d9a, 0x3ef9_8caf, 0x3dbe_9dea, 0x3fb2_dac7, 0x3ecd_db63, 0x3f6d_c074]
+        );
+        assert_eq!(
+            bits(normals(7, seed, counter, 0.1, 0.7)),
+            [0x3f7a_f965, 0x3ed8_23fd, 0xbeca_4f7b, 0x3f7b_fc8a, 0xbf0c_f95a, 0x3da6_dbef, 0xbd16_8331]
+        );
+        // The first and last words, either side of the seam between the tail and the middle, and
+        // either side of a half.
+        for (word, z) in [
+            (0x0000_0000, 0xc019_5a11_98fc_f3d4),
+            (0x0000_0001, 0xc018_aa6c_7fe0_7fde),
+            (0x1333_3332, 0xbff7_0852_2723_041a),
+            (0x1333_3333, 0xbff7_0852_26b1_fc71),
+            (0x4000_0000, 0xbfe5_956b_8720_30ba),
+            (0x7fff_ffff, 0xbdf4_0d93_1ff6_2707),
+            (0x8000_0000, 0x3df4_0d93_1ff6_2707),
+            (0xffff_ffff, 0x4019_5a11_98fc_f3d4),
+        ] {
+            assert_eq!(quantile(word).to_bits(), z, "word {word:#x}");
+        }
+        // Where the exact value is beyond every f32, and nowhere a NaN.
+        let beyond = normals(4099, 3, 0, 0.0, f32::MAX);
+        assert!(beyond.contains(&f32::INFINITY) && beyond.contains(&f32::NEG_INFINITY));
+        assert!(!beyond.iter().any(|value| value.is_nan()));
+    }
+
     #[test]
     fn a_fill_is_refused_with_nothing_written() {
         let refusal = |result: Result<u64>| result.expect_err("refused").to_string();
