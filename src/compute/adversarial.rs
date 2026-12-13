@@ -10,6 +10,14 @@ pub(crate) fn floats(bytes: &[u8]) -> Vec<f32> {
     bytes.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
 }
 
+/// What arithmetic gives where an oracle's own gives `value`: every NaN is the numbers page's one NaN.
+pub(crate) fn one_nan(value: f32) -> f32 {
+    if value.is_nan() { f32::from_bits(0x7fc0_0000) } else { value }
+}
+pub(crate) fn all_one_nan(values: &[f32]) -> bool {
+    values.iter().all(|value| value.to_bits() == 0x7fc0_0000)
+}
+
 /// A tensor `shape` over storage holding `values` at every `spacing`-th element, read through a
 /// transposed walk when `transposed`: the same logical values in a very different memory layout.
 pub(crate) fn laid_out(values: &[f32], rows: usize, cols: usize, spacing: usize, transposed: bool) -> Tensor {
@@ -155,10 +163,10 @@ mod oracle {
 }
 use oracle::{Dd, exp as dd_exp};
 
-/// How many representable f32 values separate two numbers of any sign. NaN only matches NaN.
+/// How many representable f32 values separate two numbers of any sign. A NaN only matches its own bits.
 fn ulps32(a: f32, b: f32) -> u64 {
     if a.is_nan() || b.is_nan() {
-        return if a.is_nan() && b.is_nan() { 0 } else { u64::MAX };
+        return if a.to_bits() == b.to_bits() { 0 } else { u64::MAX };
     }
     let key = |v: f32| {
         let bits = v.to_bits();
@@ -180,7 +188,7 @@ fn softmax_oracle(row: &[f32]) -> Vec<f32> {
         return Vec::new();
     }
     if row.iter().any(|v| v.is_nan()) {
-        return vec![f32::NAN; row.len()];
+        return vec![one_nan(f32::NAN); row.len()];
     }
     let infinities = row.iter().filter(|v| **v == f32::INFINITY).count();
     if infinities != 0 {
@@ -281,7 +289,7 @@ fn run_every_way(program: &Program, values: &[f32], rows: usize, cols: usize) ->
             let result = floats(&out);
             if let Some(answer) = &answer {
                 for (a, b) in result.iter().zip(answer) {
-                    assert!(a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()), "{spacing} {transposed} {isa:?}");
+                    assert_eq!(a.to_bits(), b.to_bits(), "{spacing} {transposed} {isa:?}");
                 }
             } else {
                 answer = Some(result);
@@ -487,15 +495,15 @@ fn normalization_special_cases_are_exact() {
     assert_eq!(tiny, [1e-30, -1e-30]);
     // IEEE propagation of nonfinite inputs.
     let centered = run(&[1.0, f32::INFINITY, 2.0], 1, 3, 1e-5, true);
-    assert!(centered.iter().all(|v| v.is_nan()));
+    assert!(all_one_nan(&centered));
     let rms = run(&[1.0, f32::INFINITY, -2.0], 1, 3, 1e-5, false);
     assert_eq!(rms[0].to_bits(), 0);
-    assert!(rms[1].is_nan());
+    assert!(all_one_nan(&rms[1..2]));
     assert_eq!(rms[2].to_bits(), (-0.0f32).to_bits());
-    assert!(run(&[1.0, f32::NAN, 2.0], 1, 3, 1e-5, true).iter().all(|v| v.is_nan()));
+    assert!(all_one_nan(&run(&[1.0, f32::NAN, 2.0], 1, 3, 1e-5, true)));
     // A NaN row does not reach the next row.
     let two = run(&[f32::NAN, 1.0, 3.0, 1.0], 2, 2, 3.0, true);
-    assert!(two[0].is_nan() && two[1].is_nan());
+    assert!(all_one_nan(&two[..2]));
     assert_eq!(&two[2..], [0.5, -0.5]);
     // Rejected before any graph exists.
     let x = Expr::slot(0, Shape::Matrix(1, 1), domain.clone()).unwrap();
@@ -571,7 +579,7 @@ fn reduce_oracle(operation: Reduce, row: &[f32]) -> Vec<f64> {
 /// is within an f32 ulp of the oracle's and a few f64 ulps of the row's greatest element.
 fn reduced_as(operation: Reduce, actual: f32, expected: f64, row: &[f32]) -> bool {
     if expected.is_nan() {
-        return actual.is_nan();
+        return all_one_nan(&[actual]);
     }
     #[allow(clippy::cast_possible_truncation)]
     let narrow = expected as f32;
@@ -623,9 +631,7 @@ fn row_reductions_match_their_oracles_in_every_layout_and_by_every_path() {
                         }
                     }
                     // The kept route and the reference give the general path's bits.
-                    let same = |other: &[f32]| {
-                        other.iter().zip(&actual).all(|(a, b)| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan()))
-                    };
+                    let same = |other: &[f32]| other.iter().zip(&actual).all(|(a, b)| a.to_bits() == b.to_bits());
                     let input = laid_out(&values, rows, width, 1, false);
                     let mut out = vec![0x55u8; rows * kept * 4];
                     program.run_into(&[input.borrow()], &mut out, &budget).unwrap();
@@ -660,16 +666,16 @@ fn row_reductions_keep_their_rules_for_special_values_and_refuse_what_has_no_ans
     }
     // A NaN is the greatest and the least, and where the first of them is, is where both are.
     let row = [1.0, nan, 3.0, nan, -2.0];
-    assert!(reduce(Reduce::Max, &row)[0].is_nan() && reduce(Reduce::Min, &row)[0].is_nan());
-    assert!(reduce(Reduce::Mean, &row)[0].is_nan() && reduce(Reduce::LogSumExp, &row)[0].is_nan());
+    assert!(all_one_nan(&[reduce(Reduce::Max, &row)[0]]) && all_one_nan(&[reduce(Reduce::Min, &row)[0]]));
+    assert!(all_one_nan(&[reduce(Reduce::Mean, &row)[0]]) && all_one_nan(&[reduce(Reduce::LogSumExp, &row)[0]]));
     assert_eq!(reduce(Reduce::ArgMax, &row), [1.0]);
     assert_eq!(reduce(Reduce::ArgMin, &row), [1.0]);
     let top = reduce(Reduce::Top(4), &row);
-    assert!(top[0].is_nan() && top[1].is_nan() && top[2..] == [3.0, 1.0]);
-    // A NaN with its sign bit set is a NaN like any other.
+    assert!(all_one_nan(&top[..2]) && top[2..] == [3.0, 1.0]);
+    // A NaN with its sign bit set is a NaN like any other, and the one NaN is what it gives.
     let row = [1.0, f32::from_bits(0xffc0_0001), 3.0];
-    assert!(reduce(Reduce::Max, &row)[0].is_nan() && reduce(Reduce::Min, &row)[0].is_nan());
-    assert!(reduce(Reduce::Top(1), &row)[0].is_nan() && reduce(Reduce::LogSumExp, &row)[0].is_nan());
+    assert!(all_one_nan(&[reduce(Reduce::Max, &row)[0]]) && all_one_nan(&[reduce(Reduce::Min, &row)[0]]));
+    assert!(all_one_nan(&[reduce(Reduce::Top(1), &row)[0]]) && all_one_nan(&[reduce(Reduce::LogSumExp, &row)[0]]));
     assert_eq!(reduce(Reduce::ArgMax, &row), [1.0]);
     assert_eq!(reduce(Reduce::ArgMin, &row), [1.0]);
     // Infinities are elements like any other, and opposite ones have no mean.
@@ -680,7 +686,7 @@ fn row_reductions_keep_their_rules_for_special_values_and_refuse_what_has_no_ans
     assert_eq!(reduce(Reduce::ArgMin, &row), [0.0]);
     assert_eq!(reduce(Reduce::Top(5), &row), [inf, inf, 5.0, 5.0, -inf]);
     assert_eq!(reduce(Reduce::LogSumExp, &row), [inf]);
-    assert!(reduce(Reduce::Mean, &row)[0].is_nan());
+    assert!(all_one_nan(&[reduce(Reduce::Mean, &row)[0]]));
     assert_eq!(reduce(Reduce::LogSumExp, &[-inf, -inf]), [-inf]);
     assert_eq!(reduce(Reduce::LogSumExp, &[-inf, 2.5, -inf]), [2.5]);
     // One element is its own log of a sum, to the bit, and sums that would overflow or vanish do not.
@@ -823,7 +829,7 @@ fn a_nan_of_either_sign_and_any_payload_poisons_softmax() {
     let program = Expr::slot(0, Shape::Matrix(1, 5), domain).unwrap().softmax().unwrap().compile().unwrap();
     for bits in [0x7fc0_0000u32, 0xffc0_0000, 0x7f80_0001, 0xff80_0001, 0x7fff_ffff, 0xffff_ffff] {
         let values = [1.0, f32::from_bits(bits), 3.0, 4.0, 5.0];
-        assert!(run_every_way(&program, &values, 1, 5).iter().all(|v| v.is_nan()), "{bits:#x}");
+        assert!(all_one_nan(&run_every_way(&program, &values, 1, 5)), "{bits:#x}");
     }
 }
 
@@ -896,7 +902,7 @@ fn ordered_product(a: &[f32], b: &[f32], m: usize, k: usize, n: usize, fused: bo
                 let (x, y) = (a[i * k + p], b[p * n + j]);
                 sum = if fused { x.mul_add(y, sum) } else { sum + x * y };
             }
-            out[i * n + j] = sum;
+            out[i * n + j] = one_nan(sum);
         }
     }
     out
@@ -1137,7 +1143,7 @@ fn matmul_remainder_padding_never_reaches_a_real_element() {
         let mut out = vec![0x55u8; m * n * 4];
         // An infinity times a real zero is a real NaN.
         p.run_into(&[ta.borrow(), tb.borrow()], &mut out, &budget).unwrap();
-        assert!(floats(&out).iter().all(|v| v.is_nan()), "{m}x{k}x{n}");
+        assert!(all_one_nan(&floats(&out)), "{m}x{k}x{n}");
         // Infinite scales against nonzero weights never see the padding's zeros as output.
         let mut ones = vec![0x55u8; m * n * 4];
         p.run_into(&[fa.borrow(), fb.borrow()], &mut ones, &budget).unwrap();
@@ -1532,7 +1538,7 @@ fn fast_dot_products_stay_within_the_bound_of_a_sum_in_any_order() {
             let result = fast_dot(&a, &b, rows, k);
             for (row, actual) in a.chunks_exact(k).zip(&result) {
                 let (exact, magnitude) = exact_dot(row, &b);
-                let bound = (k + 8) as f64 * f64::from(f32::EPSILON) * magnitude + f64::from(f32::MIN_POSITIVE);
+                let bound = super::audit::dot_bound(k, k, magnitude);
                 let error = (f64::from(*actual) - exact).abs();
                 assert!(error <= bound, "k {k} kind {kind}: {actual} vs {exact}, error {error} over {bound}");
             }
@@ -1552,7 +1558,7 @@ fn fast_dot_products_read_every_element_exactly_once() {
             assert_eq!(fast_dot(&a, &b, 1, k), [15.0], "k {k}, element {at}");
             // A lone NaN or infinity reaches the result from any lane too.
             a[at] = f32::NAN;
-            assert!(fast_dot(&a, &b, 1, k)[0].is_nan(), "k {k}, NaN at {at}");
+            assert!(all_one_nan(&fast_dot(&a, &b, 1, k)), "k {k}, NaN at {at}");
             a[at] = f32::INFINITY;
             assert_eq!(fast_dot(&a, &b, 1, k), [f32::INFINITY], "k {k}, infinity at {at}");
         }
@@ -1691,7 +1697,7 @@ fn softmax_notices_nans_of_either_sign() {
             let (mut out, mut exponentials) =
                 ([0.0f32; 3], vec![0.0f64; crate::compute::reduction::softmax_scratch(3)]);
             crate::compute::reduction::softmax(&values, &mut out, &mut exponentials);
-            assert!(out.iter().all(|v| v.is_nan()), "{bits:#x} beside {other}: {out:?}");
+            assert!(all_one_nan(&out), "{bits:#x} beside {other}: {out:?}");
         }
     }
 }
@@ -1792,4 +1798,36 @@ fn views_cannot_reach_the_gap_between_a_parents_rows() {
     assert_eq!(floats(&parent.view(one, 8, [0, 0]).unwrap().readback().unwrap()), [2.0]);
     assert_eq!(floats(&parent.view(one, 48, [0, 0]).unwrap().readback().unwrap()), [12.0]);
     assert_eq!(floats(&parent.view(Shape::Matrix(2, 1), 4, [48, 0]).unwrap().readback().unwrap()), [1.0, 13.0]);
+}
+
+/// The page's bound, which is relative: rows near each other and far apart, against the exact distance
+/// worked out as `a * a - 2 * a * b + b * b`, whose terms f64 holds whole.
+#[test]
+fn a_squared_distance_honours_its_bound_against_exact_arithmetic() {
+    let (budget, domain) = (Budget::new(1 << 20), Domain::new(1 << 12, 1 << 12));
+    let mut rng = Rng(0x0dd5_eed5_1234_9876);
+    for cols in [1, 2, 3, 8, 17, 64, 65, 200] {
+        for kind in 0..4 {
+            let mut unit = || (rng.next() >> 40) as f32 / (1 << 24) as f32 - 0.5;
+            let x: Vec<f32> = (0..cols).map(|_| unit() * 64.0).collect();
+            // Within a millionth, a thousandth and one of each other, and nowhere near.
+            let apart = [1.0e-6, 1.0e-3, 1.0, 1.0e6][kind];
+            let y: Vec<f32> = x.iter().map(|value| value + unit() * apart).collect();
+            let slot = |id: usize| Expr::slot(id, Shape::Matrix(1, cols), domain.clone()).unwrap();
+            let program = slot(0).squared_distances(&slot(1)).unwrap().compile().unwrap();
+            let (from, to) = (laid_out(&x, 1, cols, 1, false), laid_out(&y, 1, cols, 1, false));
+            let mut out = [0u8; 4];
+            program.run_into(&[from.borrow(), to.borrow()], &mut out, &budget).unwrap();
+            let doubled = y.iter().map(|value| -2.0 * value);
+            let left: Vec<f32> = x.iter().chain(&x).chain(&y).copied().collect();
+            let right: Vec<f32> = x.iter().copied().chain(doubled).chain(y.iter().copied()).collect();
+            let (exact, _) = exact_dot(&left, &right);
+            let roundings = (cols + 2) as f64 * 2f64.powi(-24);
+            let growth = roundings / (1.0 - roundings);
+            let bound = growth * exact + (1.0 + growth) * cols as f64 * 2f64.powi(-150);
+            let error = (f64::from(floats(&out)[0]) - exact).abs();
+            // The exact value's own error is some f64 ulps of the greatest term.
+            assert!(error <= bound + 1.0e-9 * bound + 1.0e-25, "{cols} columns, kind {kind}: {error:e} over {bound:e}");
+        }
+    }
 }

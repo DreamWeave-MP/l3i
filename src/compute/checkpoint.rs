@@ -239,31 +239,35 @@ mod tests {
     fn a_checkpoint_is_its_layout_and_comes_back_as_it_went() {
         let (weights, bias, none) =
             (floats(&[1.5, -2.0, f32::NAN, 0.0, -0.0, f32::INFINITY]), floats(&[0.25]), floats(&[]));
+        // Signaling NaNs of either sign, and quiet ones with every bit of payload and with none.
+        let nans = [0x7f80_0001u32, 0xffbf_ffff, 0xffff_ffff, 0xffc0_0000].map(u32::to_le_bytes).concat();
         let given = [
             Entry { name: "weights", rows: 2, cols: 3, bytes: &weights },
             Entry { name: "bias", rows: 1, cols: 1, bytes: &bias },
             Entry { name: "empty", rows: 3, cols: 0, bytes: &none },
             Entry { name: "poids \u{e9}t\u{e9}", rows: 1, cols: 1, bytes: &bias },
+            Entry { name: "nans", rows: 4, cols: 1, bytes: &nans },
         ];
         let saved = save(&given).unwrap();
         // The layout, byte for byte: the entries in order of their names, each after the one before.
         let body = body_of(
-            4,
+            5,
             &[
                 entry(b"bias", 1, 1, &bias),
                 entry(b"empty", 3, 0, &none),
+                entry(b"nans", 4, 1, &nans),
                 entry("poids \u{e9}t\u{e9}".as_bytes(), 1, 1, &bias),
                 entry(b"weights", 2, 3, &weights),
             ]
             .concat(),
         );
         assert_eq!(saved, sealed(&body));
-        assert_eq!(&saved[..12], b"L3ICKPT1\x04\0\0\0");
+        assert_eq!(&saved[..12], b"L3ICKPT1\x05\0\0\0");
         let read = load(&saved).unwrap();
         assert_eq!(read.hash(), hash_of(&body));
         assert_eq!(read.hash()[..], saved[saved.len() - HASH_BYTES..]);
         let names: Vec<&str> = read.entries().iter().map(|entry| entry.name).collect();
-        assert_eq!(names, ["bias", "empty", "poids \u{e9}t\u{e9}", "weights"]);
+        assert_eq!(names, ["bias", "empty", "nans", "poids \u{e9}t\u{e9}", "weights"]);
         for entry in &given {
             // Every bit as it went, a NaN's and a negative zero's among them.
             assert_eq!(read.get(entry.name), Some(entry));

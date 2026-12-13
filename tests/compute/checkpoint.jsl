@@ -26,6 +26,8 @@ local base=compute.used()
 -- In a function, so that no tensor outlives it in a register nothing clears.
 local function all()
  local weights=buffer_of({1.5,-2,0/0,0,-0,math.huge})
+ -- A signaling NaN in place of the last, which nothing on the way may quiet.
+ buffer.writeu32(weights,20,0xff800001)
  local bias=buffer_of({0.25,0.5,0.75})
  local saved,hash=compute.save({weights=compute.f32(weights,2,3),bias=compute.f32(bias,1,3)})
  -- The layout: the format's name, two entries, the bias before the weights, and the hash last.
