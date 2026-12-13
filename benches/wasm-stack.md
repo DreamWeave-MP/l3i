@@ -7,7 +7,8 @@ which overflows silently into other data unless the build has `-sSTACK_OVERFLOW_
 
 `tests/stack_limits.rs` drives each shape of nesting to the deepest input that compiles and one
 past it, through every stage that reads source: compiling, lowering, the lowering for tools,
-running, type checking and `@dream/luau`. Each shape is a test of its own. They are ignored by
+running, type checking and `@dream/luau`. Each shape is a test of its own, and fails when it
+compiles less deep than it has, or when any stage reports an error at that depth. They are ignored by
 default, being measurements:
 
 ```sh
@@ -87,7 +88,7 @@ with. Every shape passes on node's default stack in both profiles, and CI runs t
 | binary chain | 998 | 396 | type check | 243 | 396 | type check | 243 |
 | calls | 998 | 459 | type check | 592 | 475 | type check | 349 |
 | coalescing | 998 | 26 | type check | 183 | 27 | type check | 198 |
-| comprehension clauses | 86 | 513 | compile | 289 | 513 | compile | 562 |
+| comprehension clauses | 108 | 512 | compile | 284 | 513 | compile | 567 |
 | comprehensions | 128 | 207 | luau.parse | 243 | 210 | luau.parse | 319 |
 | concatenation | 998 | 396 | type check | 243 | 396 | type check | 243 |
 | do blocks | 1000 | 318 | luau.parse | 349 | 324 | luau.parse | 456 |
@@ -114,6 +115,9 @@ with. Every shape passes on node's default stack in both profiles, and CI runs t
 | union types | 999 | 15 | luau.parse | 62 | 17 | luau.parse | 77 |
 | whiles | 999 | 333 | luau.parse | 471 | 340 | luau.parse | 517 |
 
+The comprehension clauses are now over `range(1, 1)`, which ends when run, and go deeper than the
+`range(1, 2)` of the first table.
+
 Shapes that fail, of 29, on node's default stack:
 
 | `STACK_SIZE` | Release, before | Release, after | Debug, before | Debug, after |
@@ -125,7 +129,8 @@ What changed it:
 
 - **Debug wasm builds optimize the C++** (`build.rs`). That took the worst engine stack from 5462 KB
   to 653, and the worst shadow stack from 2191 KiB to 662. Assertions stay on.
-- **The surface emitter writes a rope** instead of recursing. Nested comprehensions took 431 KiB of
+- **The surface emitter writes a rope** instead of recursing: two levels in place, and a hole for
+  what is deeper. Nested comprehensions took 431 KiB of
   release shadow stack and take 207; slices took 411 and take 207. What is left is the frontend's
   own descent, at most 128 levels, and Luau compiling the result.
 
@@ -136,15 +141,60 @@ What did not change, and why:
 - **1 MiB, not 512 KiB.** At 512 KiB, type checking nested generic types and refusing too many
   comprehension clauses still overflow, in Luau's own recursion.
 - **The margin is the host's.** The deepest release shapes take 790 KB of V8's 984: nested `if`s and
-  safe navigation, as before. Host frames below a call into l3i come out of the rest.
+  safe navigation, as before. Host frames below a call into l3i come out of the rest. CI runs every
+  shape again with `--stack-size=864`, so 120 KB of it stay the host's.
 
 These are V8's numbers. Other engines size their stacks and frames differently and were not
 measured.
 
+## The size of the lowered text
+
+Compiling writes the body of a slice generator twice, once for tables and once for buffers, so one
+inside another's body doubles what is inside it. At most three such bodies are around any text: what
+is further out is written once, with a loop that tests. No text is written more than 2³ times, and
+the output grows linearly. In bytes, for `[for a in xs[1:1] => [for b in (E)[1:1] => b]]` nested in
+itself, whose levels alternate between a body and a source:
+
+| Times | Source | `afcb7e5` | Now |
+|---:|---:|---:|---:|
+| 2 | 93 | 15,733 | 15,733 |
+| 4 | 183 | 79,425 | 22,598 |
+| 8 | 363 | 1,365,585 | 36,147 |
+| 12 | 543 | 21,944,145 | 49,639 |
+| 54 | 2,433 | | 194,444 |
+
+`tests/nesting.rs` holds every one of 36 places an expression can stand, inside every other, to the
+bound, and runs nested programs against the same programs written a function per level.
+
 ## Lowering time
 
-Nested comprehensions around a 60 KB body, in ms: the mean of 20 paired, interleaved runs, each the
-median of 15 samples of 20 lowerings, with 95% margins. Node runs unpinned, as a page does.
+Retired instructions for one `Surface::lower` alone, in thousands, x86-64, clang, `-O2`. These repeat
+to within 0.1%, or 1% for the tooling column of nested comprehensions.
+
+| Source | Compile, main | Now | Change | Tooling, main | Now | Change |
+|---|---:|---:|---:|---:|---:|---:|
+| ordinary, no constructs | 3,366 | 3,366 | 0.0% | 3,366 | 3,366 | 0.0% |
+| one comprehension in it | 4,669 | 4,669 | 0.0% | 9,782 | 9,767 | -0.2% |
+| comprehensions nested 2 | 375 | 376 | +0.1% | 840 | 837 | -0.3% |
+| nested 32 | 1,384 | 1,250 | -9.6% | 3,750 | 3,533 | -5.8% |
+| nested 128 | 7,567 | 4,808 | -36.5% | 17,726 | 12,866 | -27.4% |
+| 400 side by side | 15,146 | 14,967 | -1.2% | 15,196 | 15,014 | -1.2% |
+| 400 slices side by side | 14,825 | 14,595 | -1.6% | 15,232 | 15,008 | -1.5% |
+| 200 of three levels | 24,609 | 24,147 | -1.9% | 24,876 | 24,397 | -1.9% |
+| 400 in one projection | 11,012 | 10,820 | -1.7% | 35,154 | 34,852 | -0.9% |
+| slices chained 32 | 9,851 | 9,777 | -0.8% | 10,111 | 10,147 | +0.4% |
+| slices chained 128 | 12,384 | 11,127 | -10.1% | 12,643 | 11,497 | -9.1% |
+| slice generators nested 3 | 14,581 | 14,417 | -1.1% | 5,933 | 5,845 | -1.5% |
+| patterns of 100 fields | 12,804 | 12,895 | +0.7% | 12,804 | 12,895 | +0.7% |
+
+A pattern pays for one test each time text is appended.
+
+`examples/lowering_probe.rs` measures two builds against each other in time, in pairs, natively or on
+wasm, and compares what they write. On wasm, against main, 128 levels lower in 10% less time and
+no other row moves: the two that seemed to, over 20 pairs, measured 0.1% and 0.0% over 60.
+
+Around a 60 KB body, at `afcb7e5`, in ms: the mean of 20 paired, interleaved runs, each the median of
+15 samples of 20 lowerings, with 95% margins. Node runs unpinned, as a page does.
 
 | Depth | Native before | Native after | Change | wasm before | wasm after | Change |
 |---:|---:|---:|---:|---:|---:|---:|
@@ -154,6 +204,25 @@ median of 15 samples of 20 lowerings, with 95% margins. Node runs unpinned, as a
 
 Most of that is the frontend no longer rescanning a nested comprehension once per level around it.
 
-Two costs come with it, both V8 compiling 14 KB more wasm. The module's first lowering takes
+The module is now 30 KB larger than before, of 1.7 MB, and a fresh process that lowers one line takes
+62.5 ms, from 63.3: the medians of 60, with 4 ms between the quartiles of each. At `afcb7e5`, two
+costs came with it, both V8 compiling 14 KB more wasm. The module's first lowering takes
 11.9 ms, from 11.3. And with all of node pinned to one core, where V8's compiler shares it with the
 code being timed, the first 600 lowerings at depth 1 measure 1.5% slower.
+
+## The speed of the lowered code
+
+The loop two representations share tests a local that holds the table, or nil. Only slices nested
+four deep or more have one. The most it can cost is where the outermost loop rejects every element,
+100,000 of them, and so does nothing but test:
+
+| Source | Specialized loops | Shared, testing the kind's name | Shared, now |
+|---|---:|---:|---:|
+| table | 1.25 ms | 1.69 ms | 1.32 ms |
+| buffer | 2.80 ms | 3.58 ms | 3.30 ms |
+
+Those isolate the loop in one build. Between whole builds, over 20 pairs natively and 16 on wasm,
+that buffer case is 9% slower than main on both, and the table case 4% and 6%, with a spread about
+as wide. Programs of 1 to 6 levels that do work inside, over tables and buffers, long outside or
+long inside, and through `any`, `all` and `first`, stay within 4% of main either way, which is
+within the spread of their pairs.
