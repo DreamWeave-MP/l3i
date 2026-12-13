@@ -402,13 +402,16 @@ fn operations_that_move_elements_keep_every_bit() {
     assert_eq!(bits_of(&tensor.readback().unwrap()), elements);
 }
 
-/// A constant computes: it is a number first. So does folding one at compile time.
+/// A constant computes: it is a number first, and a program holds the one NaN for it from the start,
+/// as whoever reads its steps will see. So does folding one at compile time.
 #[test]
 fn constants_and_what_folds_to_one_give_the_one_nan() {
     let domain = domain();
     let constant = |bits: u32| Expr::constant(f32::from_bits(bits), domain.clone()).unwrap();
     for bits in NANS {
         let x = constant(bits);
+        let Instruction::Constant(held) = x.compile().unwrap().steps[0].op else { panic!("a constant is its step") };
+        assert_eq!(held.to_bits(), NAN, "a constant of {bits:#010x} as a step");
         conforms_in_both_modes(&x, &[], &[NAN], "a constant");
         conforms_in_both_modes(&x.transpose().unwrap(), &[], &[NAN], "a transposed constant");
         conforms_in_both_modes(&x.add(&constant(ONE)).unwrap(), &[], &[NAN], "a folded sum");

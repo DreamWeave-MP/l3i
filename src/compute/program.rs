@@ -1157,7 +1157,7 @@ fn plan_elementwise(steps: &[Step], root: usize, boundary: &[Option<Value>], num
             _ => None,
         };
         if let Some(value) = folded {
-            planned[id] = Some(Planned::Constant(kernels::settled(value)));
+            planned[id] = Some(Planned::Constant(value));
             continue;
         }
         let mut operand = |p: Planned| match p {
