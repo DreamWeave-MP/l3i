@@ -284,6 +284,51 @@ gives `-0`.
 With `s` and `i` the scales given, an element is within `0.50001` ulp of `sum * s * i`, where that and
 `s * i` are normal. That says nothing about what quantizing the weights and the input lost.
 
+## Spectra
+
+`rfft` and `magnitudes` have the same bits on every machine. They are not operations of a program, and
+strict and fast modes do not apply to them.
+
+A row of `n` samples `x[0]` to `x[n-1]` is transformed in `f64`, every operation rounded, none fused:
+
+1. `z[r(t)] = (x[t], +0)`, where `r(t)` is the `log2(n)` bits of `t` in reverse order.
+2. For `h = 1, 2, 4, ... n/2`, for every `s` that is a multiple of `2h` and every `j` from `0` to
+   `h - 1`, with `a = z[s + j]`, `b = z[s + j + h]` and `w = (c(j, 2h), -s(j, 2h))`, each written as its
+   real and imaginary part:
+
+       t            = (b.re * w.re - b.im * w.im, b.re * w.im + b.im * w.re)
+       z[s + j]     = (a.re + t.re, a.im + t.im)
+       z[s + j + h] = (a.re - t.re, a.im - t.im)
+
+3. Bin `k`, from `0` to `n/2`, is `z[k]`, each part rounded to `f32`.
+
+`c(k, n)` and `s(k, n)` are the cosine and sine of `2 pi k / n`. The first of these that fits gives them,
+where `q` is `n/4`:
+
+| Where | `c(k, n)` | `s(k, n)` |
+|---|---|---|
+| `k = 0` | `1` | `0` |
+| `k = q` | `0` | `1` |
+| `k = q/2` | `0x1.6a09e667f3bcdp-1` | the same |
+| `k > q` | `-s(k - q, n)` | `c(k - q, n)` |
+| `k > q/2` | `s(q - k, n)` | `c(q - k, n)` |
+| elsewhere | `C(a * a)` | `a * S(a * a)` |
+
+Here `a = 0x1.921fb54442d18p+2 * (k / n)`. `S` has the ten coefficients `u[0] = 1`,
+`u[i+1] = -u[i] / ((2i + 2) * (2i + 3))`, and `C` the eleven `v[0] = 1`,
+`v[i+1] = -v[i] / ((2i + 1) * (2i + 2))`. Both are worked by Horner's rule from the highest power,
+beginning from zero.
+
+**A row with a NaN or an infinity among its samples gives the one NaN in both parts of every bin.** No bin
+of it is known. The other rows are not touched by it. A row of finite samples never gives a NaN. It can
+give an infinity, where a bin is past the largest `f32`.
+
+`magnitudes` gives `sqrt(re * re + im * im)`, in `f64` and rounded to `f32` once. A NaN in either part
+gives the one NaN, whatever the other part is. Otherwise an infinity gives `+inf`.
+
+A part of a bin is within `(log2(n) + 2) * 2^-50 * sum(|x|)` of the exact transform before it is rounded
+to `f32`.
+
 ## Random fills
 
 A fill has the same bits on every machine. It is not an operation of a program, and strict and fast

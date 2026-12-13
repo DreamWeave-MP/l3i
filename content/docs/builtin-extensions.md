@@ -1608,7 +1608,9 @@ compute.magnitudes(levels, bins)
 - The same samples give the same bits on every machine. The transform is worked in f64, its sines
   and cosines are this module's own fixed polynomials, and each output is rounded once to f32. A bin
   is within about `(log2 n + 2)` units of f64 rounding of the exact transform, times the sum of the
-  row's magnitudes, and then rounded.
+  row's magnitudes, and then rounded. [The specification](@/docs/compute-numerics.md) has every step.
+- A row with a NaN or an infinity among its samples is NaN in every bin, since none of them is known.
+  The other rows are as they would be without it.
 - A magnitude is `sqrt(re² + im²)` worked in f64 and rounded once, so an impulse of any size, `1e20` or
   `1e-30`, comes back as itself.
 - A call raises, having written nothing, unless the sizes agree and the output shares no byte with the
