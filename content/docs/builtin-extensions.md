@@ -1558,11 +1558,13 @@ Rows of fewer than sixteen weights, a game's layer, go eight at a time with thei
 registers. For one 8x12 layer from Luau, `matvecInt8` costs a little less than a `matmul` program's
 `runInto` and `matvecInt4` a little more; the f32 product reads four or eight times the weight memory.
 
-**Prepare a matrix you use more than once or twice.** Preparing checks the scales and copies the weights
+**Prepare a matrix you use again and again,** as a model's layers are. Preparing checks the scales and copies the weights
 with eight rows interleaved, so that a vector of them adds to eight rows' sums at once. For one 8x12 layer
 a prepared product takes about a third of the cycles from Rust, and half those of the f32 product. It
 stays about twice as fast as `matvecInt8` up to the largest size measured, 4096x1024. The exception is a
 matrix of one or two long rows, where most of the eight lanes are empty: `matvecInt8` is faster there.
+Preparing costs about ten products' savings for an 8x12 layer, about 50 for a 1024x1024 one of int8 and
+a few hundred for int4 at that size, so do it once, when the weights are loaded.
 
 - A prepared matrix is a copy: writing to the buffers later does not change it.
 - It holds a byte a weight, or two for int8 matrices of up to 64 KiB that way, and twelve bytes a row,

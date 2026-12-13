@@ -145,8 +145,51 @@ scales and the instruction set on every call, 185 in the kernel and 13 in one co
 include no such checks, because its `Program` made them once when it was compiled. And int8's instructions
 run at 2.8 a cycle against f32's 3.4: each group of rows is one chain of dependent steps (widen, multiply-add,
 three levels of adding across, convert to f64, two products, convert to f32), where f32's products are
-independent fused multiply-adds. A prepared int8 matrix whose scales are checked once would remove the
-first part; it is not built.
+independent fused multiply-adds. A matrix prepared once, next, removes most of both.
+
+#### Prepared integer matrices
+
+`prepareInt8` and `prepareInt4` check a matrix once and keep its weights with eight rows interleaved, two or
+four columns at a time (`compute-results/integer-prepared-calls.txt`, the lowest of five pinned rounds on a
+quiet machine). An 8x12 layer:
+
+| Product | From Rust: cycles | instructions | From JSL, less the loop | Unprepared: Rust | JSL |
+|---|---:|---:|---:|---:|---:|
+| int8, prepared | 48 | 175 | 209 | 132 | 294 |
+| int4, prepared | 47 | 176 | 208 | 157 | 363 |
+| f32 `matmul` | | | | 96 | 332 |
+
+Larger products from Rust, in microseconds, the least of three runs:
+
+| Shape | int8 | int8 prepared | int4 | int4 prepared | f32 prepared |
+|---|---:|---:|---:|---:|---:|
+| 32x32 | 0.119 | 0.027 | 0.203 | 0.023 | 0.108 |
+| 64x64 | 0.303 | 0.073 | 0.442 | 0.061 | 0.252 |
+| 256x256 | 3.00 | 1.26 | 2.51 | 0.78 | 3.66 |
+| 1x1024 | 0.087 | 0.194 | 0.080 | 0.125 | 0.94 |
+| 64x1024 | 2.51 | 1.23 | 1.40 | 0.75 | 3.76 |
+| 1024x1024 | 43.5 | 23.2 | 22.9 | 17.1 | 66.7 |
+| 4096x1024 | 174 | 92.0 | 87.5 | 68.2 | 410 |
+
+The gain is the layout's, not the checks'. Over plain rows a kernel sets up a vector for each row and adds
+it across its lanes; over interleaved ones each lane is already one row's sum, and a step is a broadcast, a
+multiply-add and an addition. Four-bit weights are small enough to multiply as bytes, with 128 added to each
+activation and taken back out of each total by a sum worked while preparing.
+
+One or two long rows are the exception: most lanes are empty, and the plain kernel is faster.
+
+Preparing costs 851 cycles for int8 at 8x12 and 1,111 for int4, one allocation each: ten products' savings.
+At 64x64 int8 pays after 19 products, at 256x256 after 35 and at 1024x1024 after 46; int4 at 1024x1024 after
+about 260.
+
+Tried on the way: the first version went through slices and took 99 cycles and 326 instructions at 8x12, of
+which about 35 were the arithmetic. Checking sizes once and going by pointer took it to 65, and keeping rows
+over 1,024 columns out of the same function to 48. In a prototype of the loops alone, weights kept as i16 beat bytes widened as
+they are read by up to a third while they fit the near caches, and lost past about 256x256, so int8 uses each
+where it wins.
+
+Planted bugs (`compute-results/mutations-integer-prepared.txt`): of 43 new ones, 42 were caught by an
+assertion and one survived, for a test that offered two faults at once. With that test split, none survives.
 
 ### What preparing costs
 
