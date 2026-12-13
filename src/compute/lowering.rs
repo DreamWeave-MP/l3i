@@ -54,7 +54,8 @@ impl Program {
     }
     /// One scalar Luau loop over Luau buffers, compiled by L3i's native code generator. Strict
     /// f32: every add and multiply rounds through a typed `vector` temporary, which the JIT
-    /// lowers to a single conversion instruction.
+    /// lowers to a single conversion instruction. NaN is as the kernels leave it: one for anything
+    /// computed, and a slot's own bits for a program that is only that slot.
     pub fn native_source(&self) -> Result<String> {
         let (_, n) = self.elementwise_slots()?;
         let mut source = String::from("--!native\nreturn function(inputs, output: buffer)\n");
@@ -124,7 +125,18 @@ impl Program {
             };
             writeln!(source, "local v{id}: number = {value}").unwrap();
         }
-        writeln!(source, "buffer.writef32(output,i*4,v{})\nend\nend", self.steps.len() - 1).unwrap();
+        let root = self.steps.len() - 1;
+        match self.steps[root].op {
+            // Reading an f32 as a number makes a signaling NaN quiet.
+            Instruction::Slot(slot) => {
+                writeln!(source, "buffer.writeu32(output,i*4,buffer.readu32(s{slot},i*4))\nend\nend").unwrap();
+            }
+            _ => writeln!(
+                source,
+                "if v{root} == v{root} then buffer.writef32(output,i*4,v{root}) else buffer.writeu32(output,i*4,0x7fc00000) end\nend\nend"
+            )
+            .unwrap(),
+        }
         Ok(source)
     }
     /// Restricted exact-integer f32 mode: every input is integral in [-64,64], and static

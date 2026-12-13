@@ -54,6 +54,8 @@ untagged in a third.
 - **[Built-in extensions](@/docs/builtin-extensions.md)**: the network bridge, packed rotations
   and colours, bytes, the data plane, interning, locales, Luau's parser, the filesystem,
   processes, TCP, DNS and TLS.
+- **[The numbers of @dream/compute](@/docs/compute-numerics.md)**: what every result of the compute
+  engine is, to the bit, and how far it can be from the exact one.
 - **[The l3i dialect](@/docs/dialect.md)**: comprehensions, reducers, sinks, slices and record
   patterns, how they lower, what tooling sees, and what they cost.
 - **[Native code](@/docs/native-code.md)**: Luau's code generator with lowering hooks written in

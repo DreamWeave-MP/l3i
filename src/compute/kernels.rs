@@ -13,6 +13,9 @@
 //! contraction or reassociation, so each add and multiply rounds to f32 separately on every
 //! instantiation, and matmul keeps its additions in increasing `k` for every output element. Only
 //! a program compiled with [`crate::compute::Numeric::Fast`] uses `mul_add`, and only where asked.
+//! `content/docs/compute-numerics.md` is the specification. Its one arithmetic NaN is the exception to
+//! "the same operations give the same bits": a kernel may leave any NaN, and [`settle`] replaces it
+//! where a stage's bits can be seen.
 // `inline(always)` is the mechanism: it is how a body gets compiled under each instantiation's
 // target features. The matmul names (a, b, m, k, n, p) are the mathematics'.
 #![allow(clippy::inline_always, clippy::many_single_char_names, clippy::items_after_statements)]
@@ -72,6 +75,95 @@ fn read(element: Element) -> f32 {
 #[inline(always)]
 fn relu(value: f32) -> f32 {
     if value <= 0.0 { 0.0 } else { value }
+}
+
+/// The one NaN arithmetic gives: quiet, positive, no payload. `inf - inf` is the negative one on x86-64,
+/// and which operand's payload survives an addition depends on the order LLVM gave them.
+pub(crate) const ARITHMETIC_NAN: f32 = f32::from_bits(0x7fc0_0000);
+/// `value`, with any NaN made the one NaN.
+#[inline(always)]
+pub(crate) fn settled(value: f32) -> f32 {
+    if value.is_nan() { ARITHMETIC_NAN } else { value }
+}
+/// Makes every NaN in `out` the one NaN. Whether a value is NaN never depends on another NaN's payload,
+/// so a stage that computes needs this once, over its result, and only if something can read the bits:
+/// the caller, or a later stage that moves elements. Almost no result holds one, so this looks for any
+/// first and writes nothing without.
+#[inline(always)]
+pub(crate) fn settle(out: &mut [Element]) {
+    if any_nan(out) {
+        settle_each(out);
+    }
+}
+#[cold]
+#[inline(never)]
+fn settle_each(out: &mut [Element]) {
+    for slot in out {
+        *slot = settled(read(*slot)).to_le_bytes();
+    }
+}
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn any_nan(out: &[Element]) -> bool {
+    use std::arch::x86_64::{
+        __m128, _mm_cmpunord_ps, _mm_cmpunord_ss, _mm_load_ss, _mm_loadu_ps, _mm_movemask_ps, _mm_or_ps, _mm_setzero_ps,
+    };
+    if out.len() >= WIDE_SCAN && Isa::Avx2.available() {
+        // SAFETY: the host has AVX2.
+        return unsafe { any_nan_avx2(out) };
+    }
+    let (pairs, rest) = out.as_chunks::<8>();
+    // SAFETY: SSE2 is part of x86-64. Each load is of four elements of `half`, which has four, or of one
+    // element of `rest`, and none needs alignment.
+    unsafe {
+        let load = |half: &[Element]| -> __m128 {
+            debug_assert!(half.len() >= 4);
+            _mm_loadu_ps(half.as_ptr().cast())
+        };
+        let mut found = _mm_setzero_ps();
+        for pair in pairs {
+            // A comparison is unordered if either side is NaN, so one looks at two vectors.
+            found = _mm_or_ps(found, _mm_cmpunord_ps(load(&pair[..4]), load(&pair[4..])));
+        }
+        // One element at a time, as a loop's tail wrote them: a load over several stores still in flight
+        // waits for them all.
+        let one = |element: &Element| _mm_load_ss(std::ptr::from_ref(element).cast());
+        let (twos, last) = rest.as_chunks::<2>();
+        for [left, right] in twos {
+            found = _mm_or_ps(found, _mm_cmpunord_ss(one(left), one(right)));
+        }
+        if let [last] = last {
+            found = _mm_or_ps(found, _mm_cmpunord_ss(one(last), one(last)));
+        }
+        _mm_movemask_ps(found) != 0
+    }
+}
+/// The fewest elements worth a call for wider vectors.
+#[cfg(target_arch = "x86_64")]
+const WIDE_SCAN: usize = 64;
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn any_nan_avx2(out: &[Element]) -> bool {
+    use std::arch::x86_64::{
+        _CMP_UNORD_Q, _mm256_cmp_ps, _mm256_loadu_ps, _mm256_movemask_ps, _mm256_or_ps, _mm256_setzero_ps,
+    };
+    let (blocks, rest) = out.as_chunks::<32>();
+    let mut found = [_mm256_setzero_ps(); 2];
+    for block in blocks {
+        for (half, found) in found.iter_mut().enumerate() {
+            let (low, high) = (&block[half * 16..][..8], &block[half * 16 + 8..][..8]);
+            // SAFETY: each load is of one slice's eight elements, and neither needs alignment.
+            let (low, high) = unsafe { (_mm256_loadu_ps(low.as_ptr().cast()), _mm256_loadu_ps(high.as_ptr().cast())) };
+            *found = _mm256_or_ps(*found, _mm256_cmp_ps::<_CMP_UNORD_Q>(low, high));
+        }
+    }
+    let rest = rest.iter().fold(false, |any, value| any | read(*value).is_nan());
+    rest || _mm256_movemask_ps(_mm256_or_ps(found[0], found[1])) != 0
+}
+#[cfg(not(target_arch = "x86_64"))]
+#[inline(always)]
+fn any_nan(out: &[Element]) -> bool {
+    out.iter().fold(false, |any, value| any | read(*value).is_nan())
 }
 
 /// A view resolved against the output's shape, ready to be read chunk by chunk.
@@ -974,7 +1066,7 @@ fn elementwise_loop<R: Arch, const FUSED: bool>(
     sources: &[Source<'_>],
     scratch: &mut [Element],
     out: &mut [Element],
-    (first, chunk): (usize, usize),
+    (first, chunk, settles): (usize, usize, bool),
     (select, select_products): (impl Fn(bool, [Form; TILE_STEPS]) -> KernelFn, SelectProducts),
 ) {
     let bound = |operand: Operand| bound(operand, sources);
@@ -1001,6 +1093,9 @@ fn elementwise_loop<R: Arch, const FUSED: bool>(
             let (kernel, binding) = bind(tile);
             run_tile(kernel, tile.dst, &binding, (registers, registers_used, width), walked, first, out);
         }
+        if settles {
+            settle(out);
+        }
         return;
     }
     let bound_tiles: Vec<(KernelFn, Dst, Binding<'_>)> = tiles
@@ -1023,6 +1118,10 @@ fn elementwise_loop<R: Arch, const FUSED: bool>(
         }
         for (kernel, dst, binding) in &bound_tiles {
             run_tile(*kernel, *dst, binding, (registers, registers_used, width), walked, start, out_chunk);
+        }
+        // While the chunk is still in the first-level cache.
+        if settles {
+            settle(out_chunk);
         }
         start += len;
     }
@@ -1186,6 +1285,7 @@ pub(crate) fn elementwise(
     }
     assert!(isa.available(), "{isa:?} is not available on this host");
     let r = stage.registers;
+    let span = (first, chunk, stage.settles);
     match (isa, stage.fast.is_empty()) {
         #[cfg(target_arch = "x86_64")]
         (Isa::Fma, false) => {
@@ -1195,7 +1295,7 @@ pub(crate) fn elementwise(
                 sources,
                 scratch,
                 out,
-                (first, chunk),
+                span,
                 (select_fast::<x86::Fma>, select_products_fused::<x86::Fma>),
             );
         }
@@ -1208,7 +1308,7 @@ pub(crate) fn elementwise(
                 sources,
                 scratch,
                 out,
-                (first, chunk),
+                span,
                 (select_fast::<Base>, select_products_fused::<Base>),
             );
         }
@@ -1220,7 +1320,7 @@ pub(crate) fn elementwise(
                 sources,
                 scratch,
                 out,
-                (first, chunk),
+                span,
                 (select_strict::<x86::Avx2>, select_products_plain::<x86::Avx2>),
             );
         }
@@ -1230,7 +1330,7 @@ pub(crate) fn elementwise(
             sources,
             scratch,
             out,
-            (first, chunk),
+            span,
             (select_strict::<Base>, select_products_plain::<Base>),
         ),
     }
@@ -1248,6 +1348,8 @@ pub(crate) struct DirectLoop {
     /// 3 and their `y` 4 to 6.
     places: [(u8, u8); TILE_SOURCES],
     count: usize,
+    /// See [`Elementwise::settles`].
+    settles: bool,
 }
 impl std::fmt::Debug for DirectLoop {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1257,8 +1359,8 @@ impl std::fmt::Debug for DirectLoop {
 impl DirectLoop {
     /// The loop for `tile`, whose operands are constants and at most [`TILE_SOURCES`] sources, on this
     /// host for as long as the program lasts. `fused` says the tile is a `Numeric::Fast` one, which
-    /// `Isa::Fma` alone runs.
-    pub(crate) fn new(tile: &Tile, fused: bool, isa: Isa) -> Self {
+    /// `Isa::Fma` alone runs, and `settles` is its stage's.
+    pub(crate) fn new(tile: &Tile, fused: bool, isa: Isa, settles: bool) -> Self {
         // Each source stands in as a slice whose length says which it is, so that whatever order the
         // binding puts its operands in can be read back from it.
         static MARKS: [Element; TILE_SOURCES] = [[0; 4]; TILE_SOURCES];
@@ -1300,7 +1402,7 @@ impl DirectLoop {
                 count += 1;
             }
         }
-        Self { kernel, binding, places, count }
+        Self { kernel, binding, places, count, settles }
     }
 
     /// Which source each of the tile's slice operands reads, in the order [`DirectLoop::run`] asks.
@@ -1335,6 +1437,9 @@ impl DirectLoop {
             let len = piece.len();
             let frame = Frame { boundary: 0, before: &[], after: &[], walked: &[], width: len, start, len };
             (self.kernel)(&frame, &binding, piece);
+            if self.settles {
+                settle(piece);
+            }
             start += len;
         }
         true
@@ -3912,8 +4017,8 @@ const RELAXED_FROM: usize = 64;
 
 /// A dot product under `Numeric::Fast`, accumulated in fixed lanes and combined in a fixed order.
 /// The lane count is not the vector width, so this gives the same bits on every fusing CPU. Rounding
-/// differs from an ordered sum's but stays within its bound, `k * u * sum(|a[i] * b[i]|)` to first
-/// order; cancellation can make that large relative to the result, as in any floating-point sum.
+/// differs from an ordered sum's but stays within the bound both have, which
+/// [`crate::compute::Numeric::Fast`] states with its terms and its condition.
 #[inline(always)]
 fn relaxed_dot(a: &[Element], b: &[Element]) -> f32 {
     let (left, left_tail) = a.as_chunks::<RELAXED_LANES>();
