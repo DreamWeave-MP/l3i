@@ -1,7 +1,8 @@
 //! What each elementwise operation is, one element at a time: the definitions the kernels compile into
 //! their loops and a plan folds constants with. Each uses only IEEE operations in an order the source
-//! fixes, so every instantiation gives the same bits. A NaN result is the one NaN `f32::NAN` names
-//! where an operation chooses it, and whatever the arithmetic gives where it does not.
+//! fixes, so every instantiation gives the same bits. `content/docs/compute-numerics.md` has the formulas.
+//! The bits of a NaN are the exception here: these leave whichever the arithmetic gave, and the program
+//! that runs them makes it the one NaN ([`crate::compute::kernels::settle`]).
 //!
 //! The exponential, the logarithm and what is made of them ([`exp`], [`log`], [`sigmoid`], [`tanh`],
 //! [`silu`], [`gelu`]) are computed in f64, to within a few f64 ulps, and rounded to f32 once. The
@@ -62,9 +63,15 @@ fn exp_parts(x: f64) -> (f64, f64) {
 #[inline(always)]
 #[must_use]
 pub fn exp(x: f32) -> f32 {
+    exp_wide(x) as f32
+}
+/// [`exp`] before its one rounding to f32. The six of these are apart so that a test can hold every step
+/// to the specification: an f32 hides nearly any change to the f64 steps before it.
+#[inline(always)]
+pub(crate) fn exp_wide(x: f32) -> f64 {
     // `e^-104` rounds to zero and `e^104` to infinity, as everything beyond them does.
     let (tail, scale) = exp_parts(bounded(f64::from(x), 104.0));
-    (scale * (1.0 + tail)) as f32
+    scale * (1.0 + tail)
 }
 
 /// The natural logarithm of a positive, finite, normal `wide`, within a few f64 ulps of it. Of anything
@@ -119,8 +126,13 @@ pub fn log(x: f32) -> f32 {
 #[inline(always)]
 #[must_use]
 pub fn sigmoid(x: f32) -> f32 {
+    sigmoid_wide(x) as f32
+}
+/// [`sigmoid`] before its one rounding to f32.
+#[inline(always)]
+pub(crate) fn sigmoid_wide(x: f32) -> f64 {
     let (tail, scale) = exp_parts(bounded(-f64::from(x), 104.0));
-    (1.0 / (1.0 + scale * (1.0 + tail))) as f32
+    1.0 / (1.0 + scale * (1.0 + tail))
 }
 
 /// The hyperbolic tangent, as `t / (t + 2)` for `t = e^2x - 1`: a zero gives itself, and beyond about
@@ -128,12 +140,17 @@ pub fn sigmoid(x: f32) -> f32 {
 #[inline(always)]
 #[must_use]
 pub fn tanh(x: f32) -> f32 {
+    tanh_wide(x) as f32
+}
+/// [`tanh`] before its one rounding to f32.
+#[inline(always)]
+pub(crate) fn tanh_wide(x: f32) -> f64 {
     let wide = f64::from(x);
     // Past 20 the quotient is one to the last bit of an f64.
     let (tail, scale) = exp_parts(2.0 * bounded(wide, 20.0));
     // `e^2x - 1` without the cancellation of subtracting: where `scale` is one this is `tail` itself.
     let t = scale * tail + (scale - 1.0);
-    (if wide == 0.0 { wide } else { t / (t + 2.0) }) as f32
+    if wide == 0.0 { wide } else { t / (t + 2.0) }
 }
 
 /// `x * sigmoid(x)`, as `x / (1 + e^-x)` rounded once: `-0` at `-0` and below about -108.7, where the
@@ -141,9 +158,14 @@ pub fn tanh(x: f32) -> f32 {
 #[inline(always)]
 #[must_use]
 pub fn silu(x: f32) -> f32 {
+    silu_wide(x) as f32
+}
+/// [`silu`] before its one rounding to f32.
+#[inline(always)]
+pub(crate) fn silu_wide(x: f32) -> f64 {
     let wide = f64::from(x);
     let (tail, scale) = exp_parts(bounded(-wide, 120.0));
-    (if wide < -120.0 { -0.0 } else { wide / (1.0 + scale * (1.0 + tail)) }) as f32
+    if wide < -120.0 { -0.0 } else { wide / (1.0 + scale * (1.0 + tail)) }
 }
 
 /// The tanh approximation of the Gaussian error linear unit,
@@ -153,12 +175,17 @@ pub fn silu(x: f32) -> f32 {
 #[inline(always)]
 #[must_use]
 pub fn gelu(x: f32) -> f32 {
+    gelu_wide(x) as f32
+}
+/// [`gelu`] before its one rounding to f32.
+#[inline(always)]
+pub(crate) fn gelu_wide(x: f32) -> f64 {
     /// The square root of two over pi.
     const ROOT: f64 = 0.797_884_560_802_865_4;
     let wide = f64::from(x);
     let w = -2.0 * ROOT * (wide + 0.044_715 * (wide * wide * wide));
     let (tail, scale) = exp_parts(bounded(w, 120.0));
-    (if w > 120.0 { -0.0 } else { wide / (1.0 + scale * (1.0 + tail)) }) as f32
+    if w > 120.0 { -0.0 } else { wide / (1.0 + scale * (1.0 + tail)) }
 }
 
 /// The lesser of two values: NaN if either is, and `-0` of the two zeros.

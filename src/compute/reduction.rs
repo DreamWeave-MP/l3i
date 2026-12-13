@@ -1,6 +1,8 @@
 //! Row kernels: ordered sums, accurate softmax and accurate normalization. Nothing here allocates
 //! or generates code, and every instantiation produces the same bits, because the kernels use only
-//! IEEE addition, multiplication, division, square root and narrowing, in an order the source fixes.
+//! IEEE addition, multiplication, division, square root and narrowing, in the order
+//! `content/docs/compute-numerics.md` fixes. A rearrangement that is closer to the true value, or as
+//! close, is still wrong here: the reference interpreter takes the same steps one at a time.
 //!
 //! Sums over a row's f64 values accumulate into `LANES` independent totals by index modulo
 //! `LANES`, then add those in lane order. That order is part of the contract: it is what lets the
@@ -8,7 +10,7 @@
 // `inline(always)` is how a body gets compiled under each instantiation's target features.
 #![allow(clippy::inline_always, clippy::cast_possible_truncation, clippy::cast_precision_loss)]
 use crate::compute::graph::Reduce;
-use crate::compute::kernels::{Element, Isa};
+use crate::compute::kernels::{ARITHMETIC_NAN, Element, Isa, settled};
 use crate::compute::math;
 
 /// Independent f64 accumulators per row.
@@ -138,7 +140,7 @@ fn lane_total(values: &[f64]) -> f64 {
 fn softmax_body<L: Lane>(values: &[L], out: &mut [L], exponentials: &mut [f64]) {
     assert_eq!(values.len(), out.len());
     let max = match classify(values) {
-        RowClass::Nan => return out.fill(L::put(f32::NAN)),
+        RowClass::Nan => return out.fill(L::put(ARITHMETIC_NAN)),
         RowClass::AllMasked => return out.fill(L::put(0.0)),
         RowClass::Infinities(count) => {
             #[allow(clippy::cast_precision_loss)] // Past 2^53 infinities, the share isn't a number f32 has either.
@@ -162,11 +164,40 @@ fn softmax_body<L: Lane>(values: &[L], out: &mut [L], exponentials: &mut [f64]) 
     }
     let exponentials = &padded[..values.len()];
     let total = lane_total(exponentials);
-    // A total of at least one, so the reciprocal is exact to half an ulp and well away from
-    // underflow. One more f64 rounding per element cannot reach the f32 result but rarely.
+    quotients(exponentials, total, out);
+}
+
+/// Each of `terms` divided by `total` in f64 and then rounded to f32, for terms that are +0 or at least
+/// `exp(EXP_CUTOFF)` and a total from 1 to the longest row's.
+///
+/// A product with one reciprocal is several times faster and not the same: it rounds once more, which
+/// reaches the f32 where the quotient lies against a rounding midpoint. So this takes two products, with
+/// a reciprocal a little low and one a little high. Let `t / total` be the exact quotient. `1.0 / total`
+/// is within `2^-53` of its own, relatively, and so is each rounding after it, so `low` is under and
+/// `high` over the exact reciprocal by at least `2^-51 - 2^-52 - 2^-100`. Then `t * low <= t / total <=
+/// t * high` exactly, and rounding keeps that order, to f64 and again to f32. Where the two ends agree,
+/// the divided result is between them and is the same f32. Where any in the row disagree, about one
+/// element in `2^27`, the row is divided.
+#[inline(always)]
+fn quotients<L: Lane>(terms: &[f64], total: f64, out: &mut [L]) {
+    const APART: f64 = 4.440_892_098_500_626e-16; // 2^-51
     let inverse = 1.0 / total;
-    for (slot, exponential) in out.iter_mut().zip(exponentials) {
-        *slot = L::put((*exponential * inverse) as f32);
+    let (low, high) = (inverse * (1.0 - APART), inverse * (1.0 + APART));
+    let mut apart = 0;
+    for (slot, term) in out.iter_mut().zip(terms) {
+        let (under, over) = ((*term * low) as f32, (*term * high) as f32);
+        apart |= under.to_bits() ^ over.to_bits();
+        *slot = L::put(under);
+    }
+    if apart != 0 {
+        divided(terms, total, out);
+    }
+}
+#[cold]
+#[inline(never)]
+fn divided<L: Lane>(terms: &[f64], total: f64, out: &mut [L]) {
+    for (slot, term) in out.iter_mut().zip(terms) {
+        *slot = L::put((*term / total) as f32);
     }
 }
 
@@ -204,6 +235,13 @@ fn normalize_body<L: Lane>(values: &[L], out: &mut [L], epsilon: f64, center: bo
     let divisor = (variance + epsilon).sqrt();
     for (slot, value) in out.iter_mut().zip(values) {
         *slot = L::put(((f64::from(value.get()) - mean) / divisor) as f32);
+    }
+    // Any NaN or infinity in the row makes the variance one, and a finite row's is finite: the square of
+    // an f32, times any row's width, is far inside f64. So a finite divisor has divided only numbers.
+    if !divisor.is_finite() {
+        for slot in out {
+            *slot = L::put(settled(slot.get()));
+        }
     }
 }
 
@@ -374,7 +412,7 @@ fn foremost(cols: usize, at: impl Fn(usize) -> f32, greatest: bool) -> usize {
 /// NaN, `+inf` gives itself, and a row of nothing but `-inf` gives that. The row is read through `at`,
 /// wherever its elements lie.
 ///
-/// The exponentials are [`exp_nonpositive`] of exact differences, added in f64 into [`LANES`] totals
+/// The exponentials are [`exp_nonpositive`] of differences in f64, added in f64 into [`LANES`] totals
 /// by column modulo `LANES`, and those in lane order, as a softmax adds its own. The total is at least
 /// one, its logarithm is [`math::log_wide`], and the sum with the maximum is rounded to f32 once. So
 /// the result is the f32 nearest the exact value to within a few f64 ulps of the larger of `max` and
@@ -516,7 +554,7 @@ pub(crate) fn reduce_rows(
 /// Ordered f32 reduction, with one rounding after every addition. Starts at +0.
 #[must_use]
 pub fn sum(values: &[f32]) -> f32 {
-    ordered_sum(values)
+    settled(ordered_sum(values))
 }
 
 /// Stable softmax of one row. `exponentials` is scratch of at least [`softmax_scratch`] elements.
@@ -524,14 +562,15 @@ pub fn sum(values: &[f32]) -> f32 {
 /// Any NaN poisons the row. Positive infinities share probability equally; all negative infinities
 /// (an all-masked row) produce zeros. Empty rows produce an empty result. Finite rows subtract the
 /// row's maximum in f64, take [`exp_nonpositive`] once per element, accumulate in f64 and round each
-/// probability to f32. This accurate contract is distinct from strict-f32 arithmetic.
+/// quotient to f32. This accurate contract is distinct from strict-f32 arithmetic.
 pub fn softmax(values: &[f32], out: &mut [f32], exponentials: &mut [f64]) {
     softmax_body(values, out, exponentials);
 }
 
 /// Accurate row normalization, without affine weights. Uses f64 statistics and f32 outputs.
 /// `center` selects population layer normalization; false selects RMS normalization.
-/// Nonfinite inputs propagate through IEEE arithmetic. Empty rows are accepted.
+/// Nonfinite inputs propagate through IEEE arithmetic, and every NaN result is the one NaN. Empty rows
+/// are accepted.
 /// Epsilon must be finite and strictly positive; validation happens before any output write.
 pub fn normalize(values: &[f32], out: &mut [f32], epsilon: f64, center: bool) -> crate::Result<()> {
     if values.len() != out.len() || !epsilon.is_finite() || epsilon <= 0.0 {
@@ -556,7 +595,7 @@ mod tests {
         assert_eq!(sum(&[]).to_bits(), 0);
         assert_eq!(sum(&[-0.0]).to_bits(), 0);
         assert_eq!(sum(&[16_777_216.0, 1.0, -16_777_216.0]).to_bits(), 0);
-        assert!(sum(&[f32::INFINITY, f32::NEG_INFINITY]).is_nan());
+        assert_eq!(sum(&[f32::INFINITY, f32::NEG_INFINITY]).to_bits(), 0x7fc0_0000);
         assert_eq!(sum(&[f32::from_bits(1), f32::from_bits(1)]).to_bits(), 2);
     }
 
@@ -570,9 +609,45 @@ mod tests {
         softmax_alloc(&[f32::INFINITY, 0.0, f32::INFINITY], &mut out);
         assert_eq!(out.map(f32::to_bits), [0.5f32.to_bits(), 0, 0.5f32.to_bits()]);
         softmax_alloc(&[0.0, f32::NAN, 1.0], &mut out);
-        assert!(out.iter().all(|v| v.is_nan()));
+        assert_eq!(out.map(f32::to_bits), [0x7fc0_0000; 3]);
+        normalize(&[0.0, f32::from_bits(0xffc0_0001), 1.0], &mut out, 1e-5, true).unwrap();
+        assert_eq!(out.map(f32::to_bits), [0x7fc0_0000; 3]);
         softmax_alloc(&[f32::MAX, 0.0, -f32::MAX], &mut out);
         assert_eq!(out.map(f32::to_bits), [1.0f32.to_bits(), 0, 0]);
+    }
+
+    /// Terms built so that their quotients lie on an f32 rounding midpoint or within a few f64 ulps of
+    /// one, among the normal and the subnormal f32s: the bracket must never settle for other bits than
+    /// the division's, and a plain reciprocal must give some.
+    #[test]
+    fn quotients_are_divisions_at_rounding_midpoints() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let mut reciprocal_differs = 0u32;
+        for _ in 0..100_000 {
+            let total = 1.0 + (next() >> 12) as f64 * 2f64.powi(-52 + (next() % 20) as i32);
+            let terms: [f64; 8] = std::array::from_fn(|_| {
+                // Any f32 from the smallest subnormal up to 1, and the point halfway to the next.
+                let bits = (next() % 0x3f80_0000) as u32;
+                let middle = f64::midpoint(f64::from(f32::from_bits(bits)), f64::from(f32::from_bits(bits + 1)));
+                let term = (middle * total).min(1.0);
+                let moved = f64::from_bits(term.to_bits() + next() % 9 - 4).min(1.0);
+                if moved < exp_nonpositive(EXP_CUTOFF) { 0.0 } else { moved }
+            });
+            let mut out = [0.0f32; 8];
+            quotients(&terms, total, &mut out);
+            for (term, actual) in terms.iter().zip(out) {
+                let expected = (term / total) as f32;
+                assert_eq!(actual.to_bits(), expected.to_bits(), "{term:e} / {total:e}");
+                reciprocal_differs += u32::from(((term * (1.0 / total)) as f32).to_bits() != expected.to_bits());
+            }
+        }
+        assert!(reciprocal_differs > 1000, "the terms must be ones a reciprocal gets wrong: {reciprocal_differs}");
     }
 
     #[test]
