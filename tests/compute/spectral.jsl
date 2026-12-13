@@ -125,4 +125,27 @@ end
 testing.collect()
 assert(compute.used()==base,`{compute.used()-base} bytes charged by spectra, which charge nothing`)
 
+-- A row holding a NaN or an infinity is the one NaN in every bin, by its bits, and its neighbours are
+-- what they are without it.
+do
+ local clean=buffer.create(3*8*4)
+ for i=0,23 do buffer.writef32(clean,i*4,math.sin(i*1.7)) end
+ local want=buffer.create(3*5*8)
+ compute.rfft(want,clean,8)
+ for _,poison in {0x7f800000,0xff800000,0xffc12345,0x7f800001} do
+  local samples=buffer.create(96)
+  buffer.copy(samples,0,clean)
+  buffer.writeu32(samples,11*4,poison)
+  local got=buffer.create(3*5*8)
+  compute.rfft(got,samples,8)
+  for i=0,29 do
+   local expected=if i>=10 and i<20 then 0x7fc00000 else buffer.readu32(want,i*4)
+   assert(buffer.readu32(got,i*4)==expected,string.format("%08x: part %d is %08x",poison,i,buffer.readu32(got,i*4)))
+  end
+  local sizes=buffer.create(3*5*4)
+  compute.magnitudes(sizes,got)
+  for i=5,9 do assert(buffer.readu32(sizes,i*4)==0x7fc00000) end
+ end
+end
+
 print("spectral: the shapes a spectrum is checked on, a slow transform, rows, magnitudes and the refusals verified")

@@ -217,6 +217,11 @@ impl Expr {
         }
         Ok(Self(Arc::new(Node { shape, op, depth, lease: Lease::acquire(domain, false)? })))
     }
+    /// The domain this was made in, for a test that makes more of one.
+    #[cfg(all(test, feature = "compute-testing"))]
+    pub(super) fn domain(&self) -> Arc<Domain> {
+        self.0.lease.domain.clone()
+    }
     /// The shape of this value.
     #[must_use]
     pub fn shape(&self) -> Shape {
@@ -229,8 +234,9 @@ impl Expr {
         }
         Self::new(shape, Op::Slot(id), 1, domain)
     }
+    /// One number for every element. A NaN is the one NaN arithmetic gives, whichever it was.
     pub fn constant(value: f32, domain: Arc<Domain>) -> Result<Self> {
-        Self::new(Shape::Scalar, Op::Constant(value), 1, domain)
+        Self::new(Shape::Scalar, Op::Constant(crate::compute::kernels::settled(value)), 1, domain)
     }
     fn same_domain(&self, rhs: &Self) -> Result<()> {
         if Arc::ptr_eq(&self.0.lease.domain, &rhs.0.lease.domain) {
