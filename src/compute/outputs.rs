@@ -591,6 +591,25 @@ fn a_row_number_that_names_no_row_writes_no_output() {
 
 /// Each output computed gives the one NaN, wherever among the stages it is and whatever reads it, and
 /// each that only moves elements keeps their bits.
+/// A small program's output that is given twice, and read again, is settled before any copy of it.
+#[test]
+fn a_copied_output_gives_the_one_nan() {
+    let domain = domain();
+    for bits in [0xffc1_2345u32, 0x7f80_0001, 0xffff_ffff] {
+        let given = [f32::from_bits(bits), 1.0, 2.0, 3.0];
+        let sums = slot(0, 2, 2, &domain).sum_rows().unwrap();
+        let outputs = [&sums, &sums.scale(2.0).unwrap(), &sums];
+        for numeric in [Numeric::Strict, Numeric::Fast] {
+            assert!(Expr::compile_each(&outputs, numeric).unwrap().keeps_its_stages().is_some());
+            let got = every_way(&outputs, &[(&given, 2, 2)], numeric);
+            for (output, finite) in got.iter().zip([5.0f32, 10.0, 5.0]) {
+                let output: Vec<u32> = output.iter().map(|value| value.to_bits()).collect();
+                assert_eq!(output, [0x7fc0_0000, finite.to_bits()], "{bits:#010x} {numeric:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn every_output_gives_the_one_nan_unless_it_moves_another() {
     const ONE_NAN: u32 = 0x7fc0_0000;
