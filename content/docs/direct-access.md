@@ -228,7 +228,7 @@ carrier would have to allocate, which a direct getter cannot). Luau's direct-fie
 string setter, so a text field is a getter. Direct
 fields never reach `__index`; `T` must be a registered tagged type with a read-only metatable,
 and since Luau offers no query, replacement or removal, registering a field twice is a logic
-error. A planned direct field costs 69 instructions per read against 330 for a planned getter;
+error. A planned direct field costs 68 instructions per read against 323 for a planned getter;
 [Performance](@/docs/performance.md) has the whole table.
 
 ### Fields native code reads itself

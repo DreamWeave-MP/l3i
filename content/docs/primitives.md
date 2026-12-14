@@ -304,17 +304,17 @@ receiver is one tag-to-type compare, the key one tag test.
 
 ## What they cost
 
-Per call, in retired instructions on Luau 0.747 with the light userdata carrier, from
+Per call, in retired instructions on Luau 0.750 with the light userdata carrier, from
 `cargo bench -- instructions` (see [Compatibility and performance](@/docs/performance.md)):
 
 | Path | Instructions |
 |---|---|
-| Bound `(Vector3) -> f64` | 290 |
-| Bound `(Packed<Color>) -> f64` | 309: the carrier read, the kind check and the bit decode; l3i's own kinds skip the registry lookup |
-| Bound `(Bits64) -> f64` | 294 |
-| Planned method `() -> f64` | 375 |
-| Planned sequence `[i]` | 454 |
-| Planned sequence `#` | 457 |
+| Bound `(Vector3) -> f64` | 285 |
+| Bound `(Packed<Color>) -> f64` | 304: the carrier read, the kind check and the bit decode; l3i's own kinds skip the registry lookup |
+| Bound `(Bits64) -> f64` | 289 |
+| Planned method `() -> f64` | 368 |
+| Planned sequence `[i]` | 450 |
+| Planned sequence `#` | 453 |
 
 On the interned carrier (`L3I_CARRIER=boxed`, measured on a desktop without `jit`) the same packed
 argument costs about 36 instructions more, the price of telling a full userdata apart by its

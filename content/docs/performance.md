@@ -9,9 +9,9 @@ kind = "reference"
 
 ## Versions
 
-l3i is on 3.x: every release in 3.x keeps the Rust API compatible, as Cargo's semver rules
-expect, and the [changelog](@/home/_changelog.md) lists what 3.0 changed against 2.11 (Luau
-0.747's removal of the integer type) and how to move. The Luau it embeds is release 0.750, as
+l3i is on 4.x: every release in 4.x keeps the Rust API compatible, as Cargo's semver rules
+expect, and the [changelog](@/home/_changelog.md) lists what 4.0 changed against 3.1 (sealed
+environments first of all) and how to move. The Luau it embeds is release 0.750, as
 the `luau/` submodule; bumping it is a
 deliberate change that re-audits the hand-declared C API and the flag list.
 
@@ -19,7 +19,7 @@ deliberate change that re-audits the hand-declared C API and the flag list.
 
 - **Rust 1.95** or newer, declared as `rust-version` and checked in CI. Edition 2024.
 - `unsafe` is used, at the FFI boundary and in the value-layout reads; every block states the invariant it relies on (see [Safety](@/docs/safety.md)).
-- Optional features, all off by default: `jit`, `analysis`, `soft-render`, `bytes` with `bytes-codecs`, `bytes-digests`, `bytes-text`, `bytes-regex` and `bytes-crypto`, `crypto`, `intern`, `intl`, `syntax`, `tcp`, `dns` and `tls` (see [Building](@/docs/building.md)).
+- Optional features, all off by default: `jit`, `analysis`, `soft-render`, `bytes` with `bytes-codecs`, `bytes-digests`, `bytes-text`, `bytes-regex` and `bytes-crypto`, `crypto`, `data`, `compute`, `intern`, `intl`, `syntax`, `fs` with `fs-authenticated`, `process`, `tcp`, `dns`, `tls` and `audio` (see [Building](@/docs/building.md)).
 
 | Dependency | Version | For |
 |---|---|---|
@@ -296,31 +296,31 @@ Past a few nanoseconds wall time is noise, so the binder's own cost is tracked i
 instructions and cycles per call, read from the CPU's counters by `cargo bench -- instructions`
 (Linux, `perf_event_paranoid` at 2 or lower, no `perf` binary needed). The loop is
 subtracted, the minimum over seven rounds is reported, and the floors are measured the same way:
-a hand-written `lua_CFunction` and a typed direct handler. On Luau 0.747, light userdata carrier:
+a hand-written `lua_CFunction` and a typed direct handler. On Luau 0.750, light userdata carrier:
 
 | Per call | Instructions | Cycles |
 |---|---:|---:|
-| hand-written `lua_CFunction (f64, f64)` | 182 | 50 |
-| bound `() -> f64` | 266 | 61 |
-| bound `(f64, f64) -> f64` | 320 | 73 |
-| bound `(Vector3) -> f64` | 290 | 65 |
-| bound `(Bits64) -> f64` | 294 | 67 |
-| bound `(Packed<Color>) -> f64` | 309 | 72 |
-| bound `(Vector3, Vector3, Packed, Packed) -> f64` | 475 | 157 |
-| typed direct namecall, the VM's leanest method path | 313 | 82 |
-| planned method `() -> f64` | 375 | 96 |
-| planned method `(f64, f64) -> f64` | 429 | 113 |
-| planned getter | 330 | 84 |
-| planned direct field | 69 | 9 |
-| planned sequence `[i]` | 454 | 118 |
-| planned sequence `#` | 457 | 119 |
+| hand-written `lua_CFunction (f64, f64)` | 179 | 51 |
+| bound `() -> f64` | 261 | 62 |
+| bound `(f64, f64) -> f64` | 315 | 74 |
+| bound `(Vector3) -> f64` | 285 | 67 |
+| bound `(Bits64) -> f64` | 289 | 67 |
+| bound `(Packed<Color>) -> f64` | 304 | 83 |
+| bound `(Vector3, Vector3, Packed, Packed) -> f64` | 470 | 160 |
+| typed direct namecall, the VM's leanest method path | 303 | 75 |
+| planned method `() -> f64` | 368 | 88 |
+| planned method `(f64, f64) -> f64` | 423 | 108 |
+| planned getter | 323 | 77 |
+| planned direct field | 68 | 9 |
+| planned sequence `[i]` | 450 | 118 |
+| planned sequence `#` | 453 | 122 |
 
 A bound call costs about 140 instructions more than a bare C function, the argument checks, the
 error protocol and the result push; a planned method is about sixty over the typed direct
 handler. The rest is Luau's own call and return machinery. A packed argument costs about twenty
 instructions more than a vector: the carrier read, the kind check and the bit decode, with no
-registry lookup for l3i's own kinds. Moving from Luau 0.746 to 0.747 changed no row by more than
-1.5 percent, and on 0.746 the light carrier counted the same as the integer it replaced.
+registry lookup for l3i's own kinds. Between l3i 3.1 and 4.0, Luau 0.747 to 0.750, no row got dearer
+and the largest change is 3 percent.
 
 The `jit` build adds a second table: packed rotations and colors inside `--!native` code, where
 the lowered receivers (`quat.math()`, `raster.math()`) skip the call entirely. Each body computes
@@ -330,17 +330,24 @@ drop the work; the bare native loop is subtracted.
 | Per call, native | Instructions | Cycles |
 |---|---:|---:|
 | four numbers in locals (no packing) | 9 | 2 |
-| a table `{ x, y, z, w }` | 478 | 155 |
-| `quat.fromXYZW` through the binder | 469 | 188 |
+| a table `{ x, y, z, w }` | 475 | 156 |
+| `quat.fromXYZW` through the binder | 465 | 186 |
 | `Q:fromXYZW`, lowered | 96 | 73 |
 | `Q:rotate` of a packed rotation, lowered | 104 | 76 |
 | `Q:fromXYZW` then `Q:rotate`, lowered | 190 | 175 |
 | the same rotation as plain `vector` math on four numbers | 59 | 59 |
 | `Q:mul` into a local, lowered | 208 | 149 |
 | `Q:mul` reassigned, `acc = Q:mul(acc, r)`, lowered | 211 | 178 |
-| `raster.rgba8` through the binder | 303 | 86 |
+| `raster.rgba8` through the binder | 299 | 94 |
 | `C:rgba8`, lowered | 23 | 18 |
 | `C:rgba8` into a fresh local, then `C:red`, lowered | 33 | 22 |
+| userdata method `() -> f64`, from native code | 399 | 102 |
+| userdata getter | 360 | 95 |
+| userdata direct field | 102 | 27 |
+| userdata `TypedField`, computed | 12 | 1 |
+| userdata `TypedField`, a member | 5 | under 1 |
+| `vector:writef32x3`, lowered | 18 | 5 |
+| three `buffer.writef32` | 26 | 10 |
 
 Producing a packed result in native code is where the light userdata carrier costs. Luau does
 not track a light userdata's `extra` word, so a lowered result is written as three stores (value,
