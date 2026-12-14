@@ -4798,8 +4798,8 @@ impl Product {
     ///
     /// # Safety
     ///
-    /// `a` and `b` are valid for reading the product's [`Product::bytes`] and `out` for writing them, and
-    /// none of `out`'s is in the other two.
+    /// `a` and `b` are valid for reading the product's [`Product::bytes`] and `out` for reading and writing
+    /// them, and none of `out`'s is in the other two.
     #[inline(always)]
     pub(crate) unsafe fn run(&self, a: *const Element, b: *const Element, out: *mut Element) {
         // SAFETY: the caller's.

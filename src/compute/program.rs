@@ -865,6 +865,11 @@ impl Small {
             // SAFETY: the caller's, and the result's place in the arena as laid out.
             unsafe {
                 let target: *mut Element = step.to.map_or(out, |at| arena.add(at).cast());
+                // `out` was given initialized. The arena was not, and all but a loop may take their results as
+                // slices, which have to be.
+                if step.to.is_some() && !matches!(step.does, Does::Loop { .. }) {
+                    target.write_bytes(0, step.bytes / 4);
+                }
                 Self::step(step, &head, target, arena);
             }
         }

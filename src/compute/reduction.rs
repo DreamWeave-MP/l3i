@@ -511,8 +511,8 @@ pub(crate) fn sum_rows(rows: &[Element], stride: usize, cols: usize, out: &mut [
 ///
 /// # Safety
 ///
-/// The second is valid for reading the matrix's `rows * cols` elements, the first for writing the result's,
-/// and the third, aligned for an f64, for `room` bytes of both. None shares a byte with another. The host
+/// The second is valid for reading the matrix's `rows * cols` elements, the first for reading and writing the
+/// result's, and the third, aligned for an f64, for `room` bytes of both. None shares a byte with another. The host
 /// has the instructions the kernel was compiled for.
 type RowsFn = unsafe fn(*mut Element, *const Element, *mut f64, &Rows) -> u32;
 /// A row operation over a whole matrix lying in order, its kernel chosen once.
