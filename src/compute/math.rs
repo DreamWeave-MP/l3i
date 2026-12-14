@@ -2,7 +2,7 @@
 //! their loops and a plan folds constants with. Each uses only IEEE operations in an order the source
 //! fixes, so every instantiation gives the same bits. `content/docs/compute-numerics.md` has the formulas.
 //! The bits of a NaN are the exception here: these leave whichever the arithmetic gave, and the program
-//! that runs them makes it the one NaN ([`crate::compute::kernels::settle`]).
+//! that runs them makes it the one NaN (`settle`, in `kernels`).
 //!
 //! The exponential, the logarithm and what is made of them ([`exp`], [`log`], [`sigmoid`], [`tanh`],
 //! [`silu`], [`gelu`]) are computed in f64, to within a few f64 ulps, and rounded to f32 once. The

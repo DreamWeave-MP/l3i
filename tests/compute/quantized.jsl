@@ -76,6 +76,11 @@ for _,shape in {{1,1},{1,12},{8,12},{12,8},{3,17},{5,33},{16,64},{7,1}} do
  local inputScale=0.0137
  local out=buffer.create(rows*4)
  compute.matvecInt8(out,int8_of(w),int8_of(x),f64_of(scales),inputScale)
+ -- Prepared, the same weights give the same bytes, into a buffer that held something else.
+ local again=buffer.create(rows*4)
+ buffer.fill(again,0,0x55)
+ compute.prepareInt8(int8_of(w),cols,f64_of(scales)):matvecInto(again,int8_of(x),inputScale)
+ assert(buffer.tostring(again)==buffer.tostring(out),`prepared int8 {rows}x{cols}`)
  for r=0,rows-1 do
   local sum=0
   for c=1,cols do sum+=w[r*cols+c]*x[c] end
@@ -88,6 +93,10 @@ for _,shape in {{1,1},{1,12},{8,12},{12,8},{3,17},{5,33},{16,64},{7,1}} do
   for g=1,(rows+group-1)//group do grouped[g]=0.002+draw(1,1000)/104729 end
   local out4=buffer.create(rows*4)
   compute.matvecInt4(out4,int4_of(rows,cols,w4),int8_of(x),f64_of(grouped),group,inputScale)
+  local again4=buffer.create(rows*4)
+  buffer.fill(again4,0,0x55)
+  compute.prepareInt4(int4_of(rows,cols,w4),cols,f64_of(grouped),group):matvecInto(again4,int8_of(x),inputScale)
+  assert(buffer.tostring(again4)==buffer.tostring(out4),`prepared int4 {rows}x{cols} by {group}`)
   for r=0,rows-1 do
    local sum=0
    for c=1,cols do sum+=w4[r*cols+c]*x[c] end
@@ -164,6 +173,42 @@ do
  compute.matvecInt8(buffer.create(0),buffer.create(0),x,buffer.create(0),1)
  compute.matvecInt4(buffer.create(0),buffer.create(0),x,buffer.create(0),1,1)
 end
+
+-- A prepared matrix is a copy: what its buffers hold later is nothing to it. It is charged while it lives,
+-- and a product charges nothing. In a function of its own, whose return lets go of the matrices.
+local function preparedMatrices()
+ testing.collect()
+ local before=compute.used()
+ local w,x,scales=int8_of({1,2,3,4,5,6}),int8_of({1,-2,3}),f64_of({0.5,0.25})
+ local matrix=compute.prepareInt8(w,3,scales)
+ local held=compute.used()-before
+ assert(held>=2*3+2*8,`{held} bytes charged for a matrix`)
+ buffer.fill(w,0,0) buffer.fill(scales,0,0)
+ local out=buffer.create(8)
+ matrix:matvecInto(out,x,1)
+ assert(buffer.readf32(out,0)==3 and buffer.readf32(out,4)==3)
+ assert(compute.used()-before==held)
+ -- Refused, with the output as it was.
+ local function untouched() assert(buffer.readf32(out,0)==3 and buffer.readf32(out,4)==3) end
+ refused(function() matrix:matvecInto(out,int8_of({1,1}),1) end,"integer matrix") untouched()
+ refused(function() matrix:matvecInto(buffer.create(4),x,1) end,"integer matrix")
+ refused(function() matrix:matvecInto(buffer.create(7),x,1) end,"whole f32")
+ for _,bad in {0,-1,0/0,math.huge} do
+  refused(function() matrix:matvecInto(out,x,bad) end,"integer matrix") untouched()
+  refused(function() compute.prepareInt8(int8_of({1,2}),1,f64_of({1,bad})) end,"int8 matrix")
+  refused(function() compute.prepareInt4(int8_of({1,2}),1,f64_of({1,bad}),1) end,"int4 matrix")
+ end
+ local square=compute.prepareInt8(int8_of({1,2,3,4}),4,f64_of({1}))
+ refused(function() square:matvecInto(out,out,1) end,"output")
+ refused(function() compute.prepareInt8(int8_of({1,2,3}),2,f64_of({1})) end,"int8 matrix")
+ refused(function() compute.prepareInt8(int8_of({1,2}),0,f64_of({1})) end,"int8 matrix")
+ refused(function() compute.prepareInt8(int8_of({1,2}),2,buffer.create(9)) end,"whole f64")
+ refused(function() compute.prepareInt8(int8_of({1,2}),1.5,f64_of({1})) end)
+ refused(function() compute.prepareInt4(int8_of({1,2}),2,f64_of({1}),1) end,"int4 matrix")
+ refused(function() compute.prepareInt4(int8_of({1,2}),2,f64_of({1}),0) end,"int4 matrix")
+ refused(function() compute.prepareInt8(int8_of({1}),1,f64_of({1})).rows=2 end)
+end
+preparedMatrices()
 
 testing.collect()
 assert(compute.used()==base,`{compute.used()-base} bytes charged by integer kernels, which charge nothing`)

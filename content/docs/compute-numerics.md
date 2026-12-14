@@ -271,11 +271,13 @@ nothing says which bits it gives. With a `decay` of zero `w * decay` is not adde
 
 ## Integer products
 
-`dotInt8`, `dotInt4`, `matvecInt8` and `matvecInt4` have the same bits on every machine. They are not
+`dotInt8`, `dotInt4`, `matvecInt8`, `matvecInt4` and a prepared matrix's `matvecInto` have the same bits
+on every machine. They are not
 operations of a program, and strict and fast modes do not apply to them.
 
 A sum of products is exact, in whole numbers, whatever its length. Each element of `matvecInt8` and
-`matvecInt4` is then worked in `f64`:
+`matvecInt4` is then worked in `f64`, and `matvecInto` gives the bits of whichever its matrix was prepared
+for:
 
     sum * (scale * inputScale), rounded to f32
 

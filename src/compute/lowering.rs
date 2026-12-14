@@ -240,7 +240,7 @@ impl Program {
 
     /// One scalar Luau loop over Luau buffers, compiled by L3i's native code generator, for a program
     /// that is elementwise over slots of one shape; for any other program of one output, a loop for
-    /// each step, see [`Self::staged_source`]. Strict f32 either way: the bits of every number are the
+    /// each step, see `staged_source`. Strict f32 either way: the bits of every number are the
     /// strict reference's, NaN's among them: the one NaN from what computes, and the bits it was given
     /// from what only moves elements.
     pub fn native_source(&self) -> Result<String> {
