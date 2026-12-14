@@ -449,14 +449,13 @@ fn lowering_takes_these_operations_and_the_shader_names_what_it_refuses() {
     }
     for (name, root) in refused {
         let program = root.compile().unwrap();
-        // The generated Luau has every exact operation, and names the ones whose bits it cannot give.
+        // The generated Luau has every operation, and works an approximation by this module's own
+        // functions, never by Luau's math library; a program without one carries none of them.
         let approximated = Map::ALL.iter().any(|operation| operation.approximates() && operation.name() == name);
-        match program.native_source() {
-            Ok(_) => assert!(!approximated, "{name}"),
-            Err(refusal) => {
-                assert!(approximated && refusal.to_string().contains(&format!("does not lower {name}")), "{name}");
-            }
-        }
+        let source = program.native_source().unwrap();
+        assert_eq!(source.contains(&format!("l3i_{name}(")), approximated, "{name}");
+        assert_eq!(source.contains("local function l3i_exp_parts"), approximated, "{name}");
+        assert!(!source.contains("math.exp") && !source.contains("math.log"), "{name}");
         let refusal = program.shader_source("integer-exact").unwrap_err().to_string();
         assert!(refusal.contains(&format!("does not lower {name}")), "{name}: {refusal}");
     }
