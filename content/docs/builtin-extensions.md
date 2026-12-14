@@ -2637,8 +2637,8 @@ DNS-over-HTTPS and no public resolver is ever substituted.
 ## dream.crypto
 
 Feature `crypto` (which turns on `bytes-crypto`); module `@dream/crypto`,
-`l3i::crypto::CryptoExtension`. Authenticated encryption, signatures, key derivation and passwords,
-through AWS-LC, the library `tls` links, and the `argon2` crate. It needs no capability, because it
+`l3i::crypto::CryptoExtension`. Authenticated encryption, signatures, key agreement, key derivation
+and passwords, through AWS-LC, the library `tls` links, and the `argon2` crate. It needs no capability, because it
 reaches nothing outside the runtime.
 
 ```lua
@@ -2679,6 +2679,7 @@ assert(crypto.importVerifyingKey('ml-dsa-87', published):verify(archive, signatu
 | Encryption | `aes-256-gcm`, `chacha20-poly1305` |
 | New signing keys | `ml-dsa-87`, `ecdsa-p384`, `rsa-3072`, `rsa-4096` |
 | Importing a signing key | `ml-dsa-87`, `ecdsa-p384`, `rsa-pss-sha384` (3072 bits or more) |
+| Agreeing on a key | `mlkem1024-p384`, ML-KEM-1024 and P-384 together |
 | Checking signatures | All of those, `ml-dsa-65`, `ml-dsa-44`, `ecdsa-p384-der`, `ecdsa-p256`, `ecdsa-p256-der`, `ed25519`, and `rsa-pss-` or `rsa-pkcs1-` with `sha256`, `sha384` or `sha512` (2048 bits or more) |
 
 In December 2026 several security agencies warned of progress against widely used public-key
@@ -2731,9 +2732,67 @@ SHA-384; for a token that requires RS256, use `bytes.rsaSign`.
 The algorithm comes from the script and never from the message. A token that names its own algorithm
 must be checked against the one you expect.
 
+### Agreeing on a key
+
+Two sides that share nothing can agree on a secret over a connection others can read. One has a key
+pair. The other makes a message from its public half, and both then hold the same secret:
+
+```lua
+-- The server has a signing key, `identity`, whose public half every client was given as `known`.
+local mine = crypto.generateAgreementKey('mlkem1024-p384')
+local offer = mine:publicKey():export()
+local signature = identity:sign(offer)
+
+-- The client checks whose key it is before it agrees with it.
+if not known:verify(offer, signature) then
+    error('this is not the server')
+end
+local message, secret = crypto.encapsulate(crypto.importAgreementPublicKey('mlkem1024-p384', offer))
+local toServer = secret:deriveKey('aes-256-gcm', 'chat v1 client to server')
+local toClient = secret:deriveKey('aes-256-gcm', 'chat v1 server to client')
+
+-- The server turns the message into the same secret, and so the same keys.
+local shared = mine:decapsulate(message)
+if not shared then
+    error('malformed message')
+end
+local fromClient = shared:deriveKey('aes-256-gcm', 'chat v1 client to server')
+```
+
+| Method | Meaning |
+|---|---|
+| `generateAgreementKey(algorithm)` | A new key pair |
+| `mine:publicKey()` | The public half |
+| `public:export()` | Its 1665 bytes, to send |
+| `importAgreementPublicKey(algorithm, publicKey)` | The peer's public half. Raises when it is unusable |
+| `encapsulate(public)` | A new 1665-byte message for the key's holder, and the shared secret |
+| `mine:decapsulate(message)` | The shared secret, or `nil` when the message is malformed |
+| `secret:deriveKey(algorithm, info)` | The key for the purpose `info` names. Use one per purpose and per direction |
+| `mine:exportSecret()` | The private key's 3216 bytes, for the host to store |
+| `importAgreementKey(algorithm, secret)` | The private key from those bytes |
+
+Two things it does not do:
+
+- **It doesn't say who the peer is.** Someone in the middle can agree with each side and read
+  everything. Check a signature over the public key, as above, or get the key some way you trust.
+- **It doesn't report an altered message.** `decapsulate` usually gives a different secret instead of
+  `nil`, and the failure shows when the first sealed message doesn't open.
+
+Make a new key pair for each conversation and drop it afterwards. Then a key stolen later opens
+nothing already sent. Where both sides are online, [`dream.tls`](#dream-tls) does all of this.
+
+The secret is safe while either ML-KEM-1024 or P-384 is, so it holds against a quantum computer and
+against a flaw found in ML-KEM. The combination is MLKEM1024-P384 from
+[draft-irtf-cfrg-concrete-hybrid-kems-04](https://datatracker.ietf.org/doc/draft-irtf-cfrg-concrete-hybrid-kems/04/).
+That is a draft, and a later version may change the bytes. If one does, it gets another algorithm
+name here, and this one keeps its meaning. The draft stores a private key as a 32-byte seed, which
+AWS-LC's Rust interface can't read, so `exportSecret` gives the two private keys one after the other:
+ML-KEM's 3168 bytes, then P-384's 48. Public keys, messages and secrets are the draft's.
+
 ### Deriving keys
 
-`hkdf(secret, { algorithm, info, salt?, hash? })` derives a key from a shared secret (RFC 5869).
+`hkdf(secret, { algorithm, info, salt?, hash? })` derives a key from a secret you already have
+(RFC 5869).
 `info` says what the key is for. The same secret gives an unrelated key for every `info`, so use one
 per purpose and per direction. `hash` is `sha384` unless you choose `sha256` or `sha512` to match
 another system. The secret must already be hard to guess: for a password, use `passwordKey`.
@@ -2799,6 +2858,13 @@ Measured from Luau on an i7-10870H, one thread:
 | `ecdsa-p384` | 43 µs | 74 µs | 164 µs |
 | `rsa-3072` | varies, up to seconds | 1346 µs | 28 µs |
 
+| `mlkem1024-p384` | Time |
+|---|---:|
+| `generateAgreementKey` | 81 µs |
+| `encapsulate` | 233 µs |
+| `decapsulate` | 311 µs |
+| `deriveKey` | 2.7 µs |
+
 | One password | Time |
 |---|---:|
 | The least a new hash may cost | 18 ms |
@@ -2808,9 +2874,9 @@ Measured from Luau on an i7-10870H, one thread:
 ### Not here
 
 Key storage is the host's. There is no unauthenticated encryption, no ECB or CBC, no raw curve
-operation and no way to choose the random source. Encryption, signatures and HKDF are tested against
-Project Wycheproof's vectors and OpenSSL's output, and Argon2id against RFC 9106's vector and
-OpenSSL's output.
+or ML-KEM operation and no way to choose the random source. Encryption, signatures and HKDF are tested against
+Project Wycheproof's vectors and OpenSSL's output, Argon2id against RFC 9106's vector and OpenSSL's
+output, and key agreement against the draft's vectors.
 
 ## dream.tls
 
