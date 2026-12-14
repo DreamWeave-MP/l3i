@@ -166,6 +166,11 @@ pub const LUAU_ANALYSIS_FLAGS: &[&str] = &[
     // `function Library.f(...)` is checked against the type `Library` declares for `f`, where a
     // mismatch used to pass.
     "LuauCheckFunctionStatementTypes",
+    // A `for` over a value that may not be iterable, as `number | { number }`, is an error, where
+    // only a value that never was used to be; and the error says "not iterable" where it used to
+    // say the value cannot be called.
+    "LuauTypeCheckGeneralizedIterationSoundness",
+    "LuauTypeCheckUseNotIterable",
 ];
 
 static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();

@@ -248,6 +248,19 @@ mod checker {
         assert!(found[0].0 == 1 && found[0].1.contains("(number) -> number"), "{found:?}");
     }
 
+    /// `LuauTypeCheckGeneralizedIterationSoundness` finds the first, which used to pass, and
+    /// `LuauTypeCheckUseNotIterable` words both.
+    #[test]
+    fn a_loop_over_what_may_not_be_iterable_is_an_error() {
+        let found = errors(&[(
+            "main",
+            "local function each(t: { number } | number)\n    for k, v in t do print(k, v) end\nend\nfor a in 5 do print(a) end\neach(1)\n",
+        )]);
+        let lines: Vec<u32> = found.iter().map(|(line, _)| *line).collect();
+        assert_eq!(lines, [1, 3], "{found:?}");
+        assert!(found.iter().all(|(_, text)| text.contains("is not iterable")), "{found:?}");
+    }
+
     /// `LuauDeclarationFixCrashOnBadUnicode`: the parser compared names it did not have.
     #[test]
     fn bad_unicode_in_a_declaration_is_an_error() {
