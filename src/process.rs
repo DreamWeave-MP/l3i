@@ -1555,6 +1555,17 @@ mod capture_tests {
         capture.stdout.unwrap().join().unwrap();
     }
 
+    /// Waits until nothing holds `capture`, once its test has closed its own write end. A child another
+    /// test is starting has a copy of that end between its fork and its exec, so for a moment something
+    /// can still hold the pipe, and one look at it would say so.
+    fn let_go(capture: &Capture) {
+        let started = Instant::now();
+        while holder(capture).is_some() {
+            assert!(started.elapsed() < Duration::from_secs(30), "something still holds a pipe its test let go of");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
     /// How long `holding` goes on reading `capture`, looked at as `wait` looks: until it is over.
     fn lasted(holding: &mut Holding, capture: &Capture) -> Duration {
         let started = Instant::now();
@@ -1573,8 +1584,9 @@ mod capture_tests {
         let (capture, release) = stalled(&read);
         assert_eq!(holder(&capture), Some(true), "a writer still has it, and bytes wait");
 
+        // Every writer gone: unread bytes and an idle reader hold nothing.
         drop(write);
-        assert_eq!(holder(&capture), None, "every writer gone: unread bytes and an idle reader hold nothing");
+        let_go(&capture);
         finish(capture, &release);
     }
 
@@ -1720,6 +1732,7 @@ mod capture_tests {
         assert!(!holding.is_over(&capture));
         std::thread::sleep(CAPTURE_LINGER + CAPTURE_QUIET);
         drop(write);
+        let_go(&capture);
         assert!(!holding.is_over(&capture), "a holder that let go was still timed");
         finish(capture, &release);
     }
