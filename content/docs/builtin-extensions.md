@@ -723,16 +723,15 @@ local signature = bytes.rsaSign(header .. '.' .. claims, privateKeyPem, 'sha256'
 each fixed-width and big-endian, which is the form JSON Web Tokens put in a token: `sha256` signs
 under a P-256 key (ES256, 64 bytes) and `sha384` under a P-384 key (ES384, 96 bytes). The key is
 PKCS#8 (`BEGIN PRIVATE KEY`) or SEC1 (`BEGIN EC PRIVATE KEY`, the form OpenSSL writes and most
-API consoles hand out), as PEM text or DER bytes, and must carry its public point, as both forms
-do when a tool generates them. ECDSA is randomized: every call makes a different signature, and
-every one of them verifies, so compare signatures by verifying them, never by their bytes. A key
+API consoles hand out), as PEM text or DER bytes. ECDSA is randomized: every call makes a
+different signature, and every one of them verifies, so compare signatures by verifying them, never by their bytes. A key
 on the other curve, an RSA key, or anything else is refused the way `rsaSign` refuses one.
 
 ```lua
 local signature = bytes.ecdsaSign(header .. '.' .. claims, ecPrivateKeyPem, 'sha256')
 ```
 
-All of it is ring, the provider `tls` already builds. There are no ciphers, no key generation
+Signing and HMAC are AWS-LC, the library `tls` already builds. There are no ciphers, no key generation
 and no key storage here, on purpose: a key arrives as bytes the caller already holds, and leaves
 with the call.
 
@@ -3265,13 +3264,24 @@ DNS-over-HTTPS and no public resolver is ever substituted.
 
 Feature `tls` (which turns on `tcp`); module `@dream/tls`, `l3i::tls::TlsExtension`, which
 requires `dream.tcp` in the plan. Verified TLS 1.3 and 1.2 sessions over `@dream/tcp`
-streams, client and server, driven by nonblocking calls; rustls 0.23 with the ring provider.
+streams, client and server, driven by nonblocking calls; rustls 0.23 with the aws-lc-rs provider.
 TLS authenticates and encrypts; HTTP and every other protocol stay in Luau.
 
-Key exchange is P-384 only, client and server, in TLS 1.3 and 1.2. X25519 and P-256 are left
-out since the December 2026 advisories on classical cryptanalysis, so a peer without P-384 cannot
-connect: a client sees `"tlsAlert"`, a server `"tlsIncompatible"`. ring has no post-quantum key
-exchange; moving to one is the next step.
+Key exchange is post-quantum wherever the peer allows it. Client and server offer three groups,
+most preferred first:
+
+| Group | Where |
+|---|---|
+| X25519 with ML-KEM-768 (`X25519MLKEM768`) | TLS 1.3; the hybrid browsers and common servers offer |
+| P-384 with ML-KEM-1024 (`SecP384r1MLKEM1024`) | TLS 1.3 |
+| P-384 | TLS 1.3 with a peer that has neither hybrid, and TLS 1.2, which has no hybrids |
+
+A hybrid stays secure while either of its halves does, so a recorded session is safe from a later
+quantum computer. Plain X25519 and P-256 are left out since the December 2026 advisories on
+classical cryptanalysis. A peer with none of the three cannot connect: a client sees `"tlsAlert"`,
+a server `"tlsIncompatible"`. A client sends its key share for the first group only, so a TLS 1.3
+server without it costs one more round trip. Certificates are still classical: no public authority
+issues post-quantum ones yet.
 
 ```luau
 local tls = require("@dream/tls")
@@ -3408,7 +3418,7 @@ script's. Treat the process's memory as holding the key. No message ever contain
 
 Client certificates (mutual TLS) are deferred: servers do not request them and clients do not
 offer them. Also not here: OCSP stapling, certificate pinning, session ticket configuration,
-key logging (deliberately), QUIC, and HTTP. Only the ring provider is built. The platform
+key logging (deliberately), QUIC, and HTTP. Only the aws-lc-rs provider is built. The platform
 verifier's behaviour has been exercised on Linux only.
 
 ### An HTTPS client and server in Luau
@@ -3446,14 +3456,14 @@ about 7 µs. 65 requests blocked on a stalled resolver, watched by one poller th
 
 | TLS 1.3 against TCP | TCP | TLS |
 |---|---:|---:|
-| connect, accept and close a pair (µs) | 42 | 368 (325 for both handshakes, ECDSA P-256, 198 allocations) |
-| a 16-byte round trip (µs) | 6.9 | 10.3 |
+| connect, accept and close a pair (µs) | 42 | 855 (812 for both handshakes, ECDSA P-256, 260 allocations) |
+| a 16-byte round trip (µs) | 6.7 | 9.6 |
 | a read with nothing ready (µs) | 0.4 | 0.4 |
-| throughput at 16 / 64 KiB writes (MiB/s) | 1937 / 3940 | 731 / 1113 |
-| held per connected pair, VM / native bytes | 416 / 176 | 2848 / 13302 open, 2848 / 266 closed |
+| throughput at 16 / 64 KiB writes (MiB/s) | 1992 / 4084 | 738 / 1048 |
+| held per connected pair, VM / native bytes | 416 / 176 | 2848 / 11314 open, 2848 / 266 closed |
 
-`tls.clientConfig` over explicit roots costs 4.3 µs, `tls.serverConfig` 18.8 µs (parsing and
-matching the key), and the platform store 3.7 ms. The throughput gap is cryptography: AES-GCM
+The handshakes agree X25519 with ML-KEM-768. `tls.clientConfig` over explicit roots costs 4.2 µs,
+`tls.serverConfig` 130 µs (parsing and matching the key), and the platform store 2.5 ms. The throughput gap is cryptography: AES-GCM
 on both ends of a single thread, plus rustls's copies and its output buffer per record (about
 two allocations per write, 192 per MiB at 64 KiB writes; a warm read makes none). It is not
 system calls: a read-side staging buffer that cut the `recv` count was measured at no gain and
@@ -3462,12 +3472,13 @@ VM's memory accounting sees it (the VM bytes above); its buffers are native and 
 them at once, so closed handles a script keeps cost almost nothing native.
 
 `dns` adds `idna` and ICU4X's normalizer (28 crates, Unicode-3.0 data, shared with `intl`);
-`tls` adds rustls, ring, rustls-webpki, rustls-platform-verifier with rustls-native-certs and
-openssl-probe (pure Rust, no OpenSSL), zeroize and the same `idna` (69 crates for this target
-with `tls`, against 27 with no features). ring compiles C and assembly through cc with clang.
-A stripped release build of `examples/https_get.rs` is 5.7 MiB against 3.5 MiB for the TCP-only
-`tcp_http_server` and 2.3 MiB for an example with no features (different programs, so only
-indicative).
+`tls` adds rustls, aws-lc-rs, rustls-webpki, rustls-platform-verifier with rustls-native-certs and
+openssl-probe (pure Rust, no OpenSSL), zeroize and the same `idna` (63 crates for this target
+with `tls`, build dependencies included, against 15 with no features). aws-lc-rs compiles AWS-LC's
+C and assembly through cc with clang, which took 21 s of a clean build on four cores. A stripped
+release build of `examples/https_get.rs` is 8.5 MiB against 4.0 MiB for the TCP-only
+`tcp_http_server` (different programs, so only indicative); AWS-LC is about 2.3 MiB more than the
+ring it replaced.
 
 ## dream.audio
 

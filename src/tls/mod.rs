@@ -9,8 +9,9 @@
 //! local done, message, kind = secure:handshake()   -- true, false (call again), or nil
 //! ```
 //!
-//! rustls with the ring provider: TLS 1.3 and 1.2 with rustls's default suites, no older
-//! protocol, no 0-RTT, no key log, no way to extract session secrets. A client verifies the
+//! rustls with the aws-lc-rs provider: TLS 1.3 and 1.2 with rustls's default suites, post-quantum
+//! hybrid key exchange wherever the peer has it and P-384 elsewhere, no older protocol, no 0-RTT,
+//! no key log, no way to extract session secrets. A client verifies the
 //! certificate chain, its validity period and the server name it was given, which is
 //! independent of the address it connected to (and is sent as SNI when it is a DNS name). By
 //! default it trusts the platform's store through rustls-platform-verifier and fails closed
@@ -60,18 +61,21 @@ pub const EXTENSION_ID: &str = "dream.tls";
 /// The module path.
 pub const MODULE: &str = "@dream/tls";
 
-/// ring's provider with rustls's default suites and P-384 as its only key exchange, made once.
+/// rustls's aws-lc-rs provider with its default suites and L3i's key exchange groups, made once.
 ///
-/// X25519 and P-256 are left out since the December 2026 advisories on classical cryptanalysis,
-/// and a peer that has no P-384 cannot connect. rustls 0.23.48 deprecates the provider because
-/// ring has no post-quantum key exchange; L3i keeps it until it moves to a provider that has one.
-#[allow(deprecated)]
+/// The groups, most preferred first: X25519 with ML-KEM-768, the post-quantum hybrid browsers and
+/// common servers offer; P-384 with ML-KEM-1024; and P-384 alone, the only classical group and the
+/// only one TLS 1.2 can use. A hybrid is as strong as the stronger of its halves, so X25519 is
+/// allowed inside one. On their own X25519 and P-256 are left out since the December 2026
+/// advisories on classical cryptanalysis, and a peer with none of the three cannot connect.
 pub(crate) fn provider() -> Arc<CryptoProvider> {
+    use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+
     static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
     Arc::clone(PROVIDER.get_or_init(|| {
         Arc::new(CryptoProvider {
-            kx_groups: vec![rustls::crypto::ring::kx_group::SECP384R1],
-            ..rustls::crypto::ring::default_provider()
+            kx_groups: vec![kx_group::X25519MLKEM768, kx_group::SECP384R1MLKEM1024, kx_group::SECP384R1],
+            ..default_provider()
         })
     }))
 }
@@ -161,5 +165,60 @@ impl Extension for TlsExtension {
             stream::client(call, &context, stream, options)
         })?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rustls::pki_types::{PrivateKeyDer, ServerName};
+    use rustls::{ClientConfig, ClientConnection, NamedGroup, RootCertStore, ServerConfig, ServerConnection};
+
+    use super::*;
+
+    /// Two L3i peers agree the post-quantum hybrid, with no retry: the client's first share is it.
+    #[test]
+    fn two_peers_agree_the_post_quantum_hybrid_at_once() {
+        let made = rcgen::generate_simple_self_signed(vec!["test.local".to_owned()]).unwrap();
+        let mut roots = RootCertStore::empty();
+        roots.add(made.cert.der().clone()).unwrap();
+        let client = ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let key = PrivateKeyDer::try_from(made.signing_key.serialize_der()).unwrap();
+        let server = ServerConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![made.cert.der().clone()], key)
+            .unwrap();
+        let name = ServerName::try_from("test.local").unwrap();
+        let mut client = ClientConnection::new(Arc::new(client), name).unwrap();
+        let mut server = ServerConnection::new(Arc::new(server)).unwrap();
+        for _ in 0..4 {
+            let mut wire = Vec::new();
+            while client.wants_write() {
+                client.write_tls(&mut wire).unwrap();
+            }
+            let mut rest = wire.as_slice();
+            while !rest.is_empty() {
+                server.read_tls(&mut rest).unwrap();
+                server.process_new_packets().unwrap();
+            }
+            wire.clear();
+            while server.wants_write() {
+                server.write_tls(&mut wire).unwrap();
+            }
+            let mut rest = wire.as_slice();
+            while !rest.is_empty() {
+                client.read_tls(&mut rest).unwrap();
+                client.process_new_packets().unwrap();
+            }
+        }
+        assert!(!client.is_handshaking() && !server.is_handshaking());
+        assert_eq!(client.negotiated_key_exchange_group().unwrap().name(), NamedGroup::X25519MLKEM768);
+        assert_eq!(server.negotiated_key_exchange_group().unwrap().name(), NamedGroup::X25519MLKEM768);
+        assert_eq!(client.handshake_kind(), Some(rustls::HandshakeKind::Full));
     }
 }

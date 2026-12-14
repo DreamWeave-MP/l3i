@@ -109,14 +109,18 @@ socket2 = { version = "0.6", optional = true, features = ["all"] }
 # `@dream/dns` (feature `dns`): UTS #46 host name mapping (idna, over ICU4X's normalizer); on Unix
 # the OS resolver is called through libc's getaddrinfo, so its error codes stay distinct.
 idna = { version = "1.1", optional = true }
-# `@dream/tls` (feature `tls`): rustls 0.23 with the ring provider (C and assembly built by cc
-# with clang), the platform trust store through rustls-platform-verifier (rustls-native-certs
-# on Linux, Security.framework on Apple, CryptoAPI on Windows), and zeroize for key buffers.
-rustls = { version = "0.23.48", optional = true, default-features = false, features = ["ring", "std", "tls12"] }
+# `@dream/tls` (feature `tls`): rustls 0.23 with the aws-lc-rs provider (AWS-LC's C and assembly,
+# built by cc with clang), the platform trust store through rustls-platform-verifier
+# (rustls-native-certs on Linux, Security.framework on Apple, CryptoAPI on Windows), and zeroize
+# for key buffers. 0.23.49 is the oldest release checked for both post-quantum hybrid groups.
+rustls = { version = "0.23.49", optional = true, default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-platform-verifier = { version = "0.7", optional = true }
 zeroize = { version = "1.8", optional = true }
-# `bytes-crypto`: the OS CSPRNG, HMAC, RSA and ECDSA signing through ring, the provider `tls` already builds.
-ring = { version = "0.17", optional = true }
+# `bytes-crypto`: random bytes, HMAC, RSA and ECDSA signing through AWS-LC, the library `tls`
+# already builds. `prebuilt-nasm` spares x86-64 Windows hosts an assembler, as rustls does.
+aws-lc-rs = { version = "1.20", optional = true, default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+# `bytes.random` reads the operating system's random source directly.
+getrandom = { version = "0.4", optional = true, default-features = false }
 # `@dream/audio` (feature `audio`): MPEG audio through nanomp3 (a safe port of minimp3) and Vorbis
 # through lewton's packet decoder, without its own Ogg reader. Opus is libopus itself, built by
 # build.rs from the `opus` submodule (BSD-3-Clause), and the Ogg framing is l3i's.
@@ -147,11 +151,12 @@ matrixmultiply = "=0.3.11"
 rayon = "1"
 
 # Not on emscripten, where wasm32's tests run without them: Criterion (rayon refuses wasm
-# targets; only the benches use it) and rcgen, the test PKIs for `@dream/tls` (its `ring` backend
-# does not build there, and `tls` is not tested there).
+# targets; only the benches use it) and rcgen, the test PKIs for `@dream/tls`, which is not tested
+# there.
 [target.'cfg(not(target_os = "emscripten"))'.dev-dependencies]
 criterion = { version = "0.8.2", features = ["html_reports"] }
-rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+
 [[test]]
 name = "integration"
 path = "tests/main.rs"
@@ -197,9 +202,9 @@ bytes = ["dep:memchr"]
 bytes-codecs = ["bytes", "dep:miniz_oxide", "dep:lz4_flex", "dep:ruzstd", "dep:lzma-rs", "dep:crc32fast"]
 # CRC32, Adler-32, FNV-1a, xxHash, MD5, SHA-1, SHA-256 and BLAKE3, one-shot and incremental.
 bytes-digests = ["bytes", "dep:crc32fast", "dep:adler2", "dep:xxhash-rust", "dep:md-5", "dep:sha1", "dep:sha2", "dep:blake3"]
-# Bytes from the OS CSPRNG, HMAC with constant-time verification, PKCS#1 v1.5 RSA and ECDSA signing,
-# through ring (as `tls` links it), with zeroize for decoded key bytes.
-bytes-crypto = ["bytes", "dep:ring", "dep:zeroize"]
+# Secure random bytes, HMAC with constant-time verification, PKCS#1 v1.5 RSA and ECDSA signing,
+# through AWS-LC (as `tls` links it), with zeroize for decoded key bytes.
+bytes-crypto = ["bytes", "dep:aws-lc-rs", "dep:getrandom", "dep:zeroize"]
 # Text decoding and encoding for every WHATWG label (windows-1252, shift_jis, utf-16 ...).
 bytes-text = ["bytes", "dep:encoding_rs"]
 # `bytes.regex`: regular expressions over bytes, matched against many ranges of a buffer in one call.
