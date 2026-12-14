@@ -2830,14 +2830,14 @@ about 7 µs. 65 requests blocked on a stalled resolver, watched by one poller th
 
 | TLS 1.3 against TCP | TCP | TLS |
 |---|---:|---:|
-| connect, accept and close a pair (µs) | 42 | 368 (325 for both handshakes, ECDSA P-256, 198 allocations) |
-| a 16-byte round trip (µs) | 6.9 | 10.3 |
+| connect, accept and close a pair (µs) | 42 | 855 (812 for both handshakes, ECDSA P-256, 260 allocations) |
+| a 16-byte round trip (µs) | 6.7 | 9.6 |
 | a read with nothing ready (µs) | 0.4 | 0.4 |
-| throughput at 16 / 64 KiB writes (MiB/s) | 1937 / 3940 | 731 / 1113 |
-| held per connected pair, VM / native bytes | 416 / 176 | 2848 / 13302 open, 2848 / 266 closed |
+| throughput at 16 / 64 KiB writes (MiB/s) | 1992 / 4084 | 738 / 1048 |
+| held per connected pair, VM / native bytes | 416 / 176 | 2848 / 11314 open, 2848 / 266 closed |
 
-`tls.clientConfig` over explicit roots costs 4.3 µs, `tls.serverConfig` 18.8 µs (parsing and
-matching the key), and the platform store 3.7 ms. The throughput gap is cryptography: AES-GCM
+The handshakes agree X25519 with ML-KEM-768. `tls.clientConfig` over explicit roots costs 4.2 µs,
+`tls.serverConfig` 130 µs (parsing and matching the key), and the platform store 2.5 ms. The throughput gap is cryptography: AES-GCM
 on both ends of a single thread, plus rustls's copies and its output buffer per record (about
 two allocations per write, 192 per MiB at 64 KiB writes; a warm read makes none). It is not
 system calls: a read-side staging buffer that cut the `recv` count was measured at no gain and
@@ -2846,12 +2846,13 @@ VM's memory accounting sees it (the VM bytes above); its buffers are native and 
 them at once, so closed handles a script keeps cost almost nothing native.
 
 `dns` adds `idna` and ICU4X's normalizer (28 crates, Unicode-3.0 data, shared with `intl`);
-`tls` adds rustls, ring, rustls-webpki, rustls-platform-verifier with rustls-native-certs and
-openssl-probe (pure Rust, no OpenSSL), zeroize and the same `idna` (69 crates for this target
-with `tls`, against 27 with no features). ring compiles C and assembly through cc with clang.
-A stripped release build of `examples/https_get.rs` is 5.7 MiB against 3.5 MiB for the TCP-only
-`tcp_http_server` and 2.3 MiB for an example with no features (different programs, so only
-indicative).
+`tls` adds rustls, aws-lc-rs, rustls-webpki, rustls-platform-verifier with rustls-native-certs and
+openssl-probe (pure Rust, no OpenSSL), zeroize and the same `idna` (63 crates for this target
+with `tls`, build dependencies included, against 15 with no features). aws-lc-rs compiles AWS-LC's
+C and assembly through cc with clang, which took 21 s of a clean build on four cores. A stripped
+release build of `examples/https_get.rs` is 8.5 MiB against 4.0 MiB for the TCP-only
+`tcp_http_server` (different programs, so only indicative); AWS-LC is about 2.3 MiB more than the
+ring it replaced.
 
 ## dream.audio
 
