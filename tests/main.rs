@@ -69,6 +69,27 @@ fn grows_linearly(mut fastest: impl FnMut(usize) -> std::time::Duration, small: 
     Err(format!("{measured:?} for {small} and {} on every attempt", small * 4))
 }
 
+/// Runs the test `name` again, alone in a child process of this binary: for a test that needs a process
+/// nothing else has touched, which is no reason to link another binary. True in the parent, once the
+/// child has passed; false in the child.
+#[cfg(all(feature = "process", target_os = "linux"))]
+fn passed_in_a_child_process(name: &str) -> bool {
+    if std::env::var_os("L3I_TEST_CHILD").is_some() {
+        return false;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--test-threads=1", "--nocapture"])
+        .env("L3I_TEST_CHILD", "1")
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "the child ran the scenario: {stdout}");
+    // A child that skipped the test says so here.
+    eprint!("{stderr}");
+    true
+}
+
 #[test]
 fn grows_linearly_fails_only_what_is_slow_on_every_attempt() {
     use std::time::Duration;
@@ -149,6 +170,10 @@ mod patterns;
 mod primitives;
 #[cfg(feature = "process")]
 mod process;
+#[cfg(all(feature = "process", target_os = "linux"))]
+mod process_leaks;
+#[cfg(all(feature = "process", target_os = "linux"))]
+mod process_secret_leaks;
 mod quat;
 mod raster;
 mod require;

@@ -67,6 +67,8 @@ const LUAU_VERSION: &str = "0.750";
 struct Luau {
     root: PathBuf,
     base: cc::Build,
+    /// Every library of this build and its name, in the order it is linked.
+    libraries: Vec<(&'static str, cc::Build)>,
 }
 
 impl Luau {
@@ -74,9 +76,9 @@ impl Luau {
         self.root.join(component).join(part)
     }
 
-    /// One Luau component library: its own include and source directories plus `extra`
+    /// Adds one Luau component library: its own include and source directories plus `extra`
     /// include directories, compiled with the shared base configuration.
-    fn library(&self, name: &str, component: &str, extra_includes: &[PathBuf], defines: &[(&str, &str)]) {
+    fn library(&mut self, name: &'static str, component: &str, extra_includes: &[PathBuf], defines: &[(&str, &str)]) {
         let mut build = self.base.clone();
         build.include(self.dir(component, "include"));
         for include in extra_includes {
@@ -97,7 +99,36 @@ impl Luau {
         for source in sources(&self.dir(component, "src")) {
             build.file(source);
         }
-        build.compile(name);
+        self.libraries.push((name, build));
+    }
+
+    /// Compiles every library at once, then archives them one by one, which is when cc prints each one's
+    /// link line. One library after another left most cores idle at the end of each. cc takes its jobs from
+    /// Cargo's jobserver, except for a library of one file, so the shims can run up to three compilers more
+    /// than Cargo allows.
+    fn compile(&self) {
+        let compiled: Vec<Result<Vec<PathBuf>, cc::Error>> = std::thread::scope(|scope| {
+            let compiling: Vec<_> =
+                self.libraries.iter().map(|(_, build)| scope.spawn(|| build.try_compile_intermediates())).collect();
+            compiling
+                .into_iter()
+                .map(|library| library.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+                .collect()
+        });
+        // Only now that every compiler has finished: one left running would write its object into the next build.
+        let objects: Vec<Vec<PathBuf>> = compiled
+            .into_iter()
+            .zip(&self.libraries)
+            .map(|(objects, (name, _))| objects.unwrap_or_else(|error| panic!("cannot compile {name}: {error}")))
+            .collect();
+        for ((name, _), objects) in self.libraries.iter().zip(&objects) {
+            let mut archive = self.base.clone();
+            archive.objects(objects).compile(name);
+            // The archive has a copy, and cc never reuses an object.
+            for object in objects {
+                let _ = std::fs::remove_file(object);
+            }
+        }
     }
 }
 
@@ -113,6 +144,17 @@ fn sources(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// Reruns this script when a file of `csrc/` that it compiles changes. The C++ suites are built by hand, so a
+/// change to one of those rebuilds nothing.
+fn watch_csrc() {
+    for entry in std::fs::read_dir("csrc").expect("csrc").flatten() {
+        let path = entry.path();
+        if !path.to_string_lossy().ends_with("_test.cpp") {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
+}
+
 // A build script is one linear recipe; splitting it into functions would only scatter the order.
 #[allow(clippy::too_many_lines)]
 fn main() {
@@ -120,7 +162,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(l3i_compare)");
     println!("cargo:rustc-check-cfg=cfg(l3i_matrix)");
     println!("cargo:rerun-if-changed=luau");
-    println!("cargo:rerun-if-changed=csrc");
+    watch_csrc();
     println!("cargo:rustc-env=L3I_TAG_LIMIT={TAG_LIMIT}");
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("luau");
@@ -139,6 +181,16 @@ fn main() {
     let analysis = env::var_os("CARGO_FEATURE_ANALYSIS").is_some();
     let syntax = env::var_os("CARGO_FEATURE_SYNTAX").is_some();
     carrier(jit);
+    // For a check, Clippy or rustdoc, which never link: everything the Rust side reads, and no C++.
+    println!("cargo:rerun-if-env-changed=L3I_CHECK_ONLY");
+    if env::var("L3I_CHECK_ONLY").is_ok_and(|value| value == "1") {
+        println!("cargo:rustc-check-cfg=cfg(l3i_verified_toolchain)");
+        println!("cargo:warning=L3I_CHECK_ONLY is set: l3i is built without Luau, and nothing can link it");
+        if jit {
+            generate_ir_enums(&root.join("CodeGen/include"));
+        }
+        return;
+    }
     if env::var_os("CARGO_FEATURE_AUDIO").is_some() {
         build_opus(&target, debug);
     }
@@ -166,11 +218,18 @@ fn main() {
         // cc adds -fno-exceptions for wasm32; Luau needs exceptions, in the ABI Rust uses.
         base.flag_if_supported("-fexceptions");
         base.flag_if_supported("-fwasm-exceptions");
-        // A page cannot raise the engine's stack, and unoptimized wasm frames take several times
-        // the room of optimized ones: Luau's own recursion limits only fit in it optimized. Its
-        // assertions stay on in debug builds (benches/wasm-stack.md).
-        if env::var("OPT_LEVEL").as_deref() == Ok("0") {
+    }
+    if env::var("OPT_LEVEL").as_deref() == Ok("0") {
+        // Luau's assertions stay on in debug builds, whatever the C++ is optimized at.
+        if target.ends_with("emscripten") {
+            // A page cannot raise the engine's stack, and unoptimized wasm frames take several times
+            // the room of optimized ones: Luau's own recursion limits only fit in it optimized
+            // (benches/wasm-stack.md).
             base.opt_level(2);
+        } else {
+            // The tests spend much of their time in Luau: they run in two thirds of the time they take
+            // with it unoptimized, and it compiles about as fast. -O2 gains nothing more.
+            base.opt_level(1);
         }
     }
     if target.ends_with("-msvc") {
@@ -194,7 +253,7 @@ fn main() {
     }
     base.include(root.join("Common/include"));
 
-    let luau = Luau { root: root.clone(), base };
+    let mut luau = Luau { root: root.clone(), base, libraries: Vec::new() };
     let vm_include = luau.dir("VM", "include");
     let vm_src = luau.dir("VM", "src");
     let ast_include = luau.dir("Ast", "include");
@@ -238,8 +297,8 @@ fn main() {
         .file("csrc/extra.cpp")
         .file("csrc/bytecode.cpp")
         .file("csrc/export_inlining.cpp")
-        .file("csrc/source_locations.cpp")
-        .compile("l3iextra");
+        .file("csrc/source_locations.cpp");
+    luau.libraries.push(("l3iextra", extra));
 
     if jit {
         assert!(!target.ends_with("emscripten"), "native code generation (jit) is not supported on emscripten");
@@ -251,7 +310,7 @@ fn main() {
         );
         let mut shim = luau.base.clone();
         shim.include(&codegen_include).include(&vm_include).include(&vm_src).file("csrc/codegen.cpp");
-        shim.compile("l3icodegen");
+        luau.libraries.push(("l3icodegen", shim));
         generate_ir_enums(&codegen_include);
     }
 
@@ -260,7 +319,7 @@ fn main() {
         // its tree with the VM's API.
         let mut shim = luau.base.clone();
         shim.include(&ast_include).include(&vm_include).include(&vm_src).file("csrc/syntax.cpp");
-        shim.compile("l3isyntax");
+        luau.libraries.push(("l3isyntax", shim));
     }
 
     if analysis {
@@ -286,7 +345,7 @@ fn main() {
             .include(&bytecode_include)
             .include(&vm_include)
             .file("csrc/analysis.cpp");
-        shim.compile("l3ianalysis");
+        luau.libraries.push(("l3ianalysis", shim));
     }
 
     // L3i-owned surface syntax is deliberately separate from Luau and from the other shims.
@@ -297,8 +356,9 @@ fn main() {
         .file("csrc/surface_constructs.cpp")
         .file("csrc/surface_frontend.cpp")
         .file("csrc/surface_syntax.cpp")
-        .file("csrc/source_map.cpp")
-        .compile("l3isurface");
+        .file("csrc/source_map.cpp");
+    luau.libraries.push(("l3isurface", surface));
+    luau.compile();
 }
 
 /// libopus for `@dream/audio`, from the `opus` submodule: the reference decoder in its float
@@ -459,7 +519,12 @@ fn toolchain_policy(base: &mut cc::Build) {
 /// and is capped, since every changed build adds to it.
 fn thinlto_cache() {
     if env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "linux")
-        && let Some(profile) = env::var_os("OUT_DIR").as_deref().map(Path::new).and_then(|out| out.ancestors().nth(3))
+        // `OUT_DIR` is under the profile's `build/`, at a depth that depends on Cargo's version.
+        && let Some(profile) = env::var_os("OUT_DIR")
+            .as_deref()
+            .map(Path::new)
+            .and_then(|out| out.ancestors().find(|directory| directory.ends_with("build")))
+            .and_then(Path::parent)
     {
         println!("cargo:rustc-link-arg=-Wl,--thinlto-cache-dir={}", profile.join("thinlto-cache").display());
         println!("cargo:rustc-link-arg=-Wl,--thinlto-cache-policy=cache_size_bytes=2g");
