@@ -268,4 +268,15 @@ print(fits, wrong)
     fn select_past_the_last_argument_has_no_values() {
         assert_eq!(errors("print(select(1))\n"), []);
     }
+
+    /// `LuauFixNormalizeFunctionIntersections`: two functions that differ in their results were
+    /// joined by their arguments, so they passed for a function that returns nothing.
+    #[test]
+    fn an_intersection_of_functions_keeps_their_results() {
+        let found = errors(
+            "local function outer<A..., B...>(x: (() -> A...) & (() -> B...))\n    local y: (() -> B...) & (() -> A...) = x\n    local z: () -> () = x\n    print(y, z)\nend\nprint(outer)\n",
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].0 == 2 && found[0].1.contains("() -> ()"), "{found:?}");
+    }
 }

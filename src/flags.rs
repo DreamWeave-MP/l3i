@@ -183,6 +183,9 @@ pub const LUAU_ANALYSIS_FLAGS: &[&str] = &[
     "LuauInfiniteTypeFinderSaturatesArguments",
     // Luau 0.750: `select` past the last argument has no values, where the checker never finished.
     "LuauAlwaysFillInSelectCall",
+    // An intersection of functions keeps their results, where two that take the same arguments passed
+    // for a function that returns nothing.
+    "LuauFixNormalizeFunctionIntersections",
 ];
 
 static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
