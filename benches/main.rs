@@ -26,6 +26,8 @@ mod udp;
 
 #[cfg(feature = "bytes")]
 mod bytes;
+#[cfg(feature = "crypto")]
+mod crypto;
 #[cfg(feature = "data")]
 mod data;
 #[cfg(all(feature = "dns", feature = "tls"))]
@@ -50,10 +52,17 @@ fn main() {
     let wanted = |name: &str| filter.as_deref().is_none_or(|filter| name.contains(filter));
 
     // Every group below sets itself up before Criterion filters its benches, which takes minutes.
-    // A filter that can only name a data group skips straight to them.
+    // A filter that can only name a data or crypto group skips straight to them.
     #[cfg(feature = "data")]
     if filter.as_deref().is_some_and(|filter| filter.starts_with("data_")) {
         data::benches();
+        criterion::Criterion::default().configure_from_args().final_summary();
+        return;
+    }
+
+    #[cfg(feature = "crypto")]
+    if filter.as_deref().is_some_and(|filter| filter.starts_with("crypto_")) {
+        crypto::benches();
         criterion::Criterion::default().configure_from_args().final_summary();
         return;
     }
@@ -80,6 +89,8 @@ fn main() {
     soft_render::benches();
     #[cfg(feature = "bytes")]
     bytes::benches();
+    #[cfg(feature = "crypto")]
+    crypto::benches();
     #[cfg(feature = "data")]
     data::benches();
     criterion::Criterion::default().configure_from_args().final_summary();
