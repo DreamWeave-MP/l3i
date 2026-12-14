@@ -35,6 +35,14 @@ pub struct AccessSite {
     pub result_reg: c_int,
     pub source_reg: c_int,
     pub pcpos: c_int,
+    /// The instruction's direct access slot when this code was compiled, which the interpreter can
+    /// change afterwards. Every userdata type that passes through the access shares it, so it may be
+    /// what another type's [`direct_index`](crate::direct::DirectAccess::direct_index) left: check it
+    /// against this type and member, as a handler does, before using it. It is 0 until a handler
+    /// writes one. `None` when the instruction is not a direct access, which includes a vector's
+    /// member, a member without an atom, and an access a value other than a userdata has passed
+    /// through.
+    pub direct_slot: Option<u16>,
 }
 
 /// A metamethod operation on userdata operands.
@@ -321,7 +329,7 @@ unsafe extern "C" fn vector_access(
     pcpos: c_int,
 ) -> bool {
     let (chain, member, native) = unsafe { (chain(context), member(text, length), native_context(context)) };
-    let site = AccessSite { result_reg, source_reg, pcpos };
+    let site = AccessSite { result_reg, source_reg, pcpos, direct_slot: None };
     unsafe {
         with_builder(build, |build| chain.first_lowering(|hooks| hooks.vector_access(&native, build, member, site)))
     }
@@ -373,9 +381,10 @@ unsafe extern "C" fn userdata_access(
     result_reg: c_int,
     source_reg: c_int,
     pcpos: c_int,
+    direct_slot: c_int,
 ) -> bool {
     let (chain, member, native) = unsafe { (chain(context), member(text, length), native_context(context)) };
-    let site = AccessSite { result_reg, source_reg, pcpos };
+    let site = AccessSite { result_reg, source_reg, pcpos, direct_slot: u16::try_from(direct_slot).ok() };
     unsafe {
         with_builder(build, |build| {
             chain.first_lowering(|hooks| hooks.userdata_access(&native, build, kind, member, site))

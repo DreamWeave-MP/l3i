@@ -134,6 +134,7 @@ mod local_else;
 mod lowering;
 mod luau_0747;
 mod luau_0748;
+mod luau_0750;
 mod luau_exports;
 mod match_statement;
 mod memory;

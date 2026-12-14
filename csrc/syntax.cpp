@@ -311,7 +311,7 @@ using namespace Luau;
     X(SChecked, "checked") \
     X(SNative, "native") \
     X(SDeprecated, "deprecated") \
-    X(SDebugNoinline, "debugnoinline") \
+    X(SNoinline, "noinline") \
     X(SUnknown, "unknown")
 
 enum Str : int
@@ -1178,8 +1178,8 @@ public:
         case AstAttr::Type::Deprecated:
             type = SDeprecated;
             break;
-        case AstAttr::Type::DebugNoinline:
-            type = SDebugNoinline;
+        case AstAttr::Type::NoInline:
+            type = SNoinline;
             break;
         default:
             type = SUnknown;

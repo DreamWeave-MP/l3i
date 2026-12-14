@@ -369,3 +369,58 @@ fn exports_have_types_in_the_modules_that_require_them() {
         }
     }
 }
+
+/// Luau's linter calls an export its own module never reads unused. Everything else it says
+/// about unused names stands, next to an export or under the same name.
+#[cfg(feature = "analysis")]
+#[test]
+fn an_export_is_never_reported_as_unused() {
+    use l3i::analysis::{Analysis, AnalysisOptions, DiagnosticKind, ModuleConfig, SourceCode, SourceProvider};
+
+    const SOURCE: &str = r"export local value = 1
+export const other = 2
+export local one, two = 1, 2
+export function go() return 1 end
+export local {x, y: {z}} = { x = 1, y = { z = 2 } }
+export const module = require('./module')
+local unused = 3
+local function idle() end
+local import = require('./module')
+local {left} = { left = 1 }
+do local value = 4 end
+";
+
+    struct Files;
+
+    impl SourceProvider for Files {
+        fn read_source(&self, name: &str) -> Option<SourceCode> {
+            let text = if name == "main" { SOURCE } else { "export const ready = true" };
+            Some(SourceCode { text: text.to_owned(), is_script: false })
+        }
+        fn resolve_module(&self, _: &str, required: &str) -> Option<String> {
+            Some(required.trim_start_matches("./").to_owned())
+        }
+        fn module_config(&self, _: &str) -> ModuleConfig {
+            ModuleConfig::default()
+        }
+        fn human_name(&self, name: &str) -> Option<String> {
+            Some(name.to_owned())
+        }
+    }
+
+    let analysis = Analysis::new(Files, AnalysisOptions::default()).unwrap();
+    let report = analysis.check("main", true);
+    let mut unused: Vec<(u32, &str)> = report
+        .diagnostics
+        .iter()
+        .filter(|d| d.kind == DiagnosticKind::LintWarning && d.name.ends_with("Unused"))
+        .map(|d| (d.span.begin_line + 1, d.name.as_str()))
+        .collect();
+    unused.sort_unstable();
+    assert_eq!(
+        unused,
+        [(7, "LocalUnused"), (8, "FunctionUnused"), (9, "ImportUnused"), (10, "LocalUnused"), (11, "LocalUnused")],
+        "{:?}",
+        report.diagnostics
+    );
+}

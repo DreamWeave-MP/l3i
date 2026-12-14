@@ -379,8 +379,7 @@ Fast flags (process-wide, frozen by the crate's policy once a runtime exists; fo
 | `fn fast_int(name: &str) -> Option<c_int>`, `fn set_fast_int(name: &str, value: c_int) -> Result<()>` | Integer flags (`FInt`) |
 
 On `Thread`: `fn add_finalizer(&self, scope: &impl Scope, callback: ValueView<'_>) -> Result<()>`
-registers a function to run when the coroutine is finalized (it fails unless the process has
-finalizers, chosen with `RuntimeBuilder::coroutine_finalizers`, and for the main thread, a fresh
+registers a function to run when the coroutine is finalized (it fails for the main thread, a fresh
 thread or a dead coroutine), and `fn has_finalizers(&self) -> bool`.
 `fn finalizer_function(&self, scope: &impl Scope, close: bool) -> Result<Function>` is the pinned
 function that runs the pending finalizers when called, once. With `close` false the coroutine
