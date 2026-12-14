@@ -24,8 +24,8 @@
 //! span gets the simple loop whose step is the payload's stride. Past a measured length a span
 //! leaves for the bound method instead, whose loops win once the span pays for the call.
 
+use std::cell::Cell;
 use std::ffi::c_int;
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 use super::layout::{SCRATCH, STRIDE};
 use super::{Comparison, KINDS, Kind, Reduction, ReductionOp, Typed};
@@ -33,12 +33,15 @@ use crate::native_code::hooks::{NamecallSite, NativeCodeHooks, NativeContext};
 use crate::native_code::ir::{IrBlockKind, IrBuilder, IrCmd, IrCondition, IrOp, bytecode_type};
 use crate::raw::ffi::{LUA_TBOOLEAN, LUA_TBUFFER, LUA_TNIL, LUA_TNUMBER, LUA_TUSERDATA};
 
-static LOWERED: AtomicUsize = AtomicUsize::new(0);
+// Per thread: tests compare this before and after, and they run in parallel.
+thread_local! {
+    static LOWERED: Cell<usize> = const { Cell::new(0) };
+}
 
-/// How many call sites the hook has lowered in this process (a diagnostic for tests).
+/// How many call sites the hook has lowered on this thread (a diagnostic for tests).
 #[doc(hidden)]
 pub fn lowered_sites() -> usize {
-    LOWERED.load(Ordering::Relaxed)
+    LOWERED.get()
 }
 
 /// The hook set; [`super::DataExtension`] registers it.
@@ -718,7 +721,7 @@ impl NativeCodeHooks for KindLowering {
         emit.jump(done);
 
         emit.b.begin_block(done);
-        LOWERED.fetch_add(1, Ordering::Relaxed);
+        LOWERED.set(LOWERED.get() + 1);
         true
     }
 }

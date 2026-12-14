@@ -670,7 +670,7 @@ mod tests {
 /// value stays live and trips Luau's no-spills assertion at the next call.
 #[cfg(feature = "jit")]
 pub mod lowering {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::cell::Cell;
 
     use super::{Color, Color16, Math};
     use crate::native_code::hooks::{NamecallSite, NativeCodeHooks, NativeContext};
@@ -680,12 +680,15 @@ pub mod lowering {
     use crate::packed::carrier::{COLOR16_TAG, LightTag, nibble_tag};
     use crate::raw::ffi::LUA_TNUMBER;
 
-    static LOWERED: AtomicUsize = AtomicUsize::new(0);
+    // Per thread: tests compare this before and after, and they run in parallel.
+    thread_local! {
+        static LOWERED: Cell<usize> = const { Cell::new(0) };
+    }
 
-    /// How many call sites the hook has lowered in this process (a diagnostic for tests).
+    /// How many call sites the hook has lowered on this thread (a diagnostic for tests).
     #[doc(hidden)]
     pub fn lowered_sites() -> usize {
-        LOWERED.load(Ordering::Relaxed)
+        LOWERED.get()
     }
 
     /// The hook set; [`super::RasterExtension`] registers it.
@@ -995,7 +998,7 @@ pub mod lowering {
                 }
                 _ => return false,
             }
-            LOWERED.fetch_add(1, Ordering::Relaxed);
+            LOWERED.set(LOWERED.get() + 1);
             true
         }
     }
