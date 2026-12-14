@@ -543,6 +543,48 @@ unsafe extern "C" {
         erased: *const *const c_char,
         outsize: *mut usize,
     ) -> *mut c_char;
+    /// [`l3i_luau_compile_erasing`] (`dump` 0) or [`l3i_luau_disassemble_erasing`] (`dump` 1)
+    /// for a chunk that runs in a sealed environment (`sealed` 1) holding the Luau libraries
+    /// `libraries` has a bit set for (in `src/seal.rs`'s order), or (`sealed` 0) in host
+    /// initialization's unsealed one. The other entries assume a sealed environment with Luau's
+    /// standard libraries. Same ownership and error conventions as [`l3i_luau_compile`].
+    pub fn l3i_luau_compile_for(
+        source: *const c_char,
+        size: usize,
+        options: *mut lua_CompileOptions,
+        erased: *const *const c_char,
+        outsize: *mut usize,
+        dump: c_int,
+        sealed: c_int,
+        libraries: c_uint,
+    ) -> *mut c_char;
+    /// [`l3i_luau_compile_for`] with export summaries (`crate::exports`): `*used` is set to a
+    /// malloc'd list of the specifiers copied from, hex-encoded, one per line, `*used_size`
+    /// bytes, or to null.
+    pub fn l3i_luau_compile_exports(
+        source: *const c_char,
+        size: usize,
+        options: *mut lua_CompileOptions,
+        erased: *const *const c_char,
+        summaries: *const c_char,
+        summaries_size: usize,
+        dump: c_int,
+        sealed: c_int,
+        libraries: c_uint,
+        used: *mut *mut c_char,
+        used_size: *mut usize,
+        outsize: *mut usize,
+    ) -> *mut c_char;
+    /// What of a module, lowered for the environment `sealed` and `libraries` describe (as for
+    /// [`l3i_luau_compile_for`]), may be copied (`csrc/export_inlining.cpp`), malloc'd; a leading
+    /// NUL and a message where it does not compile; null on allocation failure.
+    pub fn l3i_export_candidates(
+        source: *const c_char,
+        size: usize,
+        sealed: c_int,
+        libraries: c_uint,
+        outsize: *mut usize,
+    ) -> *mut c_char;
     /// The native annotation lint (`csrc/bytecode.cpp`): one `line\tcolumn\tparameter\ttype`
     /// line per parameter of a native function that the compile still guards as a plain
     /// userdata, or a leading NUL and a parse error. `known` is a null-terminated list of
@@ -657,6 +699,16 @@ unsafe extern "C" {
     pub fn l3i_thread_resettable(L: *mut lua_State) -> c_int;
     pub fn l3i_luau_assertions() -> c_int;
     pub fn l3i_weakref_unmarked(L: *mut lua_State, r#ref: c_int) -> c_int;
+    /// Pushes the imports `luau_load` resolved for the Luau closure at `idx` (`csrc/extra.cpp`).
+    pub fn l3i_push_resolved_imports(L: *mut lua_State, idx: c_int);
+    /// What the seal recorded for the table at `idx` under the registry key `key` (`csrc/extra.cpp`):
+    /// 0 nothing, 1 prepared, 2 committed.
+    pub fn l3i_seal_state(L: *mut lua_State, idx: c_int, key: *mut c_void) -> c_int;
+    /// 1 and the fingerprint of the Luau function at `idx`, 0 where it is not one or holds a
+    /// constant the fingerprint does not identify (`csrc/extra.cpp`). Reads only.
+    pub fn l3i_function_fingerprint(L: *mut lua_State, idx: c_int, out: *mut u64) -> c_int;
+    /// Each prototype of `bytecode`, loaded into a state of its own (`csrc/extra.cpp`), malloc'd.
+    pub fn l3i_export_protos(bytecode: *const c_char, size: usize, outsize: *mut usize) -> *mut c_char;
     pub fn l3i_direct_enter(
         L: *mut lua_State,
         threaddata: *mut *mut c_void,
@@ -858,6 +910,23 @@ pub unsafe fn lua_pushcclosure(L: *mut lua_State, r#fn: lua_CFunction, debugname
 #[inline]
 pub unsafe fn lua_pushlightuserdata(L: *mut lua_State, p: *mut c_void) {
     unsafe { lua_pushlightuserdatatagged(L, p, 0) }
+}
+
+/// `luaL_checkstack`, except that running out of memory while growing the stack raises Luau's
+/// memory error. `lua_checkstack` runs the growth protected and answers 0 for either failure, so
+/// `luaL_checkstack` would call an exhausted memory limit a stack overflow.
+///
+/// # Safety
+/// `L` is a live state inside a protected call; `msg` is a NUL-terminated string.
+#[inline]
+pub unsafe fn l3i_checkstack(L: *mut lua_State, sz: c_int, msg: *const c_char) {
+    unsafe {
+        if lua_gettop(L).saturating_add(sz) > LUAI_MAXCSTACK {
+            luaL_checkstack(L, sz, msg);
+        } else {
+            lua_rawcheckstack(L, sz);
+        }
+    }
 }
 
 /// # Safety

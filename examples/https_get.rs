@@ -26,7 +26,7 @@ fn main() -> l3i::Result<()> {
         .extension(DnsExtension::default())
         .finalize()?;
     let runtime = Runtime::from_plan(&plan)?;
-    runtime.exec(&format!("HttpsClient = (function()\n{CLIENT}\nend)()"))?;
+    runtime.initialize(&format!("HttpsClient = (function()\n{CLIENT}\nend)()"))?;
     runtime.set_global("HOST", host.as_str())?;
     runtime.set_global("PATH", path.as_str())?;
     runtime.exec(

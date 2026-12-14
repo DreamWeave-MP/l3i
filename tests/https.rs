@@ -40,7 +40,7 @@ fn serve(leaf: Leaf, stop: Arc<AtomicBool>) -> (SocketAddr, std::thread::JoinHan
         runtime.set_global("CHAIN", leaf.chain.as_str()).unwrap();
         runtime.set_global("KEY", leaf.key.as_str()).unwrap();
         runtime
-            .exec(&format!(
+            .initialize(&format!(
                 "config = assert(tls.serverConfig({{ certChain = CHAIN, privateKey = KEY, alpn = {{ 'http/1.1' }} }})) \
                  server = assert(HttpsServer.new('127.0.0.1:0', config, {ROUTES}, {{ maxRequestsPerConnection = 3 }}))"
             ))
@@ -70,7 +70,7 @@ fn server_runtime() -> Runtime {
         .finalize()
         .unwrap();
     let runtime = Runtime::from_plan(&plan).unwrap();
-    runtime.exec(&format!("HttpsServer = (function()\n{SERVER}\nend)()")).unwrap();
+    runtime.initialize(&format!("HttpsServer = (function()\n{SERVER}\nend)()")).unwrap();
     runtime
 }
 
@@ -101,9 +101,9 @@ fn client_runtime_with(table: HashMap<&'static str, Vec<&str>>) -> (Runtime, Arc
         .finalize()
         .unwrap();
     let runtime = Runtime::from_plan(&plan).unwrap();
-    runtime.exec(&format!("HttpsClient = (function()\n{CLIENT}\nend)()")).unwrap();
+    runtime.initialize(&format!("HttpsClient = (function()\n{CLIENT}\nend)()")).unwrap();
     runtime.set_global("CA", pki().ca.as_str()).unwrap();
-    runtime.exec("trust = assert(tls.clientConfig({ roots = { CA }, platform = false }))").unwrap();
+    runtime.initialize("trust = assert(tls.clientConfig({ roots = { CA }, platform = false }))").unwrap();
     (runtime, mock)
 }
 
@@ -115,7 +115,7 @@ fn the_example_clients_deadlines_hold_in_wall_time() {
     // A listener with a one-connection backlog, filled and never accepted: further SYNs are
     // dropped and a connect stays pending.
     let holder = server_runtime();
-    holder.exec("stuck = assert(tcp.listen('127.0.0.1:0', { backlog = 1 }))").unwrap();
+    holder.initialize("stuck = assert(tcp.listen('127.0.0.1:0', { backlog = 1 }))").unwrap();
     let stuck: String = holder.eval("return stuck.localAddress").unwrap();
     let stuck: SocketAddr = stuck.parse().unwrap();
     let mut held = Vec::new();
@@ -140,14 +140,10 @@ fn the_example_clients_deadlines_hold_in_wall_time() {
     if cfg!(target_os = "linux") {
         cases.push(("stuck.test", stuck.port(), "connecting to stuck.test"));
     }
-    for (name, port, stage) in cases {
-        client.set_global("NAME", name).unwrap();
-        client.set_global("PORT", &f64::from(port)).unwrap();
-        client.set_global("STAGE", stage).unwrap();
-        let started = Instant::now();
-        client
-            .exec(
-                r"
+    let attempt = client
+        .load_function(
+            r"
+            return function(NAME, PORT, STAGE)
                 local before = os.clock()
                 local secure, message, kind = HttpsClient.connect(NAME, PORT, { tlsConfig = trust, timeoutMs = 300 })
                 assert(secure == nil and kind == 'timedOut', `{NAME}: {tostring(kind)} {tostring(message)}`)
@@ -155,9 +151,13 @@ fn the_example_clients_deadlines_hold_in_wall_time() {
                 assert(string.find(message, STAGE, 1, true), message)
                 local spent = os.clock() - before
                 assert(spent >= 0.25 and spent < 1.5, `{NAME}: os.clock advanced {spent} s`)
-                ",
-            )
-            .unwrap();
+            end
+            ",
+        )
+        .unwrap();
+    for (name, port, stage) in cases {
+        let started = Instant::now();
+        attempt.invoke::<(), _>(&client.stack(), (name, f64::from(port), stage)).unwrap();
         let waited = started.elapsed();
         assert!(waited >= Duration::from_millis(250) && waited < Duration::from_millis(1500), "{name}: {waited:?}");
     }
@@ -276,7 +276,7 @@ fn a_luau_server_serves_concurrent_keep_alive_clients_within_its_limits() {
     runtime.set_global("CHAIN", leaf.chain.as_str()).unwrap();
     runtime.set_global("KEY", leaf.key.as_str()).unwrap();
     runtime
-        .exec(&format!(
+        .initialize(&format!(
             "config = assert(tls.serverConfig({{ certChain = CHAIN, privateKey = KEY }})) \
              server = assert(HttpsServer.new('127.0.0.1:0', config, {ROUTES}, {{ maxRequestsPerConnection = 3, maxConnections = 8 }}))"
         ))

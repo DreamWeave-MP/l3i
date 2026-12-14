@@ -45,6 +45,13 @@ explicitly`. A dense array with a hole in it is not a result, it is a bug waitin
 `#`, and the guard costs one executed VM instruction per accepted element. `false` is a valid
 projection.
 
+A projection that cannot be `nil` whatever metamethods exist has no guard: a literal, a table
+constructor, a function literal, an interpolated string, `not x`, `#x`, a comparison, another
+comprehension (except `sum[...]`), `A or B` when `B` is one of these, and an `if` expression whose
+every branch is. Arithmetic keeps its guard, since `__mul` may return `nil`, unless it uses only
+number literals and bindings known to be numbers: a `range`'s, an `enumerate` index or a typed
+slice's element.
+
 `#[for ...]` counts without materializing: the result table is never allocated, while the
 projection, its effects, its failures and its nil check all still happen. Parentheses or a comment
 between the `#` and the `[` fall back to counting a materialized table, which is still correct.
@@ -120,9 +127,9 @@ by accident.
 
 ### Reducers
 
-Five names consume a comprehension when written immediately before its `[for`, with whitespace
+Seven names consume a comprehension when written immediately before its `[for`, with whitespace
 or comments allowed between and never after a `.` or `:`. Like the intrinsics they are syntax,
-not bindings. Each lowers to one traversal with no result table.
+not bindings. Each lowers to one traversal; only `keyed` makes a table.
 
 | Reducer | Result | Empty pipeline | Per accepted projection |
 |---|---|---|---|
@@ -131,6 +138,8 @@ not bindings. Each lowers to one traversal with no result table.
 | `max[...]` | first greatest projection | error `JSL max reducer received no elements` | `if acc == nil or value > acc then acc = value end` |
 | `any[...]` | boolean | `false` | `if value then return true end` |
 | `all[...]` | boolean | `true` | `if not value then return false end` |
+| `first[...]` | first projection | error `JSL first reducer received no elements` | `return value` |
+| `keyed[... => key, value]` | new table | `{}` | `out[key] = value` |
 
 `sum` is a numeric reducer and Luau's arithmetic is the authority: there is no additive identity
 protocol and no second type system. `min` and `max` order with Luau's `<` and `>`, so strings
@@ -138,7 +147,11 @@ and `__lt` metamethods work, mixed operands raise the ordinary comparison error,
 arrives first stays, and ties keep the first. The empty case is an error because the language has
 no silent nil result; if you want a seeded minimum, write the loop.
 
-**`any` and `all` short-circuit.** They stop at the first deciding projection and leave every
+`keyed` takes exactly two expressions, evaluated key first. A nil key raises
+`JSL keyed reducer produced a nil key`, a nil value raises the projection's error, and a key seen
+twice keeps the last value. It makes a new table only: `into(...)` does not take keys.
+
+**`any`, `all` and `first` short-circuit.** They stop at the first deciding projection and leave every
 nesting level at once, so later generators, filters and projections do not run. Code that relies
 on those effects must not use them. The projection must still not be `nil`.
 
@@ -332,6 +345,190 @@ the lowering itself was measured and rejected: the bound names become locals ass
 declaration, 11 percent slower to extract and 70 percent slower when a closure captures one,
 because Luau then captures by reference.
 
+## Local declarations with `else`
+
+```luau
+local folders, problem = fs.list 'jpk' else
+  error(`cannot list: {problem}`, 0)
+end
+
+local entry, why = open(path) else return nil, why end
+```
+
+The declaration runs as written. Then, if its **first** name is `nil` or `false`, the block runs,
+with every name in scope. The block must leave: its last statement is `return`, `break`,
+`continue` or a call. Any call that returns raises
+`attempt to index nil with 'JSL local-else handler must leave the scope'`, a call of `error`
+too: setup code or the host may bind an `error` that returns, so none is trusted. The raise
+needs no global, and Luau runs it only when the call returns. Any other last statement does not
+compile.
+
+It lowers to the `if` you would have written, on your lines, so Luau narrows the name afterwards
+and it costs the same instructions:
+
+```luau
+local entry, why = open(path) if not entry then return nil, why end
+```
+
+- The first `else` the value does not take is the handler's:
+  `local v = if c then a else b else return end`.
+- Inside an `if`, an `else` is the `if`'s. Wrap the declaration in `do ... end`, or put it in the
+  last branch.
+- It takes plain names. A record pattern, `const` and `export local` cannot have an `else`.
+
+## Safe navigation and nil defaults
+
+```luau
+local depth = options?.inner?.depth ?? 0
+local name = entry?:name()
+local first = rows?[1]
+options.limit ??= 100
+```
+
+`a?.b`, `a?[k]` and `a?:m(...)` give `nil` when `a` is `nil`, and skip **the rest of the chain**:
+`a?.b.c(f())` then indexes nothing and calls nothing, `f` included. Only `nil` skips, so `false?.b`
+raises as `false.b` does. The chain ends at parentheses: `(a?.b).c` raises when `a` is `nil`. There
+is no `f?(...)`, and a safe access is not an assignment target.
+
+`a ?? b` is `a` unless that is `nil`, and otherwise `b`, evaluated only then. Unlike `or`, it keeps
+`false`. It binds as `or` does, so `a ?? 1 + 2` is `a ?? (1 + 2)` and `a ?? b == c` is
+`a ?? (b == c)`. Mixing it with `and` or `or` takes parentheses.
+
+`x ??= v` is a statement. It assigns only when `x` is `nil`, and `v` is evaluated only then. The
+target's table and key are evaluated once.
+
+On a local name, one operator is the `if` you would have written:
+
+```luau
+(if a == nil then nil else a.b)   -- a?.b
+(if a ~= nil then a else b)       -- a ?? b
+if t.x == nil then t.x = v end    -- t.x ??= v
+```
+
+Anything else is held in a local first, and so is the table of `t.x ??= v` when another function
+may assign `t` meanwhile. `??=` holds it in a `do` block, and so does a call that is
+a statement, or one that evaluates the operator first: `a += (t.q ?? 1) * 2`, `if t.q?.on then`.
+The operator counts as first in an argument of a call to a global or to a member of one of Luau's
+libraries, `total += f(t.q ?? 1)`, `math.max(t.q ?? 0, 1)`: the environment is sealed, so nothing
+the argument does can change what that callee reads, and reading it runs no code. A call through a
+local or a host's table, `lib.f(t.q ?? 1)`, reads its callee first, as Luau does.
+Any other expression holds it in a wrapper function that `-O2` inlines: no closure, no call.
+Eight things to know:
+
+- Luau does not inline a wrapper with a very large operand, a sum of 60 terms for example: it is
+  then a closure and a call. Put the operand in a local.
+- The chunk keeps the wrapper it inlined, about 280 bytes each.
+- `-O1` inlines nothing, so a wrapper there is a closure and a call.
+- Luau does not unroll a loop around a wrapper. In a short hot loop put the value in a local:
+  `local s = t.q`, then `s ??= j`.
+- An operand that uses `...` hands it on to the wrapper, and Luau does not inline a function with
+  varargs. Put the value in a local to avoid the call.
+- The new solver forgets what it knew about outer locals inside a wrapper.
+- A chain that goes on through a slice, `a?.xs[1:2]`, takes one operator, on a local name.
+- `x?:m(v)` reads a local `x` again after `v`, as `x:m(v)` does. Keep `v` from assigning it.
+
+`?` in a type annotation is still a type's.
+
+## Match
+
+```luau
+match shape.kind
+when 'circle' then
+  return shape.r
+when 'square', 'rect' then
+  return shape.side
+when 'line' if shape.length > 0 then
+  return shape.length
+else
+  error('unknown shape')
+end
+```
+
+The subject is evaluated once. Arms are tried from the top, and one is taken when any of its
+patterns equals the subject and its guard, if it has one, is truthy. A guard runs only after a
+pattern matched. There is no fall-through. `return`, `break` and `continue` act on what is outside
+the match, as in an `if`.
+
+Patterns are constants, compared with `==`: string, number, boolean and `nil` literals, names and
+dotted paths such as `Kind.Circle`. Nothing is bound, destructured or ranged over, and the
+diagnostic names what was tried.
+
+**Without an `else`, every case must be covered.** A subject that no arm takes raises
+`JSL match had no matching case`, and the type checker reports the missing case at the `match`.
+With a guard an arm covers nothing, and a subject that is any `string` needs an `else`.
+
+It lowers to the `if` chain you would have written. A subject that is a local name is compared
+directly. Any other is held in one local for the match, which takes a register; so is a local of
+another function, when there are two patterns or more, and a local that another function may assign,
+when a guard or a pattern could run code. The checker compares a local or a
+field path itself, so `shape` narrows with `shape.kind` in each arm.
+
+- `match` and `when` stay ordinary names. A match is a statement that begins with `match`, a value
+  and `when ... then`, which stock Luau never parses. One spelling is stock Luau and stays so:
+  `match 'a' when 'b' if c then f() end` is two calls and an `if`. Put the subject in a local.
+- Inside an arm an `else` is the match's, as in an `if`. Wrap a `local ... else` in `do ... end`.
+- It is a statement only.
+
+Nothing is hashed. Nanoseconds per dispatch, as a chain and as a table index with a decision tree:
+
+| Arms | Native chain | Native index | Interpreted chain | Interpreted index |
+|---:|---:|---:|---:|---:|
+| 8 | 13.4 | 16.9 | 28.4 | 38.6 |
+| 16 | 13.4 | 17.0 | 45.1 | 43.4 |
+| 24 | 13.7 | 17.0 | 67.0 | 47.9 |
+| 48 | 16.6 | 16.9 | 144.9 | 54.6 |
+
+Native code prefers the chain up to 48 arms. An index for large interpreted matches stays possible.
+
+## Buffer layouts
+
+```luau
+layout Body = { x: f32, y: f32, vx: f32, vy: f32 }   -- Body.size is 16
+
+local {x, y, vx, vy} = motion[Body @ slot * Body.size]
+motion[Body @ offset] = { x = x + vx * dt, y = y + vy * dt }
+local speed = motion[Body.vx @ offset]
+```
+
+A layout names the fields of a record in a buffer. It exists only while the source compiles: it
+takes no register and is not a value. It is declared at the top level of a module and is known in
+all of it, and no local, parameter or global may have its name.
+
+The kinds are `u8`, `i8`, `u16`, `i16`, `u32`, `i32`, `f32`, `f64` and `f32x3`, a vector. Fields
+are packed in order, with no alignment. `field: kind @ 8` puts one at byte 8, and the next goes on
+from its end. A field overlaps one before it only where its own offset says so; otherwise the layout
+is an error. `Name.size` is a number, the end of the furthest field.
+
+| Written | Does |
+|---|---|
+| `local {a, b: c} = buf[Name @ offset]` | reads the named fields, in that order |
+| `buf[Name.a @ offset]` | reads one field |
+| `buf[Name @ offset] = { a = e, b = f }` | evaluates every value, then writes the named fields, in that order; no table is made |
+| `buf[Name.a @ offset] = e`, `+=` and the rest | writes one field |
+
+`offset` is in bytes. It and the buffer are evaluated once. A name or a number is used as it is;
+anything else is held in a local, which takes a register. Each access is the call you would have
+written, `buffer.readf32(motion, offset + 4)`, so it compiles to the same instructions, and Luau's
+own bounds checks and conversions apply.
+
+- The buffer is read before the offset runs. Where a nested function assigns the buffer's local
+  and the offset may run code, the access holds them as an `f32x3` read does. An offset runs code
+  when it calls, indexes, converts a value in a string, or applies an operator other than `and`,
+  `or`, `not` or a comparison with a literal, unless its operands are numbers proven without
+  running anything: numeric literals and numeric `for` variables nothing assigns, so
+  `buf[Name.a @ i * 16]` stays the direct call.
+- A value in a whole-layout write that is not a name or a number is held until all are known. That
+  can cost a move for each one that a write with the value in place would not.
+- An `f32x3` field is written by [the vector buffer writer](@/docs/direct-access.md): by calling the
+  `writef32x3` of the value, so a value that has its own method is written by that. Its three
+  reads need one buffer and one offset. When either is not a name or a number, a `local`, an
+  assignment or a `return` of that read alone holds them in locals; anywhere else a wrapper function
+  does, which `-O2` inlines.
+- A vector field is always read whole: `buf[Name.position @ offset].y` reads three floats. Give one
+  component a name of its own, at an explicit offset, to read it alone.
+- `x = buf[Name @ offset]`, a layout over a comprehension's elements, arrays in a layout and
+  layouts shared by modules are not there.
+
 ## Recognized data pipelines
 
 When [`@dream/data`](@/docs/builtin-extensions.md#dream-data) is in the plan, a compiled chunk
@@ -348,6 +545,7 @@ max[for x in buf[a:b] => x]                 -- U8:max(buf, a - 1, n)
 any[for x in buf[a:b] => x > 200]           -- U8:anyGt(buf, a - 1, n, 200)
 all[for x in buf[a:b] => x <= limit]        -- U8:allLe(buf, a - 1, n, limit)
 sum[for v in bodies[1:n, "f32@16"] => v]    -- F32_16:sum(bodies, 0, n)
+into(out, "f32")[for v in src[1:n, "f32"] => v * k]  -- data.scale(src, "f32", 0, n, k, out, 0)
 ```
 
 `U8` is the chunk's `dream_data_Kind_u8` receiver, annotated in the prelude, so under `jit`
@@ -360,7 +558,11 @@ same empty-pipeline error before the call, and `any`/`all` over a slice past the
 Recognition is narrow on purpose, because errors and evaluation order are effects. A lone leading
 slice generator; for `sum`, `min`, `max` and `#` a projection that is exactly the binding with at
 most one `binding <op> threshold` filter; for `any` and `all` no filter and a projection that is
-exactly such a comparison. The threshold is a number literal or a name the compiler has verified
+exactly such a comparison. A buffer sink is recognized when its source is a typed slice of the same
+`f32` or `f64` layout, with no filter, and the projection is exactly `binding * factor` or `factor * binding`, or for `f32` the bare `binding`; a bare `binding` of any other packed kind is a `buffer.copy` from 4 elements up. A scale runs on
+the data plane from 10 elements up (13 when there are gaps between them), and only when every write fits, so a full destination is still
+filled before it raises. A NaN factor stays a loop. Other projections, `=> v * k + c` among them, stay loops: no package we
+looked at writes one that a data operation computes. The threshold or factor is a number literal or a name the compiler has verified
 to be a local, upvalue or parameter declared outside the comprehension, still guarded at run time
 with `typeof(limit) == "number"` so a non-number takes the scalar loop and raises exactly its
 comparison error. A global threshold stays a scalar loop: reading it once rather than per element
@@ -372,11 +574,17 @@ under `jit` is a native loop already.
 The alias is an ordinary global, read once when the chunk starts, like the other globals the
 prelude snapshots (`buffer`, `table.create`, `error`, `rawequal`, `typeof`). Whoever can assign a
 chunk's globals can redirect its recognized pipelines, exactly as replacing `buffer` would.
-Scripts that do not trust each other must not share a writable global environment; under
-`Runtime::sandbox_globals` the globals are read-only, and a script that assigns `__l3i_data`
-shadows it in its own environment only.
+Only the host can: the first chunk loaded seals the globals, so no script assigns
+`__l3i_data`, `buffer` or any other global
+([Sealed environments](@/docs/modules-and-sandboxes.md#sealed-environments)).
 
 ## How it lowers
+
+Local declarations with `else`, safe navigation, `??`, `??=`, `match` and layouts are not stock Luau, so they are only
+looked for in a source that stock Luau cannot parse. A program that compiles as stock Luau keeps its
+meaning, and pays nothing. Each is masked by stock Luau of the same length (`else` by `  do`, `?.` by
+` .`); Luau's parse of that says where the values, blocks and operands end, and then the source is
+lowered.
 
 ```text
 source → surface frontend (csrc/surface_frontend.cpp, Luau's lexer)
@@ -389,7 +597,7 @@ Every comprehension is planned as ordered stages feeding one consumer:
 
 ```text
 Stage    = Generator { kind: Plain | Enumerate | Range | Zip | Slice } | Filter
-Consumer = Materialize | Count | Sum | Min | Max | Any | All | Sink
+Consumer = Materialize | Count | Sum | Min | Max | Any | All | First | Keyed | Sink
 ```
 
 One recursive emitter walks the plan: each generator evaluates its source once and opens a loop,
@@ -438,6 +646,12 @@ a deliberate original span.
 | Projection temporary, nil guard, count increment, result store | the projection |
 | Loop exits and the final return | the closing bracket |
 | Record pattern holder | the pattern; field declarations to their fields |
+| `if not name then` of a local declaration's `else` | the `else` |
+| The raise when its block does not leave | its `end` |
+| A match's subject holder, and the raise and `never` test when no arm fits | the `match` |
+| A layout's reads and writes | the brackets; a pattern's, the pattern |
+| The comparisons of an arm | its `when`; those after the first pattern, the comma |
+| The nil test, holders and wrapper of `?.`, `?[`, `?:`, `??` and `??=` | the operator; a chain's wrapper to its first |
 | Field read `holder.key` | the field's key, so a missing field is diagnosed at its name |
 
 What that buys, concretely:
@@ -529,7 +743,22 @@ executed_instruction_counts -- --nocapture`, interpreter, default compilation:
 
 Every lowering family adds exactly one setup instruction to the same-contract loop at every size.
 The dense form's one extra instruction per element over the unchecked loop is the nil guard,
-which is the contract, not overhead. Retired CPU instructions per call from
+which is the contract, not overhead. A result table is stored to before the check, which native
+code can then do cheaply. A sink checks first, because its destination is yours.
+
+Nanoseconds per element over 4,096 numbers, sandboxed, best of 3,000 calls, x86-64, before and
+after the store moved ahead of the check and unneeded guards went:
+
+| Case | Interpreter | Native (`jit`) |
+|---|---:|---:|
+| `[for x in xs => x * 2]` | 12.2 → 12.4 | 6.1 → 4.6 |
+| `[for x in xs if x > 0 => x * 2]` | 21.8 → 22.5 | 6.8 → 5.6 |
+| `[for i in range(1, 4096) => i * 2]` | 12.4 → 8.9 | 4.2 → 4.1 |
+| `[for x in xs => x > 5]` | 20.6 → 16.2 | 6.6 → 6.6 |
+| `sum[for i in range(1, 4096) => i * 2]` | 9.2 → 4.7 | 2.1 → 2.2 |
+| Handwritten dense loop, no check | 9.4 | 4.0 |
+
+Retired CPU instructions per call from
 `cargo bench -- comprehension` tell the same story: dense, filtered, count and sum fusion
 within 0.03 percent of the handwritten loop; `enumerate` and the zips 25 to 12 percent over
 deliberately unchecked baselines, the difference being the guard and the index binding; a

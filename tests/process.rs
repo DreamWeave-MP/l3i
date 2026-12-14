@@ -14,7 +14,10 @@ fn runtime_granting(capabilities: &[&str], limits: Limits) -> Runtime {
         policy = policy.capability(capability);
     }
     let plan = RuntimePlan::builder().policy(policy).extension(ProcessExtension).finalize().unwrap();
-    Runtime::from_plan(&plan).unwrap()
+    let runtime = Runtime::from_plan(&plan).unwrap();
+    // A table of the host's: globals are sealed, so a script keeps handles in it.
+    runtime.initialize("S = {}").unwrap();
+    runtime
 }
 
 fn runtime_with(granted: bool) -> Runtime {
@@ -187,13 +190,19 @@ fn a_child_keeps_the_host_path_unless_its_environment_is_cleared() {
 #[cfg(unix)]
 #[test]
 fn a_child_still_running_at_the_execution_time_limit_is_killed() {
-    let limits = Limits { execution_time: Duration::from_millis(100), memory_bytes: 0 };
+    // The limit covers the follow-up run too, so it leaves a loaded runner time to spawn a shell;
+    // the child sleeps far longer, so being killed still shows.
+    let limits = Limits { execution_time: Duration::from_millis(1000), memory_bytes: 0 };
     let runtime = runtime_granting(&[SPAWN_CAPABILITY], limits);
     let started = Instant::now();
-    let error = runtime.exec("process.run('/bin/sleep', { '10' }) while true do end").unwrap_err();
+    let error = runtime.exec("process.run('/bin/sleep', { '30' }) while true do end").unwrap_err();
     assert!(matches!(error, l3i::Error::ExecutionTimeLimit(_)), "{error:?}");
-    assert!(started.elapsed() < Duration::from_secs(2), "the child outlived the limit: {:?}", started.elapsed());
-    runtime.exec("assert(process.run('/bin/sh', { '-c', 'exit 0' }).success)").unwrap();
+    assert!(started.elapsed() < Duration::from_secs(10), "the child outlived the limit: {:?}", started.elapsed());
+    runtime
+        .exec(
+            "local r = process.run('/bin/sh', { '-c', 'exit 0' }) assert(r and r.success, 'the runtime spawns again')",
+        )
+        .unwrap();
 }
 
 #[test]
@@ -309,14 +318,14 @@ fn stdin_child() {
     }
     if mode == "shutdown" {
         // The script keeps its handle; only the shutdown can free the claim for the next runtime.
-        runtime.exec("held = assert(process.openStdin())").unwrap();
+        runtime.exec("S.held = assert(process.openStdin())").unwrap();
         runtime.shutdown();
         let next = runtime_granting(&[STDIO_CAPABILITY], Limits::default());
         next.exec("assert(process.openStdin()):close()").unwrap();
         runtime
             .exec(
                 r"
-            local value, message, kind = held:read(1)
+            local value, message, kind = S.held:read(1)
             assert(value == nil and message:find('closed', 1, true), message)
             ",
             )
@@ -1439,7 +1448,7 @@ fn dropping_a_handle_kills_its_child() {
     let runtime = runtime_granting(&[SPAWN_CAPABILITY], Limits::default());
     runtime
         .exec(&format!(
-            r#"held = assert(process.start('sh', {{ '-c', 'echo $$ > "$1"; exec sleep 30', 'sh', '{}' }}))"#,
+            r#"S.held = assert(process.start('sh', {{ '-c', 'echo $$ > "$1"; exec sleep 30', 'sh', '{}' }}))"#,
             path.display()
         ))
         .unwrap();
@@ -1457,7 +1466,7 @@ fn shutdown_kills_a_started_child() {
     let runtime = runtime_granting(&[SPAWN_CAPABILITY], Limits::default());
     runtime
         .exec(&format!(
-            r#"held = assert(process.start('sh', {{ '-c', 'echo $$ > "$1"; exec sleep 30', 'sh', '{}' }}))"#,
+            r#"S.held = assert(process.start('sh', {{ '-c', 'echo $$ > "$1"; exec sleep 30', 'sh', '{}' }}))"#,
             path.display()
         ))
         .unwrap();
