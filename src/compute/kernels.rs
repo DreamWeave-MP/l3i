@@ -4718,7 +4718,8 @@ pub(crate) struct Product {
     k: usize,
     n: usize,
     how: How,
-    /// Whether each sum is rectified before it is written.
+    /// Whether each sum is rectified before it is written: for [`Product::layer`], which only x86-64 has.
+    #[cfg(target_arch = "x86_64")]
     rectified: bool,
     #[cfg(target_arch = "x86_64")]
     plan: Option<Planned>,
@@ -4735,6 +4736,7 @@ impl Product {
                 k,
                 n,
                 how,
+                #[cfg(target_arch = "x86_64")]
                 rectified: false,
                 #[cfg(target_arch = "x86_64")]
                 plan: None,
@@ -4782,6 +4784,7 @@ impl Product {
     /// The same product for [`Product::run_layer`]: with a row added to each of its rows, if a run gives one,
     /// and then each element rectified if `rectified`. None where no kernel does that while the sums are
     /// still in registers.
+    #[cfg_attr(not(target_arch = "x86_64"), allow(clippy::unused_self))] // No such kernel, whatever this is.
     pub(crate) fn layer(&self, rectified: bool, isa: Isa) -> Option<Self> {
         #[cfg(target_arch = "x86_64")]
         {
