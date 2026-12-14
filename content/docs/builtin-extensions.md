@@ -699,7 +699,7 @@ the state intact, so a running digest can be read at any point.
 
 ### Randomness, HMAC and signatures (`bytes-crypto`)
 
-`random(count)` returns `count` bytes (at most 65536 a call) from a CSPRNG the operating system seeds,
+`random(count)` returns `count` bytes (at most 65536 a call) from the operating system's CSPRNG,
 for keys, nonces and WebSocket masks; `math.random` is none of those. `hmac(data, key, algorithm)`
 returns the raw HMAC of `data` under `key` with `sha1`, `sha256`, `sha384` or `sha512`, and
 `hmacVerify(data, key, algorithm, tag)` says whether `tag` is that HMAC, comparing in constant
@@ -730,7 +730,7 @@ on the other curve, an RSA key, or anything else is refused the way `rsaSign` re
 local signature = bytes.ecdsaSign(header .. '.' .. claims, ecPrivateKeyPem, 'sha256')
 ```
 
-All of it is AWS-LC, the library `tls` already builds. There are no ciphers, no key generation
+Signing and HMAC are AWS-LC, the library `tls` already builds. There are no ciphers, no key generation
 and no key storage here, on purpose: a key arrives as bytes the caller already holds, and leaves
 with the call.
 
