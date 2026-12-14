@@ -72,6 +72,7 @@ fn grows_linearly(mut fastest: impl FnMut(usize) -> std::time::Duration, small: 
 /// Runs the test `name` again, alone in a child process of this binary: for a test that needs a process
 /// nothing else has touched, which is no reason to link another binary. True in the parent, once the
 /// child has passed; false in the child.
+#[cfg(all(feature = "process", target_os = "linux"))]
 fn passed_in_a_child_process(name: &str) -> bool {
     if std::env::var_os("L3I_TEST_CHILD").is_some() {
         return false;
@@ -152,6 +153,7 @@ mod local_else;
 mod lowering;
 mod luau_0747;
 mod luau_0748;
+mod luau_0750;
 mod luau_exports;
 mod match_statement;
 mod memory;
