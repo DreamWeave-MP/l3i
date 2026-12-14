@@ -282,7 +282,8 @@ const LARGEST_BUFFER: usize = 1 << 30;
 
 /// `compute.save(tensors)`: the checkpoint of a table of tensors by name, as a new buffer, and its hash
 /// as the hexadecimal digits a record cites. The elements are written where the buffer lies and copied
-/// nowhere else, so all of this is memory Luau counts: one tensor can be under any number of names.
+/// nowhere else, so they are memory Luau counts: one tensor can be under any number of names. What else
+/// this holds is a list no longer than the table.
 fn save_tensors(call: &Call<'_>, tensors: ValueView<'_>) -> Result<StackResults> {
     let table = tensors.as_table()?;
     let mut frame = call.frame();
