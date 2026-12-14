@@ -54,3 +54,24 @@ fn a_write_through_a_condition_local_is_seen() {
     ";
     assert_eq!(results(source), ["2 2 2"; 3]);
 }
+
+/// `LuauCoroWrapFinalizeClear`: a wrapped coroutine cannot run its finalizers, and says so; it left
+/// them behind for `coroutine.close`, which took them for a suspended coroutine's.
+#[test]
+fn a_wrapped_coroutine_that_fails_drops_its_finalizers() {
+    let source = r"
+        local co
+        local ran = false
+        local resume = coroutine.wrap(function()
+            co = coroutine.running()
+            coroutine.yield()
+            error('broken')
+        end)
+        resume()
+        coroutine.finally(co, function() ran = true end)
+        local resumed, problem = pcall(resume)
+        local closed, message = coroutine.close(co)
+        return `{resumed} {problem}; {closed} {string.find(message, 'broken', 1, true) ~= nil}; {ran}`
+    ";
+    assert_eq!(results(source), ["false cannot run finalizers from a wrapped coroutine; false true; false"; 3]);
+}
