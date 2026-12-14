@@ -173,6 +173,9 @@ pub const LUAU_ANALYSIS_FLAGS: &[&str] = &[
     "LuauTypeCheckUseNotIterable",
     // `type number = string` is an error, where it used to be accepted.
     "LuauDisallowRedefiningBuiltinTypes",
+    // `(assert)(x)` narrows `x` and `(error)(..)` ends its block, as they do without the
+    // parentheses.
+    "LuauDoesCallErrorUnwrapsGroups",
 ];
 
 static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();

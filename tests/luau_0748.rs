@@ -271,6 +271,18 @@ mod checker {
         );
     }
 
+    /// `LuauDoesCallErrorUnwrapsGroups`: the parentheses hid `assert` from the checker.
+    #[test]
+    fn a_parenthesized_assert_narrows_its_argument() {
+        for assert in ["assert", "(assert)"] {
+            let source = format!(
+                "local function found(x: number?): number\n    {assert}(x)\n    return x\nend\nprint(found(1))\n"
+            );
+            let modules: &'static _ = vec![("main", &*source.leak())].leak();
+            assert_eq!(errors(modules), [], "{assert}");
+        }
+    }
+
     /// `LuauDeclarationFixCrashOnBadUnicode`: the parser compared names it did not have.
     #[test]
     fn bad_unicode_in_a_declaration_is_an_error() {
