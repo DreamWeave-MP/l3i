@@ -1302,6 +1302,64 @@ fn integer_literal_bounds_need_no_run_time_check() {
 }
 
 #[test]
+fn nested_slice_generators_read_tables_and_buffers_at_every_level() {
+    let runtime = Runtime::new().unwrap();
+    runtime
+        .exec(
+            r#"
+            local bytes = buffer.fromstring("\1\2\3\4")
+            local numbers = {10, 20, 30, 40}
+            local function pairsOf(outer, inner)
+                return [for a in outer[2:3] => [for b in inner[1:2] => a * 100 + b]]
+            end
+            for _, case in {
+                {numbers, numbers, 2010, 2020, 3010, 3020},
+                {numbers, bytes, 2001, 2002, 3001, 3002},
+                {bytes, numbers, 210, 220, 310, 320},
+                {bytes, bytes, 201, 202, 301, 302},
+            } do
+                local got = pairsOf(case[1], case[2])
+                assert(#got == 2 and #got[1] == 2 and #got[2] == 2)
+                assert(got[1][1] == case[3] and got[1][2] == case[4])
+                assert(got[2][1] == case[5] and got[2][2] == case[6])
+            end
+            -- Filtered, reduced and three deep, the middle level choosing its source.
+            local rows = {numbers, bytes, {7, 8, 9}}
+            local sums = [for row in rows[1:3] if row ~= bytes => sum[for x in row[1:2] => x]]
+            assert(#sums == 2 and sums[1] == 30 and sums[2] == 15)
+            local total = sum[for i in bytes[1:2] => sum[for row in rows[i:i + 1] => sum[for x in row[1:2] => x * i]]]
+            assert(total == (30 + 3) + (3 + 15) * 2)
+            assert(any[for row in rows[1:3] => any[for x in row[3:3] => x == 3]])
+            -- Five deep: the outer levels share one loop between the representations.
+            local function deep(s, t)
+                return [for a in s[1:2] => [for b in t[2:3] => [for c in s[1:1] => [for d in t[1:2] => [for e in s[2:2] => {a, b, c, d, e}]]]]]
+            end
+            for _, case in { {numbers, bytes}, {bytes, numbers} } do
+                local s, t = case[1], case[2]
+                local function at(v, i) return if type(v) == "buffer" then buffer.readu8(v, i - 1) else v[i] end
+                local got = deep(s, t)
+                assert(#got == 2 and #got[2] == 2 and #got[2][2] == 1 and #got[2][2][1] == 2 and #got[2][2][1][2] == 1)
+                local leaf = got[2][1][1][2][1]
+                assert(leaf[1] == at(s, 2) and leaf[2] == at(t, 2) and leaf[3] == at(s, 1) and leaf[4] == at(t, 2) and leaf[5] == at(s, 2))
+            end
+            "#,
+        )
+        .unwrap();
+}
+
+#[test]
+fn nested_slice_generators_lower_to_linear_text() {
+    use l3i::source::{LoweringMode, lowering_snapshot};
+    // The innermost levels have a loop per representation; the ones around them share one.
+    let size = |depth: usize| {
+        let source = format!("local ys = {{}} return {}x{}", "[for x in ys[1:2] => ".repeat(depth), "]".repeat(depth));
+        lowering_snapshot(&source, LoweringMode::Compile).unwrap().len()
+    };
+    let (some, more) = (size(20) - size(10), size(40) - size(30));
+    assert!(more < some * 2, "ten levels add {some} bytes after 10 and {more} after 30");
+}
+
+#[test]
 fn nesting_deeper_than_luau_takes_is_refused_without_taking_the_stack() {
     // Luau's parser recurses to its own depth limit before it refuses, and a debug build of it
     // needs more than a test thread's stack on macOS, as `compiles_in_linear_time` says. The
