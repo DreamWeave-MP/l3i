@@ -247,6 +247,25 @@ everything". Every flag on it is there for a stated reason, in the source next t
 - `LuauCoroutineFinally` is the one flag not on the list: the builder's `coroutine_finalizers`
   raises it, once per process, before the first VM.
 
+These of 0.748's flags are off, each for its reason:
+
+- `LuauBytecodeFold` gives wrong answers: in code the inliner builds, `0.5 * x` becomes `x * 0.5`,
+  which a metamethod can tell apart. `LuauBytecodeLoadbSkip` only serves it.
+- `LuauBytecodeSlotAlloc`, with the fix it needs (`LuauInlinerNamecallSelfFromMove`), made no clear
+  difference to the inlined code measured here.
+- `LuauCodegenForwardSplitStore` changed no row of the instruction benchmark, and
+  `LuauCodegenMultiLaneDot` applies to nothing l3i lowers.
+- `LuauCodegenRuntimeFeedback`, which recompiles native code as it runs, is a feature to measure on
+  its own.
+- `LuauBufferSweep` and `LuauSandboxFreezesVectorMetatable` were not measured; Luau 0.750 makes both
+  permanent. `LuauIsYieldableSimplify` gives the same answer a shorter way.
+- `LuauRefactorStringSemanticSubtyping` is on Luau's own list of experimental type checker flags.
+- `LuauOnlyCheckWidthSubtypingForReadOnlyProperty` refuses a table that lacks an optional read-only
+  field, which is common in working code.
+- The `LuauCyclicRequire*` flags replace the error for modules that require each other with a
+  warning: a feature, not a fix. `LuauExportedTypesParticipateInScc` is unfinished: a module of types
+  alone returns a table, and the checker still refuses to `require` it.
+
 A flag name the linked Luau lacks is a logic error rather than a silent no-op, so drift against
 the linked Luau release is caught at once; flags that graduate, as `LuauCompileIifeInline` did in
 0.741 and `LuauFastpcall` in 0.747, come off the list with the bump. `memory::fast_flags()`, `fast_flag(name)`, `fast_int(name)`,

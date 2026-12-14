@@ -112,12 +112,12 @@ pub const LUAU_FLAGS: &[&str] = &[
 /// `LuauCodegenScopedSpillKeepLazy`, `LuauCodegenNoZeroScale` and
 /// `LuauCodegenLimitVersionsExtra`; 0.747 graduated `LuauCodegenPropagateFallbackTags` and removed
 /// the integer type with its three flags here (`LuauCodegenInteger3`, `LuauCodegenIntegerCompare`,
-/// `LuauCodegenBufferInteger`). 0.747's runtime recompilation (`LuauCodegenRuntimeFeedback`),
-/// multi-lane dot products (`LuauCodegenMultiLaneDot`) and split-store
-/// forwarding (`LuauCodegenForwardSplitStore`) are features, not fixes, and stay off until each is
-/// measured on its own. 0.748 graduated `LuauCodegenA64ForgLoopArray`,
-/// `LuauCodegenA64BitlrotateSelf`, `LuauCodegenUpdateSafeEnvList`, `LuauCodegenImprovedExitSync`
-/// and `LuauCodegenDseTrackTagInvalidation`.
+/// `LuauCodegenBufferInteger`). 0.747's runtime recompilation (`LuauCodegenRuntimeFeedback`)
+/// is a feature and stays off until it is measured on its own. Split-store forwarding
+/// (`LuauCodegenForwardSplitStore`) was measured and changed nothing, and multi-lane dot products
+/// (`LuauCodegenMultiLaneDot`) apply to nothing l3i lowers. 0.748 graduated
+/// `LuauCodegenA64ForgLoopArray`, `LuauCodegenA64BitlrotateSelf`, `LuauCodegenUpdateSafeEnvList`,
+/// `LuauCodegenImprovedExitSync` and `LuauCodegenDseTrackTagInvalidation`.
 pub const LUAU_CODEGEN_FLAGS: &[&str] = &[
     // Luau 0.745's fixes. A comparison can run `__eq`, but one whose result went unused was
     // deleted with its metamethod; and a store removed from a register marked dead left the
