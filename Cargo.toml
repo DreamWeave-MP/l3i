@@ -199,7 +199,7 @@ bytes-digests = ["bytes", "dep:crc32fast", "dep:adler2", "dep:xxhash-rust", "dep
 # through AWS-LC (as `tls` links it), with zeroize for decoded key bytes.
 bytes-crypto = ["bytes", "dep:aws-lc-rs", "dep:getrandom", "dep:zeroize"]
 # The `@dream/crypto` extension (`crypto`): authenticated encryption, signatures and HKDF through
-# AWS-LC, with keys as handles. `ring-io` is how aws-lc-rs shows an RSA key's modulus, whose size
+# AWS-LC and passwords through argon2, with keys as handles. `ring-io` is how aws-lc-rs shows an RSA key's modulus, whose size
 # decides whether the key is accepted.
 crypto = ["bytes-crypto", "aws-lc-rs/ring-io", "dep:argon2"]
 # Text decoding and encoding for every WHATWG label (windows-1252, shift_jis, utf-16 ...).
