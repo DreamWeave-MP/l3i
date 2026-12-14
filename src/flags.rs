@@ -78,6 +78,9 @@ pub const LUAU_FLAGS: &[&str] = &[
     // Luau 0.750: a value that was a constant in one copy of inlined or unrolled code and a table in
     // the next is the table there, where it stayed the constant.
     "LuauCompileConstantRecordFix",
+    // Luau 0.750: a write through the name an `if local`, `while local` or `if` expression binds is
+    // seen by later reads of the table, which were compiled to the value it was made with.
+    "LuauCompileTableFoldConditionLocals",
 ];
 
 /// The rest of the policy, defined in Luau's CodeGen component. CodeGen is compiled only

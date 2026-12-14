@@ -34,3 +34,23 @@ fn a_table_replaces_the_constant_of_the_copy_before() {
     ";
     assert_eq!(results(unrolled), ["table"; 3]);
 }
+
+/// `LuauCompileTableFoldConditionLocals`: a field was still read as the constant the table was made
+/// with, after a write through a name the condition bound.
+#[test]
+fn a_write_through_a_condition_local_is_seen() {
+    let source = r"
+        local a = { n = 1 }
+        if local t = a then t.n = 2 end
+        local b = { n = 1 }
+        while local t = b do
+            t.n = 2
+            break
+        end
+        local c = { n = 1 }
+        local t = if local t = c then t else nil
+        t.n = 2
+        return `{a.n} {b.n} {c.n}`
+    ";
+    assert_eq!(results(source), ["2 2 2"; 3]);
+}
