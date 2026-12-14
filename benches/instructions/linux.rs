@@ -542,9 +542,10 @@ fn native(counters: &[Option<Counter>], rounds: usize, only: Option<&str>) {
     let policy = RuntimePolicy::new()
         .compat_global("@dream/quat", "quat")
         .compat_global("@dream/raster", "raster")
-        .compat_global("@dream/soft-render", "soft")
         .compat_global("@dream/bench", "bench")
         .native_code(NativeCodePolicy { mode: NativeCodeMode::Eager, ..NativeCodePolicy::default() });
+    #[cfg(feature = "soft-render")]
+    let policy = policy.compat_global("@dream/soft-render", "soft");
     let plan = RuntimePlan::builder()
         .policy(policy)
         .extension(QuatExtension)
