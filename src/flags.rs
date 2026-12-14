@@ -24,6 +24,10 @@ use crate::raw::ffi;
 /// `LuauIntegerFastcalls`, `LuauIntegerBufferFastcalls`, `LuauIntegerLibrary`). 0.748 graduated
 /// `LuauCompileConcatTargetTop`, `LuauCompileMoveElisionFix`, `LuauCompileReuseLocalRegs`,
 /// `LuauCompileReuseLowersLimit`, `LuauLoadRemapOptionalUserdata` and `LuauTableFindImprovement`.
+///
+/// `LuauBytecodeFold`, which folds constants in the code the inliner builds, stays off: it turns
+/// `0.5 * x` into `x * 0.5`, so a metamethod gets its operands the wrong way round. It is also
+/// absent from a binary that never uses the inliner, so it could not be on this list.
 pub const LUAU_FLAGS: &[&str] = &[
     // Compiler side
     // Luau 0.747: an unrolled loop's first iteration binds the loop variable to `from` exactly,

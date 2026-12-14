@@ -92,6 +92,32 @@ fn an_inlined_comparison_keeps_both_answers() {
     assert_eq!(answers(true), "ask, not ask");
 }
 
+/// What `LuauBytecodeFold` gets wrong, and why it is off: an inlined `0.5 * x` became `x * 0.5`,
+/// which a metamethod can tell apart.
+#[test]
+fn an_inlined_operator_keeps_its_operands_in_order() {
+    const ORDER: &str = r"
+        local ops = {}
+        function ops.multiply(a, b) return a * b end
+        function ops.add(a, b) return a + b end
+        local function name(a, b) return type(a) .. ' ' .. type(b) end
+        local object = setmetatable({}, { __mul = name, __add = name })
+        local function half(x) local r = ops.multiply(0.5, x) return r end
+        local function more(x) local r = ops.add(0.5, x) return r end
+        for i = 1, 1000 do half(i) more(i) end
+        return half(object) .. ', ' .. more(object)
+    ";
+    for inliner in [false, true] {
+        let runtime = Runtime::new().unwrap();
+        runtime.sandbox_luau().unwrap();
+        runtime.set_jit_inliner(inliner);
+        let stack = runtime.stack();
+        let chunk = stack.load_source("=order", ORDER, &calls_options()).unwrap();
+        let order: String = chunk.invoke(&stack, ()).unwrap();
+        assert_eq!(order, "number table, number table", "inliner {inliner}");
+    }
+}
+
 struct Stops(Rc<Cell<i32>>);
 
 impl RuntimeHooks for Stops {
