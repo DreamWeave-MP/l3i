@@ -29,7 +29,8 @@ run. With them on, nothing on this page is promised.
 
 `compile` (`Numeric::Strict`) gives the one result this page defines, the same bits on every CPU, in
 every memory layout, with prepared weights or without, and however many workers share the work. The
-engine may compute anything in any way that gives those bits.
+engine may compute anything in any way that gives those bits. Each output of a strict program of
+several has the bits its expression's own program gives.
 
 `compileFast` (`Numeric::Fast`) may do two more things, and no others:
 
@@ -37,6 +38,9 @@ engine may compute anything in any way that gives those bits.
    `fma(a, b, c)`. `a:mul(b):sub(constant(c))` may too, as `fma(a, b, -c)`, for a constant or an operand that folds to one. No other subtraction may.
 2. **Reorder a long dot product.** An element of a matrix product whose inner dimension is at least
    64 may add its terms in another fixed order.
+
+A value that is an output of the program is rounded where it is given, and what reads it reads it
+rounded, so a product that is one is not fused into a sum.
 
 Which it does depends on the CPU, the shapes, the layout, whether weights were prepared and how the
 work was shared. The same call with the same inputs, layouts and workers on the same CPU gives the

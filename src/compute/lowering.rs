@@ -34,7 +34,8 @@ fn unlowered(name: &str) -> String {
 
 impl Program {
     fn elementwise_slots(&self) -> Result<(Shape, usize)> {
-        let shape = self.output_shape();
+        // The loop writes one value for each element, which is the last step's.
+        let [shape] = *self.outputs() else { return Err(error("backend supports one output only")) };
         for step in &self.steps {
             match step.op {
                 Instruction::MatMul(..)

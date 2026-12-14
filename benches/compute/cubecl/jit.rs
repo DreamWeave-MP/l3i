@@ -139,6 +139,9 @@ pub fn compile(program: &Program, numeric: Numeric) -> Result<Compiled, String> 
         return Err("needs AVX2 and FMA".to_string());
     }
     let steps = program.steps();
+    if program.outputs().len() != 1 {
+        return Err("one loop writes one output".to_string());
+    }
     let inputs = program.signature().len();
     if inputs > BASES.len() {
         return Err("too many inputs".to_string());

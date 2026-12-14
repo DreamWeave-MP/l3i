@@ -12,7 +12,7 @@ const NAN: f32 = f32::NAN;
 const INF: f32 = f32::INFINITY;
 
 /// `count` values of either sign and many magnitudes, the same for the same `seed`.
-fn mixed(count: usize, seed: u32) -> Vec<f32> {
+pub(super) fn mixed(count: usize, seed: u32) -> Vec<f32> {
     let mut state = seed;
     let next = |_| {
         state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
