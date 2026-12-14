@@ -1,0 +1,312 @@
+-- Row stages, transposition and packed weights through whole JSL invocations, including what
+-- happens to their native memory under budget exhaustion and garbage collection.
+local function buffer_of(values)
+ local bytes=buffer.create(#values*4)
+ for i,v in values do buffer.writef32(bytes,(i-1)*4,v) end
+ return bytes
+end
+local function floats(bytes)
+ local values={}
+ for i=0,buffer.len(bytes)/4-1 do values[i+1]=buffer.readf32(bytes,i*4) end
+ return values
+end
+local function near(a,b) return math.abs(a-b)<=1e-6*math.max(1,math.abs(b)) end
+
+testing.collect()
+local base=compute.used()
+local input=buffer_of({1,2,3,4,5,6})
+local x=compute.slot(0,2,3)
+
+-- Each stage against an answer worked out by hand, through both invocation paths.
+local out=buffer.create(24)
+x:softmax():compile():runInto(out,input)
+local s=floats(out)
+local denominator=1+math.exp(1)+math.exp(2)
+for row=0,1 do
+ for col=0,2 do assert(near(s[row*3+col+1],math.exp(col)/denominator)) end
+end
+x:layerNorm(1e-5):compile():runInto(out,input)
+s=floats(out)
+local deviation=math.sqrt(2/3+1e-5)
+assert(near(s[1],-1/deviation) and s[2]==0 and near(s[3],1/deviation))
+x:rmsNorm(3):compile():runInto(out,buffer_of({0,0,3,4,0,0}))
+s=floats(out)
+assert(near(s[3],3/math.sqrt(3+3)) and near(s[4],4/math.sqrt(16/3+3)))
+local sums=buffer.create(8)
+x:sumRows():compile():runInto(sums,input)
+assert(buffer.readf32(sums,0)==6 and buffer.readf32(sums,4)==15)
+-- Every reduction of a row by its name, through every way of running a program.
+do
+ local nan,inf=0/0,math.huge
+ local rows=buffer_of({3,-1,7,7, -0,0,-5,0, nan,2,nan,9, -inf,4,inf,4})
+ local y=compute.slot(0,4,4)
+ local function same(got,want,name)
+  assert(#got==#want,name)
+  for i,v in want do
+   local g=got[i]
+   assert((g~=g and v~=v) or (g==v and 1/g==1/v),`{name} at {i}: {g} for {v}`)
+  end
+ end
+ local cases={
+  {'maxRows',y:maxRows(),{7,0,nan,inf}},
+  {'minRows',y:minRows(),{-1,-5,nan,-inf}},
+  {'meanRows',y:meanRows(),{4,-1.25,nan,nan}},
+  {'argmaxRows',y:argmaxRows(),{2,0,0,2}},
+  {'argminRows',y:argminRows(),{1,2,0,0}},
+  {'topRows',y:topRows(3),{7,7,3, -0,0,0, nan,nan,9, inf,4,4}},
+  {'topRows of one',y:topRows(1),{7,-0,nan,inf}},
+  {'topRows of all',y:topRows(4),{7,7,3,-1, -0,0,0,-5, nan,nan,9,2, inf,4,4,-inf}},
+ }
+ -- Every NaN a reduction gives is the same one, to the bit.
+ local function floats_of(result)
+  for at=0,buffer.len(result)-4,4 do
+   local v=buffer.readf32(result,at)
+   assert(v==v or buffer.readu32(result,at)==0x7fc00000)
+  end
+  return floats(result)
+ end
+ local tensor=compute.f32(rows,4,4)
+ for _,case in cases do
+  local name,program,want=case[1],case[2]:compile(),case[3]
+  local into=buffer.create(#want*4)
+  program:runInto(into,rows)
+  same(floats_of(into),want,name..' by runInto')
+  buffer.fill(into,0,0x55)
+  program:runTensorsInto(into,tensor)
+  same(floats_of(into),want,name..' by runTensorsInto')
+  same(floats_of(program:run(tensor):read()),want,name..' by run')
+  same(floats_of(program:runReference(tensor):read()),want,name..' by the reference')
+  same(floats_of(case[2]:compileFast():run(tensor):read()),want,name..' compiled fast')
+ end
+ -- The log of a sum of exponentials is the greatest element and a correction: no overflow, and
+ -- one element alone is itself.
+ local sums=floats(compute.slot(0,3,2):logSumExpRows():compile():run(compute.f32(buffer_of({1000,1000, -1000,-1000, 0,0}),3,2)):read())
+ local ln2=math.log(2)
+ assert(near(sums[1],1000+ln2) and near(sums[2],-1000+ln2) and near(sums[3],ln2))
+ local special=floats(y:logSumExpRows():compile():run(tensor):read())
+ assert(near(special[1],7+math.log(2+math.exp(-4)+math.exp(-8))) and special[3]~=special[3] and special[4]==inf)
+ same(floats(compute.slot(0,1,1):logSumExpRows():compile():run(compute.f32(buffer_of({-3.25}),1,1)):read()),{-3.25},'one element')
+ -- Reductions compose with what is on either side of them.
+ local picked=y:relu():maxRows():add(compute.constant(1)):compile():run(tensor):read()
+ same(floats(picked),{8,1,nan,inf},'a reduction between loops')
+ -- What has no answer is refused by name when the expression is made.
+ local function refused(make,...)
+  local ok,message=pcall(make)
+  assert(not ok)
+  for _,part in {...} do assert(string.find(tostring(message),part,1,true),tostring(message)) end
+ end
+ local none=compute.slot(0,2,0)
+ for _,name in {'maxRows','minRows','meanRows','logSumExpRows','argmaxRows','argminRows'} do
+  refused(function() return (none :: any)[name](none) end,name,'at least one column')
+ end
+ refused(function() return none:topRows(1) end,'topRows','at least one column')
+ refused(function() return y:topRows(0) end,'topRows','from one to all')
+ refused(function() return y:topRows(5) end,'topRows','from one to all')
+ assert(not pcall(function() return y:topRows(1.5) end))
+ assert(not pcall(function() return y:topRows(-1) end))
+ assert(not pcall(function() return (y :: any):topRows() end))
+end
+-- Whole rows moved by number, joined and sliced, through every way of running a program.
+do
+ local nan,inf=0/0,math.huge
+ local function same(got,want,name)
+  assert(#got==#want,`{name}: {#got} elements for {#want}`)
+  for i,v in want do
+   local g=got[i]
+   assert((g~=g and v~=v) or (g==v and 1/g==1/v),`{name} at {i}: {g} for {v}`)
+  end
+ end
+ local function every(name,expression,want,...)
+  local buffers={...}
+  local tensors={}
+  for i,b in buffers do tensors[i]=compute.f32(b[1],b[2],b[3]) buffers[i]=b[1] end
+  local program=expression:compile()
+  local into=buffer.create(#want*4)
+  program:runInto(into,table.unpack(buffers))
+  same(floats(into),want,name..' by runInto')
+  buffer.fill(into,0,0x55)
+  program:runTensorsInto(into,table.unpack(tensors))
+  same(floats(into),want,name..' by runTensorsInto')
+  same(floats(program:run(table.unpack(tensors)):read()),want,name..' by run')
+  same(floats(program:runReference(table.unpack(tensors)):read()),want,name..' by the reference')
+  same(floats(expression:compileFast():run(table.unpack(tensors)):read()),want,name..' compiled fast')
+ end
+ -- Every way of running fails, and none writes its output.
+ local function failsEvery(name,expression,size,...)
+  local buffers={...}
+  local tensors={}
+  for i,b in buffers do tensors[i]=compute.f32(b[1],b[2],b[3]) buffers[i]=b[1] end
+  local program=expression:compile()
+  local into=buffer.create(size*4)
+  buffer.fill(into,0,0x55)
+  local function fails(run,how)
+   local ok,message=pcall(run)
+   assert(not ok and string.find(tostring(message),'a row number names no row',1,true),`{name} {how}: {message}`)
+   for i=0,size*4-1 do assert(buffer.readu8(into,i)==0x55,`{name} {how} wrote its output`) end
+  end
+  fails(function() program:runInto(into,table.unpack(buffers)) end,'by runInto')
+  fails(function() program:runTensorsInto(into,table.unpack(tensors)) end,'by runTensorsInto')
+  fails(function() program:run(table.unpack(tensors)) end,'by run')
+  fails(function() program:runReference(table.unpack(tensors)) end,'by the reference')
+  fails(function() expression:compileFast():run(table.unpack(tensors)) end,'compiled fast')
+ end
+ local rows={buffer_of({1,2, 3,4, 5,6, 7,8}),4,2}
+ local t=compute.slot(0,4,2)
+ -- Rows by number: twice, out of order, by either zero.
+ local numbers={buffer_of({3,0,-0,3,2}),5,1}
+ every('gather',t:gather(compute.slot(1,5,1)),{7,8, 1,2, 1,2, 7,8, 5,6},rows,numbers)
+ -- A number that names no row, wherever it is, fails the run.
+ for _,bad in {1.5,4,-1,nan,inf,-inf} do
+  for _,at in {0,2,4} do
+   local b=buffer_of({3,0,-0,3,2})
+   buffer.writef32(b,at*4,bad)
+   failsEvery(`gather by {bad} at {at}`,t:gather(compute.slot(1,5,1)),10,rows,{b,5,1})
+  end
+  for _,at in {0,3} do
+   local b=buffer_of({2,0,2,0})
+   buffer.writef32(b,at*4,bad)
+   failsEvery(`scatterAdd by {bad} at {at}`,t:scatterAdd(compute.slot(1,4,1),3),6,rows,{b,4,1})
+  end
+ end
+ -- Each row's updates in their own order from +0, and +0 where nothing was added.
+ local to={buffer_of({2,0,2,0}),4,1}
+ every('scatterAdd',t:scatterAdd(compute.slot(1,4,1),3),{3+7,4+8, 0,0, 1+5,2+6},rows,to)
+ failsEvery('scatterAdd to rows it lacks',t:scatterAdd(compute.slot(1,4,1),2),4,rows,to)
+ every('scatterAdd of what was gathered',t:gather(compute.slot(1,4,1)):scatterAdd(compute.slot(1,4,1),4),{1+1,2+2, 0,0, 5+5,6+6, 0,0},rows,to)
+ -- Rows joined and sliced.
+ local more={buffer_of({9,10}),1,2}
+ every('concatRows',t:concatRows(compute.slot(1,1,2)),{1,2,3,4,5,6,7,8,9,10},rows,more)
+ every('sliceRows',t:sliceRows(1,2),{3,4,5,6},rows)
+ every('sliceRows of none',t:sliceRows(4,0),{},rows)
+ every('rows exchanged',t:sliceRows(2,2):concatRows(t:sliceRows(0,2)),{5,6,7,8,1,2,3,4},rows)
+ -- A row's greatest column is a number like any other: the row of a table it names is gathered.
+ local scores={buffer_of({0,9,1, 5,2,3, 1,1,8}),3,3}
+ every('gather by argmaxRows',compute.slot(0,4,2):gather(compute.slot(1,3,3):argmaxRows()),{3,4, 1,2, 5,6},rows,scores)
+ -- What cannot number or hold rows is refused by name when the expression is made.
+ local function refused(make,...)
+  local ok,message=pcall(make)
+  assert(not ok)
+  for _,part in {...} do assert(string.find(tostring(message),part,1,true),tostring(message)) end
+ end
+ refused(function() return t:gather(t) end,'gather','one column of row numbers')
+ refused(function() return t:gather(compute.constant(1)) end,'gather','one column of row numbers')
+ refused(function() return t:scatterAdd(t,4) end,'scatterAdd','one column of row numbers')
+ refused(function() return t:scatterAdd(compute.slot(1,3,1),4) end,'scatterAdd','one row number for each row')
+ refused(function() return t:concatRows(compute.slot(1,2,3)) end,'concatRows','as many columns')
+ refused(function() return t:sliceRows(3,2) end,'sliceRows','rows the matrix has')
+ for _,bad in {-1,1.5,nan,inf} do
+  assert(not pcall(function() return t:sliceRows(bad,1) end))
+  assert(not pcall(function() return t:sliceRows(0,bad) end))
+  assert(not pcall(function() return t:scatterAdd(compute.slot(1,4,1),bad) end))
+ end
+ assert(not pcall(function() return (t :: any):gather() end))
+ assert(not pcall(function() return (t :: any):gather(4) end))
+ assert(not pcall(function() return (t :: any):concatRows(rows[1]) end))
+ -- Many products in one stage, each the product of its pair.
+ local lefts={buffer_of({1,2, 3,4, 0,1, 1,0}),4,2}
+ every('matmulEach',t:matmulEach(compute.slot(1,4,1),2),{3,7, 3,2},lefts,{buffer_of({1,1, 2,3}),4,1})
+ every('matmulEach of one',t:matmulEach(compute.slot(1,2,1),1),{3,7,1,1},lefts,{buffer_of({1,1}),2,1})
+ every('matmulEach by itself',t:matmulEach(t,2),{7,10, 15,22, 1,0, 0,1},lefts)
+ -- The squared distance from each point to each center, the nearest center's number and its row.
+ local points={buffer_of({0,0, 3,4, 1,1}),3,2}
+ local centers={buffer_of({0,0, 3,0}),2,2}
+ local apart=compute.slot(0,3,2):squaredDistances(compute.slot(1,2,2))
+ every('squaredDistances',apart,{0,9, 25,16, 2,5},points,centers)
+ every('the nearest',apart:argminRows(),{0,1,0},points,centers)
+ every('how near',apart:minRows(),{0,16,2},points,centers)
+ every('the nearest center',compute.slot(1,2,2):gather(apart:argminRows()),{0,0, 3,0, 0,0},points,centers)
+ every('a NaN in a row',apart,{nan,nan, 25,16, 2,5},{buffer_of({nan,0, 3,4, 1,1}),3,2},centers)
+ refused(function() return t:matmulEach(t,0) end,'matmulEach','at least one product')
+ refused(function() return t:matmulEach(t,3) end,'matmulEach','divide evenly')
+ refused(function() return t:matmulEach(t,1) end,'matmulEach','inner dimensions differ')
+ refused(function() return t:matmulEach(compute.constant(1),1) end,'matmulEach','two matrices')
+ refused(function() return t:squaredDistances(compute.slot(1,2,3)) end,'squaredDistances','as many columns')
+ refused(function() return t:squaredDistances(compute.constant(1)) end,'squaredDistances','two matrices')
+ for _,bad in {-1,1.5,nan,inf} do
+  assert(not pcall(function() return t:matmulEach(t,bad) end))
+ end
+ assert(not pcall(function() return (t :: any):matmulEach(t) end))
+ assert(not pcall(function() return (t :: any):squaredDistances() end))
+ assert(not pcall(function() return (t :: any):squaredDistances(4) end))
+end
+local transposed=x:transpose():compile():run(compute.f32(input,2,3)):read()
+s=floats(transposed)
+assert(s[1]==1 and s[2]==4 and s[3]==2 and s[4]==5 and s[5]==3 and s[6]==6)
+
+-- Bad requests fail as errors, and leave the module usable.
+assert(not pcall(function() x:layerNorm(0) end))
+assert(not pcall(function() x:rmsNorm(-1) end))
+assert(not pcall(function() x:rmsNorm(0/0) end))
+assert(not pcall(function() x:softmax():compile():runInto(buffer.create(23),input) end))
+assert(not pcall(function() x:softmax():compile():runInto(input,input) end),'output aliases input')
+-- A view can't reach what its parent stepped over.
+local parent=compute.f32(buffer.create(48),2,6)
+local gapped=parent:view(2,3,0,24,8)
+assert(not pcall(function() gapped:view(1,2,0,0,4) end))
+gapped:view(1,2,0,0,8)
+parent,gapped=nil,nil
+
+-- Empty results spend nothing and read nothing.
+local empty=compute.slot(0,0,128):matmul(compute.slot(1,128,16)):compile()
+empty:runInto(buffer.create(0),buffer.create(0),buffer.create(128*16*4))
+
+-- Packed weights give the bits a plain tensor does, and go when their tensors do.
+local m,k,n=33,129,1
+local a,b=buffer.create(m*k*4),buffer.create(k*n*4)
+for i=0,m*k-1 do buffer.writef32(a,i*4,((i*37)%101)*0.125-6) end
+for i=0,k*n-1 do buffer.writef32(b,i*4,((i*13)%53)*0.25-6) end
+local program=compute.slot(0,m,k):matmul(compute.slot(1,k,n)):compile()
+local plain,packed=buffer.create(m*n*4),buffer.create(m*n*4)
+local ta,tb=compute.f32(a,m,k),compute.f32(b,k,n)
+program:runInto(plain,a,b)
+testing.collect()
+local before=compute.used()
+local left=ta:prepareLeft()
+assert(compute.used()>before,'a packing is charged')
+assert(left:shares(ta),'a packing does not copy the tensor')
+program:runTensorsInto(packed,left,tb)
+for i=0,m*n-1 do assert(buffer.readu32(plain,i*4)==buffer.readu32(packed,i*4)) end
+assert(program:runReference(left,tb):read()~=nil)
+left=nil
+testing.collect()
+assert(compute.used()==before,'a dead packing is uncharged by collection')
+ta,tb=nil,nil
+testing.collect()
+
+-- A row sum over no columns is +0 per row, however the empty view says its rows are spaced.
+do
+ local empty=compute.f32(buffer.create(0),2,0):view(2,0,0,8,4)
+ local program=compute.slot(0,2,0):sumRows():compile()
+ local sums=floats(program:run(empty):read())
+ assert(#sums==2 and sums[1]==0 and sums[2]==0 and 1/sums[1]>0 and 1/sums[2]>0)
+ local out=buffer.create(8)
+ buffer.fill(out,0,0x55)
+ program:runTensorsInto(out,empty)
+ assert(buffer.readu32(out,0)==0 and buffer.readu32(out,4)==0)
+ local reference=floats(program:runReference(empty):read())
+ assert(#reference==2 and reference[1]==0 and reference[2]==0)
+ assert(#floats(compute.slot(0,2,0):softmax():compile():run(empty):read())==0)
+end
+testing.collect()
+
+-- Hold results until the budget refuses, recover, and see every byte come back.
+local held={}
+local megabyte=buffer.create(1048576)
+local refused=false
+for _=1,128 do
+ local ok,tensor=pcall(function() return compute.f32(megabyte,1,262144) end)
+ if not ok then refused=true break end
+ table.insert(held,tensor)
+end
+assert(refused,'a 64 MiB budget refuses 128 MiB')
+held=nil
+testing.collect()
+assert(compute.used()==base)
+-- Unreferenced results that would exhaust it instead are collected on the way, with no error.
+local noise=compute.slot(0,1,262144):relu():compile()
+local logits=compute.f32(megabyte,1,262144)
+for _=1,128 do noise:run(logits) end
+logits=nil
+testing.collect()
+assert(compute.used()==base)
+print('rows: stages, errors, packed weights, exhaustion and recovery verified')

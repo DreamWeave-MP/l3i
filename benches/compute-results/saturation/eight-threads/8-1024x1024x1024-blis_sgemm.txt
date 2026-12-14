@@ -1,0 +1,8 @@
+160x160x160 blis_sgemm                   w0=17.8 (min 17.3)
+1024x1024x1024 blis_sgemm                w0=2894.0 (min 2653.5)
+160x160x160 blis_sgemm                   w0=18.3 (min 17.2)
+1024x1024x1024 blis_sgemm                w0=3059.1 (min 2649.7)
+160x160x160 blis_sgemm                   w0=21.1 (min 17.2)
+1024x1024x1024 blis_sgemm                w0=5660.3 (min 2910.9)
+160x160x160 blis_sgemm                   w0=27.4 (min 26.5)
+1024x1024x1024 blis_sgemm                w0=3094.2 (min 2653.3)

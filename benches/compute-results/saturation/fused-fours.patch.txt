@@ -1,0 +1,78 @@
+diff --git a/src/compute/kernels.rs b/src/compute/kernels.rs
+index cd1d2da..1d0e3df 100644
+--- a/src/compute/kernels.rs
++++ b/src/compute/kernels.rs
+@@ -1274,11 +1274,44 @@ fn micro<const FUSED: bool, const ROWS: usize, const WIDTH: usize>(
+     }
+ }
+ 
++/// Four products at a time, two vectors wide, by hand: the compiler rebuilds the addresses of the factors
++/// every step, which costs two instructions in each.
++#[cfg(target_arch = "x86_64")]
++macro_rules! fused_fours {
++    ($block:ident, $scales:ident, $f:ident, $step:expr, $whole:ident; $($r:literal $a:ident $lo:ident $hi:ident),*) => {
++        std::arch::asm!(
++            "2:",
++            concat!(
++                "vmovups {f0}, ymmword ptr [{f}]\nvmovups {f1}, ymmword ptr [{f} + 32]\n",
++                $("vbroadcastss {x}, dword ptr [{", stringify!($a), "} + {i} + 0]\nvfmadd231ps {", stringify!($lo), "}, {x}, {f0}\nvfmadd231ps {", stringify!($hi), "}, {x}, {f1}\n",)*
++                "vmovups {f0}, ymmword ptr [{f} + {step}]\nvmovups {f1}, ymmword ptr [{f} + {step} + 32]\n",
++                $("vbroadcastss {x}, dword ptr [{", stringify!($a), "} + {i} + 4]\nvfmadd231ps {", stringify!($lo), "}, {x}, {f0}\nvfmadd231ps {", stringify!($hi), "}, {x}, {f1}\n",)*
++                "vmovups {f0}, ymmword ptr [{f} + 2*{step}]\nvmovups {f1}, ymmword ptr [{f} + 2*{step} + 32]\n",
++                $("vbroadcastss {x}, dword ptr [{", stringify!($a), "} + {i} + 8]\nvfmadd231ps {", stringify!($lo), "}, {x}, {f0}\nvfmadd231ps {", stringify!($hi), "}, {x}, {f1}\n",)*
++                "vmovups {f0}, ymmword ptr [{f} + {step3}]\nvmovups {f1}, ymmword ptr [{f} + {step3} + 32]\n",
++                $("vbroadcastss {x}, dword ptr [{", stringify!($a), "} + {i} + 12]\nvfmadd231ps {", stringify!($lo), "}, {x}, {f0}\nvfmadd231ps {", stringify!($hi), "}, {x}, {f1}\n",)*
++            ),
++            "lea {f}, [{f} + 4*{step}]",
++            "add {i}, 16",
++            "jnz 2b",
++            f = inout(reg) $f,
++            step = in(reg) $step * 4,
++            step3 = in(reg) $step * 12,
++            i = inout(reg) ($whole * 4).wrapping_neg() => _,
++            x = out(ymm_reg) _,
++            f0 = out(ymm_reg) _,
++            f1 = out(ymm_reg) _,
++            $($a = in(reg) $scales[$r].add($whole), $lo = inout(ymm_reg) $block[$r][0], $hi = inout(ymm_reg) $block[$r][1],)*
++            options(nostack, readonly)
++        )
++    };
++}
++
+ /// The block kernels: `ROWS` rows by `VECTORS` vectors of eight, at once in registers. LLVM kept one
+ /// row of [`micro`]'s largest block on the stack, reading it back through failed store-forwards.
+ #[cfg(target_arch = "x86_64")]
+ macro_rules! block_kernel {
+-    ($name:ident, $features:literal, $step:path) => {
++    ($name:ident, $features:literal, $step:path, $fused:literal) => {
+         // Never inlined, as every copy of a kernel is large.
+         #[inline(never)]
+         #[target_feature(enable = $features)]
+@@ -1371,6 +1404,15 @@ macro_rules! block_kernel {
+                             };
+                         }
+                         let mut p = 0;
++                        if $fused && VECTORS == 2 && !MASKED && ROWS >= 4 && rows >= UNROLL {
++                            let whole = rows / UNROLL * UNROLL;
++                            match ROWS {
++                                4 => fused_fours!(block, s, f, factors.step, whole; 0 a0 l0 h0, 1 a1 l1 h1, 2 a2 l2 h2, 3 a3 l3 h3),
++                                5 => fused_fours!(block, s, f, factors.step, whole; 0 a0 l0 h0, 1 a1 l1 h1, 2 a2 l2 h2, 3 a3 l3 h3, 4 a4 l4 h4),
++                                _ => fused_fours!(block, s, f, factors.step, whole; 0 a0 l0 h0, 1 a1 l1 h1, 2 a2 l2 h2, 3 a3 l3 h3, 4 a4 l4 h4, 5 a5 l5 h5),
++                            }
++                            p = whole;
++                        }
+                         while p + UNROLL <= rows {
+                             product!(p);
+                             product!(p + 1);
+@@ -1496,9 +1538,9 @@ fn strict_step(
+     _mm256_add_ps(sum, _mm256_mul_ps(scale, factor))
+ }
+ #[cfg(target_arch = "x86_64")]
+-block_kernel!(fused_block, "avx2,fma", fused_step);
++block_kernel!(fused_block, "avx2,fma", fused_step, true);
+ #[cfg(target_arch = "x86_64")]
+-block_kernel!(strict_block, "avx2", strict_step);
++block_kernel!(strict_block, "avx2", strict_step, false);
+ 
+ /// One pass's view of `b`: `WIDTH` elements per row of `b`, from column `column` of the pass, padded
+ /// with zeros past `cols`.
