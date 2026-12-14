@@ -610,7 +610,7 @@ date = 2026-12-14
 summary = "Every environment is sealed by the first chunk loaded into it, so no script can change a global or a library under another. Two new modules: @dream/compute, array math and training with the same bits on every machine, and @dream/crypto, encryption, signatures, key agreement and passwords. TLS key exchange is post-quantum. The dialect gains match, safe navigation, nil defaults, local declarations with else and named buffer layouts, and modules can export values and inline into each other. Luau 0.750."
 breaking = [
     "The first chunk loaded into an environment seals it for good: its globals, every Luau library table, and the string and vector metatables are frozen. A script that assigns a global raises `attempt to modify a readonly table`. Environments given to `load_with_env`, sandbox instances and `Thread::sandbox` proxies are sealed the same way. A host sets globals before that, with `Runtime::set_global` or the new `Runtime::initialize(source)`; afterwards those and `Runtime::sandbox` fail, and `Runtime::is_sealed` answers true. `setfenv` is gone, and `getfenv` no longer turns Luau's fast paths off.",
-    "Luau 0.750 (from 0.747). Bytecode keeps version 14, but the compiler writes instructions 3.1.0 did not, so key a bytecode cache on the l3i version.",
+    "Luau 0.750 (from 0.747). Bytecode keeps version 14, and what 3.1.0 compiled loads, but without the compiler's fixes and without its newer instructions. Key a bytecode cache on the l3i version.",
     "The type checker finds more, and scripts that passed can report new errors: a `function Library.f(...)` that does not match the type `Library` declares for `f`, a loop over a value that may not be iterable, `type number = string`, an assignment such as `list[1] = 2` where `list` is `{ string } | { number }`, and `pcall(pcall)`.",
     "Every runtime has coroutine finalizers (`coroutine.finally`). `RuntimeBuilder::coroutine_finalizers` is gone, since Luau no longer makes them optional.",
     "`@dream/tls` agrees on keys with X25519 with ML-KEM-768, P-384 with ML-KEM-1024, or P-384. Plain X25519 and P-256 are refused, so a peer that offers nothing else cannot connect: a client sees `'tlsAlert'`, a server `'tlsIncompatible'`.",
@@ -662,7 +662,7 @@ export function addScore(points: number) score += points end
 
 Create the sandbox before the first load too. A script that called `setfenv` takes its environment from the host: `Runtime::load_with_env`, or a sandbox instance.
 
-Rebuild every bytecode cache.
+Rebuild every bytecode cache. An old one still loads, which is exactly how you would miss that its scripts were compiled without the fixes below.
 
 Delete `.coroutine_finalizers(true)` from your builder. `coroutine.finally` is always there.
 
