@@ -92,6 +92,27 @@ fn a_noinline_function_is_called() {
     assert!(call("@noinline").contains("MOVE"), "called");
 }
 
+/// The inliner works only in a safe environment, hence the sandbox.
+#[test]
+fn the_inliner_leaves_a_noinline_function_in_its_own_frame() {
+    let names = |attribute: &str| -> String {
+        let runtime = Runtime::new().unwrap();
+        runtime.sandbox_luau().unwrap();
+        runtime.set_jit_inliner(true);
+        let stack = runtime.stack();
+        let source = format!(
+            "{attribute} local function inner() local name = debug.info(1, 'n') return name end
+            local function outer() local name = inner() return name end
+            for _ = 1, 500 do outer() end
+            return outer()"
+        );
+        let options = CompileOptions { optimization_level: 1, ..CompileOptions::default() };
+        stack.load_source("=named", &source, &options).unwrap().invoke(&stack, ()).unwrap()
+    };
+    assert_eq!(names(""), "outer", "inlined");
+    assert_eq!(names("@noinline"), "inner");
+}
+
 #[cfg(feature = "syntax")]
 fn parser() -> Runtime {
     use l3i::extension::{RuntimePlan, RuntimePolicy};
@@ -106,6 +127,17 @@ fn parser() -> Runtime {
 fn the_parser_names_the_noinline_attribute() {
     let source = r#"return luau.parse("@noinline local function f() end").root.body[1].func.attributes[1].type"#;
     assert_eq!(parser().eval::<String>(source).unwrap(), "noinline");
+}
+
+/// Luau 0.750 gives the parentheses of `(number)` to the return type's list, not to a group in it.
+#[cfg(feature = "syntax")]
+#[test]
+fn a_parenthesized_return_type_is_not_a_group() {
+    let source = r#"
+        local tree = luau.parse("local function f(): (number) end")
+        return tree.root.body[1].func.returnAnnotation.typeList.types[1].kind
+    "#;
+    assert_eq!(parser().eval::<String>(source).unwrap(), "TypeReference");
 }
 
 /// `LuauTypeGroupInTypeArgumentsLocation`: the group's span stopped at what is inside it.
