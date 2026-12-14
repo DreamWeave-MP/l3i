@@ -104,16 +104,23 @@ impl Luau {
 
     /// Compiles every library at once, then archives them one by one, which is when cc prints each one's
     /// link line. One library after another left most cores idle at the end of each. cc takes its jobs from
-    /// Cargo's jobserver, so this runs no more compilers than Cargo allows.
+    /// Cargo's jobserver, except for a library of one file, so the shims can run up to three compilers more
+    /// than Cargo allows.
     fn compile(&self) {
-        let objects: Vec<Vec<PathBuf>> = std::thread::scope(|scope| {
+        let compiled: Vec<Result<Vec<PathBuf>, cc::Error>> = std::thread::scope(|scope| {
             let compiling: Vec<_> =
-                self.libraries.iter().map(|(_, build)| scope.spawn(|| build.compile_intermediates())).collect();
+                self.libraries.iter().map(|(_, build)| scope.spawn(|| build.try_compile_intermediates())).collect();
             compiling
                 .into_iter()
                 .map(|library| library.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
                 .collect()
         });
+        // Only now that every compiler has finished: one left running would write its object into the next build.
+        let objects: Vec<Vec<PathBuf>> = compiled
+            .into_iter()
+            .zip(&self.libraries)
+            .map(|(objects, (name, _))| objects.unwrap_or_else(|error| panic!("cannot compile {name}: {error}")))
+            .collect();
         for ((name, _), objects) in self.libraries.iter().zip(&objects) {
             let mut archive = self.base.clone();
             archive.objects(objects).compile(name);
