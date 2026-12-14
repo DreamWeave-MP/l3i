@@ -123,6 +123,9 @@ pub const LUAU_CODEGEN_FLAGS: &[&str] = &[
     // Luau 0.750: discarding a long chain of values nothing reads is a loop, where it was a recursion
     // that could overflow the native stack.
     "LuauCodegenIterativeKill",
+    // Luau 0.750: on ARM64 a constant table key that native code passes by address is aligned to 8
+    // bytes, as its type requires, where it was aligned to 4.
+    "LuauCodegenA64AlignTValue",
 ];
 
 /// The flags defined in Luau's Analysis component, which only the `analysis` feature compiles.
