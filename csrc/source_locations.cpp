@@ -285,10 +285,68 @@ private:
 class LocalReadOrder final : public Luau::AstVisitor
 {
 public:
+    explicit LocalReadOrder(Luau::Allocator& allocator) : allocator(allocator) {}
+
     bool visit(Luau::AstStat* stat) override
     {
         events.push_back({stat, nullptr});
         return true;
+    }
+
+    // Luau takes a call's line from the end of what it calls: note the calls that end is raised for.
+    bool visit(Luau::AstExprCall* call) override
+    {
+        Luau::AstExprLocal* callee = call->func->as<Luau::AstExprLocal>();
+        const Luau::Location written = call->func->location;
+        call->func->visit(this);
+        if (callee && callee->location.end.line != written.end.line) raised.push_back({call, callee->local, written});
+        for (Luau::AstExpr* argument : call->args)
+            argument->visit(this);
+        return false;
+    }
+
+    // A group around the callee keeps its call's line, and compiles to what it holds. Not where
+    // Luau asks what the local itself is: a builtin would lose its fast call, and a function the
+    // return type that native code goes by.
+    void keepLines(Luau::AstStatBlock* root)
+    {
+        if (raised.empty()) return;
+        struct Known final : Luau::AstVisitor
+        {
+            Luau::DenseHashSet<Luau::AstLocal*> locals;
+            Luau::DenseHashSet<Luau::AstLocal*> libraries; // Such as `local m = math` or `math or other`.
+            // As Luau follows a local to the builtin it holds. It has none for `error`.
+            bool builtin(Luau::AstExpr* value) const
+            {
+                if (auto* global = value->as<Luau::AstExprGlobal>()) return global->name != "error";
+                if (auto* local = value->as<Luau::AstExprLocal>()) return locals.contains(local->local);
+                auto* index = value->as<Luau::AstExprIndexName>();
+                if (!index) return false;
+                auto* base = index->expr->as<Luau::AstExprLocal>();
+                return index->expr->is<Luau::AstExprGlobal>() || (base && libraries.contains(base->local));
+            }
+            bool visit(Luau::AstStatLocal* stat) override
+            {
+                for (size_t i = 0; i < stat->vars.size && i < stat->values.size; ++i)
+                {
+                    Luau::AstExpr* value = stat->values.data[i];
+                    if (builtin(value)) locals.insert(stat->vars.data[i]);
+                    auto* either = value->as<Luau::AstExprBinary>();
+                    if (either && either->op == Luau::AstExprBinary::Or) value = either->left;
+                    if (value->is<Luau::AstExprGlobal>()) libraries.insert(stat->vars.data[i]);
+                }
+                return true;
+            }
+            bool visit(Luau::AstStatLocalFunction* stat) override
+            {
+                if (stat->func->returnAnnotation) locals.insert(stat->name);
+                return true;
+            }
+        } known;
+        root->visit(&known);
+        for (const Raised& at : raised)
+            if (!known.locals.contains(at.callee))
+                at.call->func = allocator.alloc<Luau::AstExprGroup>(at.written, at.call->func);
     }
 
     bool visit(Luau::AstExprFunction* function) override
@@ -330,17 +388,27 @@ private:
         Luau::AstStat* stat;
         Luau::AstExprLocal* read;
     };
+    Luau::Allocator& allocator;
     std::vector<Event> events;
     Luau::DenseHashMap<Luau::AstLocal*, Luau::AstExprLocal*> lastReads;
+    struct Raised
+    {
+        Luau::AstExprCall* call;
+        Luau::AstLocal* callee;
+        Luau::Location written;
+    };
+    std::vector<Raised> raised;
 };
 } // namespace
 
-void orderLocalReads(Luau::ParseResult& result)
+void orderLocalReads(Luau::ParseResult& result, Luau::Allocator& allocator)
 {
-    LocalReadOrder order;
-    if (result.root)
-        result.root->visit(&order);
+    LocalReadOrder order(allocator);
+    if (!result.root)
+        return;
+    result.root->visit(&order);
     order.settle();
+    order.keepLines(result.root);
 }
 
 std::string originalParseMessage(std::string text, Position context, const SourceMap& map)
