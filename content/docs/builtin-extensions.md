@@ -952,10 +952,9 @@ is first-class.
 
 The alias is an ordinary global, read once when the chunk starts, like the other globals the
 prelude snapshots. Whoever can assign a chunk's globals can redirect its recognized pipelines, and
-with them the buffers they read, exactly as replacing `buffer` would. Scripts that do not trust
-each other must not share a writable global environment: under `Runtime::sandbox_globals` the
-globals are read-only, and a script that assigns `__l3i_data` only shadows it in its own
-environment. The temporary memory `argsort` uses, a selection's bitset, and the copies `gather`,
+with them the buffers they read, exactly as replacing `buffer` would. Only the host can: the
+first chunk loaded seals the globals, so no script assigns `__l3i_data` or any other global
+([Sealed environments](@/docs/modules-and-sandboxes.md#sealed-environments)). The temporary memory `argsort` uses, a selection's bitset, and the copies `gather`,
 `scatter` and `partition` make when an output overlaps are host memory the VM's memory limit does
 not see. Each copy holds only the elements read, however wide their stride.
 
@@ -2100,9 +2099,17 @@ assert(comprehension.kind == 'ExprComprehension')
 | `ComprehensionFilter` | `condition`, `keywordLocation` |
 | `ExprRange`, `ExprEnumerate`, `ExprZip` | the intrinsic generator sources, with their original `args`; a binding named `range` is never resolved |
 | `ExprSlice` | `source`, `first`, `last`, and `elementKind` (the literal's content) for a typed slice, in generator and standalone positions alike |
-| `ExprReduction` | `op` (`"sum"`, `"min"`, `"max"`, `"any"`, `"all"`) and `expr`, the `ExprComprehension`; the span includes the reducer name |
+| `ExprReduction` | `op` (`"sum"`, `"min"`, `"max"`, `"any"`, `"all"`, `"first"`, `"keyed"`; a `keyed` comprehension also has `key`, and its `projection` is the value) and `expr`, the `ExprComprehension`; the span includes the reducer name |
 | `ExprSink` | `destination`, optional `elementKind` and `offset`, and `expr`; the span starts at `into`, and the destination and offset keep their own nodes |
 | `ExprUnary` with a comprehension operand | `#[for ...]`; count fusion is a lowering decision, not a tree shape |
+| `ExprIndexName` with `op` `"?."` or `"?:"` | `a?.b`, and the `func` of `a?:m()` |
+| `ExprIndexExpr` with `safe` | `a?[k]` |
+| `ExprBinary`, `StatCompoundAssign` with `op` `"??"` | `a ?? b` and `x ??= v` |
+| `StatLayout` | `name`, `nameLocation`, `size`, and `fields`, each a `LayoutField` with `key`, `keyLocation`, `elementKind` and `offset` |
+| `ExprLayout` | `buf[Name.field @ offset]`: `source`, `layout`, optional `field`, and `offset` |
+| `StatMatch` | `subject`, `arms`, and with an `else` its block `elsebody` and `elseLocation` |
+| `MatchArm` | `patterns`, optional `guard`, `body` and `keywordLocation` |
+| `StatLocal` with an `else` | `handler`, its block, and `elseLocation`; the declaration ends where the block does |
 | `StatLocalPattern` | `pattern`, `isExported`, optional `annotation`, `value` and `equalsSignLocation`; a declaration still missing its `=` has no `value` |
 | `PatternRecord` | `fields`, `openLocation`, optional `closeLocation`, `hasClose`, `complete`, and in parameter position the parameter's `annotation`; appears in `ExprFunction.args` and `ComprehensionGenerator.bindings` in the slot's position |
 | `PatternField` | `key`, `keyLocation`, optional `colonLocation`, `shorthand`, and `target`, a `PatternIdentifier { name, local }` or a nested `PatternRecord`, absent while missing |

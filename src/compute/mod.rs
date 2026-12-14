@@ -22,9 +22,12 @@ pub mod forward;
 pub mod gather;
 pub mod graph;
 pub mod kernels;
+mod lanes;
 #[cfg(feature = "compute-testing")]
 pub mod lowering;
 pub mod math;
+#[cfg(target_arch = "x86_64")]
+mod narrow;
 pub mod program;
 pub mod random;
 #[cfg(feature = "compute-testing")]
@@ -40,6 +43,8 @@ mod audit;
 mod batched;
 #[cfg(all(test, feature = "compute-testing"))]
 mod conformance;
+#[cfg(all(test, feature = "compute-testing", unix))]
+mod edges;
 #[cfg(all(test, feature = "compute-testing"))]
 mod elementwise;
 #[cfg(all(test, feature = "compute-testing"))]

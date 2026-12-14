@@ -306,8 +306,8 @@ fn closure_context_is_owned_by_lua_and_dropped_by_gc() {
 #[test]
 fn table_error_objects_survive_forwarding_unchanged() {
     let runtime = Runtime::new().unwrap();
-    let erroring = runtime
-        .load_function("local t = {code = 42} t.self = t AnchorTable = t return function() error(t) end")
+    let (thrown, erroring) = runtime
+        .eval::<(Value, crate::value::Function)>("local t = {code = 42} t.self = t return t, function() error(t) end")
         .unwrap();
     let proxy = runtime
         .bind_function(NAME, move |call: &Call| -> Result<StackResults> {
@@ -315,15 +315,13 @@ fn table_error_objects_survive_forwarding_unchanged() {
             Ok(StackResults)
         })
         .unwrap();
-    {
-        let stack = runtime.stack();
-        let frame = stack.frame();
-        proxy.push_to(&frame).unwrap();
-        frame.set_global("proxy").unwrap();
-    }
-    runtime
-        .exec("local ok, err = pcall(proxy) assert(not ok) assert(type(err) == 'table') assert(err == AnchorTable) assert(err.self == err) assert(err.code == 42)")
+    let catch = runtime
+        .load_function(
+            "return function(proxy) local ok, err = pcall(proxy) assert(not ok) assert(type(err) == 'table') assert(err.self == err) assert(err.code == 42) return err end",
+        )
         .unwrap();
+    let caught = call::<Value, _>(&runtime, &catch, (&proxy,)).unwrap();
+    assert_eq!(caught, thrown);
 }
 
 #[test]

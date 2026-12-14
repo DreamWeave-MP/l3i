@@ -8,6 +8,7 @@ use l3i::convert::BytesView;
 use l3i::extension::{RuntimePlan, RuntimePolicy};
 use l3i::raster::RasterExtension;
 use l3i::soft_render::SoftRenderExtension;
+use l3i::value::Value;
 
 const WIDTH: usize = 64;
 const HEIGHT: usize = 48;
@@ -118,12 +119,12 @@ const LUAU_SCENE: &str = r"
     for i = 0, 5 do buffer.writeu32(indices, i * 4, i) end
     frame:mesh(vertices, indices, texture, raster.CLIP_ALL)
     frame:finish()
-    out = buffer.create(64 * 48 * 4)
+    local out = buffer.create(64 * 48 * 4)
     assert(renderer:readInto(out) == 64 * 48 * 4, 'readInto returns the byte count')
+    return out
 ";
 
-fn bytes_of_global(runtime: &Runtime, name: &str) -> Vec<u8> {
-    let value = runtime.global(name).unwrap();
+fn bytes_of(runtime: &Runtime, value: &Value) -> Vec<u8> {
     runtime
         .stack()
         .with_frame(|frame| {
@@ -136,9 +137,9 @@ fn bytes_of_global(runtime: &Runtime, name: &str) -> Vec<u8> {
 #[test]
 fn luau_scene_matches_the_native_scene_byte_for_byte() {
     let runtime = Runtime::from_plan(&plan(RuntimePolicy::new())).unwrap();
-    runtime.exec(LUAU_SCENE).unwrap();
+    let out = runtime.eval::<Value>(LUAU_SCENE).unwrap();
     let native = native_scene();
-    let luau = bytes_of_global(&runtime, "out");
+    let luau = bytes_of(&runtime, &out);
     assert_eq!(luau.len(), WIDTH * HEIGHT * 4);
     if luau != native {
         let diffs: Vec<usize> =
@@ -163,7 +164,7 @@ fn luau_scene_matches_the_native_scene_byte_for_byte() {
 #[test]
 fn malformed_input_fails_loudly() {
     let runtime = Runtime::from_plan(&plan(RuntimePolicy::new())).unwrap();
-    runtime.exec("renderer = soft.renderer() frame = renderer:beginFrame(8, 8)").unwrap();
+    runtime.initialize("renderer = soft.renderer() frame = renderer:beginFrame(8, 8)").unwrap();
     let cases: &[(&str, &str)] = &[
         ("frame:mesh(buffer.create(21), buffer.create(12), nil, raster.CLIP_ALL)", "not a multiple of 20"),
         ("frame:mesh(buffer.create(60), buffer.create(6), nil, raster.CLIP_ALL)", "not a multiple of 4"),
@@ -204,7 +205,7 @@ fn textures_free_their_storage_when_collected() {
     let runtime = Runtime::from_plan(&plan(RuntimePolicy::new())).unwrap();
     // Six 2 MiB textures exceed the 8 MiB budget unless collected ones are freed. Luau has no
     // collectgarbage(); the host drives the collector between iterations.
-    runtime.exec("renderer = soft.renderer() pixels = buffer.create(1024 * 512 * 4)").unwrap();
+    runtime.initialize("renderer = soft.renderer() pixels = buffer.create(1024 * 512 * 4)").unwrap();
     for _ in 0..6 {
         runtime.exec("local t = renderer:createTexture(1024, 512, pixels)").unwrap();
         runtime.gc(GcControl::Collect);
@@ -227,9 +228,8 @@ fn two_runtimes_with_different_tags_draw_the_same_bytes() {
         a.plan().unwrap().tag_of("dream.soft_render.Frame"),
         b.plan().unwrap().tag_of("dream.soft_render.Frame")
     );
-    a.exec(LUAU_SCENE).unwrap();
-    b.exec(LUAU_SCENE).unwrap();
-    let (from_a, from_b) = (bytes_of_global(&a, "out"), bytes_of_global(&b, "out"));
+    let from_a = bytes_of(&a, &a.eval::<Value>(LUAU_SCENE).unwrap());
+    let from_b = bytes_of(&b, &b.eval::<Value>(LUAU_SCENE).unwrap());
     assert!(from_a.iter().eq(from_b.iter()), "the two runtimes drew different bytes");
     assert!(a.type_definitions().unwrap().contains("declare extern type dream_soft_render_Frame"));
 }
@@ -255,17 +255,18 @@ const FAN_WRITER: &str = "
         return off + 20
     end
     local V = soft.vertices()
-    manualBuffer = buffer.create(258 * soft.VERTEX_BYTES)
-    binderBuffer = buffer.create(258 * soft.VERTEX_BYTES)
+    local manualBuffer = buffer.create(258 * soft.VERTEX_BYTES)
+    local binderBuffer = buffer.create(258 * soft.VERTEX_BYTES)
     assert(fill(manualBuffer, manual) == 258 * 20)
     assert(fill(binderBuffer, function(target, off, pos, uv, color) return V:write(target, off, pos, uv, color) end) == 258 * 20)
+    return manualBuffer, binderBuffer
 ";
 
 #[test]
 fn vertex_writer_matches_manual_buffer_writes() {
     let runtime = Runtime::from_plan(&plan(RuntimePolicy::new())).unwrap();
-    runtime.exec(FAN_WRITER).unwrap();
-    let (manual, binder) = (bytes_of_global(&runtime, "manualBuffer"), bytes_of_global(&runtime, "binderBuffer"));
+    let (manual, binder) = runtime.eval::<(Value, Value)>(FAN_WRITER).unwrap();
+    let (manual, binder) = (bytes_of(&runtime, &manual), bytes_of(&runtime, &binder));
     assert!(manual.iter().eq(binder.iter()), "Vertices:write diverges from five buffer writes");
     // The written bytes are the renderer's vertex layout.
     let vertices: Vec<Vertex> =
@@ -312,11 +313,12 @@ fn vertex_writer_lowers_to_native_stores() {
         eprintln!("no Luau code generator on this platform; skipping");
         return;
     }
-    runtime.exec(FAN_WRITER).unwrap();
-    let binder = bytes_of_global(&runtime, "binderBuffer");
+    // The sandbox is prepared before the first chunk seals the globals.
     let sandbox = runtime
         .sandbox(|_| {}, SandboxOptions { compile_options: runtime.compile_options(), ..SandboxOptions::default() })
         .unwrap();
+    let (_, binder) = runtime.eval::<(Value, Value)>(FAN_WRITER).unwrap();
+    let binder = bytes_of(&runtime, &binder);
     let before = lowered_sites();
     let template = sandbox
         .load_template(
