@@ -22,12 +22,6 @@ fn bytes_view_reads_strings_and_buffers_without_copying() {
         })
         .unwrap();
     runtime.set_global("total", &total).unwrap();
-    runtime
-        .exec(
-            "assert(total('\\1\\2\\3') == 6) local b = buffer.create(4) buffer.writeu8(b, 0, 10) buffer.writeu8(b, 3, 5) \
-             assert(total(b) == 15) local ok = pcall(total, 42) assert(not ok)",
-        )
-        .unwrap();
     // Mutable scoped access and ranges.
     let fill = runtime
         .bind_function("dreamweave.tests.fill", |buffer: BufferView, value: i64| {
@@ -37,10 +31,16 @@ fn bytes_view_reads_strings_and_buffers_without_copying() {
         })
         .unwrap();
     runtime.set_global("fill", &fill).unwrap();
-    runtime.exec("local b = buffer.create(4) assert(fill(b, 7) == 14) assert(buffer.readu8(b, 3) == 7)").unwrap();
     let error =
         runtime.bind_function("dreamweave.tests.bad", |buffer: BufferView| buffer.range(3, 2).map(|_| 0i64)).unwrap();
     runtime.set_global("bad", &error).unwrap();
+    runtime
+        .exec(
+            "assert(total('\\1\\2\\3') == 6) local b = buffer.create(4) buffer.writeu8(b, 0, 10) buffer.writeu8(b, 3, 5) \
+             assert(total(b) == 15) local ok = pcall(total, 42) assert(not ok)",
+        )
+        .unwrap();
+    runtime.exec("local b = buffer.create(4) assert(fill(b, 7) == 14) assert(buffer.readu8(b, 3) == 7)").unwrap();
     let message = runtime.exec("bad(buffer.create(4))").unwrap_err().to_string();
     assert!(message.contains("buffer access out of bounds"), "{message}");
 }
@@ -281,16 +281,14 @@ fn packed_scalars_cross_with_a_kind_check() {
         runtime.bind_function("dreamweave.tests.make", |id: i64| Packed(Handle { id: id as u32, flags: 0xA })).unwrap();
     let read =
         runtime.bind_function("dreamweave.tests.read", |handle: Packed<Handle>| i64::from(handle.0.id) * 2).unwrap();
-    runtime.set_global("make", &make).unwrap();
-    runtime.set_global("read", &read).unwrap();
-    runtime.set_global("kind_name", "Handle").unwrap();
-    runtime
-        .exec(
-            "local h = make(21) assert(typeof(h) == kind_name, typeof(h)) assert(read(h) == 42) \
-             local ok, err = pcall(read, 21) assert(not ok and string.find(err, 'Handle'), err) \
-             local ok2 = pcall(read, 1.5) assert(not ok2)",
-        )
-        .unwrap();
+    crate::run_with::<()>(
+        &runtime,
+        &[("make", make.value()), ("read", read.value())],
+        "local h = make(21) assert(typeof(h) == 'Handle', typeof(h)) assert(read(h) == 42) \
+         local ok, err = pcall(read, 21) assert(not ok and string.find(err, 'Handle'), err) \
+         local ok2 = pcall(read, 1.5) assert(not ok2)",
+    )
+    .unwrap();
     let bits = Packed(Handle { id: 7, flags: 3 }).bits().unwrap();
     assert_eq!(Packed::<Handle>::from_bits(bits).unwrap().0, Handle { id: 7, flags: 3 });
     // Through a buffer.
@@ -304,9 +302,12 @@ fn packed_scalars_cross_with_a_kind_check() {
             buffer.read_packed::<Packed<Handle>>(0).map(|h| f64::from(h.0.id))
         })
         .unwrap();
-    runtime.set_global("store", &store).unwrap();
-    runtime.set_global("load", &load).unwrap();
-    runtime.exec("local b = buffer.create(8) store(b, make(99)) assert(load(b) == 99)").unwrap();
+    crate::run_with::<()>(
+        &runtime,
+        &[("make", make.value()), ("store", store.value()), ("load", load.value())],
+        "local b = buffer.create(8) store(b, make(99)) assert(load(b) == 99)",
+    )
+    .unwrap();
 
     // One number, one owner per VM; l3i's own numbers are never a host's.
     #[derive(Debug)]
@@ -324,8 +325,9 @@ fn packed_scalars_cross_with_a_kind_check() {
     let error = runtime.register_packed::<Rival>().unwrap_err().to_string();
     assert!(error.contains("kind 5 is already registered to Handle"), "{error}");
     let rival = runtime.bind_function("dreamweave.tests.rival", |_: Packed<Rival>| 0i64).unwrap();
-    runtime.set_global("rival", &rival).unwrap();
-    let error = runtime.exec("rival(make(1))").unwrap_err().to_string();
+    let error = crate::run_with::<()>(&runtime, &[("rival", rival.value()), ("make", make.value())], "rival(make(1))")
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("registered to Handle in this runtime, not Rival"), "{error}");
     #[derive(Debug)]
     struct Squatter;
@@ -399,17 +401,31 @@ fn table_options_walk_in_place_and_type_errors_carry_a_path_or_an_expectation() 
             })
         })
         .unwrap();
-    runtime.set_global("dirs", &read).unwrap();
     assert_eq!(
-        runtime.eval::<String>("return dirs({ dirs = { 'a', 'b', 'c' }, extra = { 1, 2 } })").unwrap(),
+        crate::run_with::<String>(
+            &runtime,
+            &[("dirs", read.value())],
+            "return dirs({ dirs = { 'a', 'b', 'c' }, extra = { 1, 2 } })"
+        )
+        .unwrap(),
         "abc:3:2"
     );
-    assert_eq!(runtime.eval::<String>("return dirs({ dirs = {} })").unwrap(), ":0:0");
-    let error = runtime.eval::<String>("return dirs({ dirs = { 'a', 7 } })").unwrap_err().to_string();
+    assert_eq!(
+        crate::run_with::<String>(&runtime, &[("dirs", read.value())], "return dirs({ dirs = {} })").unwrap(),
+        ":0:0"
+    );
+    let error = crate::run_with::<String>(&runtime, &[("dirs", read.value())], "return dirs({ dirs = { 'a', 7 } })")
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("scan.dirs: dirs[2]: expected a string, got number"), "{error}");
-    let error = runtime.eval::<String>("return dirs({ dirs = 'nope' })").unwrap_err().to_string();
+    let error = crate::run_with::<String>(&runtime, &[("dirs", read.value())], "return dirs({ dirs = 'nope' })")
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("scan.dirs: expected table, got string"), "field errors never name a stack slot: {error}");
-    let error = runtime.eval::<String>("return dirs({ dirs = {}, extra = 'x' })").unwrap_err().to_string();
+    let error =
+        crate::run_with::<String>(&runtime, &[("dirs", read.value())], "return dirs({ dirs = {}, extra = 'x' })")
+            .unwrap_err()
+            .to_string();
     assert!(error.contains("scan.extra: expected an array, got string"), "the option's own words: {error}");
     // An error that already carries the field's path is not prefixed again: a full-path field
     // error reads flat, and a nested reader inside the body keeps one segment per level.
@@ -435,12 +451,27 @@ fn table_options_walk_in_place_and_type_errors_carry_a_path_or_an_expectation() 
             })
         })
         .unwrap();
-    runtime.set_global("nested", &nested).unwrap();
-    assert_eq!(runtime.eval::<String>("return nested({ rows = { { kind = 'a' }, { kind = 'b' } } })").unwrap(), "ab");
-    let error = runtime.eval::<String>("return nested({ rows = { { kind = 'a' }, { } } })").unwrap_err().to_string();
+    assert_eq!(
+        crate::run_with::<String>(
+            &runtime,
+            &[("nested", nested.value())],
+            "return nested({ rows = { { kind = 'a' }, { kind = 'b' } } })"
+        )
+        .unwrap(),
+        "ab"
+    );
+    let error = crate::run_with::<String>(
+        &runtime,
+        &[("nested", nested.value())],
+        "return nested({ rows = { { kind = 'a' }, { } } })",
+    )
+    .unwrap_err()
+    .to_string();
     assert!(error.contains("scan.rows[2]: missing required option 'kind'"), "{error}");
     assert!(!error.contains("scan.rows: scan.rows"), "no doubled segment: {error}");
-    let error = runtime.eval::<String>("return nested({ rows = { 5 } })").unwrap_err().to_string();
+    let error = crate::run_with::<String>(&runtime, &[("nested", nested.value())], "return nested({ rows = { 5 } })")
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("scan.rows[1]: expected table, got number") && !error.contains("rows: scan"), "{error}");
     // A union expectation in words, and a stack check that takes a count.
     let union = runtime
@@ -455,9 +486,12 @@ fn table_options_walk_in_place_and_type_errors_carry_a_path_or_an_expectation() 
             Err(value.type_error_expecting("an entry handle or an archive path"))
         })
         .unwrap();
-    runtime.set_global("union", &union).unwrap();
-    assert_eq!(runtime.eval::<f64>("return union(1) + union('x')").unwrap(), 3.0);
-    let error = runtime.eval::<f64>("return union(true)").unwrap_err().to_string();
+    assert_eq!(
+        crate::run_with::<f64>(&runtime, &[("union", union.value())], "return union(1) + union('x')").unwrap(),
+        3.0
+    );
+    let error =
+        crate::run_with::<f64>(&runtime, &[("union", union.value())], "return union(true)").unwrap_err().to_string();
     assert!(error.contains("expected an entry handle or an archive path, got boolean"), "{error}");
     // Walking a large array keeps the stack flat: far more elements than Luau's C stack limit.
     let big = runtime
@@ -476,6 +510,13 @@ fn table_options_walk_in_place_and_type_errors_carry_a_path_or_an_expectation() 
             })
         })
         .unwrap();
-    runtime.set_global("big", &big).unwrap();
-    assert_eq!(runtime.eval::<f64>("local t = table.create(20000, 1) return big({ items = t })").unwrap(), 20000.0);
+    assert_eq!(
+        crate::run_with::<f64>(
+            &runtime,
+            &[("big", big.value())],
+            "local t = table.create(20000, 1) return big({ items = t })"
+        )
+        .unwrap(),
+        20000.0
+    );
 }

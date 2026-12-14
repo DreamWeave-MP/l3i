@@ -24,6 +24,30 @@
     clippy::needless_pass_by_value
 )]
 
+/// Runs `source` with each of `bindings` a local of it, and returns what it returns. A sealed
+/// runtime takes no global after its first chunk, so a value a test makes later reaches a script
+/// this way, as an embedder's would.
+pub fn run_with<R: l3i::call::CallResults>(
+    runtime: &l3i::Runtime,
+    bindings: &[(&str, &l3i::value::Value)],
+    source: &str,
+) -> l3i::Result<R> {
+    let names: Vec<&str> = bindings.iter().map(|(name, _)| *name).collect();
+    let reads: Vec<String> = names.iter().map(|name| format!("bindings.{name}")).collect();
+    let locals =
+        if names.is_empty() { String::new() } else { format!("local {} = {}\n", names.join(", "), reads.join(", ")) };
+    let function = runtime.load_function(&format!("return function(bindings)\n{locals}{source}\nend"))?;
+    let stack = runtime.stack();
+    let table = stack.with_frame(|frame| {
+        let table = frame.push_table(0, bindings.len())?;
+        for (name, value) in bindings {
+            table.raw_set_value(frame, name, *value)?;
+        }
+        l3i::value::Value::store(table.value())
+    })?;
+    function.invoke(&stack, (&table,))
+}
+
 /// Whether work grows no worse than linearly from `small` to four times it, where `fastest(size)`
 /// is the quickest of a few runs at that size. Wall time on a shared runner is noisy in one
 /// direction only: a sample can be slowed, never sped up. So one slow sample proves nothing, and
@@ -80,10 +104,15 @@ mod compute;
 #[cfg(feature = "data")]
 mod data;
 mod debug;
+mod dialect;
 mod direct;
 #[cfg(feature = "dns")]
 mod dns;
+#[cfg(all(feature = "jit", feature = "syntax"))]
+mod export_inlining;
+mod exports;
 mod extension;
+mod first_keyed;
 #[cfg(feature = "fs")]
 mod fs;
 #[cfg(feature = "fs-authenticated")]
@@ -95,16 +124,20 @@ mod intern;
 #[cfg(feature = "intl")]
 mod intl;
 mod iterator;
+mod layouts;
 mod libraries;
+mod local_else;
 mod lowering;
 mod luau_0747;
 mod luau_0748;
 mod luau_exports;
+mod match_statement;
 mod memory;
 mod metatable;
 mod module;
 #[cfg(feature = "jit")]
 mod native_code;
+mod nil_guard;
 mod packed_carrier;
 mod patterns;
 mod primitives;
@@ -113,7 +146,9 @@ mod process;
 mod quat;
 mod raster;
 mod require;
+mod safe_navigation;
 mod sandbox;
+mod seal;
 #[cfg(feature = "soft-render")]
 mod soft_render;
 mod source;

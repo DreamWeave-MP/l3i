@@ -264,8 +264,7 @@ Module `l3i::native_code::vector_buffer`.
 The `writef32x3` lowering, part of the default hook set: a statement call `v:writef32x3(buffer,
 offset)` becomes three native f32 buffer stores. Any other shape (results wanted, wrong arity, a
 non-buffer or non-number argument, an offset that is not an in-range integer) exits to the
-interpreter, whose `__namecall` shim from `Runtime::install_vector_buffer_writer` applies the
-exact library semantics.
+interpreter, whose writer, which every runtime has, applies the exact library semantics.
 
 ## Analysis
 
