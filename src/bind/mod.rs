@@ -211,6 +211,16 @@ unsafe extern "C-unwind" fn method_thunk<F: Binding<M>, M>(state: *mut ffi::lua_
     unsafe { with_context::<F, M>(state, F::invoke_method) }
 }
 
+/// Whether a [`MemberEntry`]'s caller knows that slot 1 holds the member's own type.
+#[derive(Clone, Copy)]
+pub(crate) enum Receiver {
+    /// Luau called a direct callback for the type's tag, which it read from the receiver.
+    Verified,
+    /// Anyone may have called: a metatable's function is an ordinary Lua value, and a script that
+    /// comes to hold one can call it with any arguments. The member checks its receiver.
+    Unchecked,
+}
+
 /// A direct entry to a bound method: the generated `__index`/`__namecall`/`__newindex`
 /// dispatchers run the member through it instead of `lua_call`ing its closure, which spares
 /// the Luau call frame. The context pointer stays valid while the member's closure (which owns
@@ -224,6 +234,7 @@ pub(crate) struct MemberEntry {
         c_int,
         *const ThreadRecord,
         *const crate::convert::RawValue,
+        Receiver,
     ) -> c_int,
     context: *const c_void,
 }
@@ -235,7 +246,8 @@ impl MemberEntry {
     ///
     /// # Safety
     /// `state` is the running thread of a native call with `top` values on its stack, under a
-    /// panic guard; `record` is this thread's data slot and `base` the first argument.
+    /// panic guard; `record` is this thread's data slot and `base` the first argument. With
+    /// [`Receiver::Verified`], slot 1 holds the type the member was registered on.
     #[inline(always)]
     pub(crate) unsafe fn call_recorded(
         self,
@@ -243,8 +255,9 @@ impl MemberEntry {
         top: c_int,
         record: *const c_void,
         base: *const crate::convert::RawValue,
+        receiver: Receiver,
     ) -> c_int {
-        unsafe { (self.invoke)(state, self.context, top, record.cast::<ThreadRecord>(), base) }
+        unsafe { (self.invoke)(state, self.context, top, record.cast::<ThreadRecord>(), base, receiver) }
     }
 }
 
@@ -257,12 +270,17 @@ unsafe fn direct_method<F: Binding<M>, M>(
     top: c_int,
     record: *const ThreadRecord,
     base: *const crate::convert::RawValue,
+    receiver: Receiver,
 ) -> c_int {
     unsafe {
         // SAFETY: the entry was built from this context by `method_member`, and the dispatch
         // table that produced the entry keeps the owning closure alive.
         let context = &*context.cast::<Context<F>>();
-        let call = Call::from_parts(state, top, record, context.receiver_type, base);
+        let verified = match receiver {
+            Receiver::Verified => context.receiver_type,
+            Receiver::Unchecked => None,
+        };
+        let call = Call::from_parts(state, top, record, verified, base);
         match context.callable.invoke_method(&call, context.debug_name) {
             Ok(results) => results,
             Err(error) => {
