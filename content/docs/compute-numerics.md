@@ -269,6 +269,24 @@ in `f32`. `h` is half of the natural logarithm of `b`, which is worked in `f64` 
 uses and rounded to `f32` once, after it is halved. The host's own logarithm is never used, because
 nothing says which bits it gives. With a `decay` of zero `w * decay` is not added.
 
+## Integer products
+
+`dotInt8`, `dotInt4`, `matvecInt8` and `matvecInt4` have the same bits on every machine. They are not
+operations of a program, and strict and fast modes do not apply to them.
+
+A sum of products is exact, in whole numbers, whatever its length. Each element of `matvecInt8` and
+`matvecInt4` is then worked in `f64`:
+
+    sum * (scale * inputScale), rounded to f32
+
+The two scales are multiplied first. Both are positive and finite, and so is their product unless it
+rounds to zero, or the call is refused. Nothing here is therefore a NaN. An element is an infinity where
+it is past the largest `f32`. A sum of zero gives `+0`, and a negative sum whose element rounds to zero
+gives `-0`.
+
+With `s` and `i` the scales given, an element is within `0.50001` ulp of `sum * s * i`, where that and
+`s * i` are normal. That says nothing about what quantizing the weights and the input lost.
+
 ## Random fills
 
 A fill has the same bits on every machine. It is not an operation of a program, and strict and fast
