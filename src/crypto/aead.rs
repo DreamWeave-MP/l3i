@@ -4,9 +4,10 @@ use std::cell::Cell;
 
 use zeroize::Zeroizing;
 
-use super::provider::{self, Cipher, CipherKey, KEY_BYTES, NONCE_BYTES};
+use super::provider::{Cipher, CipherKey, KEY_BYTES, NONCE_BYTES};
 use super::{Keys, MODULE, Place, SecretBuffer, bytes, optional_bytes};
 use crate::bind::Call;
+use crate::bytes::crypto::fill_random;
 use crate::convert::{BytesView, NewBuffer};
 use crate::error::{Error, Result};
 use crate::extension::{ExtensionDescriptor, ModuleInstaller, TagPolicy};
@@ -46,9 +47,7 @@ impl Key {
             return Err(Error::runtime(format!("{WHAT}: this key has sealed 2^32 messages, its limit; use a new one")));
         }
         let mut nonce = [0; NONCE_BYTES];
-        if !provider::random(&mut nonce) {
-            return Err(Error::runtime(format!("{WHAT}: the secure random source failed")));
-        }
+        fill_random(&mut nonce, WHAT)?;
         self.sealed.set(self.sealed.get() + 1);
         self.key.seal(nonce, associated, plaintext, &nonce).ok_or_else(|| too_long(WHAT))
     }
@@ -134,9 +133,7 @@ pub(super) fn install(module: &mut ModuleInstaller<'_>, keys: &Keys) -> Result<(
         let cipher = cipher(WHAT, name)?;
         let place = shared.place(call, WHAT)?;
         let mut secret = Zeroizing::new(vec![0; KEY_BYTES]);
-        if !provider::random(&mut secret) {
-            return Err(Error::runtime(format!("{WHAT}: the secure random source failed")));
-        }
+        fill_random(&mut secret, WHAT)?;
         Key::new(WHAT, cipher, secret, place).map(Owned)
     })?;
     let shared = keys.clone();

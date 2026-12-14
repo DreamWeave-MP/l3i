@@ -1,7 +1,6 @@
-//! Secure randomness, keyed digests and signatures (feature `bytes-crypto`), through AWS-LC, the
-//! library `@dream/tls` already links: bytes from its CSPRNG, which the operating system seeds,
-//! HMAC with a verification that compares in constant time, PKCS#1 v1.5 RSA signing, and ECDSA
-//! signing.
+//! Secure randomness, keyed digests and signatures (feature `bytes-crypto`): bytes from the
+//! operating system's CSPRNG, and through AWS-LC, the library `@dream/tls` already links, HMAC with
+//! a verification that compares in constant time, PKCS#1 v1.5 RSA signing, and ECDSA signing.
 //!
 //! These are the primitives protocols need around a transport (a WebSocket mask, a nonce, a
 //! webhook signature, a signed token), not a cryptography library: no ciphers, no key generation,
@@ -30,11 +29,17 @@ unsafe fn bytes<'a>(view: &'a BytesView<'a>) -> &'a [u8] {
     unsafe { view.bytes_unchecked() }
 }
 
-/// `count` bytes from AWS-LC's CSPRNG, which the operating system's random source seeds.
+/// Fills `data` from the operating system's CSPRNG. AWS-LC's own generator also asks the processor
+/// for entropy on every call, which costs microseconds on some Intel ones.
+pub(crate) fn fill_random(data: &mut [u8], what: &str) -> Result<()> {
+    getrandom::fill(data).map_err(|_| Error::runtime(format!("{what}: the operating system's random source failed")))
+}
+
+/// `count` bytes from the operating system's CSPRNG.
 ///
 /// # Errors
 ///
-/// A count past [`MAX_RANDOM_BYTES`], or a generator that has no randomness to give.
+/// A count past [`MAX_RANDOM_BYTES`], or an operating system that has no randomness to give.
 pub fn random(count: usize) -> Result<Vec<u8>> {
     if count > MAX_RANDOM_BYTES {
         return Err(Error::runtime(format!(
@@ -42,7 +47,7 @@ pub fn random(count: usize) -> Result<Vec<u8>> {
         )));
     }
     let mut data = vec![0; count];
-    aws_lc_rs::rand::fill(&mut data).map_err(|_| Error::runtime("bytes.random: the secure random source failed"))?;
+    fill_random(&mut data, "bytes.random")?;
     Ok(data)
 }
 
@@ -169,7 +174,7 @@ pub(crate) fn describe(module: &mut ModuleDecl) {
             random(count).map(NewBuffer)
         })
         .signature("(count: number) -> buffer")
-        .doc("count bytes (at most 65536) from a CSPRNG the operating system seeds, for keys, nonces and masks.")
+        .doc("count bytes (at most 65536) from the operating system's CSPRNG, for keys, nonces and masks.")
         .function("hmac", |data: BytesView<'_>, key: BytesView<'_>, name: &str| -> Result<NewBuffer> {
             // SAFETY: HMAC reads both views and calls nothing.
             sign(unsafe { bytes(&data) }, unsafe { bytes(&key) }, name).map(NewBuffer)

@@ -24,11 +24,6 @@ pub(super) const KEY_BYTES: usize = 32;
 const RSA_SIGNING_BITS: usize = 3072;
 const RSA_VERIFYING_BITS: usize = 2048;
 
-/// Fills `bytes` from AWS-LC's CSPRNG; whether it could.
-pub(super) fn random(bytes: &mut [u8]) -> bool {
-    aws_lc_rs::rand::fill(bytes).is_ok()
-}
-
 /// An authenticated cipher.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Cipher {

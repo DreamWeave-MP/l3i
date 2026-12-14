@@ -699,7 +699,7 @@ the state intact, so a running digest can be read at any point.
 
 ### Randomness, HMAC and signatures (`bytes-crypto`)
 
-`random(count)` returns `count` bytes (at most 65536 a call) from a CSPRNG the operating system seeds,
+`random(count)` returns `count` bytes (at most 65536 a call) from the operating system's CSPRNG,
 for keys, nonces and WebSocket masks; `math.random` is none of those. `hmac(data, key, algorithm)`
 returns the raw HMAC of `data` under `key` with `sha1`, `sha256`, `sha384` or `sha512`, and
 `hmacVerify(data, key, algorithm, tag)` says whether `tag` is that HMAC, comparing in constant
@@ -730,8 +730,8 @@ on the other curve, an RSA key, or anything else is refused the way `rsaSign` re
 local signature = bytes.ecdsaSign(header .. '.' .. claims, ecPrivateKeyPem, 'sha256')
 ```
 
-All of it is AWS-LC, the library `tls` already builds. A key arrives here as bytes the caller already
-holds, and leaves with the call. Encryption, key generation and checking signatures are in
+Signing and HMAC are AWS-LC, the library `tls` already builds. A key arrives here as bytes the
+caller already holds, and leaves with the call. Encryption, key generation and checking signatures are in
 [`@dream/crypto`](#dream-crypto), which keeps keys as handles.
 
 ### Text (`bytes-text`)
@@ -2742,6 +2742,23 @@ another system. The secret must already be hard to guess, so a password is no us
 local toServer = crypto.hkdf(secret, { algorithm = 'aes-256-gcm', info = 'chat v1 client to server', salt = salt })
 local toClient = crypto.hkdf(secret, { algorithm = 'aes-256-gcm', info = 'chat v1 server to client', salt = salt })
 ```
+
+### Cost
+
+Measured from Luau on an i7-10870H, one thread:
+
+| | `seal` | `open` |
+|---|---:|---:|
+| `aes-256-gcm`, 64 B | 0.32 µs | 0.27 µs |
+| `chacha20-poly1305`, 64 B | 0.36 µs | 0.32 µs |
+| `aes-256-gcm`, 1 MiB | 489 µs | 646 µs |
+| `chacha20-poly1305`, 1 MiB | 654 µs | 751 µs |
+
+| | Generate | `sign` | `verify` |
+|---|---:|---:|---:|
+| `ml-dsa-87` | 61 µs | 126 µs | 58 µs |
+| `ecdsa-p384` | 43 µs | 74 µs | 164 µs |
+| `rsa-3072` | varies, up to seconds | 1346 µs | 28 µs |
 
 ### Not here
 

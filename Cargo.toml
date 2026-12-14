@@ -119,6 +119,8 @@ zeroize = { version = "1.8", optional = true }
 # `bytes-crypto`: random bytes, HMAC, RSA and ECDSA signing through AWS-LC, the library `tls`
 # already builds. `prebuilt-nasm` spares x86-64 Windows hosts an assembler, as rustls does.
 aws-lc-rs = { version = "1.20", optional = true, default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+# `bytes.random` reads the operating system's random source directly.
+getrandom = { version = "0.4", optional = true, default-features = false }
 # `@dream/audio` (feature `audio`): MPEG audio through nanomp3 (a safe port of minimp3) and Vorbis
 # through lewton's packet decoder, without its own Ogg reader. Opus is libopus itself, built by
 # build.rs from the `opus` submodule (BSD-3-Clause), and the Ogg framing is l3i's.
@@ -193,7 +195,7 @@ bytes-codecs = ["bytes", "dep:miniz_oxide", "dep:lz4_flex", "dep:ruzstd", "dep:l
 bytes-digests = ["bytes", "dep:crc32fast", "dep:adler2", "dep:xxhash-rust", "dep:md-5", "dep:sha1", "dep:sha2", "dep:blake3"]
 # Secure random bytes, HMAC with constant-time verification, PKCS#1 v1.5 RSA and ECDSA signing,
 # through AWS-LC (as `tls` links it), with zeroize for decoded key bytes.
-bytes-crypto = ["bytes", "dep:aws-lc-rs", "dep:zeroize"]
+bytes-crypto = ["bytes", "dep:aws-lc-rs", "dep:getrandom", "dep:zeroize"]
 # The `@dream/crypto` extension (`crypto`): authenticated encryption, signatures and HKDF through
 # AWS-LC, with keys as handles. `ring-io` is how aws-lc-rs shows an RSA key's modulus, whose size
 # decides whether the key is accepted.
