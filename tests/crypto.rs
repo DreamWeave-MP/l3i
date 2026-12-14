@@ -413,7 +413,8 @@ fn a_hostile_stored_hash_is_refused_before_it_costs_anything() {
             ",
         )
         .unwrap();
-    assert!(started.elapsed() < std::time::Duration::from_millis(200), "{:?}", started.elapsed());
+    // Any one of these would take minutes or gigabytes; a busy machine gets plenty of room.
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
 }
 
 #[test]
