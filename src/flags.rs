@@ -163,6 +163,9 @@ pub const LUAU_ANALYSIS_FLAGS: &[&str] = &[
     "LuauExportAnnotationBinding",
     // An export initialized by a call has the type the call returns, where it used to have none.
     "LuauExportTypecheckTypepacks",
+    // `function Library.f(...)` is checked against the type `Library` declares for `f`, where a
+    // mismatch used to pass.
+    "LuauCheckFunctionStatementTypes",
 ];
 
 static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();

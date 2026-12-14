@@ -237,6 +237,17 @@ mod checker {
         assert!(found.iter().any(|(line, text)| *line == 1 && text.contains("number")), "{found:?}");
     }
 
+    /// `LuauCheckFunctionStatementTypes`: the function could have any type at all.
+    #[test]
+    fn a_function_statement_has_to_match_the_field_it_fills() {
+        let found = errors(&[(
+            "main",
+            "local Library: { isnan: (number) -> number } = {} :: any\nfunction Library.isnan(s: string): boolean return s == 'NaN' end\nprint(Library)\n",
+        )]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].0 == 1 && found[0].1.contains("(number) -> number"), "{found:?}");
+    }
+
     /// `LuauDeclarationFixCrashOnBadUnicode`: the parser compared names it did not have.
     #[test]
     fn bad_unicode_in_a_declaration_is_an_error() {
