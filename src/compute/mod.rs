@@ -28,6 +28,7 @@ pub mod math;
 #[cfg(target_arch = "x86_64")]
 mod narrow;
 pub mod program;
+pub mod random;
 #[cfg(feature = "compute-testing")]
 pub mod reference;
 pub mod storage;
