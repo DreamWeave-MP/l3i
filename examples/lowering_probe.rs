@@ -7,7 +7,10 @@
 //! systemd-run --user --scope -p MemoryMax=4G target/release/examples/lowering_probe diff BASE HEAD 20000
 //! systemd-run --user --scope -p MemoryMax=4G target/release/examples/lowering_probe time BASE HEAD 20
 //! systemd-run --user --scope -p MemoryMax=4G target/release/examples/lowering_probe run BASE HEAD 20
+//! systemd-run --user --scope -p MemoryMax=4G target/release/examples/lowering_probe native BASE HEAD 20
 //! ```
+//!
+//! `native` runs what `run` does as native code, and takes builds with `--features jit`.
 //!
 //! `BASE` and `HEAD` are commands, so a wasm build is `"node probe.js"`; the comparing one is always
 //! native. Cap the memory: before the bound of `benches/wasm-stack.md`, nested slices doubled what
@@ -28,7 +31,8 @@ use std::process::{Command, ExitCode};
 use std::time::Instant;
 
 use l3i::Runtime;
-use l3i::source::{CompileOptions, LoweringMode, compile, lowering_snapshot};
+use l3i::source::{CompileOptions, LoadScope, LoweringMode, compile, lowering_snapshot};
+use l3i::value::Function;
 
 const MODES: [(LoweringMode, &str); 4] = [
     (LoweringMode::Compile, "compile"),
@@ -369,18 +373,38 @@ fn one(action: &str, rest: &[String]) {
                 println!("{name}, compiled\t{:016x}\t{time}", digest(&source));
             }
         }
-        "runs" => {
-            let runtime = Runtime::new().unwrap();
+        "runs" | "natives" => {
+            let (runtime, directive) = if action == "runs" { (Runtime::new().unwrap(), "") } else { native() };
+            runtime.sandbox_luau().unwrap(); // As scripts run: native code takes the fast calls then.
             for (name, source) in programs().into_iter().filter(|(name, _)| name.contains(&rest[0])) {
-                let function = runtime.load_function(&source).unwrap();
+                // Not `load_function`, whose chunk is never native.
+                let chunk = runtime
+                    .stack()
+                    .load_source("=probe", &format!("{directive}{source}"), &runtime.compile_options())
+                    .unwrap();
+                let function = chunk.invoke::<Function, _>(&runtime.stack(), ()).unwrap();
                 let stack = runtime.stack();
                 let call = || function.invoke::<f64, _>(&stack, ()).unwrap();
                 let (result, time) = (call(), least(|| _ = black_box(call())));
                 println!("{name} = {result}\t{:016x}\t{time}", digest(&source));
             }
         }
-        _ => panic!("diff, time or run, and two commands"),
+        _ => panic!("diff, time, run or native, and two commands"),
     }
+}
+
+/// A runtime that compiles what asks for it to native code, and how a chunk asks.
+#[cfg(feature = "jit")]
+fn native() -> (Runtime, &'static str) {
+    let options = l3i::native_code::NativeCodeOptions::default();
+    let runtime = Runtime::builder().native_code(options).build().unwrap();
+    assert!(runtime.native_code().unwrap().is_available(), "no native code here");
+    (runtime, "--!native\n")
+}
+
+#[cfg(not(feature = "jit"))]
+fn native() -> (Runtime, &'static str) {
+    panic!("native code takes a build with --features jit")
 }
 
 fn output(command: &str, arguments: &[&str]) -> Vec<(String, String)> {
@@ -464,8 +488,11 @@ fn main() -> ExitCode {
         ["run", base, head, pairs, ref only @ ..] => {
             paired("runs", base, head, pairs.parse().unwrap(), &only.join(" "));
         }
+        ["native", base, head, pairs, ref only @ ..] => {
+            paired("natives", base, head, pairs.parse().unwrap(), &only.join(" "));
+        }
         [action, ..] => one(action, &arguments[1..]),
-        [] => panic!("diff, time or run, and two commands"),
+        [] => panic!("diff, time, run or native, and two commands"),
     }
     ExitCode::SUCCESS
 }
