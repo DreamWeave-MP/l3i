@@ -166,6 +166,9 @@ pub const LUAU_ANALYSIS_FLAGS: &[&str] = &[
     // A global used in its own first assignment, as `x = setmetatable(x, f())`, is checked, where it
     // failed one of Luau's assertions.
     "LuauFillInUninitializedGlobals",
+    // Luau 0.750: a `for` over a table made by `x = setmetatable(x, {})` is checked, where the checker
+    // overflowed its stack.
+    "LuauIterableMetatableSelfReference",
 ];
 
 static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();

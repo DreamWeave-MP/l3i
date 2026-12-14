@@ -194,4 +194,11 @@ mod checker {
         let found = errors("x = setmetatable(x, f())\n");
         assert!(found.iter().any(|(_, text)| text.contains("Unknown global 'x'")), "{found:?}");
     }
+
+    /// `LuauIterableMetatableSelfReference`: the checker overflowed its stack.
+    #[test]
+    fn a_loop_over_a_table_that_is_its_own_metatable_target_is_checked() {
+        let found = errors("x = setmetatable(x, {})\nfor _ in x do end\n");
+        assert!(found.iter().any(|(_, text)| text.contains("Unknown global 'x'")), "{found:?}");
+    }
 }
