@@ -18,11 +18,10 @@ use super::provider::same;
 
 /// The bytes of ML-KEM-1024's public key and of its ciphertext, which are the same length.
 const LATTICE_BYTES: usize = 1568;
-/// The bytes of ML-KEM-1024's private key (FIPS 203's `dk`), which holds the public key and its
-/// SHA3-256 digest from these offsets.
+/// The bytes of ML-KEM-1024's private key (FIPS 203's `dk`), which holds the public key from this
+/// offset, then its digest.
 const LATTICE_PRIVATE_BYTES: usize = 3168;
 const LATTICE_PUBLIC_AT: usize = 1536;
-const LATTICE_DIGEST_AT: usize = LATTICE_PUBLIC_AT + LATTICE_BYTES;
 /// The bytes of an uncompressed P-384 point, and of a scalar.
 const POINT_BYTES: usize = 97;
 const SCALAR_BYTES: usize = 48;
@@ -49,7 +48,8 @@ fn point(key: &PrivateKey) -> Option<[u8; POINT_BYTES]> {
     point.as_ref().try_into().ok()
 }
 
-/// ECDH, refusing anything but a point on the curve in the uncompressed form the draft uses.
+/// ECDH, or `None` for anything but a point on the curve in the uncompressed form the draft uses.
+/// AWS-LC checks the curve, but also takes X9.62's hybrid form, which is as long.
 fn agree(key: &PrivateKey, point: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
     if point.first() != Some(&4) {
         return None;
@@ -112,12 +112,7 @@ impl KeyPair {
             return None;
         }
         let (lattice, scalar) = bytes.split_at(LATTICE_PRIVATE_BYTES);
-        let encapsulation = &lattice[LATTICE_PUBLIC_AT..LATTICE_DIGEST_AT];
-        let expected = &lattice[LATTICE_DIGEST_AT..LATTICE_DIGEST_AT + SHA3_256.output_len()];
-        // FIPS 203, 7.3: the check a stored key needs before it is used.
-        if !same(digest::digest(&SHA3_256, encapsulation).as_ref(), expected) {
-            return None;
-        }
+        let encapsulation = &lattice[LATTICE_PUBLIC_AT..LATTICE_PUBLIC_AT + LATTICE_BYTES];
         let curve = PrivateKey::from_private_key(&ECDH_P384, scalar).ok()?;
         let mut public = [0; PUBLIC_BYTES];
         public[..LATTICE_BYTES].copy_from_slice(encapsulation);
@@ -125,6 +120,7 @@ impl KeyPair {
         let pair =
             KeyPair { lattice: DecapsulationKey::new(&ML_KEM_1024, lattice).ok()?, curve, public: PublicKey(public) };
         // ML-KEM answers a wrong key with a wrong secret, so a damaged one only shows by trying it.
+        // Decapsulating also checks the public key's digest (FIPS 203, 7.3).
         let (message, secret) = pair.public.encapsulate()?;
         same(&pair.decapsulate(&message)?, &secret).then_some(pair)
     }
@@ -208,6 +204,10 @@ mod tests {
             // A changed point is off the curve, and is refused rather than multiplied.
             assert!(at < LATTICE_BYTES || pair.decapsulate(&altered).is_none(), "byte {at}");
         }
+        // X9.62's hybrid form: the same point and length under another first byte.
+        let mut hybrid = message.clone();
+        hybrid[LATTICE_BYTES] = 6 + (message[PUBLIC_BYTES - 1] & 1);
+        assert!(pair.decapsulate(&hybrid).is_none());
         assert!(pair.decapsulate(&message[..PUBLIC_BYTES - 1]).is_none());
         assert!(pair.decapsulate(&[&message[..], &[0]].concat()).is_none());
         assert!(pair.decapsulate(&[]).is_none());
@@ -218,7 +218,8 @@ mod tests {
         let pair = KeyPair::generate().unwrap();
         let private = pair.export().unwrap();
         // The secret vector, the public key inside, its digest, and the scalar.
-        for at in [0, 700, LATTICE_PUBLIC_AT, LATTICE_DIGEST_AT - 1, LATTICE_DIGEST_AT] {
+        let digest_at = LATTICE_PUBLIC_AT + LATTICE_BYTES;
+        for at in [0, 700, LATTICE_PUBLIC_AT, digest_at - 1, digest_at, digest_at + 31] {
             let mut damaged = private.to_vec();
             damaged[at] ^= 1;
             assert!(KeyPair::import(&damaged).is_none(), "byte {at}");
