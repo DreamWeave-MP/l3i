@@ -1,14 +1,14 @@
 //! What `@dream/process` leaves behind when a process a child started leaves the child's process
-//! group and keeps a pipe: nothing. One test, in a test binary of its own, because it counts this
+//! group and keeps a pipe: nothing. One test, in a child process of its own, because it counts its
 //! process's threads and descriptors and nothing else may be starting any meanwhile.
-
-#![cfg(target_os = "linux")]
 
 use std::time::{Duration, Instant};
 
 use l3i::Runtime;
 use l3i::extension::{RuntimePlan, RuntimePolicy};
 use l3i::process::{ProcessExtension, SPAWN_CAPABILITY};
+
+use crate::passed_in_a_child_process;
 
 /// The sleep every stray process of this test runs, so that all of them can be found and ended.
 const STRAY: &str = "31.4159";
@@ -49,6 +49,11 @@ impl Drop for Strays {
 
 #[test]
 fn a_descendant_that_left_the_group_holding_a_pipe_costs_no_thread_and_no_descriptor() {
+    if passed_in_a_child_process(
+        "process_leaks::a_descendant_that_left_the_group_holding_a_pipe_costs_no_thread_and_no_descriptor",
+    ) {
+        return;
+    }
     if std::process::Command::new("setsid").arg("true").status().map_or(true, |status| !status.success()) {
         eprintln!("skipped: no setsid to make a process leave its group");
         return;

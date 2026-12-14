@@ -13,6 +13,8 @@ use l3i::thread::Resume;
 use l3i::userdata::{Owned, Userdata, tagged};
 use l3i::value::Table;
 
+use crate::passed_in_a_child_process;
+
 #[test]
 fn gc_controls_and_counters() {
     let runtime = Runtime::new().unwrap();
@@ -497,23 +499,8 @@ fn buffer_cage_reclaims_pages_across_allocation_cycles() {
     assert_eq!(allocations, frees, "all cage allocations must be freed when the VM closes");
 }
 
-/// The first runtime of a process decides whether it has coroutine finalizers, and this binary's
-/// other tests build runtimes without them. A scenario that needs them runs alone in a child
-/// process of the binary. True in the parent, once the child has passed; false in the child.
-fn passed_in_a_child_process(name: &str) -> bool {
-    if std::env::var_os("L3I_FINALIZER_CHILD").is_some() {
-        return false;
-    }
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--test-threads=1", "--nocapture"])
-        .env("L3I_FINALIZER_CHILD", "1")
-        .output()
-        .unwrap();
-    let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    assert!(output.status.success(), "{stdout}{stderr}");
-    assert!(stdout.contains("1 passed"), "the child ran the scenario: {stdout}");
-    true
-}
+// The first runtime of a process decides whether it has coroutine finalizers, and this binary's
+// other tests build runtimes without them: a scenario that needs them runs in a process of its own.
 
 #[test]
 fn coroutine_finalizers_are_refused_unless_the_first_runtime_chose_them() {
