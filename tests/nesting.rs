@@ -330,3 +330,59 @@ fn a_shared_loop_raises_where_one_of_its_own_would() {
         }
     }
 }
+
+#[test]
+fn line_breaks_do_not_change_what_a_body_compiles_to() {
+    use l3i::source::{CompileOptions, compile};
+    // A slice's body is written twice, and what its second copy calls is given its own line back:
+    // not at the cost of a fast call, an inlined function or a type that native code goes by.
+    // Every function begins on the first line, which is the only one the bytecode then holds.
+    let source = "local xs, floor = table.create(10, 1), math.floor \
+        local function typed(x: number): vector for i = 1, 2 do x += i end return vector.create(x, x, x) end \
+        local function small(x) return x + 1 end \
+        local held = function(x) for i = 1, 2 do x += i end return x end \
+        return function(given) return sum[for x in xs[1:10]
+            if x > 0 =>
+            (typed(x) * 2 + typed(x)).x +
+            small(x) + small(small(x)) +
+            floor(x) + math.floor(x) +
+            held(x) + given(x) +
+            (typed(x) * 3).y]
+        end";
+    for optimization_level in 0..3 {
+        let options =
+            CompileOptions { optimization_level, debug_level: 0, type_info_level: 1, ..CompileOptions::default() };
+        let code = |source: &str| compile(source, &options).unwrap();
+        assert!(code(source) == code(&source.replace('\n', " ")), "-O{optimization_level}");
+    }
+}
+
+#[test]
+fn a_call_in_a_loop_for_buffers_raises_at_its_own_line() {
+    // The second copy of a body, where Luau would give a call the line of an earlier copy's last
+    // read of what it calls. `error` raises at its caller's line, and Luau inlines nothing variadic.
+    let raised = |declared: &str| {
+        let source = format!(
+            "local M = {{check = function(...) error('no', 2) end}} {declared}
+            return function() return sum[for x in buffer.fromstring('\\1')[1:1] =>
+                check(x) +
+                x +
+                (if x > 1 then check(x) else 1)]
+            end"
+        );
+        let runtime = Runtime::new().unwrap();
+        let function = runtime.load_function(&source).unwrap();
+        function.invoke::<f64, _>(&runtime.stack(), ()).unwrap_err().to_string()
+    };
+    for declared in [
+        "local check = M.check",
+        "local check = function(x) return M.check(x) end check = M.check",
+        "local {check} = M",
+        "local N = M local check = N.check",
+        "local N = M or math local check = N.check",
+        "local function check(...) error('no', 2) end",
+    ] {
+        let error = raised(declared);
+        assert!(error.contains(":3: no"), "{declared}: {error}");
+    }
+}
