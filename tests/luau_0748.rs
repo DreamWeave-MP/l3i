@@ -217,6 +217,16 @@ mod checker {
         assert!(found[0].0 == 3 && found[0].1.contains("number") && found[0].1.contains("string"), "{found:?}");
     }
 
+    /// `LuauExportAnnotationBinding`: an export had its initializer's type, not the one written.
+    #[test]
+    fn an_export_has_the_type_it_is_annotated_with() {
+        let found = errors(&[
+            ("values", "export local value: string | number = 1"),
+            ("main", "local values = require('./values')\nlocal n: number = values.value\nprint(n)\n"),
+        ]);
+        assert!(found.iter().any(|(line, text)| *line == 1 && text.contains("string")), "{found:?}");
+    }
+
     /// `LuauDeclarationFixCrashOnBadUnicode`: the parser compared names it did not have.
     #[test]
     fn bad_unicode_in_a_declaration_is_an_error() {

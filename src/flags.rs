@@ -158,6 +158,9 @@ pub const LUAU_ANALYSIS_FLAGS: &[&str] = &[
     // Types the `if local` binding the parser flag lets through; without it the checker stops on an
     // internal error at the first one.
     "LuauExperimentalIfLocalAnalysis",
+    // An export has the type written on it in the modules that require it, where it used to have
+    // its initializer's.
+    "LuauExportAnnotationBinding",
 ];
 
 static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
