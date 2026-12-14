@@ -119,3 +119,27 @@ fn a_group_in_type_arguments_includes_its_parentheses() {
     "#;
     assert_eq!(parser().eval::<String>(source).unwrap(), "TypeGroup 12 18");
 }
+
+/// `LuauCodegenMaterializingInvalidation`: storing one value can settle where another is kept, and
+/// the generator went on with the place from before. Luau checks that only in debug builds.
+#[cfg(feature = "jit")]
+#[test]
+fn native_code_tracks_a_value_whose_register_is_overwritten() {
+    use l3i::native_code::{NativeCodeGen, NativeCodeMode, NativeCodeOptions};
+    let runtime =
+        Runtime::builder().native_code(NativeCodeOptions::default().mode(NativeCodeMode::Eager)).build().unwrap();
+    if !runtime.native_code().is_some_and(NativeCodeGen::is_available) {
+        return;
+    }
+    let stack = runtime.stack();
+    let source = r"
+        local function negations()
+            a = not not not a, not (a + {})
+            a = not not not not not not not not not not a, not not not not not not not not not not a
+            a = #b
+        end
+        return tostring(pcall(negations))
+    ";
+    let failed: String = stack.load_source("=negations", source, &optimized()).unwrap().invoke(&stack, ()).unwrap();
+    assert_eq!(failed, "false");
+}

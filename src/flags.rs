@@ -117,6 +117,9 @@ pub const LUAU_CODEGEN_FLAGS: &[&str] = &[
     // registers the call never wrote a type.
     "LuauCodegenExitSyncExpectedTag",
     "LuauCodegenFastcallAnalysisLimit",
+    // Luau 0.750: storing one value can settle where another is kept to be restored from; the
+    // generator looks that up again, where it went on with the place from before.
+    "LuauCodegenMaterializingInvalidation",
 ];
 
 /// The flags defined in Luau's Analysis component, which only the `analysis` feature compiles.
