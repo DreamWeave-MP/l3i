@@ -273,6 +273,9 @@ fn computing(shape: (usize, usize), domain: &std::sync::Arc<Domain>) -> Vec<(&'s
     let (x, y) = (slot(0, shape, domain), slot(1, shape, domain));
     let constant = |value: f32| Expr::constant(value, domain.clone()).unwrap();
     let turned = slot(1, shape, domain).transpose().unwrap();
+    // Row 0, for each row: a finite `y` times zero.
+    let numbers = y.scale(0.0).unwrap().sum_rows().unwrap();
+    let (sum, product) = (x.add(&y).unwrap(), x.mul(&y).unwrap());
     let mut graphs = vec![
         ("add", x.add(&y).unwrap()),
         ("add, NaN second", y.add(&x).unwrap()),
@@ -288,6 +291,13 @@ fn computing(shape: (usize, usize), domain: &std::sync::Arc<Domain>) -> Vec<(&'s
         ("logSumExpRows", x.reduce(Reduce::LogSumExp).unwrap()),
         ("topRows", x.reduce(Reduce::Top(cols.min(3))).unwrap()),
         ("transposed topRows", x.reduce(Reduce::Top(cols)).unwrap().transpose().unwrap()),
+        // Rows moved after computing them, and added.
+        ("a slice of a sum", sum.slice_rows(rows - 1, 1).unwrap()),
+        ("a sum over a product", sum.concat_rows(&product).unwrap()),
+        ("rows gathered from a sum", sum.gather(&numbers).unwrap()),
+        ("moved three times", sum.gather(&numbers).unwrap().concat_rows(&sum).unwrap().transpose().unwrap()),
+        ("scatterAdd", x.scatter_add(&numbers, 1).unwrap()),
+        ("scatterAdd, then sliced", x.scatter_add(&numbers, 1).unwrap().slice_rows(0, 1).unwrap()),
         ("softmax", x.softmax().unwrap()),
         ("rmsNorm", x.normalize(1e-5, false).unwrap()),
         ("layerNorm", x.normalize(1e-5, true).unwrap()),
@@ -416,6 +426,17 @@ fn operations_that_move_elements_keep_every_bit() {
         let transpose = x.transpose().unwrap();
         conforms_in_both_modes(&transpose, &[(&input, (rows, cols))], &turned, "transpose");
         conforms_in_both_modes(&transpose.transpose().unwrap(), &[(&input, (rows, cols))], &input, "twice");
+        // Whole rows, the last first.
+        let given: [Input<'_>; 1] = [(&input, (rows, cols))];
+        let last = &input[(rows - 1) * cols..];
+        let sliced = x.slice_rows(rows - 1, 1).unwrap();
+        conforms_in_both_modes(&sliced, &given, last, "sliceRows");
+        let stacked = sliced.concat_rows(&x).unwrap();
+        conforms_in_both_modes(&stacked, &given, &[last, &input].concat(), "concatRows");
+        let numbers = [((rows - 1) as f32).to_bits(), 1 << 31];
+        let gathered = x.gather(&slot(1, (2, 1), &domain)).unwrap();
+        let expected = [last, &input[..cols]].concat();
+        conforms_in_both_modes(&gathered, &[(&input, (rows, cols)), (&numbers, (2, 1))], &expected, "gather");
     }
     // A view is one too.
     let budget = Budget::new(1 << 16);
@@ -970,4 +991,46 @@ fn row_reductions_choose_and_round_as_the_page_says() {
             conforms_in_both_modes(&expr, &[(&row.repeat(rows), (rows, row.len()))], &expected.repeat(rows), &label);
         }
     }
+}
+
+/// Updates are added from `+0` in their own order, and a row none names is `+0`.
+#[test]
+fn scattered_rows_are_added_in_the_order_of_the_updates() {
+    const MINUS: u32 = 1 << 31;
+    const BIG: u32 = 0x4b80_0000;
+    const LESS: u32 = 0xcb80_0000;
+    let domain = domain();
+    // 2^24, 1, 1 and -2^24 add to 0 in this order and to 2 with the last one second. The second column
+    // is one update of -0, which +0 takes in, and the third a NaN with a payload.
+    let updates = [
+        BIG,
+        0,
+        0, //
+        ONE,
+        MINUS,
+        0xffc1_2345, //
+        ONE,
+        0,
+        0, //
+        LESS,
+        0,
+        0, //
+        BIG,
+        MINUS,
+        0, //
+        LESS,
+        MINUS,
+        0, //
+        ONE,
+        MINUS,
+        0, //
+        ONE,
+        MINUS,
+        1,
+    ];
+    let numbers = [0, 0, 0, 0, ONE, ONE, ONE, ONE];
+    let expected = [0, 0, NAN, 0x4000_0000, 0, 1, 0, 0, 0];
+    let inputs: [Input<'_>; 2] = [(&updates, (8, 3)), (&numbers, (8, 1))];
+    let expr = slot(0, (8, 3), &domain).scatter_add(&slot(1, (8, 1), &domain), 3).unwrap();
+    conforms_in_both_modes(&expr, &inputs, &expected, "scatterAdd");
 }

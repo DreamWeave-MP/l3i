@@ -11,7 +11,7 @@ use crate::compute::kernels::How;
 use crate::compute::kernels::{self, CHUNK, Element, Isa, Read, Rows, Source};
 use crate::compute::storage::{Aligned, Unwritten};
 use crate::compute::storage::{Allocation, PreparedSide, ShapeKey};
-use crate::compute::{Budget, Executor, Shape, Tensor, View, error, math, reduction};
+use crate::compute::{Budget, Executor, Shape, Tensor, View, error, gather, math, reduction};
 use std::fmt::Write;
 use std::sync::{Arc, Mutex};
 
@@ -179,11 +179,60 @@ enum RowMap {
 #[derive(Debug)]
 enum Work {
     Elementwise(Elementwise),
-    SumRows { source: Value, shape: Shape, columns: usize },
-    Reduce { source: Value, shape: Shape, operation: Reduce, columns: usize },
-    RowMap { source: Value, shape: Shape, operation: RowMap },
-    Transpose { source: Value, shape: Shape },
-    MatMul { a: Value, b: Value, shape: Shape, inner: usize },
+    SumRows {
+        source: Value,
+        shape: Shape,
+        columns: usize,
+    },
+    Reduce {
+        source: Value,
+        shape: Shape,
+        operation: Reduce,
+        columns: usize,
+    },
+    RowMap {
+        source: Value,
+        shape: Shape,
+        operation: RowMap,
+    },
+    Transpose {
+        source: Value,
+        shape: Shape,
+    },
+    MatMul {
+        a: Value,
+        b: Value,
+        shape: Shape,
+        inner: usize,
+    },
+    /// `rows` is how many the table has.
+    Gather {
+        table: Value,
+        indices: Value,
+        shape: Shape,
+        rows: usize,
+    },
+    /// `count` is how many updates there are.
+    Scatter {
+        updates: Value,
+        indices: Value,
+        shape: Shape,
+        count: usize,
+    },
+    /// `over` is how many rows `above` has.
+    Stack {
+        above: Value,
+        below: Value,
+        shape: Shape,
+        over: usize,
+    },
+    /// `first` is the source's row that is this one's first, and `from` how many the source has.
+    Slice {
+        source: Value,
+        shape: Shape,
+        first: usize,
+        from: usize,
+    },
 }
 impl Work {
     fn shape(&self) -> Shape {
@@ -193,6 +242,10 @@ impl Work {
             | Self::SumRows { shape, .. }
             | Self::Reduce { shape, .. }
             | Self::Transpose { shape, .. }
+            | Self::Gather { shape, .. }
+            | Self::Scatter { shape, .. }
+            | Self::Stack { shape, .. }
+            | Self::Slice { shape, .. }
             | Self::MatMul { shape, .. } => *shape,
         }
     }
@@ -209,10 +262,14 @@ impl Work {
             Self::RowMap { source, .. }
             | Self::SumRows { source, .. }
             | Self::Reduce { source, .. }
+            | Self::Slice { source, .. }
             | Self::Transpose { source, .. } => {
                 read(*source);
             }
-            Self::MatMul { a, b, .. } => {
+            Self::MatMul { a, b, .. }
+            | Self::Gather { table: a, indices: b, .. }
+            | Self::Scatter { updates: a, indices: b, .. }
+            | Self::Stack { above: a, below: b, .. } => {
                 read(*a);
                 read(*b);
             }
@@ -466,12 +523,30 @@ struct Link {
     held: [bool; TILE_SOURCES],
     to: Option<usize>,
 }
+/// A stage that takes rows or elements from where they lie, and computes at most their sums.
+#[derive(Debug)]
+enum Moved {
+    /// The rows that `count` indices name of a table of `rows` rows of `cols` columns.
+    Gather { table: Place, indices: Place, count: usize, rows: usize, cols: usize },
+    /// `count` updates of `cols` columns added to the rows their indices name, of `rows`, with any NaN in the
+    /// sums the one NaN if `settles`.
+    Scatter { updates: Place, indices: Place, count: usize, rows: usize, cols: usize, settles: bool },
+    /// `split` bytes of `above` and then the rest from `below`.
+    Stacked { above: Place, below: Place, split: usize },
+    /// The source's `all` bytes from `skip` on, as many as the stage's result has.
+    Part { source: Place, skip: usize, all: usize },
+}
 /// What one stage of a small program does.
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)] // A few to a program, read in order on every run, which a box would scatter.
 enum Does {
     /// A product, with `bias` added to each of its rows if there is one.
-    Product { a: Place, b: Place, bias: Option<Place>, product: kernels::Product },
+    Product {
+        a: Place,
+        b: Place,
+        bias: Option<Place>,
+        product: kernels::Product,
+    },
     /// Each of `links` in turn over `chunk` elements at a time, after `tiled` is laid out.
     Loop {
         links: Vec<Link>,
@@ -481,9 +556,17 @@ enum Does {
         settles: bool,
     },
     /// Each row of the source summed or reduced, or mapped with scratch at `at` in the arena.
-    Rows { source: Place, rows: reduction::Rows, at: usize },
+    Rows {
+        source: Place,
+        rows: reduction::Rows,
+        at: usize,
+    },
+    Moved(Moved),
     /// The source's rows as the columns of `shape`.
-    Turned { source: Place, shape: Shape },
+    Turned {
+        source: Place,
+        shape: Shape,
+    },
 }
 /// One stage of a small program: what it does, into `bytes` of the arena at `to`, or of the output.
 #[derive(Debug)]
@@ -500,7 +583,7 @@ impl Staged {
             && match &self.does {
                 Does::Product { a, b, bias, .. } => [a, b].into_iter().chain(bias).all(from_input),
                 Does::Rows { source, rows, .. } => from_input(source) && rows.room() == 0,
-                Does::Loop { .. } | Does::Turned { .. } => false,
+                Does::Loop { .. } | Does::Turned { .. } | Does::Moved(_) => false,
             }
     }
 }
@@ -679,6 +762,29 @@ impl Small {
                     let source = reading(place(*source)?, rows * cols * 4);
                     Does::Rows { source, rows: reduction::Rows::reduced(*operation, rows, cols, isa), at: 0 }
                 }
+                Work::Gather { table, indices, shape, rows } => {
+                    let (count, cols) = shape.dims();
+                    let table = reading(place(*table)?, rows * cols * 4);
+                    let indices = reading(place(*indices)?, count * 4);
+                    Does::Moved(Moved::Gather { table, indices, count, rows: *rows, cols })
+                }
+                Work::Scatter { updates, indices, shape, count } => {
+                    let (rows, cols) = shape.dims();
+                    let updates = reading(place(*updates)?, count * cols * 4);
+                    let indices = reading(place(*indices)?, count * 4);
+                    let settles = stage.settles;
+                    Does::Moved(Moved::Scatter { updates, indices, count: *count, rows, cols, settles })
+                }
+                Work::Stack { above, below, over, .. } => {
+                    let split = over * shape_of(*above).dims().1 * 4;
+                    let above = reading(place(*above)?, split);
+                    Does::Moved(Moved::Stacked { above, below: reading(place(*below)?, bytes - split), split })
+                }
+                Work::Slice { source, shape, first, from } => {
+                    let row = shape.dims().1 * 4;
+                    let all = from * row;
+                    Does::Moved(Moved::Part { source: reading(place(*source)?, all), skip: first * row, all })
+                }
                 Work::RowMap { source, shape, operation } => {
                     let (rows, cols) = shape.dims();
                     let rows = match *operation {
@@ -840,15 +946,15 @@ impl Small {
     unsafe fn run_from(&self, head: impl Fn(usize) -> *const Element, out: &mut [u8], budget: &Budget) -> Result<()> {
         let charged = charge(budget, self.peak)?;
         let out: *mut Element = out.as_mut_ptr().cast();
-        if self.alone {
+        let ran = if self.alone {
             // SAFETY: the caller's, for a program that has no arena.
-            unsafe { Self::step(&self.steps[0], &head, out, std::ptr::NonNull::dangling().as_ptr()) };
+            unsafe { Self::step(&self.steps[0], &head, out, std::ptr::NonNull::dangling().as_ptr()) }
         } else {
             // SAFETY: the caller's.
-            unsafe { self.roomy(head, out) };
-        }
+            unsafe { self.roomy(head, out) }
+        };
         drop(charged);
-        Ok(())
+        ran
     }
     /// [`Self::stages`] with an arena, apart for the stages that need none not to save the registers it takes.
     ///
@@ -856,12 +962,13 @@ impl Small {
     ///
     /// [`Self::run_from`]'s, and `out` is valid for writing the output.
     #[inline(never)]
-    unsafe fn roomy(&self, head: impl Fn(usize) -> *const Element, out: *mut Element) {
+    unsafe fn roomy(&self, head: impl Fn(usize) -> *const Element, out: *mut Element) -> Result<()> {
         // SAFETY: the caller's, and `with_room` gives what it was asked for.
-        kernels::with_room(self.arena, |arena| unsafe { self.stages(head, out, arena) });
+        kernels::with_room(self.arena, |arena| unsafe { self.stages(head, out, arena) })
     }
 
-    /// Every stage in turn into `out`, its temporaries in `arena`.
+    /// Every stage in turn into `out`, its temporaries in `arena`. Only the last writes `out`, so a stage that
+    /// refuses its data, a row number that names no row, leaves `out` as it was.
     ///
     /// Every place a stage reads or writes was laid out by `of`, which kept the stages only after checking,
     /// stage by stage, that each range of the arena is inside it and that none a stage writes (its result,
@@ -873,7 +980,7 @@ impl Small {
     /// [`Self::run_from`]'s, `out` is valid for writing the output and `arena` for `self.arena` bytes from a
     /// cache line on.
     #[inline(always)]
-    unsafe fn stages(&self, head: impl Fn(usize) -> *const Element, out: *mut Element, arena: *mut u8) {
+    unsafe fn stages(&self, head: impl Fn(usize) -> *const Element, out: *mut Element, arena: *mut u8) -> Result<()> {
         for step in &self.steps {
             // SAFETY: the caller's, and the result's place in the arena as laid out.
             unsafe {
@@ -883,9 +990,10 @@ impl Small {
                 if step.to.is_some() && !matches!(step.does, Does::Loop { .. }) {
                     target.write_bytes(0, step.bytes / 4);
                 }
-                Self::step(step, &head, target, arena);
+                Self::step(step, &head, target, arena)?;
             }
         }
+        Ok(())
     }
     /// One of [`Self::stages`], into `target`.
     ///
@@ -893,7 +1001,12 @@ impl Small {
     ///
     /// [`Self::stages`]'s, and `target` is where `step` goes.
     #[inline(always)]
-    unsafe fn step(step: &Staged, head: &impl Fn(usize) -> *const Element, target: *mut Element, arena: *mut u8) {
+    unsafe fn step(
+        step: &Staged,
+        head: &impl Fn(usize) -> *const Element,
+        target: *mut Element,
+        arena: *mut u8,
+    ) -> Result<()> {
         // SAFETY: the caller's, as laid out.
         let room = |at: usize| unsafe { arena.add(at) };
         let from = |place: Place| match place {
@@ -924,7 +1037,52 @@ impl Small {
             }
             // SAFETY: as laid out.
             Does::Turned { source, shape } => unsafe { Self::turn(from(*source), *shape, target, step.bytes) },
+            // SAFETY: as laid out.
+            Does::Moved(moved) => return unsafe { Self::moved(moved, &from, target, step.bytes) },
         }
+        Ok(())
+    }
+    /// `moved` into the `bytes` from `target` on.
+    ///
+    /// # Safety
+    ///
+    /// [`Self::step`]'s, for a stage that does it, and `target` is initialized.
+    #[inline(never)]
+    unsafe fn moved(
+        moved: &Moved,
+        from: &impl Fn(Place) -> *const Element,
+        target: *mut Element,
+        bytes: usize,
+    ) -> Result<()> {
+        // SAFETY: the caller's, for as many bytes as the stage was laid out to read there: no place it reads
+        // shares one with its result.
+        let read = |place: Place, bytes: usize| unsafe { std::slice::from_raw_parts(from(place), bytes / 4) };
+        // SAFETY: the caller's.
+        let target = unsafe { std::slice::from_raw_parts_mut(target, bytes / 4) };
+        match *moved {
+            Moved::Gather { table, indices, count, rows, cols } => {
+                let (table, indices) = (read(table, rows * cols * 4), read(indices, count * 4));
+                let row = |row: usize, out: &mut [Element]| out.copy_from_slice(&table[row * cols..][..cols]);
+                gather::gather(|n| f32::from_le_bytes(indices[n]), count, rows, cols, row, target)?;
+            }
+            Moved::Scatter { updates, indices, count, rows, cols, settles } => {
+                let (updates, indices) = (read(updates, count * cols * 4), read(indices, count * 4));
+                let add = |n: usize, sums: &mut [Element]| gather::add_row(sums, &updates[n * cols..][..cols]);
+                gather::scatter_add(|n| f32::from_le_bytes(indices[n]), count, rows, cols, add, target)?;
+                if settles {
+                    kernels::settle(target);
+                }
+            }
+            Moved::Stacked { above, below, split } => {
+                let (first, second) = target.split_at_mut(split / 4);
+                first.copy_from_slice(read(above, split));
+                second.copy_from_slice(read(below, bytes - split));
+            }
+            Moved::Part { source, skip, all } => {
+                target.copy_from_slice(&read(source, all)[skip / 4..][..bytes / 4]);
+            }
+        }
+        Ok(())
     }
     /// Each of `links` in turn over `chunk` elements at a time, until `target` has its `count`, with any NaN
     /// among those the one NaN if `settles`.
@@ -1525,6 +1683,34 @@ impl Program {
                     shape: steps[id].shape,
                     columns: steps[a].shape.dims().1,
                 }
+            } else if let Instruction::Gather(table, indices) = steps[id].op {
+                Work::Gather {
+                    table: boundary[table].expect("operand materialized"),
+                    indices: boundary[indices].expect("operand materialized"),
+                    shape: steps[id].shape,
+                    rows: steps[table].shape.dims().0,
+                }
+            } else if let Instruction::ScatterAdd(updates, indices) = steps[id].op {
+                Work::Scatter {
+                    updates: boundary[updates].expect("operand materialized"),
+                    indices: boundary[indices].expect("operand materialized"),
+                    shape: steps[id].shape,
+                    count: steps[updates].shape.dims().0,
+                }
+            } else if let Instruction::ConcatRows(above, below) = steps[id].op {
+                Work::Stack {
+                    above: boundary[above].expect("operand materialized"),
+                    below: boundary[below].expect("operand materialized"),
+                    shape: steps[id].shape,
+                    over: steps[above].shape.dims().0,
+                }
+            } else if let Instruction::SliceRows(a, first) = steps[id].op {
+                Work::Slice {
+                    source: boundary[a].expect("operand materialized"),
+                    shape: steps[id].shape,
+                    first,
+                    from: steps[a].shape.dims().0,
+                }
             } else if let Instruction::Reduce(operation, a) = steps[id].op {
                 Work::Reduce {
                     source: boundary[a].expect("operand materialized"),
@@ -1546,11 +1732,11 @@ impl Program {
             temps += 1;
             // Until the stages that read it are known, this says only whether it computes.
             let settles = match &work {
-                Work::Transpose { .. } => false,
+                Work::Transpose { .. } | Work::Gather { .. } | Work::Stack { .. } | Work::Slice { .. } => false,
                 // Its kernels give the one NaN themselves, and never another.
                 Work::RowMap { .. } => false,
                 Work::Elementwise(_) => !matches!(steps[id].op, Instruction::Slot(_)),
-                Work::MatMul { .. } | Work::SumRows { .. } | Work::Reduce { .. } => true,
+                Work::MatMul { .. } | Work::SumRows { .. } | Work::Reduce { .. } | Work::Scatter { .. } => true,
             };
             stages.push(Stage { work, release: Vec::new(), live: false, settles });
         }
@@ -1576,8 +1762,17 @@ impl Program {
         let mut seen = vec![false; stages.len()];
         seen[last] = true;
         for stage in &stages {
-            if let Work::Transpose { source: Value::Temp(t), .. } = stage.work {
-                seen[t as usize] = true;
+            let moved = match stage.work {
+                Work::Transpose { source, .. } | Work::Slice { source, .. } => [Some(source), None],
+                // A gather's numbers are read and never copied.
+                Work::Gather { table, .. } => [Some(table), None],
+                Work::Stack { above, below, .. } => [Some(above), Some(below)],
+                _ => [None; 2],
+            };
+            for value in moved.into_iter().flatten() {
+                if let Value::Temp(t) = value {
+                    seen[t as usize] = true;
+                }
             }
         }
         for (stage, seen) in stages.iter_mut().zip(seen) {
@@ -1601,10 +1796,21 @@ impl Program {
                 }
                 Work::Reduce { shape, columns, .. } => (*shape, *columns),
                 Work::MatMul { shape, inner, .. } => (*shape, *inner),
+                // Each element of the result written once.
+                Work::Gather { shape, .. }
+                | Work::Scatter { shape, .. }
+                | Work::Stack { shape, .. }
+                | Work::Slice { shape, .. } => (*shape, 1),
+            };
+            // Each element of a scatter's updates, added once, beside the result it clears.
+            let also = match &stage.work {
+                Work::Scatter { shape, count, .. } => count.checked_mul(shape.dims().1),
+                _ => Some(0),
             };
             total = shape
                 .elements()?
                 .checked_mul(factor.max(1))
+                .and_then(|n| n.checked_add(also?))
                 .and_then(|n| total.checked_add(n))
                 .filter(|n| *n <= work_limit)
                 .ok_or_else(|| error("graph work budget exceeded"))?;
@@ -1730,6 +1936,18 @@ impl Program {
                 }
                 Work::Reduce { source, shape, operation, .. } => {
                     writeln!(text, "stage {index}: reduce {operation:?} {shape:?} {source:?}").unwrap();
+                }
+                Work::Gather { table, indices, shape, .. } => {
+                    writeln!(text, "stage {index}: gather {shape:?} {table:?} by {indices:?}").unwrap();
+                }
+                Work::Scatter { updates, indices, shape, .. } => {
+                    writeln!(text, "stage {index}: scatter_add {shape:?} {updates:?} by {indices:?}").unwrap();
+                }
+                Work::Stack { above, below, shape, .. } => {
+                    writeln!(text, "stage {index}: concat_rows {shape:?} {above:?} {below:?}").unwrap();
+                }
+                Work::Slice { source, shape, first, .. } => {
+                    writeln!(text, "stage {index}: slice_rows {shape:?} {source:?} from {first}").unwrap();
                 }
                 Work::Transpose { source, shape } => {
                     writeln!(text, "stage {index}: transpose {shape:?} {source:?}").unwrap();
@@ -2013,6 +2231,51 @@ impl Program {
                             *output = (0..*columns).fold(0.0f32, |sum, col| sum + input.at(row, col)).to_le_bytes();
                         }
                     }
+                }
+                Work::Gather { table, indices, shape, rows } => {
+                    let (table, indices) = (view_of(*table), view_of(*indices));
+                    let row = |row: usize, out: &mut [Element]| {
+                        if let Some(elements) = table.row(row) {
+                            out.copy_from_slice(elements);
+                            return;
+                        }
+                        for (col, slot) in out.iter_mut().enumerate() {
+                            *slot = table.at(row, col).to_le_bytes();
+                        }
+                    };
+                    let (gathered, _) = target.as_chunks_mut::<4>();
+                    gather::gather(|n| indices.at(n, 0), shape.dims().0, *rows, shape.dims().1, row, gathered)?;
+                }
+                Work::Scatter { updates, indices, shape, count } => {
+                    let (updates, indices) = (view_of(*updates), view_of(*indices));
+                    let (rows, cols) = shape.dims();
+                    let add = |n: usize, sums: &mut [Element]| {
+                        if let Some(update) = updates.row(n) {
+                            gather::add_row(sums, update);
+                            return;
+                        }
+                        for (col, sum) in sums.iter_mut().enumerate() {
+                            *sum = (f32::from_le_bytes(*sum) + updates.at(n, col)).to_le_bytes();
+                        }
+                    };
+                    let (sums, _) = target.as_chunks_mut::<4>();
+                    gather::scatter_add(|n| indices.at(n, 0), *count, rows, cols, add, sums)?;
+                }
+                Work::Stack { above, below, shape, over } => {
+                    let (first, second) = target.split_at_mut(over * shape.dims().1 * 4);
+                    // A part of no rows has nothing to copy, and its view need address nothing.
+                    for (part, to) in [(view_of(*above), first), (view_of(*below), second)] {
+                        if !to.is_empty() {
+                            Source::bind(part, part.shape).materialize(to);
+                        }
+                    }
+                }
+                Work::Slice { source, shape, first, .. } => {
+                    let input = view_of(*source);
+                    // One row lies at the view's start whatever its row stride says, and is its own first.
+                    let skipped = if input.shape.dims().0 == 1 { 0 } else { first * input.strides[0] };
+                    let part = View::lying(input.bytes, *shape, input.offset + skipped, input.strides);
+                    Source::bind(part, *shape).materialize(target);
                 }
                 Work::Reduce { source, operation, columns, .. } => {
                     let input = view_of(*source);
@@ -2303,13 +2566,18 @@ fn materialization_boundaries(steps: &[Step]) -> Vec<bool> {
     for step in steps {
         if let Instruction::SumRows(a)
         | Instruction::Reduce(_, a)
+        | Instruction::SliceRows(a, _)
         | Instruction::Softmax(a)
         | Instruction::Normalize(a, ..)
         | Instruction::Transpose(a) = step.op
         {
             materialized[a] = true;
         }
-        if let Instruction::MatMul(a, b) = step.op {
+        if let Instruction::MatMul(a, b)
+        | Instruction::Gather(a, b)
+        | Instruction::ScatterAdd(a, b)
+        | Instruction::ConcatRows(a, b) = step.op
+        {
             materialized[a] = true;
             materialized[b] = true;
         }
@@ -2318,6 +2586,10 @@ fn materialization_boundaries(steps: &[Step]) -> Vec<bool> {
         if matches!(
             step.op,
             Instruction::MatMul(..)
+                | Instruction::Gather(..)
+                | Instruction::ScatterAdd(..)
+                | Instruction::ConcatRows(..)
+                | Instruction::SliceRows(..)
                 | Instruction::SumRows(_)
                 | Instruction::Reduce(..)
                 | Instruction::Softmax(_)

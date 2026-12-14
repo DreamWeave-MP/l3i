@@ -38,6 +38,10 @@ impl Program {
         for step in &self.steps {
             match step.op {
                 Instruction::MatMul(..)
+                | Instruction::Gather(..)
+                | Instruction::ScatterAdd(..)
+                | Instruction::ConcatRows(..)
+                | Instruction::SliceRows(..)
                 | Instruction::SumRows(_)
                 | Instruction::Reduce(..)
                 | Instruction::Softmax(_)
@@ -117,6 +121,10 @@ impl Program {
                 }
                 Instruction::Keep(a, condition, other) => format!("if v{condition} > 0 then v{a} else v{other}"),
                 Instruction::MatMul(..)
+                | Instruction::Gather(..)
+                | Instruction::ScatterAdd(..)
+                | Instruction::ConcatRows(..)
+                | Instruction::SliceRows(..)
                 | Instruction::SumRows(_)
                 | Instruction::Reduce(..)
                 | Instruction::Softmax(_)
@@ -188,6 +196,10 @@ impl Program {
                     unreachable!("refused with the bounds")
                 }
                 Instruction::MatMul(..)
+                | Instruction::Gather(..)
+                | Instruction::ScatterAdd(..)
+                | Instruction::ConcatRows(..)
+                | Instruction::SliceRows(..)
                 | Instruction::SumRows(_)
                 | Instruction::Reduce(..)
                 | Instruction::Softmax(_)
