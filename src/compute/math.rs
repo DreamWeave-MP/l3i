@@ -8,11 +8,13 @@
 //! [`silu`], [`gelu`]) are computed in f64, to within a few f64 ulps, and rounded to f32 once. The
 //! result is within [`ULPS`] of an f32 ulp of the exact value: the nearest f32, unless the exact value
 //! lies within a few parts in 2^29 of the midpoint of two, when it may be the other. The platform's
-//! math library is not used, because its results differ from host to host. Each body is branchless, so
-//! a loop of it vectorizes at any width.
+//! math library is not used, because its results differ from host to host. Each body is branchless, its
+//! choices made by [`select_unpredictable`] between values already computed, so a loop of it vectorizes
+//! at any width.
 // `inline(always)` is how a body gets compiled under each instantiation's target features.
 #![allow(clippy::inline_always, clippy::cast_possible_truncation)]
 use crate::compute::graph::{Map, Pair};
+use std::hint::select_unpredictable;
 
 /// The most an approximated operation's result differs from the exact value, in f32 ulps of it.
 pub const ULPS: f64 = 0.500_001;
@@ -113,13 +115,9 @@ pub fn log(x: f32) -> f32 {
     // Exact, and normal even where `x` is subnormal.
     let finite = log_wide(f64::from(x));
     // What that made of a zero, a negative, an infinity or a NaN is not used.
-    if x > 0.0 {
-        if x == f32::INFINITY { f32::INFINITY } else { finite as f32 }
-    } else if x == 0.0 {
-        f32::NEG_INFINITY
-    } else {
-        f32::NAN
-    }
+    let above = select_unpredictable(x == f32::INFINITY, f32::INFINITY, finite as f32);
+    let rest = select_unpredictable(x == 0.0, f32::NEG_INFINITY, f32::NAN);
+    select_unpredictable(x > 0.0, above, rest)
 }
 
 /// `1 / (1 + e^-x)`: `+0` below about -103.98 and one above about 17.33.
@@ -150,7 +148,8 @@ pub(crate) fn tanh_wide(x: f32) -> f64 {
     let (tail, scale) = exp_parts(2.0 * bounded(wide, 20.0));
     // `e^2x - 1` without the cancellation of subtracting: where `scale` is one this is `tail` itself.
     let t = scale * tail + (scale - 1.0);
-    if wide == 0.0 { wide } else { t / (t + 2.0) }
+    let quotient = t / (t + 2.0);
+    select_unpredictable(wide == 0.0, wide, quotient)
 }
 
 /// `x * sigmoid(x)`, as `x / (1 + e^-x)` rounded once: `-0` at `-0` and below about -108.7, where the
@@ -165,7 +164,8 @@ pub fn silu(x: f32) -> f32 {
 pub(crate) fn silu_wide(x: f32) -> f64 {
     let wide = f64::from(x);
     let (tail, scale) = exp_parts(bounded(-wide, 120.0));
-    if wide < -120.0 { -0.0 } else { wide / (1.0 + scale * (1.0 + tail)) }
+    let quotient = wide / (1.0 + scale * (1.0 + tail));
+    select_unpredictable(wide < -120.0, -0.0, quotient)
 }
 
 /// The tanh approximation of the Gaussian error linear unit,
@@ -185,7 +185,8 @@ pub(crate) fn gelu_wide(x: f32) -> f64 {
     let wide = f64::from(x);
     let w = -2.0 * ROOT * (wide + 0.044_715 * (wide * wide * wide));
     let (tail, scale) = exp_parts(bounded(w, 120.0));
-    if w > 120.0 { -0.0 } else { wide / (1.0 + scale * (1.0 + tail)) }
+    let quotient = wide / (1.0 + scale * (1.0 + tail));
+    select_unpredictable(w > 120.0, -0.0, quotient)
 }
 
 /// The lesser of two values: NaN if either is, and `-0` of the two zeros.
@@ -193,14 +194,9 @@ pub(crate) fn gelu_wide(x: f32) -> f64 {
 #[must_use]
 pub fn min(a: f32, b: f32) -> f32 {
     // Values neither less than the other are equal or the two zeros, and `|` keeps a sign either has.
-    let lesser = if a < b {
-        a
-    } else if b < a {
-        b
-    } else {
-        f32::from_bits(a.to_bits() | b.to_bits())
-    };
-    if a.is_nan() || b.is_nan() { f32::NAN } else { lesser }
+    let equal = f32::from_bits(a.to_bits() | b.to_bits());
+    let lesser = select_unpredictable(a < b, a, select_unpredictable(b < a, b, equal));
+    select_unpredictable(a.is_nan() | b.is_nan(), f32::NAN, lesser)
 }
 
 /// The greater of two values: NaN if either is, and `+0` of the two zeros.
@@ -208,14 +204,9 @@ pub fn min(a: f32, b: f32) -> f32 {
 #[must_use]
 pub fn max(a: f32, b: f32) -> f32 {
     // As for `min`, and `&` keeps only a sign both have.
-    let greater = if a > b {
-        a
-    } else if b > a {
-        b
-    } else {
-        f32::from_bits(a.to_bits() & b.to_bits())
-    };
-    if a.is_nan() || b.is_nan() { f32::NAN } else { greater }
+    let equal = f32::from_bits(a.to_bits() & b.to_bits());
+    let greater = select_unpredictable(a > b, a, select_unpredictable(b > a, b, equal));
+    select_unpredictable(a.is_nan() | b.is_nan(), f32::NAN, greater)
 }
 
 /// `min(max(value, least), most)`: `most` where the bounds cross, and NaN for a NaN value or bound.
@@ -230,7 +221,7 @@ pub fn clamp(value: f32, least: f32, most: f32) -> f32 {
 #[inline(always)]
 #[must_use]
 pub fn keep(value: f32, condition: f32, other: f32) -> f32 {
-    if condition > 0.0 { value } else { other }
+    select_unpredictable(condition > 0.0, value, other)
 }
 
 /// The magnitude: the sign bit cleared, a NaN's too.

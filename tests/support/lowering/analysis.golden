@@ -1,3 +1,947 @@
+==== local_else
+local a, b = f() else return b end
+return a
+----
+local a, b = f()  if not a then return b end
+return a
+--prelude 0
+--segment 0 17 0 17 copied
+--segment 17 31 17 21 synthetic
+--segment 31 53 21 43 copied
+==== local_else_call
+local a: T = f() else
+  error('no')
+end
+return a
+----
+local a: T = f()  if not a then
+  error('no')
+end
+return a
+--prelude 0
+--segment 0 17 0 17 copied
+--segment 17 31 17 21 synthetic
+--segment 31 58 21 48 copied
+==== local_else_if_value
+local a = if c then 1 else nil else return end
+----
+local a = if c then 1 else nil  if not a then return end
+--prelude 0
+--segment 0 31 0 31 copied
+--segment 31 45 31 35 synthetic
+--segment 45 56 35 46 copied
+==== local_else_comprehension
+local a = [for x in xs => (function() local y = x else return 1 end return y end)()] else return end
+----
+local __l3i_comp_100_error = error local __l3i_comp_100_table_create = table.create local a = (function() local __l3i_comp_10_g0_src = (xs) local __l3i_comp_10_g0_len = #__l3i_comp_10_g0_src local __l3i_comp_10_out = __l3i_comp_100_table_create(__l3i_comp_10_g0_len) :: typeof({}) for __l3i_comp_10_g0_i = 1, __l3i_comp_10_g0_len do local x = __l3i_comp_10_g0_src[__l3i_comp_10_g0_i] local __l3i_comp_10_value = ((function() local y = x  if not y then return 1 end return y end)()) if __l3i_comp_10_value == nil then __l3i_comp_100_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_10_out[__l3i_comp_10_g0_i] = __l3i_comp_10_value end return __l3i_comp_10_out end)()  if not a then return end
+--prelude 2
+--segment 0 84 10 84 synthetic
+--segment 84 94 0 10 copied
+--segment 94 106 10 84 synthetic
+--segment 106 135 11 22 synthetic
+--segment 135 136 20 20 synthetic
+--segment 136 138 20 22 copied
+--segment 138 139 22 22 synthetic
+--segment 139 339 20 22 synthetic
+--segment 339 340 15 16 copied
+--segment 340 384 20 22 synthetic
+--segment 384 412 26 83 synthetic
+--segment 412 413 26 26 synthetic
+--segment 413 437 26 50 copied
+--segment 437 451 50 54 synthetic
+--segment 451 480 54 83 copied
+--segment 480 481 83 83 synthetic
+--segment 481 670 26 83 synthetic
+--segment 670 705 83 84 synthetic
+--segment 705 706 84 85 copied
+--segment 706 720 85 89 synthetic
+--segment 720 731 89 100 copied
+--site 0 call=94,705 projection=413,480
+--clause binding=339,340 expression=136,138
+==== local_else_keeps_if
+if c then local a = 1 else local b = 2 end
+----
+if c then local a = 1 else local b = 2 end
+--prelude 0
+==== local_else_pattern
+local {x} = f() else return end
+----
+local __l3i_comp_6 = f() local x = __l3i_comp_6.x; else return end
+--prelude 0
+--segment 0 6 0 6 copied
+--segment 6 18 6 9 synthetic
+--segment 18 24 9 15 copied
+--segment 24 31 7 8 synthetic
+--segment 31 32 7 8 copied
+--segment 32 48 7 8 synthetic
+--segment 48 49 7 8 copied
+--segment 49 50 7 8 synthetic
+--segment 50 66 15 31 copied
+--local 0 holder=6,18 target=31,32 read=35,49
+--error 16 20 a record pattern declaration cannot have an 'else'
+==== local_else_no_exit
+local a = f() else a = 1 end
+----
+local a = f()  if not a then a = 1 end
+--prelude 0
+--segment 0 14 0 14 copied
+--segment 14 28 14 18 synthetic
+--segment 28 38 18 28 copied
+--error 14 18 the 'else' of a local declaration must end with return, break, continue or a call that does not return
+==== local_else_unfinished
+local a = f() else return
+----
+local a = f()  if not a then return
+--prelude 0
+--segment 0 14 0 14 copied
+--segment 14 28 14 18 synthetic
+--segment 28 35 18 25 copied
+--error 14 18 expected 'end' to close the local declaration's 'else'
+==== local_else_typing
+local a = f() else a.
+----
+local a = f()  if not a then a.
+--prelude 0
+--segment 0 14 0 14 copied
+--segment 14 28 14 18 synthetic
+--segment 28 31 18 21 copied
+--error 19 21 Incomplete statement: expected assignment or a function call
+--error 14 18 expected 'end' to close the local declaration's 'else'
+==== safe_name
+local a = f() return a?.b.c(1)
+----
+local a = f() return (if a == nil then nil else a.b.c(1))
+--prelude 0
+--segment 0 21 0 21 copied
+--segment 21 48 22 23 synthetic
+--segment 48 49 21 22 copied
+--segment 49 56 23 30 copied
+--segment 56 57 22 23 synthetic
+==== safe_chain
+return f()?.a?[k]?:m(1).z
+----
+return (function() local __l3i_comp_10 = f() local __l3i_comp_13 = if __l3i_comp_10 == nil then nil else __l3i_comp_10.a local __l3i_comp_17 = if __l3i_comp_13 == nil then nil else __l3i_comp_13[k] return if __l3i_comp_17 == nil then nil else __l3i_comp_17:m(1).z end)()
+--prelude 0
+--segment 0 7 0 7 copied
+--segment 7 41 10 11 synthetic
+--segment 41 44 7 10 copied
+--segment 44 118 10 11 synthetic
+--segment 118 120 11 13 copied
+--segment 120 194 13 14 synthetic
+--segment 194 197 14 17 copied
+--segment 197 256 17 18 synthetic
+--segment 256 263 18 25 copied
+--segment 263 270 10 11 synthetic
+==== safe_local_chain
+local a = f() return a?.b?.c
+----
+local a = f() return (function() local __l3i_comp_25 = if a == nil then nil else a.b return if __l3i_comp_25 == nil then nil else __l3i_comp_25.c end)()
+--prelude 0
+--segment 0 21 0 21 copied
+--segment 21 81 22 23 synthetic
+--segment 81 82 21 22 copied
+--segment 82 84 23 25 copied
+--segment 84 143 25 26 synthetic
+--segment 143 145 26 28 copied
+--segment 145 152 22 23 synthetic
+==== safe_statement
+local a = f() a?:m() f()?.x?.y()
+----
+local a = f() if a ~= nil then a:m() end do local __l3i_comp_24 = f() local __l3i_comp_27 = if __l3i_comp_24 == nil then nil else __l3i_comp_24.x if __l3i_comp_27 ~= nil then __l3i_comp_27.y() end end
+--prelude 0
+--segment 0 14 0 14 copied
+--segment 14 31 15 16 synthetic
+--segment 31 32 14 15 copied
+--segment 32 36 16 20 copied
+--segment 36 40 15 16 synthetic
+--segment 40 41 20 21 copied
+--segment 41 66 24 25 synthetic
+--segment 66 69 21 24 copied
+--segment 69 143 24 25 synthetic
+--segment 143 145 25 27 copied
+--segment 145 188 27 28 synthetic
+--segment 188 192 28 32 copied
+--segment 192 200 24 25 synthetic
+==== safe_varargs
+return f(...)?.x, g()?.y
+----
+return (function(...) local __l3i_comp_13 = f(...) return if __l3i_comp_13 == nil then nil else __l3i_comp_13.x end)(...), (function() local __l3i_comp_21 = g() return if __l3i_comp_21 == nil then nil else __l3i_comp_21.y end)()
+--prelude 0
+--segment 0 7 0 7 copied
+--segment 7 44 13 14 synthetic
+--segment 44 50 7 13 copied
+--segment 50 109 13 14 synthetic
+--segment 109 111 14 16 copied
+--segment 111 121 13 14 synthetic
+--segment 121 123 16 18 copied
+--segment 123 157 21 22 synthetic
+--segment 157 160 18 21 copied
+--segment 160 219 21 22 synthetic
+--segment 219 221 22 24 copied
+--segment 221 228 21 22 synthetic
+==== safe_slice
+local a = f() return a?.xs[1:2].n, f()?.xs[1:2]
+----
+local __l3i_comp_47_error = error local __l3i_comp_47_typeof = typeof local __l3i_comp_47_buffer = buffer local __l3i_comp_47_table_create = table.create local __l3i_comp_47_table_move = table.move local a = f() return (if a == nil then nil else (function() local __l3i_comp_21_slice_src = (a.xs) local __l3i_comp_21_slice_first = (1) local __l3i_comp_21_slice_last = (2) local __l3i_comp_21_slice_kind = __l3i_comp_47_typeof(__l3i_comp_21_slice_src) if __l3i_comp_21_slice_kind ~= "table" and __l3i_comp_21_slice_kind ~= "buffer" then __l3i_comp_47_error("JSL slice source must be a table or buffer") end local __l3i_comp_21_slice_len = 0 if __l3i_comp_21_slice_kind == "buffer" then __l3i_comp_21_slice_len = __l3i_comp_47_buffer.len(__l3i_comp_21_slice_src :: any) else __l3i_comp_21_slice_len = #(__l3i_comp_21_slice_src :: any) end if __l3i_comp_21_slice_first < 1 then __l3i_comp_21_slice_first = 1 end if __l3i_comp_21_slice_last > __l3i_comp_21_slice_len then __l3i_comp_21_slice_last = __l3i_comp_21_slice_len end local __l3i_comp_21_slice_n = 0 if __l3i_comp_21_slice_last >= __l3i_comp_21_slice_first then __l3i_comp_21_slice_n = __l3i_comp_21_slice_last - __l3i_comp_21_slice_first + 1 end if __l3i_comp_21_slice_kind == "buffer" then local __l3i_comp_21_slice_out = (__l3i_comp_47_buffer.create(__l3i_comp_21_slice_n) :: any) :: typeof(__l3i_comp_21_slice_src) if __l3i_comp_21_slice_n > 0 then __l3i_comp_47_buffer.copy(__l3i_comp_21_slice_out :: any, 0, __l3i_comp_21_slice_src :: any, __l3i_comp_21_slice_first - 1, __l3i_comp_21_slice_n) end return __l3i_comp_21_slice_out else local __l3i_comp_21_slice_out = (__l3i_comp_47_table_create(__l3i_comp_21_slice_n) :: any) :: typeof(__l3i_comp_21_slice_src) if __l3i_comp_21_slice_n > 0 then __l3i_comp_47_table_move(__l3i_comp_21_slice_src :: any, __l3i_comp_21_slice_first, __l3i_comp_21_slice_last, 1, __l3i_comp_21_slice_out :: any) end return __l3i_comp_21_slice_out end end)().n), (function() local __l3i_comp_35_slice_src = (f().xs) local __l3i_comp_35_slice_first = (1) local __l3i_comp_35_slice_last = (2) local __l3i_comp_35_slice_kind = __l3i_comp_47_typeof(__l3i_comp_35_slice_src) if __l3i_comp_35_slice_kind ~= "table" and __l3i_comp_35_slice_kind ~= "buffer" then __l3i_comp_47_error("JSL slice source must be a table or buffer") end local __l3i_comp_35_slice_len = 0 if __l3i_comp_35_slice_kind == "buffer" then __l3i_comp_35_slice_len = __l3i_comp_47_buffer.len(__l3i_comp_35_slice_src :: any) else __l3i_comp_35_slice_len = #(__l3i_comp_35_slice_src :: any) end if __l3i_comp_35_slice_first < 1 then __l3i_comp_35_slice_first = 1 end if __l3i_comp_35_slice_last > __l3i_comp_35_slice_len then __l3i_comp_35_slice_last = __l3i_comp_35_slice_len end local __l3i_comp_35_slice_n = 0 if __l3i_comp_35_slice_last >= __l3i_comp_35_slice_first then __l3i_comp_35_slice_n = __l3i_comp_35_slice_last - __l3i_comp_35_slice_first + 1 end if __l3i_comp_35_slice_kind == "buffer" then local __l3i_comp_35_slice_out = (__l3i_comp_47_buffer.create(__l3i_comp_35_slice_n) :: any) :: typeof(__l3i_comp_35_slice_src) if __l3i_comp_35_slice_n > 0 then __l3i_comp_47_buffer.copy(__l3i_comp_35_slice_out :: any, 0, __l3i_comp_35_slice_src :: any, __l3i_comp_35_slice_first - 1, __l3i_comp_35_slice_n) end return __l3i_comp_35_slice_out else local __l3i_comp_35_slice_out = (__l3i_comp_47_table_create(__l3i_comp_35_slice_n) :: any) :: typeof(__l3i_comp_35_slice_src) if __l3i_comp_35_slice_n > 0 then __l3i_comp_47_table_move(__l3i_comp_35_slice_src :: any, __l3i_comp_35_slice_first, __l3i_comp_35_slice_last, 1, __l3i_comp_35_slice_out :: any) end return __l3i_comp_35_slice_out end end)()
+--prelude 5
+--segment 0 198 21 31 synthetic
+--segment 198 219 0 21 copied
+--segment 219 246 22 23 synthetic
+--segment 246 290 21 31 synthetic
+--segment 290 291 21 21 synthetic
+--segment 291 292 21 22 copied
+--segment 292 295 23 26 copied
+--segment 295 296 26 26 synthetic
+--segment 296 331 21 26 synthetic
+--segment 331 332 27 27 synthetic
+--segment 332 333 27 28 copied
+--segment 333 334 28 28 synthetic
+--segment 334 368 27 28 synthetic
+--segment 368 369 29 29 synthetic
+--segment 369 370 29 30 copied
+--segment 370 371 30 30 synthetic
+--segment 371 372 29 30 synthetic
+--segment 372 1945 21 26 synthetic
+--segment 1945 1947 31 33 copied
+--segment 1947 1948 22 23 synthetic
+--segment 1948 1950 33 35 copied
+--segment 1950 1994 35 47 synthetic
+--segment 1994 1995 35 35 synthetic
+--segment 1995 1998 35 38 copied
+--segment 1998 2001 39 42 copied
+--segment 2001 2002 42 42 synthetic
+--segment 2002 2037 35 42 synthetic
+--segment 2037 2038 43 43 synthetic
+--segment 2038 2039 43 44 copied
+--segment 2039 2040 44 44 synthetic
+--segment 2040 2074 43 44 synthetic
+--segment 2074 2075 45 45 synthetic
+--segment 2075 2076 45 46 copied
+--segment 2076 2077 46 46 synthetic
+--segment 2077 2078 45 46 synthetic
+--segment 2078 3651 35 42 synthetic
+--slice 0 call=246,1945 source=291,295 first=332,333 last=369,370
+--slice 1 call=1950,3651 source=1995,2001 first=2038,2039 last=2075,2076
+--error 38 39 a safe access that goes on through a slice takes one operator, after a local: put what comes before it in one
+==== safe_in_comprehension
+return [for x in xs?.y if x?.z => x?.w ?? 1]
+----
+local __l3i_comp_44_error = error local __l3i_comp_44_table_create = table.create return (function() local __l3i_comp_7_g0_src = ((function() local __l3i_comp_19 = xs return if __l3i_comp_19 == nil then nil else __l3i_comp_19.y end)()) local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src local __l3i_comp_7_out = __l3i_comp_44_table_create(__l3i_comp_7_g0_len) :: typeof({}) local __l3i_comp_7_n = 0 for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local x = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] if ((if x == nil then nil else x.z)) then local __l3i_comp_7_value = ((function() local __l3i_comp_39 = (if x == nil then nil else x.w)  return if __l3i_comp_39 ~= nil then __l3i_comp_39 else  1 end)()) if __l3i_comp_7_value == nil then __l3i_comp_44_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
+--prelude 2
+--segment 0 82 7 44 synthetic
+--segment 82 89 0 7 copied
+--segment 89 101 7 44 synthetic
+--segment 101 129 8 22 synthetic
+--segment 129 130 17 17 synthetic
+--segment 130 164 19 20 synthetic
+--segment 164 166 17 19 copied
+--segment 166 225 19 20 synthetic
+--segment 225 227 20 22 copied
+--segment 227 234 19 20 synthetic
+--segment 234 235 22 22 synthetic
+--segment 235 453 17 22 synthetic
+--segment 453 454 12 13 copied
+--segment 454 496 17 22 synthetic
+--segment 496 499 23 30 synthetic
+--segment 499 500 26 26 synthetic
+--segment 500 527 27 28 synthetic
+--segment 527 528 26 27 copied
+--segment 528 530 28 30 copied
+--segment 530 531 27 28 synthetic
+--segment 531 532 30 30 synthetic
+--segment 532 538 26 30 synthetic
+--segment 538 565 34 43 synthetic
+--segment 565 566 34 34 synthetic
+--segment 566 600 39 40 synthetic
+--segment 600 627 35 36 synthetic
+--segment 627 628 34 35 copied
+--segment 628 630 36 38 copied
+--segment 630 631 35 36 synthetic
+--segment 631 632 38 39 copied
+--segment 632 688 39 41 synthetic
+--segment 688 690 41 43 copied
+--segment 690 697 39 40 synthetic
+--segment 697 698 43 43 synthetic
+--segment 698 899 34 43 synthetic
+--segment 899 937 43 44 synthetic
+--site 0 call=89,937 projection=566,697
+--clause binding=453,454 expression=130,234
+--clause binding=89,89 expression=500,531
+==== coalesce
+local a = f() return a ?? b, f() ?? g() ?? h()
+----
+local a = f() return (if a ~= nil then a  else  b), (function() local __l3i_comp_33 = f()  local __l3i_comp_40 = if __l3i_comp_33 ~= nil then __l3i_comp_33 else  g()  return if __l3i_comp_40 ~= nil then __l3i_comp_40 else  h() end)()
+--prelude 0
+--segment 0 21 0 21 copied
+--segment 21 39 23 24 synthetic
+--segment 39 41 21 23 copied
+--segment 41 47 23 25 synthetic
+--segment 47 49 25 27 copied
+--segment 49 50 23 24 synthetic
+--segment 50 52 27 29 copied
+--segment 52 86 33 34 synthetic
+--segment 86 90 29 33 copied
+--segment 90 161 33 35 synthetic
+--segment 161 166 35 40 copied
+--segment 166 222 40 42 synthetic
+--segment 222 226 42 46 copied
+--segment 226 233 33 34 synthetic
+==== coalesce_slice
+return xs[1:2] ?? ys[3:4]
+----
+local __l3i_comp_25_error = error local __l3i_comp_25_typeof = typeof local __l3i_comp_25_buffer = buffer local __l3i_comp_25_table_create = table.create local __l3i_comp_25_table_move = table.move return (function() local __l3i_comp_15 = (function() local __l3i_comp_7_slice_src = (xs) local __l3i_comp_7_slice_first = (1) local __l3i_comp_7_slice_last = (2) local __l3i_comp_7_slice_kind = __l3i_comp_25_typeof(__l3i_comp_7_slice_src) if __l3i_comp_7_slice_kind ~= "table" and __l3i_comp_7_slice_kind ~= "buffer" then __l3i_comp_25_error("JSL slice source must be a table or buffer") end local __l3i_comp_7_slice_len = 0 if __l3i_comp_7_slice_kind == "buffer" then __l3i_comp_7_slice_len = __l3i_comp_25_buffer.len(__l3i_comp_7_slice_src :: any) else __l3i_comp_7_slice_len = #(__l3i_comp_7_slice_src :: any) end if __l3i_comp_7_slice_first < 1 then __l3i_comp_7_slice_first = 1 end if __l3i_comp_7_slice_last > __l3i_comp_7_slice_len then __l3i_comp_7_slice_last = __l3i_comp_7_slice_len end local __l3i_comp_7_slice_n = 0 if __l3i_comp_7_slice_last >= __l3i_comp_7_slice_first then __l3i_comp_7_slice_n = __l3i_comp_7_slice_last - __l3i_comp_7_slice_first + 1 end if __l3i_comp_7_slice_kind == "buffer" then local __l3i_comp_7_slice_out = (__l3i_comp_25_buffer.create(__l3i_comp_7_slice_n) :: any) :: typeof(__l3i_comp_7_slice_src) if __l3i_comp_7_slice_n > 0 then __l3i_comp_25_buffer.copy(__l3i_comp_7_slice_out :: any, 0, __l3i_comp_7_slice_src :: any, __l3i_comp_7_slice_first - 1, __l3i_comp_7_slice_n) end return __l3i_comp_7_slice_out else local __l3i_comp_7_slice_out = (__l3i_comp_25_table_create(__l3i_comp_7_slice_n) :: any) :: typeof(__l3i_comp_7_slice_src) if __l3i_comp_7_slice_n > 0 then __l3i_comp_25_table_move(__l3i_comp_7_slice_src :: any, __l3i_comp_7_slice_first, __l3i_comp_7_slice_last, 1, __l3i_comp_7_slice_out :: any) end return __l3i_comp_7_slice_out end end)()  return if __l3i_comp_15 ~= nil then __l3i_comp_15 else  (function() local __l3i_comp_18_slice_src = (ys) local __l3i_comp_18_slice_first = (3) local __l3i_comp_18_slice_last = (4) local __l3i_comp_18_slice_kind = __l3i_comp_25_typeof(__l3i_comp_18_slice_src) if __l3i_comp_18_slice_kind ~= "table" and __l3i_comp_18_slice_kind ~= "buffer" then __l3i_comp_25_error("JSL slice source must be a table or buffer") end local __l3i_comp_18_slice_len = 0 if __l3i_comp_18_slice_kind == "buffer" then __l3i_comp_18_slice_len = __l3i_comp_25_buffer.len(__l3i_comp_18_slice_src :: any) else __l3i_comp_18_slice_len = #(__l3i_comp_18_slice_src :: any) end if __l3i_comp_18_slice_first < 1 then __l3i_comp_18_slice_first = 1 end if __l3i_comp_18_slice_last > __l3i_comp_18_slice_len then __l3i_comp_18_slice_last = __l3i_comp_18_slice_len end local __l3i_comp_18_slice_n = 0 if __l3i_comp_18_slice_last >= __l3i_comp_18_slice_first then __l3i_comp_18_slice_n = __l3i_comp_18_slice_last - __l3i_comp_18_slice_first + 1 end if __l3i_comp_18_slice_kind == "buffer" then local __l3i_comp_18_slice_out = (__l3i_comp_25_buffer.create(__l3i_comp_18_slice_n) :: any) :: typeof(__l3i_comp_18_slice_src) if __l3i_comp_18_slice_n > 0 then __l3i_comp_25_buffer.copy(__l3i_comp_18_slice_out :: any, 0, __l3i_comp_18_slice_src :: any, __l3i_comp_18_slice_first - 1, __l3i_comp_18_slice_n) end return __l3i_comp_18_slice_out else local __l3i_comp_18_slice_out = (__l3i_comp_25_table_create(__l3i_comp_18_slice_n) :: any) :: typeof(__l3i_comp_18_slice_src) if __l3i_comp_18_slice_n > 0 then __l3i_comp_25_table_move(__l3i_comp_18_slice_src :: any, __l3i_comp_18_slice_first, __l3i_comp_18_slice_last, 1, __l3i_comp_18_slice_out :: any) end return __l3i_comp_18_slice_out end end)() end)()
+--prelude 5
+--segment 0 198 7 14 synthetic
+--segment 198 205 0 7 copied
+--segment 205 239 15 16 synthetic
+--segment 239 282 7 14 synthetic
+--segment 282 283 7 7 synthetic
+--segment 283 285 7 9 copied
+--segment 285 286 9 9 synthetic
+--segment 286 320 7 9 synthetic
+--segment 320 321 10 10 synthetic
+--segment 321 322 10 11 copied
+--segment 322 323 11 11 synthetic
+--segment 323 356 10 11 synthetic
+--segment 356 357 12 12 synthetic
+--segment 357 358 12 13 copied
+--segment 358 359 13 13 synthetic
+--segment 359 360 12 13 synthetic
+--segment 360 1892 7 9 synthetic
+--segment 1892 1893 14 15 copied
+--segment 1893 1949 15 17 synthetic
+--segment 1949 1950 17 18 copied
+--segment 1950 1994 18 25 synthetic
+--segment 1994 1995 18 18 synthetic
+--segment 1995 1997 18 20 copied
+--segment 1997 1998 20 20 synthetic
+--segment 1998 2033 18 20 synthetic
+--segment 2033 2034 21 21 synthetic
+--segment 2034 2035 21 22 copied
+--segment 2035 2036 22 22 synthetic
+--segment 2036 2070 21 22 synthetic
+--segment 2070 2071 23 23 synthetic
+--segment 2071 2072 23 24 copied
+--segment 2072 2073 24 24 synthetic
+--segment 2073 2074 23 24 synthetic
+--segment 2074 3647 18 20 synthetic
+--segment 3647 3654 15 16 synthetic
+--slice 0 call=239,1892 source=283,285 first=321,322 last=357,358
+--slice 1 call=1950,3647 source=1995,1997 first=2034,2035 last=2071,2072
+==== safe_slice_loop
+local t = f() for _, v in t?.b.xs[1:2] do g(v) end
+----
+local __l3i_comp_50_error = error local __l3i_comp_50_typeof = typeof local __l3i_comp_50_buffer = buffer local __l3i_comp_50_table_create = table.create local __l3i_comp_50_table_move = table.move local t = f() for _, v in (if t == nil then nil else (function() local __l3i_comp_26_slice_src = (t.b.xs) local __l3i_comp_26_slice_first = (1) local __l3i_comp_26_slice_last = (2) local __l3i_comp_26_slice_kind = __l3i_comp_50_typeof(__l3i_comp_26_slice_src) if __l3i_comp_26_slice_kind ~= "table" and __l3i_comp_26_slice_kind ~= "buffer" then __l3i_comp_50_error("JSL slice source must be a table or buffer") end local __l3i_comp_26_slice_len = 0 if __l3i_comp_26_slice_kind == "buffer" then __l3i_comp_26_slice_len = __l3i_comp_50_buffer.len(__l3i_comp_26_slice_src :: any) else __l3i_comp_26_slice_len = #(__l3i_comp_26_slice_src :: any) end if __l3i_comp_26_slice_first < 1 then __l3i_comp_26_slice_first = 1 end if __l3i_comp_26_slice_last > __l3i_comp_26_slice_len then __l3i_comp_26_slice_last = __l3i_comp_26_slice_len end local __l3i_comp_26_slice_n = 0 if __l3i_comp_26_slice_last >= __l3i_comp_26_slice_first then __l3i_comp_26_slice_n = __l3i_comp_26_slice_last - __l3i_comp_26_slice_first + 1 end if __l3i_comp_26_slice_kind == "buffer" then local __l3i_comp_26_slice_out = (__l3i_comp_50_buffer.create(__l3i_comp_26_slice_n) :: any) :: typeof(__l3i_comp_26_slice_src) if __l3i_comp_26_slice_n > 0 then __l3i_comp_50_buffer.copy(__l3i_comp_26_slice_out :: any, 0, __l3i_comp_26_slice_src :: any, __l3i_comp_26_slice_first - 1, __l3i_comp_26_slice_n) end return __l3i_comp_26_slice_out else local __l3i_comp_26_slice_out = (__l3i_comp_50_table_create(__l3i_comp_26_slice_n) :: any) :: typeof(__l3i_comp_26_slice_src) if __l3i_comp_26_slice_n > 0 then __l3i_comp_50_table_move(__l3i_comp_26_slice_src :: any, __l3i_comp_26_slice_first, __l3i_comp_26_slice_last, 1, __l3i_comp_26_slice_out :: any) end return __l3i_comp_26_slice_out end end)()) do g(v) end
+--prelude 5
+--segment 0 198 26 38 synthetic
+--segment 198 224 0 26 copied
+--segment 224 251 27 28 synthetic
+--segment 251 295 26 38 synthetic
+--segment 295 296 26 26 synthetic
+--segment 296 297 26 27 copied
+--segment 297 302 28 33 copied
+--segment 302 303 33 33 synthetic
+--segment 303 338 26 33 synthetic
+--segment 338 339 34 34 synthetic
+--segment 339 340 34 35 copied
+--segment 340 341 35 35 synthetic
+--segment 341 375 34 35 synthetic
+--segment 375 376 36 36 synthetic
+--segment 376 377 36 37 copied
+--segment 377 378 37 37 synthetic
+--segment 378 379 36 37 synthetic
+--segment 379 1952 26 33 synthetic
+--segment 1952 1953 27 28 synthetic
+--segment 1953 1965 38 50 copied
+--slice 0 call=251,1952 source=296,302 first=339,340 last=376,377
+==== coalesce_slice_group
+return (xs[2:2] ?? a)[1].v, (a ?? xs)[1:1][1].v
+----
+local __l3i_comp_47_error = error local __l3i_comp_47_typeof = typeof local __l3i_comp_47_buffer = buffer local __l3i_comp_47_table_create = table.create local __l3i_comp_47_table_move = table.move return ((function() local __l3i_comp_16 = (function() local __l3i_comp_8_slice_src = (xs) local __l3i_comp_8_slice_first = (2) local __l3i_comp_8_slice_last = (2) local __l3i_comp_8_slice_kind = __l3i_comp_47_typeof(__l3i_comp_8_slice_src) if __l3i_comp_8_slice_kind ~= "table" and __l3i_comp_8_slice_kind ~= "buffer" then __l3i_comp_47_error("JSL slice source must be a table or buffer") end local __l3i_comp_8_slice_len = 0 if __l3i_comp_8_slice_kind == "buffer" then __l3i_comp_8_slice_len = __l3i_comp_47_buffer.len(__l3i_comp_8_slice_src :: any) else __l3i_comp_8_slice_len = #(__l3i_comp_8_slice_src :: any) end if __l3i_comp_8_slice_first < 1 then __l3i_comp_8_slice_first = 1 end if __l3i_comp_8_slice_last > __l3i_comp_8_slice_len then __l3i_comp_8_slice_last = __l3i_comp_8_slice_len end local __l3i_comp_8_slice_n = 0 if __l3i_comp_8_slice_last >= __l3i_comp_8_slice_first then __l3i_comp_8_slice_n = __l3i_comp_8_slice_last - __l3i_comp_8_slice_first + 1 end if __l3i_comp_8_slice_kind == "buffer" then local __l3i_comp_8_slice_out = (__l3i_comp_47_buffer.create(__l3i_comp_8_slice_n) :: any) :: typeof(__l3i_comp_8_slice_src) if __l3i_comp_8_slice_n > 0 then __l3i_comp_47_buffer.copy(__l3i_comp_8_slice_out :: any, 0, __l3i_comp_8_slice_src :: any, __l3i_comp_8_slice_first - 1, __l3i_comp_8_slice_n) end return __l3i_comp_8_slice_out else local __l3i_comp_8_slice_out = (__l3i_comp_47_table_create(__l3i_comp_8_slice_n) :: any) :: typeof(__l3i_comp_8_slice_src) if __l3i_comp_8_slice_n > 0 then __l3i_comp_47_table_move(__l3i_comp_8_slice_src :: any, __l3i_comp_8_slice_first, __l3i_comp_8_slice_last, 1, __l3i_comp_8_slice_out :: any) end return __l3i_comp_8_slice_out end end)()  return if __l3i_comp_16 ~= nil then __l3i_comp_16 else  a end)())[1].v, (function() local __l3i_comp_28_slice_src = (((function() local __l3i_comp_31 = a  return if __l3i_comp_31 ~= nil then __l3i_comp_31 else  xs end)())) local __l3i_comp_28_slice_first = (1) local __l3i_comp_28_slice_last = (1) local __l3i_comp_28_slice_kind = __l3i_comp_47_typeof(__l3i_comp_28_slice_src) if __l3i_comp_28_slice_kind ~= "table" and __l3i_comp_28_slice_kind ~= "buffer" then __l3i_comp_47_error("JSL slice source must be a table or buffer") end local __l3i_comp_28_slice_len = 0 if __l3i_comp_28_slice_kind == "buffer" then __l3i_comp_28_slice_len = __l3i_comp_47_buffer.len(__l3i_comp_28_slice_src :: any) else __l3i_comp_28_slice_len = #(__l3i_comp_28_slice_src :: any) end if __l3i_comp_28_slice_first < 1 then __l3i_comp_28_slice_first = 1 end if __l3i_comp_28_slice_last > __l3i_comp_28_slice_len then __l3i_comp_28_slice_last = __l3i_comp_28_slice_len end local __l3i_comp_28_slice_n = 0 if __l3i_comp_28_slice_last >= __l3i_comp_28_slice_first then __l3i_comp_28_slice_n = __l3i_comp_28_slice_last - __l3i_comp_28_slice_first + 1 end if __l3i_comp_28_slice_kind == "buffer" then local __l3i_comp_28_slice_out = (__l3i_comp_47_buffer.create(__l3i_comp_28_slice_n) :: any) :: typeof(__l3i_comp_28_slice_src) if __l3i_comp_28_slice_n > 0 then __l3i_comp_47_buffer.copy(__l3i_comp_28_slice_out :: any, 0, __l3i_comp_28_slice_src :: any, __l3i_comp_28_slice_first - 1, __l3i_comp_28_slice_n) end return __l3i_comp_28_slice_out else local __l3i_comp_28_slice_out = (__l3i_comp_47_table_create(__l3i_comp_28_slice_n) :: any) :: typeof(__l3i_comp_28_slice_src) if __l3i_comp_28_slice_n > 0 then __l3i_comp_47_table_move(__l3i_comp_28_slice_src :: any, __l3i_comp_28_slice_first, __l3i_comp_28_slice_last, 1, __l3i_comp_28_slice_out :: any) end return __l3i_comp_28_slice_out end end)()[1].v
+--prelude 5
+--segment 0 198 8 15 synthetic
+--segment 198 206 0 8 copied
+--segment 206 240 16 17 synthetic
+--segment 240 283 8 15 synthetic
+--segment 283 284 8 8 synthetic
+--segment 284 286 8 10 copied
+--segment 286 287 10 10 synthetic
+--segment 287 321 8 10 synthetic
+--segment 321 322 11 11 synthetic
+--segment 322 323 11 12 copied
+--segment 323 324 12 12 synthetic
+--segment 324 357 11 12 synthetic
+--segment 357 358 13 13 synthetic
+--segment 358 359 13 14 copied
+--segment 359 360 14 14 synthetic
+--segment 360 361 13 14 synthetic
+--segment 361 1893 8 10 synthetic
+--segment 1893 1894 15 16 copied
+--segment 1894 1950 16 18 synthetic
+--segment 1950 1952 18 20 copied
+--segment 1952 1959 16 17 synthetic
+--segment 1959 1967 20 28 copied
+--segment 1967 2011 28 42 synthetic
+--segment 2011 2012 28 28 synthetic
+--segment 2012 2013 28 29 copied
+--segment 2013 2047 31 32 synthetic
+--segment 2047 2049 29 31 copied
+--segment 2049 2105 31 33 synthetic
+--segment 2105 2108 33 36 copied
+--segment 2108 2115 31 32 synthetic
+--segment 2115 2116 36 37 copied
+--segment 2116 2117 37 37 synthetic
+--segment 2117 2152 28 37 synthetic
+--segment 2152 2153 38 38 synthetic
+--segment 2153 2154 38 39 copied
+--segment 2154 2155 39 39 synthetic
+--segment 2155 2189 38 39 synthetic
+--segment 2189 2190 40 40 synthetic
+--segment 2190 2191 40 41 copied
+--segment 2191 2192 41 41 synthetic
+--segment 2192 2193 40 41 synthetic
+--segment 2193 3766 28 37 synthetic
+--segment 3766 3771 42 47 copied
+--slice 0 call=240,1893 source=284,286 first=322,323 last=358,359
+--slice 1 call=1967,3766 source=2012,2116 first=2153,2154 last=2190,2191
+==== coalesce_consumer
+return first[for x in xs => x] ?? 1
+----
+local __l3i_comp_35_error = error return (function() local __l3i_comp_31 = (function() local __l3i_comp_12_g0_src = (xs) local __l3i_comp_12_g0_len = #__l3i_comp_12_g0_src for __l3i_comp_12_g0_i = 1, __l3i_comp_12_g0_len do local x = __l3i_comp_12_g0_src[__l3i_comp_12_g0_i] local __l3i_comp_12_value = (x) if __l3i_comp_12_value == nil then __l3i_comp_35_error("L3i comprehension projection produced nil; filter nil explicitly") end do return __l3i_comp_12_value end end return (__l3i_comp_35_error("JSL first reducer received no elements") :: never) end)()  return if __l3i_comp_31 ~= nil then __l3i_comp_31 else  1 end)()
+--prelude 1
+--segment 0 34 12 30 synthetic
+--segment 34 41 0 7 copied
+--segment 41 75 31 32 synthetic
+--segment 75 87 7 30 synthetic
+--segment 87 116 13 24 synthetic
+--segment 116 117 22 22 synthetic
+--segment 117 119 22 24 copied
+--segment 119 120 24 24 synthetic
+--segment 120 230 22 24 synthetic
+--segment 230 231 17 18 copied
+--segment 231 275 22 24 synthetic
+--segment 275 303 28 29 synthetic
+--segment 303 304 28 28 synthetic
+--segment 304 305 28 29 copied
+--segment 305 306 29 29 synthetic
+--segment 306 468 28 29 synthetic
+--segment 468 558 29 30 synthetic
+--segment 558 559 30 31 copied
+--segment 559 615 31 33 synthetic
+--segment 615 617 33 35 copied
+--segment 617 624 31 32 synthetic
+--site 0 call=75,558 projection=304,305
+--clause binding=230,231 expression=117,119
+==== coalesce_mixed
+return a ?? b or c
+----
+return (function() local __l3i_comp_9 = a  return if __l3i_comp_9 ~= nil then __l3i_comp_9 else  b end)() or c
+--prelude 0
+--segment 0 7 0 7 copied
+--segment 7 40 9 10 synthetic
+--segment 40 42 7 9 copied
+--segment 42 96 9 11 synthetic
+--segment 96 98 11 13 copied
+--segment 98 105 9 10 synthetic
+--segment 105 110 13 18 copied
+--error 7 18 '??' cannot be mixed with 'and' or 'or' without parentheses
+==== coalesce_types
+local x: number? = (y :: number?) ?? 1
+----
+local x: number? = (function() local __l3i_comp_34 = (y :: number?)  return if __l3i_comp_34 ~= nil then __l3i_comp_34 else  1 end)()
+--prelude 0
+--segment 0 19 0 19 copied
+--segment 19 53 34 35 synthetic
+--segment 53 68 19 34 copied
+--segment 68 124 34 36 synthetic
+--segment 124 126 36 38 copied
+--segment 126 133 34 35 synthetic
+==== assign_local
+local a a ??= f()
+----
+local a if a == nil then a = f() end
+--prelude 0
+--segment 0 8 0 8 copied
+--segment 8 25 10 13 synthetic
+--segment 25 27 8 10 copied
+--segment 27 28 10 13 synthetic
+--segment 28 32 13 17 copied
+--segment 32 36 10 13 synthetic
+==== assign_field
+local a a.b ??= 1 a.b.c ??= 2
+----
+local a if a.b == nil then a.b = 1 end do local __l3i_comp_24 = a.b if __l3i_comp_24.c == nil then __l3i_comp_24.c = 2 end end
+--prelude 0
+--segment 0 8 0 8 copied
+--segment 8 27 12 15 synthetic
+--segment 27 31 8 12 copied
+--segment 31 32 12 15 synthetic
+--segment 32 34 15 17 copied
+--segment 34 38 12 15 synthetic
+--segment 38 39 17 18 copied
+--segment 39 64 24 27 synthetic
+--segment 64 67 18 21 copied
+--segment 67 112 24 27 synthetic
+--segment 112 115 21 24 copied
+--segment 115 116 24 27 synthetic
+--segment 116 118 27 29 copied
+--segment 118 126 24 27 synthetic
+==== assign_index
+f()[g()] ??= h()
+----
+do local __l3i_comp_9 = f() local __l3i_comp_9_key = g() if __l3i_comp_9[__l3i_comp_9_key] == nil then __l3i_comp_9[__l3i_comp_9_key] = h() end end
+--prelude 0
+--segment 0 24 9 12 synthetic
+--segment 24 27 0 3 copied
+--segment 27 53 9 12 synthetic
+--segment 53 56 4 7 copied
+--segment 56 133 9 12 synthetic
+--segment 133 134 8 9 copied
+--segment 134 135 9 12 synthetic
+--segment 135 139 12 16 copied
+--segment 139 147 9 12 synthetic
+==== assign_consumer
+t.x ??= [for x in xs => x]
+----
+local __l3i_comp_26_error = error local __l3i_comp_26_table_create = table.create do local __l3i_comp_4 = t if __l3i_comp_4.x == nil then __l3i_comp_4.x = (function() local __l3i_comp_8_g0_src = (xs) local __l3i_comp_8_g0_len = #__l3i_comp_8_g0_src local __l3i_comp_8_out = __l3i_comp_26_table_create(__l3i_comp_8_g0_len) :: typeof({}) for __l3i_comp_8_g0_i = 1, __l3i_comp_8_g0_len do local x = __l3i_comp_8_g0_src[__l3i_comp_8_g0_i] local __l3i_comp_8_value = (x) if __l3i_comp_8_value == nil then __l3i_comp_26_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_8_out[__l3i_comp_8_g0_i] = __l3i_comp_8_value end return __l3i_comp_8_out end)() end end
+--prelude 2
+--segment 0 82 8 26 synthetic
+--segment 82 106 4 7 synthetic
+--segment 106 107 0 1 copied
+--segment 107 150 4 7 synthetic
+--segment 150 153 1 4 copied
+--segment 153 154 4 7 synthetic
+--segment 154 155 7 8 copied
+--segment 155 167 8 26 synthetic
+--segment 167 195 9 20 synthetic
+--segment 195 196 18 18 synthetic
+--segment 196 198 18 20 copied
+--segment 198 199 20 20 synthetic
+--segment 199 392 18 20 synthetic
+--segment 392 393 13 14 copied
+--segment 393 435 18 20 synthetic
+--segment 435 462 24 25 synthetic
+--segment 462 463 24 24 synthetic
+--segment 463 464 24 25 copied
+--segment 464 465 25 25 synthetic
+--segment 465 649 24 25 synthetic
+--segment 649 683 25 26 synthetic
+--segment 683 691 4 7 synthetic
+--site 0 call=155,683 projection=463,464
+--clause binding=392,393 expression=196,198
+==== assign_two
+a, b ??= 1
+----
+a, b ??= 1
+--prelude 0
+--segment 0 10 0 10 copied
+--error 5 8 '??=' assigns one value to one target
+==== safe_target
+a?.b = 1
+----
+(function() local __l3i_comp_1 = a return if __l3i_comp_1 == nil then nil else __l3i_comp_1.b end)() = 1
+--prelude 0
+--segment 0 33 1 2 synthetic
+--segment 33 34 0 1 copied
+--segment 34 91 1 2 synthetic
+--segment 91 93 2 4 copied
+--segment 93 100 1 2 synthetic
+--segment 100 104 4 8 copied
+--error 1 2 a safe access is not an assignment target
+==== safe_typing
+local a = f() return a?.
+----
+local a = f() return (if a == nil then nil else a.)
+--prelude 0
+--segment 0 21 0 21 copied
+--segment 21 48 22 23 synthetic
+--segment 48 49 21 22 copied
+--segment 49 50 23 24 copied
+--segment 50 51 22 23 synthetic
+==== coalesce_typing
+local a = f() return a ??
+----
+local a = f() return a ??
+--prelude 0
+--segment 0 25 0 25 copied
+==== assign_typing
+local a a ??=
+----
+local a if a == nil then a = end
+--prelude 0
+--segment 0 8 0 8 copied
+--segment 8 25 10 13 synthetic
+--segment 25 27 8 10 copied
+--segment 27 32 10 13 synthetic
+==== match_local
+local x = f() match x when 'a', K.b then g() else h() end
+----
+local x = f() do local __l3i_comp_14 = x  if x == 'a' or x == K.b then g() else h() end end
+--prelude 0
+--segment 0 14 0 14 copied
+--segment 14 38 14 19 synthetic
+--segment 38 41 19 22 copied
+--segment 41 49 20 21 synthetic
+--segment 49 53 26 30 copied
+--segment 53 61 20 21 synthetic
+--segment 61 84 31 54 copied
+--segment 84 91 54 57 synthetic
+==== match_held
+match f() when 1 then g() when 2 if h() then g() end
+----
+do local __l3i_comp_0: typeof(f()) = f()  if __l3i_comp_0 == 1 then g() elseif (__l3i_comp_0 == 2 ) and ( h() ) then g()  else local __l3i_comp_0_case: never = __l3i_comp_0 error("JSL match had no matching case") end end
+--prelude 0
+--segment 0 30 0 5 synthetic
+--segment 30 33 6 9 copied
+--segment 33 36 0 5 synthetic
+--segment 36 41 5 10 copied
+--segment 41 60 10 14 synthetic
+--segment 60 72 14 26 copied
+--segment 72 95 26 30 synthetic
+--segment 95 98 30 33 copied
+--segment 98 105 33 35 synthetic
+--segment 105 110 35 40 copied
+--segment 110 116 40 44 synthetic
+--segment 116 121 44 49 copied
+--segment 121 213 0 5 synthetic
+--segment 213 220 49 52 synthetic
+==== match_path
+local s: S = f() match s.kind when 'a' then return s.r when true, false then end
+----
+local s: S = f() do local __l3i_comp_17 = s.kind  if s.kind == 'a' then return s.r elseif s.kind == true or s.kind == false then  elseif type(s.kind) == "boolean" then error("") else local __l3i_comp_17_case: never = s.kind error("JSL match had no matching case") end end
+--prelude 0
+--segment 0 17 0 17 copied
+--segment 17 41 17 22 synthetic
+--segment 41 49 22 30 copied
+--segment 49 62 23 29 synthetic
+--segment 62 83 34 55 copied
+--segment 83 99 23 29 synthetic
+--segment 99 104 59 64 copied
+--segment 104 117 23 29 synthetic
+--segment 117 129 65 77 copied
+--segment 129 264 17 22 synthetic
+--segment 264 271 77 80 synthetic
+==== match_guard_reassigns
+local x = 1 match x when 1 if (function() x = 2 end)() then g() when 2 then end
+----
+local x = 1 do local __l3i_comp_12 = x  if (x == 1 ) and ( (function() x = 2 end)() ) then g() elseif x == 2 then  else local __l3i_comp_12_case: never = x error("JSL match had no matching case") end end
+--prelude 0
+--segment 0 12 0 12 copied
+--segment 12 36 12 17 synthetic
+--segment 36 39 17 20 copied
+--segment 39 48 18 19 synthetic
+--segment 48 51 24 27 copied
+--segment 51 58 27 29 synthetic
+--segment 58 84 29 55 copied
+--segment 84 90 55 59 synthetic
+--segment 90 95 59 64 copied
+--segment 95 106 18 19 synthetic
+--segment 106 114 68 76 copied
+--segment 114 196 12 17 synthetic
+--segment 196 203 76 79 synthetic
+==== match_nested
+match a when 1 then match b when 2 then end else end
+----
+do local __l3i_comp_0 = a  if a == 1 then do local __l3i_comp_20 = b  if b == 2 then  else local __l3i_comp_20_case: never = b error("JSL match had no matching case") end end else end end
+--prelude 0
+--segment 0 23 0 5 synthetic
+--segment 23 26 5 8 copied
+--segment 26 34 6 7 synthetic
+--segment 34 42 12 20 copied
+--segment 42 66 20 25 synthetic
+--segment 66 69 25 28 copied
+--segment 69 77 26 27 synthetic
+--segment 77 85 32 40 copied
+--segment 85 167 20 25 synthetic
+--segment 167 174 40 43 synthetic
+--segment 174 180 43 49 copied
+--segment 180 187 49 52 synthetic
+==== match_consumer
+match first[for x in xs => x] when 1 if [for y in ys => y][1] then end
+----
+local __l3i_comp_70_error = error local __l3i_comp_70_table_create = table.create do local __l3i_comp_0 = (function() local __l3i_comp_11_g0_src = (xs) local __l3i_comp_11_g0_len = #__l3i_comp_11_g0_src for __l3i_comp_11_g0_i = 1, __l3i_comp_11_g0_len do local x = __l3i_comp_11_g0_src[__l3i_comp_11_g0_i] local __l3i_comp_11_value = (x) if __l3i_comp_11_value == nil then __l3i_comp_70_error("L3i comprehension projection produced nil; filter nil explicitly") end do return __l3i_comp_11_value end end return (__l3i_comp_70_error("JSL first reducer received no elements") :: never) end)()  if (__l3i_comp_0 == 1 ) and ( (function() local __l3i_comp_40_g0_src = (ys) local __l3i_comp_40_g0_len = #__l3i_comp_40_g0_src local __l3i_comp_40_out = __l3i_comp_70_table_create(__l3i_comp_40_g0_len) :: typeof({}) for __l3i_comp_40_g0_i = 1, __l3i_comp_40_g0_len do local y = __l3i_comp_40_g0_src[__l3i_comp_40_g0_i] local __l3i_comp_40_value = (y) if __l3i_comp_40_value == nil then __l3i_comp_70_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_40_out[__l3i_comp_40_g0_i] = __l3i_comp_40_value end return __l3i_comp_40_out end)()[1] ) then  else local __l3i_comp_0_case: never = __l3i_comp_0 error("JSL match had no matching case") end end
+--prelude 2
+--segment 0 82 11 29 synthetic
+--segment 82 105 0 5 synthetic
+--segment 105 106 5 6 copied
+--segment 106 118 6 29 synthetic
+--segment 118 147 12 23 synthetic
+--segment 147 148 21 21 synthetic
+--segment 148 150 21 23 copied
+--segment 150 151 23 23 synthetic
+--segment 151 261 21 23 synthetic
+--segment 261 262 16 17 copied
+--segment 262 306 21 23 synthetic
+--segment 306 334 27 28 synthetic
+--segment 334 335 27 27 synthetic
+--segment 335 336 27 28 copied
+--segment 336 337 28 28 synthetic
+--segment 337 499 27 28 synthetic
+--segment 499 589 28 29 synthetic
+--segment 589 590 29 30 copied
+--segment 590 610 30 34 synthetic
+--segment 610 613 34 37 copied
+--segment 613 620 37 39 synthetic
+--segment 620 621 39 40 copied
+--segment 621 633 40 58 synthetic
+--segment 633 662 41 52 synthetic
+--segment 662 663 50 50 synthetic
+--segment 663 665 50 52 copied
+--segment 665 666 52 52 synthetic
+--segment 666 865 50 52 synthetic
+--segment 865 866 45 46 copied
+--segment 866 910 50 52 synthetic
+--segment 910 938 56 57 synthetic
+--segment 938 939 56 56 synthetic
+--segment 939 940 56 57 copied
+--segment 940 941 57 57 synthetic
+--segment 941 1129 56 57 synthetic
+--segment 1129 1164 57 58 synthetic
+--segment 1164 1168 58 62 copied
+--segment 1168 1174 62 66 synthetic
+--segment 1174 1175 66 67 copied
+--segment 1175 1267 0 5 synthetic
+--segment 1267 1274 67 70 synthetic
+--site 0 call=106,589 projection=335,336
+--clause binding=261,262 expression=148,150
+--site 1 call=621,1164 projection=939,940
+--clause binding=865,866 expression=663,665
+==== match_shadowed_error
+local error, type = 1, 2 match a when true, false then end
+----
+local __l3i_comp_58_error = error local error, type = 1, 2 do local __l3i_comp_25 = a  if a == true or a == false then  elseif typeof(a) == "boolean" then __l3i_comp_58_error("") else local __l3i_comp_25_case: never = a __l3i_comp_58_error("JSL match had no matching case") end end
+--prelude 1
+--segment 0 34 25 30 synthetic
+--segment 34 59 0 25 copied
+--segment 59 83 25 30 synthetic
+--segment 83 86 30 33 copied
+--segment 86 94 31 32 synthetic
+--segment 94 99 37 42 copied
+--segment 99 107 31 32 synthetic
+--segment 107 119 43 55 copied
+--segment 119 274 25 30 synthetic
+--segment 274 281 55 58 synthetic
+==== match_bad_pattern
+match x when {a} then end
+----
+do local __l3i_comp_0 = x  if x == {a} then  else local __l3i_comp_0_case: never = x error("JSL match had no matching case") end end
+--prelude 0
+--segment 0 23 0 5 synthetic
+--segment 23 26 5 8 copied
+--segment 26 34 6 7 synthetic
+--segment 34 44 12 22 copied
+--segment 44 125 0 5 synthetic
+--segment 125 132 22 25 synthetic
+--error 13 16 match patterns are literals, names and dotted paths; a record or list pattern is not one
+==== match_stock
+match 'a' when 'b' if c then f() end
+----
+match 'a' when 'b' if c then f() end
+--prelude 0
+==== match_typing_then
+match x when 1
+----
+do local __l3i_comp_0 = x  if x == 1 then 
+--prelude 0
+--segment 0 23 0 5 synthetic
+--segment 23 26 5 8 copied
+--segment 26 34 6 7 synthetic
+--segment 34 36 12 14 copied
+--segment 36 42 8 12 synthetic
+--error 0 5 expected 'end' to close 'match'
+--error 8 12 expected 'then' after the patterns of 'when'
+==== match_typing_end
+match x when 1 then f(
+----
+do local __l3i_comp_0 = x  if x == 1 then f(
+--prelude 0
+--segment 0 23 0 5 synthetic
+--segment 23 26 5 8 copied
+--segment 26 34 6 7 synthetic
+--segment 34 44 12 22 copied
+--error 0 5 expected 'end' to close 'match'
+==== match_typing_guard
+match x when 1 if then end
+----
+do local __l3i_comp_0 = x  if (x == 1 ) and ( ) then  else local __l3i_comp_0_case: never = x error("JSL match had no matching case") end end
+--prelude 0
+--segment 0 23 0 5 synthetic
+--segment 23 26 5 8 copied
+--segment 26 35 6 7 synthetic
+--segment 35 38 12 15 copied
+--segment 38 45 15 17 synthetic
+--segment 45 46 17 18 copied
+--segment 46 52 18 22 synthetic
+--segment 52 53 22 23 copied
+--segment 53 134 0 5 synthetic
+--segment 134 141 23 26 synthetic
+==== layout_read
+layout B = { x: f32, y: u8, z: f64 @ 16 }
+local b, o = f() local {x, z: q} = b[B @ o * B.size]
+----
+do end
+local b, o = f() local __l3i_comp_79_at = o *  24  local x = buffer.readf32(b, __l3i_comp_79_at) local q = buffer.readf64(b, __l3i_comp_79_at + 16) 
+--prelude 0
+--segment 0 6 0 41 synthetic
+--segment 6 30 41 65 copied
+--segment 30 49 65 74 synthetic
+--segment 49 53 83 87 copied
+--segment 53 57 87 93 synthetic
+--segment 57 64 65 74 synthetic
+--segment 64 65 66 67 copied
+--segment 65 110 65 74 synthetic
+--segment 110 111 72 73 copied
+--segment 111 155 65 74 synthetic
+--local 0 holder=0,0
+==== layout_read_direct
+layout B = { x: f32, y: f32 }
+local b, o = f() local {x, y} = b[B @ o]
+----
+do end
+local b, o = f() local x = buffer.readf32(b, o) local y = buffer.readf32(b, o + 4) 
+--prelude 0
+--segment 0 6 0 29 synthetic
+--segment 6 30 29 53 copied
+--segment 30 31 54 55 copied
+--segment 31 61 53 59 synthetic
+--segment 61 62 57 58 copied
+--segment 62 90 53 59 synthetic
+--local 0 holder=0,0
+==== layout_field
+layout B = { x: f32, y: f32 }
+local b, o = f() return b[B.y @ o], g()[B.x @ h()]
+----
+do end
+local b, o = f() return buffer.readf32(b, o + 4), buffer.readf32(g(), (h()))
+--prelude 0
+--segment 0 6 0 29 synthetic
+--segment 6 31 29 54 copied
+--segment 31 55 55 56 synthetic
+--segment 55 57 64 66 copied
+--segment 57 72 69 70 synthetic
+--segment 72 75 66 69 copied
+--segment 75 78 69 70 synthetic
+--segment 78 81 76 79 copied
+--segment 81 83 69 70 synthetic
+==== layout_write
+layout B = { x: f32, y: f32 }
+local b, o = f() b[B @ o] = { x = g(), y = 2 }
+----
+do end
+local b, o = f() do local __l3i_comp_49_v0 = g() buffer.writef32(b, o, __l3i_comp_49_v0) buffer.writef32(b, o + 4, 2) end
+--prelude 0
+--segment 0 6 0 29 synthetic
+--segment 6 24 29 47 copied
+--segment 24 52 48 49 synthetic
+--segment 52 55 64 67 copied
+--segment 55 128 48 49 synthetic
+==== layout_write_lines
+layout B = {
+  x: f32,
+  y: f32,
+}
+f()[B @ g()] = {
+  x = g(),
+  y = h(),
+}
+----
+do end
+
+
+
+do local __l3i_comp_39_buffer = f() local __l3i_comp_39_at = g() local __l3i_comp_39_v0 = 
+g() local __l3i_comp_39_v1 = 
+h() buffer.writef32(__l3i_comp_39_buffer, __l3i_comp_39_at, __l3i_comp_39_v0) buffer.writef32(__l3i_comp_39_buffer, __l3i_comp_39_at + 4, __l3i_comp_39_v1) end
+
+--prelude 0
+--segment 0 9 0 34 synthetic
+--segment 9 10 34 35 copied
+--segment 10 42 38 39 synthetic
+--segment 42 45 35 38 copied
+--segment 45 71 38 39 synthetic
+--segment 71 74 43 46 copied
+--segment 74 101 38 39 synthetic
+--segment 101 104 58 61 copied
+--segment 104 131 38 39 synthetic
+--segment 131 134 69 72 copied
+--segment 134 291 38 39 synthetic
+==== layout_write_field
+layout B = { x: f32, y: f32 }
+local b, o = f() b[B.y @ o] = g()
+----
+do end
+local b, o = f() do buffer.writef32(b, (o) + 4, (g())) end
+--prelude 0
+--segment 0 6 0 29 synthetic
+--segment 6 24 29 47 copied
+--segment 24 43 48 49 synthetic
+--segment 43 44 47 48 copied
+--segment 44 47 48 49 synthetic
+--segment 47 48 55 56 copied
+--segment 48 56 48 49 synthetic
+--segment 56 59 60 63 copied
+--segment 59 65 48 49 synthetic
+==== layout_compound
+layout B = { x: f32, y: f32 }
+local b, o = f() b[B.y @ o + 1] += g()
+----
+do end
+local b, o = f() do local __l3i_comp_49_at = o + 1  buffer.writef32(b, __l3i_comp_49_at + 4, buffer.readf32(b, __l3i_comp_49_at + 4) + (g())) end
+--prelude 0
+--segment 0 6 0 29 synthetic
+--segment 6 24 29 47 copied
+--segment 24 52 48 49 synthetic
+--segment 52 57 55 60 copied
+--segment 57 143 48 49 synthetic
+--segment 143 146 65 68 copied
+--segment 146 152 48 49 synthetic
+==== layout_vector
+layout B = { n: u8, v: f32x3 }
+local b, o = f() local {v} = b[B @ o] b[B.v @ o] = v return f()[B.v @ 0]
+----
+do end
+local b, o = f() local v = vector.create(buffer.readf32(b, o + 1), buffer.readf32(b, o + 5), buffer.readf32(b, o + 9))  do local __l3i_comp_71_v0 = v buffer.writef32(b, o + 1, __l3i_comp_71_v0.x) buffer.writef32(b, o + 5, __l3i_comp_71_v0.y) buffer.writef32(b, o + 9, __l3i_comp_71_v0.z) end return (function() local __l3i_comp_95_buffer = f() local __l3i_comp_95_at = 0 return vector.create(buffer.readf32(__l3i_comp_95_buffer, __l3i_comp_95_at + 1), buffer.readf32(__l3i_comp_95_buffer, __l3i_comp_95_at + 5), buffer.readf32(__l3i_comp_95_buffer, __l3i_comp_95_at + 9)) end)()
+--prelude 0
+--segment 0 6 0 30 synthetic
+--segment 6 30 30 54 copied
+--segment 30 31 55 56 copied
+--segment 31 126 54 57 synthetic
+--segment 126 127 68 69 copied
+--segment 127 155 70 71 synthetic
+--segment 155 156 82 83 copied
+--segment 156 298 70 71 synthetic
+--segment 298 306 83 91 copied
+--segment 306 347 94 95 synthetic
+--segment 347 350 91 94 copied
+--segment 350 376 94 95 synthetic
+--segment 376 377 101 102 copied
+--segment 377 585 94 95 synthetic
+--local 0 holder=0,0
+==== layout_unknown
+return b[B.x @ 0]
+----
+return b[B.x @ 0]
+--prelude 0
+==== layout_typing
+layout B = { x: f32, y
+----
+do end y
+--prelude 0
+--segment 0 6 0 20 synthetic
+--segment 6 8 20 22 copied
+--error 21 22 expected 'field: kind' in a layout
+==== layout_typing_access
+layout B = { x: f32 }
+return b[B.x @
+----
+do end
+return buffer.readf32(b, ())
+--prelude 0
+--segment 0 6 0 21 synthetic
+--segment 6 14 21 29 copied
+--segment 14 29 30 31 synthetic
+--segment 29 30 29 30 copied
+--segment 30 35 30 31 synthetic
 ==== dense
 return [for x in xs => x * 2]
 ----
@@ -474,6 +1418,288 @@ local __l3i_comp_34_error = error return (function() local __l3i_comp_10_g0_src 
 --segment 556 689 33 34 synthetic
 --site 0 call=41,689 projection=300,307
 --clause binding=226,227 expression=83,85
+==== first
+return first[for x in xs if p(x) => f(x)]
+----
+local __l3i_comp_41_error = error return (function() local __l3i_comp_12_g0_src = (xs) local __l3i_comp_12_g0_len = #__l3i_comp_12_g0_src for __l3i_comp_12_g0_i = 1, __l3i_comp_12_g0_len do local x = __l3i_comp_12_g0_src[__l3i_comp_12_g0_i] if (p(x)) then local __l3i_comp_12_value = (f(x)) if __l3i_comp_12_value == nil then __l3i_comp_41_error("L3i comprehension projection produced nil; filter nil explicitly") end do return __l3i_comp_12_value end end end return (__l3i_comp_41_error("JSL first reducer received no elements") :: never) end)()
+--prelude 1
+--segment 0 34 12 41 synthetic
+--segment 34 41 0 7 copied
+--segment 41 53 7 41 synthetic
+--segment 53 82 13 24 synthetic
+--segment 82 83 22 22 synthetic
+--segment 83 85 22 24 copied
+--segment 85 86 24 24 synthetic
+--segment 86 196 22 24 synthetic
+--segment 196 197 17 18 copied
+--segment 197 241 22 24 synthetic
+--segment 241 244 25 32 synthetic
+--segment 244 245 28 28 synthetic
+--segment 245 249 28 32 copied
+--segment 249 250 32 32 synthetic
+--segment 250 256 28 32 synthetic
+--segment 256 284 36 40 synthetic
+--segment 284 285 36 36 synthetic
+--segment 285 289 36 40 copied
+--segment 289 290 40 40 synthetic
+--segment 290 452 36 40 synthetic
+--segment 452 546 40 41 synthetic
+--site 0 call=41,546 projection=285,289
+--clause binding=196,197 expression=83,85
+--clause binding=41,41 expression=245,249
+==== first_dense
+return first[for x in xs => x]
+----
+local __l3i_comp_30_error = error return (function() local __l3i_comp_12_g0_src = (xs) local __l3i_comp_12_g0_len = #__l3i_comp_12_g0_src for __l3i_comp_12_g0_i = 1, __l3i_comp_12_g0_len do local x = __l3i_comp_12_g0_src[__l3i_comp_12_g0_i] local __l3i_comp_12_value = (x) if __l3i_comp_12_value == nil then __l3i_comp_30_error("L3i comprehension projection produced nil; filter nil explicitly") end do return __l3i_comp_12_value end end return (__l3i_comp_30_error("JSL first reducer received no elements") :: never) end)()
+--prelude 1
+--segment 0 34 12 30 synthetic
+--segment 34 41 0 7 copied
+--segment 41 53 7 30 synthetic
+--segment 53 82 13 24 synthetic
+--segment 82 83 22 22 synthetic
+--segment 83 85 22 24 copied
+--segment 85 86 24 24 synthetic
+--segment 86 196 22 24 synthetic
+--segment 196 197 17 18 copied
+--segment 197 241 22 24 synthetic
+--segment 241 269 28 29 synthetic
+--segment 269 270 28 28 synthetic
+--segment 270 271 28 29 copied
+--segment 271 272 29 29 synthetic
+--segment 272 434 28 29 synthetic
+--segment 434 524 29 30 synthetic
+--site 0 call=41,524 projection=270,271
+--clause binding=196,197 expression=83,85
+==== first_nested
+return first[for x in xs for y in x => y]
+----
+local __l3i_comp_41_error = error return (function() local __l3i_comp_12_g0_src = (xs) local __l3i_comp_12_g0_len = #__l3i_comp_12_g0_src for __l3i_comp_12_g0_i = 1, __l3i_comp_12_g0_len do local x = __l3i_comp_12_g0_src[__l3i_comp_12_g0_i] local __l3i_comp_12_g1_src = (x) local __l3i_comp_12_g1_len = #__l3i_comp_12_g1_src for __l3i_comp_12_g1_i = 1, __l3i_comp_12_g1_len do local y = __l3i_comp_12_g1_src[__l3i_comp_12_g1_i] local __l3i_comp_12_value = (y) if __l3i_comp_12_value == nil then __l3i_comp_41_error("L3i comprehension projection produced nil; filter nil explicitly") end do return __l3i_comp_12_value end end end return (__l3i_comp_41_error("JSL first reducer received no elements") :: never) end)()
+--prelude 1
+--segment 0 34 12 41 synthetic
+--segment 34 41 0 7 copied
+--segment 41 53 7 41 synthetic
+--segment 53 82 13 24 synthetic
+--segment 82 83 22 22 synthetic
+--segment 83 85 22 24 copied
+--segment 85 86 24 24 synthetic
+--segment 86 196 22 24 synthetic
+--segment 196 197 17 18 copied
+--segment 197 241 22 24 synthetic
+--segment 241 270 25 35 synthetic
+--segment 270 271 34 34 synthetic
+--segment 271 272 34 35 copied
+--segment 272 273 35 35 synthetic
+--segment 273 383 34 35 synthetic
+--segment 383 384 29 30 copied
+--segment 384 428 34 35 synthetic
+--segment 428 456 39 40 synthetic
+--segment 456 457 39 39 synthetic
+--segment 457 458 39 40 copied
+--segment 458 459 40 40 synthetic
+--segment 459 621 39 40 synthetic
+--segment 621 715 40 41 synthetic
+--site 0 call=41,715 projection=457,458
+--clause binding=196,197 expression=83,85
+--clause binding=383,384 expression=271,272
+==== keyed
+return keyed[for r in rs if p(r) => r.id, r]
+----
+local __l3i_comp_44_error = error return (function() local __l3i_comp_12_g0_src = (rs) local __l3i_comp_12_g0_len = #__l3i_comp_12_g0_src local __l3i_comp_12_out = {} for __l3i_comp_12_g0_i = 1, __l3i_comp_12_g0_len do local r = __l3i_comp_12_g0_src[__l3i_comp_12_g0_i] if (p(r)) then local __l3i_comp_12_key = (r.id) local __l3i_comp_12_value = (r) if __l3i_comp_12_key == nil then __l3i_comp_44_error("JSL keyed reducer produced a nil key") end if __l3i_comp_12_value == nil then __l3i_comp_44_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_12_out[__l3i_comp_12_key] = __l3i_comp_12_value end end return __l3i_comp_12_out end)()
+--prelude 1
+--segment 0 34 12 44 synthetic
+--segment 34 41 0 7 copied
+--segment 41 53 7 44 synthetic
+--segment 53 82 13 24 synthetic
+--segment 82 83 22 22 synthetic
+--segment 83 85 22 24 copied
+--segment 85 86 24 24 synthetic
+--segment 86 225 22 24 synthetic
+--segment 225 226 17 18 copied
+--segment 226 270 22 24 synthetic
+--segment 270 273 25 32 synthetic
+--segment 273 274 28 28 synthetic
+--segment 274 278 28 32 copied
+--segment 278 279 32 32 synthetic
+--segment 279 285 28 32 synthetic
+--segment 285 311 36 40 synthetic
+--segment 311 312 36 36 synthetic
+--segment 312 316 36 40 copied
+--segment 316 317 40 40 synthetic
+--segment 317 318 36 40 synthetic
+--segment 318 346 42 43 synthetic
+--segment 346 347 42 42 synthetic
+--segment 347 348 42 43 copied
+--segment 348 349 43 43 synthetic
+--segment 349 350 42 43 synthetic
+--segment 350 447 36 40 synthetic
+--segment 447 633 42 43 synthetic
+--segment 633 672 43 44 synthetic
+--site 0 call=41,672 projection=347,348 key=312,316
+--clause binding=225,226 expression=83,85
+--clause binding=41,41 expression=274,278
+==== keyed_known
+return keyed[for i in range(1, n) => i, true]
+----
+local __l3i_comp_45_error = error return (function() local __l3i_comp_12_out = {} local __l3i_comp_12_g0_r0 = (1) local __l3i_comp_12_g0_r1 = (n) local __l3i_comp_12_g0_r2 = 1 if __l3i_comp_12_g0_r2 == 0 then __l3i_comp_45_error("JSL range step must not be zero") end for i = __l3i_comp_12_g0_r0, __l3i_comp_12_g0_r1, __l3i_comp_12_g0_r2 do local __l3i_comp_12_key = (i) local __l3i_comp_12_value = (true) if __l3i_comp_12_key == nil then __l3i_comp_45_error("JSL keyed reducer produced a nil key") end if __l3i_comp_12_value == nil then __l3i_comp_45_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_12_out[__l3i_comp_12_key] = __l3i_comp_12_value end return __l3i_comp_12_out end)()
+--prelude 1
+--segment 0 34 12 45 synthetic
+--segment 34 41 0 7 copied
+--segment 41 82 7 45 synthetic
+--segment 82 110 13 33 synthetic
+--segment 110 111 28 28 synthetic
+--segment 111 112 28 29 copied
+--segment 112 113 29 29 synthetic
+--segment 113 142 28 29 synthetic
+--segment 142 143 31 31 synthetic
+--segment 143 144 31 32 copied
+--segment 144 145 32 32 synthetic
+--segment 145 272 31 32 synthetic
+--segment 272 273 17 18 copied
+--segment 273 341 31 32 synthetic
+--segment 341 367 37 38 synthetic
+--segment 367 368 37 37 synthetic
+--segment 368 369 37 38 copied
+--segment 369 370 38 38 synthetic
+--segment 370 371 37 38 synthetic
+--segment 371 399 40 44 synthetic
+--segment 399 400 40 40 synthetic
+--segment 400 404 40 44 copied
+--segment 404 405 44 44 synthetic
+--segment 405 406 40 44 synthetic
+--segment 406 503 37 38 synthetic
+--segment 503 689 40 44 synthetic
+--segment 689 724 44 45 synthetic
+--site 0 call=41,724 projection=400,404 key=368,369
+--clause binding=272,273 expression=41,41 range=110,113 range=142,145
+==== keyed_empty
+return keyed[for r in rs =>]
+----
+local __l3i_comp_28_error = error return (function() local __l3i_comp_12_g0_src = (rs) local __l3i_comp_12_g0_len = #__l3i_comp_12_g0_src local __l3i_comp_12_out = {} for __l3i_comp_12_g0_i = 1, __l3i_comp_12_g0_len do local r = __l3i_comp_12_g0_src[__l3i_comp_12_g0_i] local __l3i_comp_12_key = (nil :: any) local __l3i_comp_12_value = (nil :: any) if __l3i_comp_12_key == nil then __l3i_comp_28_error("JSL keyed reducer produced a nil key") end if __l3i_comp_12_value == nil then __l3i_comp_28_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_12_out[__l3i_comp_12_key] = __l3i_comp_12_value end return __l3i_comp_12_out end)()
+--prelude 1
+--segment 0 34 12 28 synthetic
+--segment 34 41 0 7 copied
+--segment 41 53 7 28 synthetic
+--segment 53 82 13 24 synthetic
+--segment 82 83 22 22 synthetic
+--segment 83 85 22 24 copied
+--segment 85 86 24 24 synthetic
+--segment 86 225 22 24 synthetic
+--segment 225 226 17 18 copied
+--segment 226 270 22 24 synthetic
+--segment 270 633 27 27 synthetic
+--segment 633 668 27 28 synthetic
+--site 0 call=41,668 projection=337,349 key=296,308
+--clause binding=225,226 expression=83,85
+--error 27 27 expected key expression after '=>'
+==== keyed_key_only
+return keyed[for r in rs => r.id]
+----
+local __l3i_comp_33_error = error return (function() local __l3i_comp_12_g0_src = (rs) local __l3i_comp_12_g0_len = #__l3i_comp_12_g0_src local __l3i_comp_12_out = {} for __l3i_comp_12_g0_i = 1, __l3i_comp_12_g0_len do local r = __l3i_comp_12_g0_src[__l3i_comp_12_g0_i] local __l3i_comp_12_key = (r.id) local __l3i_comp_12_value = (nil :: any) if __l3i_comp_12_key == nil then __l3i_comp_33_error("JSL keyed reducer produced a nil key") end if __l3i_comp_12_value == nil then __l3i_comp_33_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_12_out[__l3i_comp_12_key] = __l3i_comp_12_value end return __l3i_comp_12_out end)()
+--prelude 1
+--segment 0 34 12 33 synthetic
+--segment 34 41 0 7 copied
+--segment 41 53 7 33 synthetic
+--segment 53 82 13 24 synthetic
+--segment 82 83 22 22 synthetic
+--segment 83 85 22 24 copied
+--segment 85 86 24 24 synthetic
+--segment 86 225 22 24 synthetic
+--segment 225 226 17 18 copied
+--segment 226 270 22 24 synthetic
+--segment 270 296 28 32 synthetic
+--segment 296 297 28 28 synthetic
+--segment 297 301 28 32 copied
+--segment 301 302 32 32 synthetic
+--segment 302 303 28 32 synthetic
+--segment 303 344 32 32 synthetic
+--segment 344 441 28 32 synthetic
+--segment 441 627 32 32 synthetic
+--segment 627 662 32 33 synthetic
+--site 0 call=41,662 projection=331,343 key=297,301
+--clause binding=225,226 expression=83,85
+--error 32 32 expected ',' and a value after the keyed reducer's key
+==== keyed_no_value
+return keyed[for r in rs => r.id,]
+----
+local __l3i_comp_34_error = error return (function() local __l3i_comp_12_g0_src = (rs) local __l3i_comp_12_g0_len = #__l3i_comp_12_g0_src local __l3i_comp_12_out = {} for __l3i_comp_12_g0_i = 1, __l3i_comp_12_g0_len do local r = __l3i_comp_12_g0_src[__l3i_comp_12_g0_i] local __l3i_comp_12_key = (r.id) local __l3i_comp_12_value = (nil :: any) if __l3i_comp_12_key == nil then __l3i_comp_34_error("JSL keyed reducer produced a nil key") end if __l3i_comp_12_value == nil then __l3i_comp_34_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_12_out[__l3i_comp_12_key] = __l3i_comp_12_value end return __l3i_comp_12_out end)()
+--prelude 1
+--segment 0 34 12 34 synthetic
+--segment 34 41 0 7 copied
+--segment 41 53 7 34 synthetic
+--segment 53 82 13 24 synthetic
+--segment 82 83 22 22 synthetic
+--segment 83 85 22 24 copied
+--segment 85 86 24 24 synthetic
+--segment 86 225 22 24 synthetic
+--segment 225 226 17 18 copied
+--segment 226 270 22 24 synthetic
+--segment 270 296 28 32 synthetic
+--segment 296 297 28 28 synthetic
+--segment 297 301 28 32 copied
+--segment 301 302 32 32 synthetic
+--segment 302 303 28 32 synthetic
+--segment 303 344 33 33 synthetic
+--segment 344 441 28 32 synthetic
+--segment 441 627 33 33 synthetic
+--segment 627 662 33 34 synthetic
+--site 0 call=41,662 projection=331,343 key=297,301
+--clause binding=225,226 expression=83,85
+--error 33 33 expected value expression after the keyed reducer's key
+==== keyed_unfinished
+return keyed[for r in rs => r.id, r.
+----
+local __l3i_comp_36_error = error return (function() local __l3i_comp_12_g0_src = (rs) local __l3i_comp_12_g0_len = #__l3i_comp_12_g0_src local __l3i_comp_12_out = {} for __l3i_comp_12_g0_i = 1, __l3i_comp_12_g0_len do local r = __l3i_comp_12_g0_src[__l3i_comp_12_g0_i] local __l3i_comp_12_key = (r.id) local __l3i_comp_12_value = (r.) if __l3i_comp_12_key == nil then __l3i_comp_36_error("JSL keyed reducer produced a nil key") end if __l3i_comp_12_value == nil then __l3i_comp_36_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_12_out[__l3i_comp_12_key] = __l3i_comp_12_value end return __l3i_comp_12_out end)()
+--prelude 1
+--segment 0 34 12 36 synthetic
+--segment 34 41 0 7 copied
+--segment 41 53 7 36 synthetic
+--segment 53 82 13 24 synthetic
+--segment 82 83 22 22 synthetic
+--segment 83 85 22 24 copied
+--segment 85 86 24 24 synthetic
+--segment 86 225 22 24 synthetic
+--segment 225 226 17 18 copied
+--segment 226 270 22 24 synthetic
+--segment 270 296 28 32 synthetic
+--segment 296 297 28 28 synthetic
+--segment 297 301 28 32 copied
+--segment 301 302 32 32 synthetic
+--segment 302 303 28 32 synthetic
+--segment 303 331 34 36 synthetic
+--segment 331 332 34 34 synthetic
+--segment 332 334 34 36 copied
+--segment 334 335 36 36 synthetic
+--segment 335 336 34 36 synthetic
+--segment 336 433 28 32 synthetic
+--segment 433 619 34 36 synthetic
+--segment 619 654 36 36 synthetic
+--site 0 call=41,654 projection=332,334 key=297,301
+--clause binding=225,226 expression=83,85
+--error 36 36 expected ']' to close comprehension
+==== member_first_is_not_a_reducer
+return t.first[for x in xs => x]
+----
+local __l3i_comp_32_error = error local __l3i_comp_32_table_create = table.create return t.first[(function() local __l3i_comp_14_g0_src = (xs) local __l3i_comp_14_g0_len = #__l3i_comp_14_g0_src local __l3i_comp_14_out = __l3i_comp_32_table_create(__l3i_comp_14_g0_len) :: typeof({}) for __l3i_comp_14_g0_i = 1, __l3i_comp_14_g0_len do local x = __l3i_comp_14_g0_src[__l3i_comp_14_g0_i] local __l3i_comp_14_value = (x) if __l3i_comp_14_value == nil then __l3i_comp_32_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_14_out[__l3i_comp_14_g0_i] = __l3i_comp_14_value end return __l3i_comp_14_out end)()]
+--prelude 2
+--segment 0 82 14 32 synthetic
+--segment 82 96 0 14 copied
+--segment 96 109 14 32 synthetic
+--segment 109 138 15 26 synthetic
+--segment 138 139 24 24 synthetic
+--segment 139 141 24 26 copied
+--segment 141 142 26 26 synthetic
+--segment 142 341 24 26 synthetic
+--segment 341 342 19 20 copied
+--segment 342 386 24 26 synthetic
+--segment 386 414 30 31 synthetic
+--segment 414 415 30 30 synthetic
+--segment 415 416 30 31 copied
+--segment 416 417 31 31 synthetic
+--segment 417 605 30 31 synthetic
+--segment 605 641 31 32 synthetic
+--site 0 call=97,640 projection=415,416
+--clause binding=341,342 expression=139,141
+--error 14 15 invalid postfix comprehension; use an explicit parenthesized collection index, e.g. values[([for ...])]
 ==== any
 return any[for x in xs if p(x) => q(x)]
 ----
@@ -1397,7 +2623,7 @@ local __l3i_comp_34_error = error local __l3i_comp_34_typeof = typeof return (fu
 ==== typed_slice_generator
 return [for v in samples[a:b, "f32"] => v * 2]
 ----
-local __l3i_comp_46_error = error local __l3i_comp_46_typeof = typeof local __l3i_comp_46_buffer = buffer local __l3i_comp_46_table_create = table.create return (function() local __l3i_comp_7_g0_src = (samples) local __l3i_comp_7_g0_first = (a) local __l3i_comp_7_g0_last = (b) if __l3i_comp_46_typeof(__l3i_comp_7_g0_src) ~= "buffer" then __l3i_comp_46_error("JSL typed slice source must be a buffer") end if __l3i_comp_46_typeof(__l3i_comp_7_g0_first) ~= "number" or __l3i_comp_7_g0_first % 1 ~= 0 then __l3i_comp_46_error("JSL slice first bound must be a finite integer") end if __l3i_comp_46_typeof(__l3i_comp_7_g0_last) ~= "number" or __l3i_comp_7_g0_last % 1 ~= 0 then __l3i_comp_46_error("JSL slice last bound must be a finite integer") end local __l3i_comp_7_g0_len = (if __l3i_comp_46_buffer.len(__l3i_comp_7_g0_src) - 4 < 0 then 0 else (__l3i_comp_46_buffer.len(__l3i_comp_7_g0_src) - 4) // 4 + 1) if __l3i_comp_7_g0_first < 1 then __l3i_comp_7_g0_first = 1 end if __l3i_comp_7_g0_last > __l3i_comp_7_g0_len then __l3i_comp_7_g0_last = __l3i_comp_7_g0_len end local __l3i_comp_7_g0_n = 0 if __l3i_comp_7_g0_last >= __l3i_comp_7_g0_first then __l3i_comp_7_g0_n = __l3i_comp_7_g0_last - __l3i_comp_7_g0_first + 1 end local __l3i_comp_7_out = __l3i_comp_46_table_create(__l3i_comp_7_g0_n) :: typeof({}) local __l3i_comp_7_n = 0 for __l3i_comp_7_g0_i = __l3i_comp_7_g0_first, __l3i_comp_7_g0_last do local v = __l3i_comp_46_buffer.readf32(__l3i_comp_7_g0_src, (__l3i_comp_7_g0_i - 1) * 4) local __l3i_comp_7_value = (v * 2) if __l3i_comp_7_value == nil then __l3i_comp_46_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end return __l3i_comp_7_out end)()
+local __l3i_comp_46_error = error local __l3i_comp_46_typeof = typeof local __l3i_comp_46_buffer = buffer local __l3i_comp_46_table_create = table.create return (function() local __l3i_comp_7_g0_src = (samples) local __l3i_comp_7_g0_first = (a) local __l3i_comp_7_g0_last = (b) if __l3i_comp_46_typeof(__l3i_comp_7_g0_src) ~= "buffer" then __l3i_comp_46_error("JSL typed slice source must be a buffer") end if __l3i_comp_46_typeof(__l3i_comp_7_g0_first) ~= "number" or __l3i_comp_7_g0_first % 1 ~= 0 then __l3i_comp_46_error("JSL slice first bound must be a finite integer") end if __l3i_comp_46_typeof(__l3i_comp_7_g0_last) ~= "number" or __l3i_comp_7_g0_last % 1 ~= 0 then __l3i_comp_46_error("JSL slice last bound must be a finite integer") end local __l3i_comp_7_g0_len = (__l3i_comp_46_buffer.len(__l3i_comp_7_g0_src) - 4) // 4 + 1 if __l3i_comp_7_g0_first < 1 then __l3i_comp_7_g0_first = 1 end if __l3i_comp_7_g0_last > __l3i_comp_7_g0_len then __l3i_comp_7_g0_last = __l3i_comp_7_g0_len end local __l3i_comp_7_g0_n = 0 if __l3i_comp_7_g0_last >= __l3i_comp_7_g0_first then __l3i_comp_7_g0_n = __l3i_comp_7_g0_last - __l3i_comp_7_g0_first + 1 end local __l3i_comp_7_out = __l3i_comp_46_table_create(__l3i_comp_7_g0_n) :: typeof({}) local __l3i_comp_7_n = 0 for __l3i_comp_7_g0_i = __l3i_comp_7_g0_first, __l3i_comp_7_g0_last do local v = __l3i_comp_46_buffer.readf32(__l3i_comp_7_g0_src, (__l3i_comp_7_g0_i - 1) * 4) local __l3i_comp_7_value = (v * 2) if __l3i_comp_7_value == nil then __l3i_comp_46_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end return __l3i_comp_7_out end)()
 --prelude 4
 --segment 0 154 7 46 synthetic
 --segment 154 161 0 7 copied
@@ -1417,21 +2643,21 @@ local __l3i_comp_46_error = error local __l3i_comp_46_typeof = typeof local __l3
 --segment 277 278 27 28 synthetic
 --segment 278 407 17 24 synthetic
 --segment 407 579 25 26 synthetic
---segment 579 1412 27 28 synthetic
---segment 1412 1413 12 13 copied
---segment 1413 1495 27 28 synthetic
---segment 1495 1522 40 45 synthetic
---segment 1522 1523 40 40 synthetic
---segment 1523 1528 40 45 copied
---segment 1528 1529 45 45 synthetic
---segment 1529 1730 40 45 synthetic
---segment 1730 1764 45 46 synthetic
---site 0 call=161,1764 projection=1523,1528
---clause binding=1412,1413 expression=161,161 sliceSource=201,210 sliceFirst=241,244 sliceLast=274,277
+--segment 579 1341 27 28 synthetic
+--segment 1341 1342 12 13 copied
+--segment 1342 1424 27 28 synthetic
+--segment 1424 1451 40 45 synthetic
+--segment 1451 1452 40 40 synthetic
+--segment 1452 1457 40 45 copied
+--segment 1457 1458 45 45 synthetic
+--segment 1458 1659 40 45 synthetic
+--segment 1659 1693 45 46 synthetic
+--site 0 call=161,1693 projection=1452,1457
+--clause binding=1341,1342 expression=161,161 sliceSource=201,210 sliceFirst=241,244 sliceLast=274,277
 ==== typed_slice_strided_sum
 return sum[for vy in bodies[1:n, "f32@16"] => vy]
 ----
-local __l3i_comp_49_error = error local __l3i_comp_49_typeof = typeof local __l3i_comp_49_buffer = buffer return (function() local __l3i_comp_10_g0_src = (bodies) local __l3i_comp_10_g0_first = (1) local __l3i_comp_10_g0_last = (n) if __l3i_comp_49_typeof(__l3i_comp_10_g0_src) ~= "buffer" then __l3i_comp_49_error("JSL typed slice source must be a buffer") end if __l3i_comp_49_typeof(__l3i_comp_10_g0_last) ~= "number" or __l3i_comp_10_g0_last % 1 ~= 0 then __l3i_comp_49_error("JSL slice last bound must be a finite integer") end local __l3i_comp_10_g0_len = (if __l3i_comp_49_buffer.len(__l3i_comp_10_g0_src) - 4 < 0 then 0 else (__l3i_comp_49_buffer.len(__l3i_comp_10_g0_src) - 4) // 16 + 1) if __l3i_comp_10_g0_first < 1 then __l3i_comp_10_g0_first = 1 end if __l3i_comp_10_g0_last > __l3i_comp_10_g0_len then __l3i_comp_10_g0_last = __l3i_comp_10_g0_len end local __l3i_comp_10_g0_n = 0 if __l3i_comp_10_g0_last >= __l3i_comp_10_g0_first then __l3i_comp_10_g0_n = __l3i_comp_10_g0_last - __l3i_comp_10_g0_first + 1 end local __l3i_comp_10_sum = 0 for __l3i_comp_10_g0_i = __l3i_comp_10_g0_first, __l3i_comp_10_g0_last do local vy = __l3i_comp_49_buffer.readf32(__l3i_comp_10_g0_src, (__l3i_comp_10_g0_i - 1) * 16) local __l3i_comp_10_value = (vy) if __l3i_comp_10_value == nil then __l3i_comp_49_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_10_sum += __l3i_comp_10_value end return __l3i_comp_10_sum end)()
+local __l3i_comp_49_error = error local __l3i_comp_49_typeof = typeof local __l3i_comp_49_buffer = buffer return (function() local __l3i_comp_10_g0_src = (bodies) local __l3i_comp_10_g0_first = (1) local __l3i_comp_10_g0_last = (n) if __l3i_comp_49_typeof(__l3i_comp_10_g0_src) ~= "buffer" then __l3i_comp_49_error("JSL typed slice source must be a buffer") end if __l3i_comp_49_typeof(__l3i_comp_10_g0_last) ~= "number" or __l3i_comp_10_g0_last % 1 ~= 0 then __l3i_comp_49_error("JSL slice last bound must be a finite integer") end local __l3i_comp_10_g0_len = (__l3i_comp_49_buffer.len(__l3i_comp_10_g0_src) - 4) // 16 + 1 if __l3i_comp_10_g0_first < 1 then __l3i_comp_10_g0_first = 1 end if __l3i_comp_10_g0_last > __l3i_comp_10_g0_len then __l3i_comp_10_g0_last = __l3i_comp_10_g0_len end local __l3i_comp_10_g0_n = 0 if __l3i_comp_10_g0_last >= __l3i_comp_10_g0_first then __l3i_comp_10_g0_n = __l3i_comp_10_g0_last - __l3i_comp_10_g0_first + 1 end local __l3i_comp_10_sum = 0 for __l3i_comp_10_g0_i = __l3i_comp_10_g0_first, __l3i_comp_10_g0_last do local vy = __l3i_comp_49_buffer.readf32(__l3i_comp_10_g0_src, (__l3i_comp_10_g0_i - 1) * 16) local __l3i_comp_10_value = (vy) if __l3i_comp_10_value == nil then __l3i_comp_49_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_10_sum += __l3i_comp_10_value end return __l3i_comp_10_sum end)()
 --prelude 3
 --segment 0 106 10 49 synthetic
 --segment 106 113 0 7 copied
@@ -1450,23 +2676,23 @@ local __l3i_comp_49_error = error local __l3i_comp_49_typeof = typeof local __l3
 --segment 230 231 31 31 synthetic
 --segment 231 232 30 31 synthetic
 --segment 232 362 21 27 synthetic
---segment 362 1134 30 31 synthetic
---segment 1134 1136 15 17 copied
---segment 1136 1221 30 31 synthetic
---segment 1221 1249 46 48 synthetic
---segment 1249 1250 46 46 synthetic
---segment 1250 1252 46 48 copied
---segment 1252 1253 48 48 synthetic
---segment 1253 1422 46 48 synthetic
---segment 1422 1457 48 49 synthetic
---site 0 call=113,1457 projection=1250,1252
---clause binding=1134,1136 expression=113,113 sliceSource=154,162 sliceFirst=194,197 sliceLast=228,231
+--segment 362 1062 30 31 synthetic
+--segment 1062 1064 15 17 copied
+--segment 1064 1149 30 31 synthetic
+--segment 1149 1177 46 48 synthetic
+--segment 1177 1178 46 46 synthetic
+--segment 1178 1180 46 48 copied
+--segment 1180 1181 48 48 synthetic
+--segment 1181 1350 46 48 synthetic
+--segment 1350 1385 48 49 synthetic
+--site 0 call=113,1385 projection=1178,1180
+--clause binding=1062,1064 expression=113,113 sliceSource=154,162 sliceFirst=194,197 sliceLast=228,231
 ==== typed_slice_count_local
 local limit = 0.5
 return #[for v in samples[a:b, "f32"] if v > limit => v]
 ----
 local __l3i_comp_74_error = error local __l3i_comp_74_typeof = typeof local __l3i_comp_74_buffer = buffer local limit = 0.5
-return (function() local __l3i_comp_26_g0_src = (samples) local __l3i_comp_26_g0_first = (a) local __l3i_comp_26_g0_last = (b) if __l3i_comp_74_typeof(__l3i_comp_26_g0_src) ~= "buffer" then __l3i_comp_74_error("JSL typed slice source must be a buffer") end if __l3i_comp_74_typeof(__l3i_comp_26_g0_first) ~= "number" or __l3i_comp_26_g0_first % 1 ~= 0 then __l3i_comp_74_error("JSL slice first bound must be a finite integer") end if __l3i_comp_74_typeof(__l3i_comp_26_g0_last) ~= "number" or __l3i_comp_26_g0_last % 1 ~= 0 then __l3i_comp_74_error("JSL slice last bound must be a finite integer") end local __l3i_comp_26_g0_len = (if __l3i_comp_74_buffer.len(__l3i_comp_26_g0_src) - 4 < 0 then 0 else (__l3i_comp_74_buffer.len(__l3i_comp_26_g0_src) - 4) // 4 + 1) if __l3i_comp_26_g0_first < 1 then __l3i_comp_26_g0_first = 1 end if __l3i_comp_26_g0_last > __l3i_comp_26_g0_len then __l3i_comp_26_g0_last = __l3i_comp_26_g0_len end local __l3i_comp_26_g0_n = 0 if __l3i_comp_26_g0_last >= __l3i_comp_26_g0_first then __l3i_comp_26_g0_n = __l3i_comp_26_g0_last - __l3i_comp_26_g0_first + 1 end local __l3i_comp_26_n = 0 for __l3i_comp_26_g0_i = __l3i_comp_26_g0_first, __l3i_comp_26_g0_last do local v = __l3i_comp_74_buffer.readf32(__l3i_comp_26_g0_src, (__l3i_comp_26_g0_i - 1) * 4) if (v > limit) then local __l3i_comp_26_value = (v) if __l3i_comp_26_value == nil then __l3i_comp_74_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_26_n += 1 end end return __l3i_comp_26_n end)()
+return (function() local __l3i_comp_26_g0_src = (samples) local __l3i_comp_26_g0_first = (a) local __l3i_comp_26_g0_last = (b) if __l3i_comp_74_typeof(__l3i_comp_26_g0_src) ~= "buffer" then __l3i_comp_74_error("JSL typed slice source must be a buffer") end if __l3i_comp_74_typeof(__l3i_comp_26_g0_first) ~= "number" or __l3i_comp_26_g0_first % 1 ~= 0 then __l3i_comp_74_error("JSL slice first bound must be a finite integer") end if __l3i_comp_74_typeof(__l3i_comp_26_g0_last) ~= "number" or __l3i_comp_26_g0_last % 1 ~= 0 then __l3i_comp_74_error("JSL slice last bound must be a finite integer") end local __l3i_comp_26_g0_len = (__l3i_comp_74_buffer.len(__l3i_comp_26_g0_src) - 4) // 4 + 1 if __l3i_comp_26_g0_first < 1 then __l3i_comp_26_g0_first = 1 end if __l3i_comp_26_g0_last > __l3i_comp_26_g0_len then __l3i_comp_26_g0_last = __l3i_comp_26_g0_len end local __l3i_comp_26_g0_n = 0 if __l3i_comp_26_g0_last >= __l3i_comp_26_g0_first then __l3i_comp_26_g0_n = __l3i_comp_26_g0_last - __l3i_comp_26_g0_first + 1 end local __l3i_comp_26_n = 0 for __l3i_comp_26_g0_i = __l3i_comp_26_g0_first, __l3i_comp_26_g0_last do local v = __l3i_comp_74_buffer.readf32(__l3i_comp_26_g0_src, (__l3i_comp_26_g0_i - 1) * 4) if (v > limit) then local __l3i_comp_26_value = (v) if __l3i_comp_26_value == nil then __l3i_comp_74_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_26_n += 1 end end return __l3i_comp_26_n end)()
 --prelude 3
 --segment 0 106 26 74 synthetic
 --segment 106 131 0 25 copied
@@ -1486,27 +2712,27 @@ return (function() local __l3i_comp_26_g0_src = (samples) local __l3i_comp_26_g0
 --segment 250 251 46 47 synthetic
 --segment 251 381 36 43 synthetic
 --segment 381 555 44 45 synthetic
---segment 555 1324 46 47 synthetic
---segment 1324 1325 31 32 copied
---segment 1325 1409 46 47 synthetic
---segment 1409 1412 56 68 synthetic
---segment 1412 1413 59 59 synthetic
---segment 1413 1422 59 68 copied
---segment 1422 1423 68 68 synthetic
---segment 1423 1429 59 68 synthetic
---segment 1429 1457 72 73 synthetic
---segment 1457 1458 72 72 synthetic
---segment 1458 1459 72 73 copied
---segment 1459 1460 73 73 synthetic
---segment 1460 1609 72 73 synthetic
---segment 1609 1646 73 74 synthetic
---site 0 call=131,1646 projection=1458,1459
---clause binding=1324,1325 expression=131,131 sliceSource=172,181 sliceFirst=213,216 sliceLast=247,250
---clause binding=131,131 expression=1413,1422
+--segment 555 1252 46 47 synthetic
+--segment 1252 1253 31 32 copied
+--segment 1253 1337 46 47 synthetic
+--segment 1337 1340 56 68 synthetic
+--segment 1340 1341 59 59 synthetic
+--segment 1341 1350 59 68 copied
+--segment 1350 1351 68 68 synthetic
+--segment 1351 1357 59 68 synthetic
+--segment 1357 1385 72 73 synthetic
+--segment 1385 1386 72 72 synthetic
+--segment 1386 1387 72 73 copied
+--segment 1387 1388 73 73 synthetic
+--segment 1388 1537 72 73 synthetic
+--segment 1537 1574 73 74 synthetic
+--site 0 call=131,1574 projection=1386,1387
+--clause binding=1252,1253 expression=131,131 sliceSource=172,181 sliceFirst=213,216 sliceLast=247,250
+--clause binding=131,131 expression=1341,1350
 ==== typed_slice_any
 return any[for id in ids[1:n, "u32"] => id == 7]
 ----
-local __l3i_comp_48_error = error local __l3i_comp_48_typeof = typeof local __l3i_comp_48_buffer = buffer return (function() local __l3i_comp_10_g0_src = (ids) local __l3i_comp_10_g0_first = (1) local __l3i_comp_10_g0_last = (n) if __l3i_comp_48_typeof(__l3i_comp_10_g0_src) ~= "buffer" then __l3i_comp_48_error("JSL typed slice source must be a buffer") end if __l3i_comp_48_typeof(__l3i_comp_10_g0_last) ~= "number" or __l3i_comp_10_g0_last % 1 ~= 0 then __l3i_comp_48_error("JSL slice last bound must be a finite integer") end local __l3i_comp_10_g0_len = (if __l3i_comp_48_buffer.len(__l3i_comp_10_g0_src) - 4 < 0 then 0 else (__l3i_comp_48_buffer.len(__l3i_comp_10_g0_src) - 4) // 4 + 1) if __l3i_comp_10_g0_first < 1 then __l3i_comp_10_g0_first = 1 end if __l3i_comp_10_g0_last > __l3i_comp_10_g0_len then __l3i_comp_10_g0_last = __l3i_comp_10_g0_len end local __l3i_comp_10_g0_n = 0 if __l3i_comp_10_g0_last >= __l3i_comp_10_g0_first then __l3i_comp_10_g0_n = __l3i_comp_10_g0_last - __l3i_comp_10_g0_first + 1 end for __l3i_comp_10_g0_i = __l3i_comp_10_g0_first, __l3i_comp_10_g0_last do local id = __l3i_comp_48_buffer.readu32(__l3i_comp_10_g0_src, (__l3i_comp_10_g0_i - 1) * 4) local __l3i_comp_10_value = (id == 7) if __l3i_comp_10_value == nil then __l3i_comp_48_error("L3i comprehension projection produced nil; filter nil explicitly") end if __l3i_comp_10_value then return true end end return false end)()
+local __l3i_comp_48_error = error local __l3i_comp_48_typeof = typeof local __l3i_comp_48_buffer = buffer return (function() local __l3i_comp_10_g0_src = (ids) local __l3i_comp_10_g0_first = (1) local __l3i_comp_10_g0_last = (n) if __l3i_comp_48_typeof(__l3i_comp_10_g0_src) ~= "buffer" then __l3i_comp_48_error("JSL typed slice source must be a buffer") end if __l3i_comp_48_typeof(__l3i_comp_10_g0_last) ~= "number" or __l3i_comp_10_g0_last % 1 ~= 0 then __l3i_comp_48_error("JSL slice last bound must be a finite integer") end local __l3i_comp_10_g0_len = (__l3i_comp_48_buffer.len(__l3i_comp_10_g0_src) - 4) // 4 + 1 if __l3i_comp_10_g0_first < 1 then __l3i_comp_10_g0_first = 1 end if __l3i_comp_10_g0_last > __l3i_comp_10_g0_len then __l3i_comp_10_g0_last = __l3i_comp_10_g0_len end local __l3i_comp_10_g0_n = 0 if __l3i_comp_10_g0_last >= __l3i_comp_10_g0_first then __l3i_comp_10_g0_n = __l3i_comp_10_g0_last - __l3i_comp_10_g0_first + 1 end for __l3i_comp_10_g0_i = __l3i_comp_10_g0_first, __l3i_comp_10_g0_last do local id = __l3i_comp_48_buffer.readu32(__l3i_comp_10_g0_src, (__l3i_comp_10_g0_i - 1) * 4) local __l3i_comp_10_value = (id == 7) if __l3i_comp_10_value == nil then __l3i_comp_48_error("L3i comprehension projection produced nil; filter nil explicitly") end if __l3i_comp_10_value then return true end end return false end)()
 --prelude 3
 --segment 0 106 10 48 synthetic
 --segment 106 113 0 7 copied
@@ -1525,21 +2751,21 @@ local __l3i_comp_48_error = error local __l3i_comp_48_typeof = typeof local __l3
 --segment 227 228 28 28 synthetic
 --segment 228 229 27 28 synthetic
 --segment 229 359 21 24 synthetic
---segment 359 1102 27 28 synthetic
---segment 1102 1104 15 17 copied
---segment 1104 1188 27 28 synthetic
---segment 1188 1216 40 47 synthetic
---segment 1216 1217 40 40 synthetic
---segment 1217 1224 40 47 copied
---segment 1224 1225 47 47 synthetic
---segment 1225 1397 40 47 synthetic
---segment 1397 1420 47 48 synthetic
---site 0 call=113,1420 projection=1217,1224
---clause binding=1102,1104 expression=113,113 sliceSource=154,159 sliceFirst=191,194 sliceLast=225,228
+--segment 359 1030 27 28 synthetic
+--segment 1030 1032 15 17 copied
+--segment 1032 1116 27 28 synthetic
+--segment 1116 1144 40 47 synthetic
+--segment 1144 1145 40 40 synthetic
+--segment 1145 1152 40 47 copied
+--segment 1152 1153 47 47 synthetic
+--segment 1153 1325 40 47 synthetic
+--segment 1325 1348 47 48 synthetic
+--site 0 call=113,1348 projection=1145,1152
+--clause binding=1030,1032 expression=113,113 sliceSource=154,159 sliceFirst=191,194 sliceLast=225,228
 ==== typed_slice_nested
 return [for row in rows for v in row.data[1:4, "i16"] => v]
 ----
-local __l3i_comp_59_error = error local __l3i_comp_59_typeof = typeof local __l3i_comp_59_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = (rows) local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local row = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_g1_src = (row.data) local __l3i_comp_7_g1_first = (1) local __l3i_comp_7_g1_last = (4) if __l3i_comp_59_typeof(__l3i_comp_7_g1_src) ~= "buffer" then __l3i_comp_59_error("JSL typed slice source must be a buffer") end local __l3i_comp_7_g1_len = (if __l3i_comp_59_buffer.len(__l3i_comp_7_g1_src) - 2 < 0 then 0 else (__l3i_comp_59_buffer.len(__l3i_comp_7_g1_src) - 2) // 2 + 1) if __l3i_comp_7_g1_first < 1 then __l3i_comp_7_g1_first = 1 end if __l3i_comp_7_g1_last > __l3i_comp_7_g1_len then __l3i_comp_7_g1_last = __l3i_comp_7_g1_len end for __l3i_comp_7_g1_i = __l3i_comp_7_g1_first, __l3i_comp_7_g1_last do local v = __l3i_comp_59_buffer.readi16(__l3i_comp_7_g1_src, (__l3i_comp_7_g1_i - 1) * 2) local __l3i_comp_7_value = (v) if __l3i_comp_7_value == nil then __l3i_comp_59_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
+local __l3i_comp_59_error = error local __l3i_comp_59_typeof = typeof local __l3i_comp_59_buffer = buffer return (function() local __l3i_comp_7_out = {} local __l3i_comp_7_n = 0 local __l3i_comp_7_g0_src = (rows) local __l3i_comp_7_g0_len = #__l3i_comp_7_g0_src for __l3i_comp_7_g0_i = 1, __l3i_comp_7_g0_len do local row = __l3i_comp_7_g0_src[__l3i_comp_7_g0_i] local __l3i_comp_7_g1_src = (row.data) local __l3i_comp_7_g1_first = (1) local __l3i_comp_7_g1_last = (4) if __l3i_comp_59_typeof(__l3i_comp_7_g1_src) ~= "buffer" then __l3i_comp_59_error("JSL typed slice source must be a buffer") end local __l3i_comp_7_g1_len = (__l3i_comp_59_buffer.len(__l3i_comp_7_g1_src) - 2) // 2 + 1 if __l3i_comp_7_g1_first < 1 then __l3i_comp_7_g1_first = 1 end if __l3i_comp_7_g1_last > __l3i_comp_7_g1_len then __l3i_comp_7_g1_last = __l3i_comp_7_g1_len end for __l3i_comp_7_g1_i = __l3i_comp_7_g1_first, __l3i_comp_7_g1_last do local v = __l3i_comp_59_buffer.readi16(__l3i_comp_7_g1_src, (__l3i_comp_7_g1_i - 1) * 2) local __l3i_comp_7_value = (v) if __l3i_comp_7_value == nil then __l3i_comp_59_error("L3i comprehension projection produced nil; filter nil explicitly") end __l3i_comp_7_n += 1 __l3i_comp_7_out[__l3i_comp_7_n] = __l3i_comp_7_value end end return __l3i_comp_7_out end)()
 --prelude 3
 --segment 0 106 7 59 synthetic
 --segment 106 113 0 7 copied
@@ -1564,22 +2790,22 @@ local __l3i_comp_59_error = error local __l3i_comp_59_typeof = typeof local __l3
 --segment 466 467 44 45 copied
 --segment 467 468 45 45 synthetic
 --segment 468 469 44 45 synthetic
---segment 469 997 33 41 synthetic
---segment 997 998 28 29 copied
---segment 998 1080 33 41 synthetic
---segment 1080 1107 57 58 synthetic
---segment 1107 1108 57 57 synthetic
---segment 1108 1109 57 58 copied
---segment 1109 1110 58 58 synthetic
---segment 1110 1311 57 58 synthetic
---segment 1311 1349 58 59 synthetic
---site 0 call=113,1349 projection=1108,1109
+--segment 469 926 33 41 synthetic
+--segment 926 927 28 29 copied
+--segment 927 1009 33 41 synthetic
+--segment 1009 1036 57 58 synthetic
+--segment 1036 1037 57 57 synthetic
+--segment 1037 1038 57 58 copied
+--segment 1038 1039 58 58 synthetic
+--segment 1039 1240 57 58 synthetic
+--segment 1240 1278 58 59 synthetic
+--site 0 call=113,1278 projection=1037,1038
 --clause binding=318,321 expression=207,211
---clause binding=997,998 expression=113,113 sliceSource=391,401 sliceFirst=432,435 sliceLast=465,468
+--clause binding=926,927 expression=113,113 sliceSource=391,401 sliceFirst=432,435 sliceLast=465,468
 ==== typed_slice_standalone
 return samples[a:b, "f32"]
 ----
-local __l3i_comp_26_error = error local __l3i_comp_26_typeof = typeof local __l3i_comp_26_buffer = buffer local __l3i_comp_26_table_create = table.create local __l3i_comp_26_table_move = table.move return (function() local __l3i_comp_7_slice_src = (samples) local __l3i_comp_7_slice_first = (a) local __l3i_comp_7_slice_last = (b) if __l3i_comp_26_typeof(__l3i_comp_7_slice_src) ~= "buffer" then __l3i_comp_26_error("JSL typed slice source must be a buffer") end if __l3i_comp_26_typeof(__l3i_comp_7_slice_first) ~= "number" or __l3i_comp_7_slice_first % 1 ~= 0 then __l3i_comp_26_error("JSL slice first bound must be a finite integer") end if __l3i_comp_26_typeof(__l3i_comp_7_slice_last) ~= "number" or __l3i_comp_7_slice_last % 1 ~= 0 then __l3i_comp_26_error("JSL slice last bound must be a finite integer") end local __l3i_comp_7_slice_len = (if __l3i_comp_26_buffer.len(__l3i_comp_7_slice_src) - 4 < 0 then 0 else (__l3i_comp_26_buffer.len(__l3i_comp_7_slice_src) - 4) // 4 + 1) if __l3i_comp_7_slice_first < 1 then __l3i_comp_7_slice_first = 1 end if __l3i_comp_7_slice_last > __l3i_comp_7_slice_len then __l3i_comp_7_slice_last = __l3i_comp_7_slice_len end local __l3i_comp_7_slice_n = 0 if __l3i_comp_7_slice_last >= __l3i_comp_7_slice_first then __l3i_comp_7_slice_n = __l3i_comp_7_slice_last - __l3i_comp_7_slice_first + 1 end local __l3i_comp_7_slice_out = __l3i_comp_26_buffer.create(__l3i_comp_7_slice_n * 4) if __l3i_comp_7_slice_n > 0 then __l3i_comp_26_buffer.copy(__l3i_comp_7_slice_out, 0, __l3i_comp_7_slice_src, (__l3i_comp_7_slice_first - 1) * 4, __l3i_comp_7_slice_n * 4) end return __l3i_comp_7_slice_out end)()
+local __l3i_comp_26_error = error local __l3i_comp_26_typeof = typeof local __l3i_comp_26_buffer = buffer local __l3i_comp_26_table_create = table.create local __l3i_comp_26_table_move = table.move return (function() local __l3i_comp_7_slice_src = (samples) local __l3i_comp_7_slice_first = (a) local __l3i_comp_7_slice_last = (b) if __l3i_comp_26_typeof(__l3i_comp_7_slice_src) ~= "buffer" then __l3i_comp_26_error("JSL typed slice source must be a buffer") end if __l3i_comp_26_typeof(__l3i_comp_7_slice_first) ~= "number" or __l3i_comp_7_slice_first % 1 ~= 0 then __l3i_comp_26_error("JSL slice first bound must be a finite integer") end if __l3i_comp_26_typeof(__l3i_comp_7_slice_last) ~= "number" or __l3i_comp_7_slice_last % 1 ~= 0 then __l3i_comp_26_error("JSL slice last bound must be a finite integer") end local __l3i_comp_7_slice_len = (__l3i_comp_26_buffer.len(__l3i_comp_7_slice_src) - 4) // 4 + 1 if __l3i_comp_7_slice_first < 1 then __l3i_comp_7_slice_first = 1 end if __l3i_comp_7_slice_last > __l3i_comp_7_slice_len then __l3i_comp_7_slice_last = __l3i_comp_7_slice_len end local __l3i_comp_7_slice_n = 0 if __l3i_comp_7_slice_last >= __l3i_comp_7_slice_first then __l3i_comp_7_slice_n = __l3i_comp_7_slice_last - __l3i_comp_7_slice_first + 1 end local __l3i_comp_7_slice_out = __l3i_comp_26_buffer.create(__l3i_comp_7_slice_n * 4) if __l3i_comp_7_slice_n > 0 then __l3i_comp_26_buffer.copy(__l3i_comp_7_slice_out, 0, __l3i_comp_7_slice_src, (__l3i_comp_7_slice_first - 1) * 4, __l3i_comp_7_slice_n * 4) end return __l3i_comp_7_slice_out end)()
 --prelude 5
 --segment 0 198 7 26 synthetic
 --segment 198 205 0 7 copied
@@ -1598,12 +2824,12 @@ local __l3i_comp_26_error = error local __l3i_comp_26_typeof = typeof local __l3
 --segment 330 331 17 18 synthetic
 --segment 331 463 7 14 synthetic
 --segment 463 641 15 16 synthetic
---segment 641 1635 17 18 synthetic
---slice 0 call=205,1635 source=249,256 first=292,293 last=328,329
+--segment 641 1561 17 18 synthetic
+--slice 0 call=205,1561 source=249,256 first=292,293 last=328,329
 ==== typed_slice_standalone_strided
 return bodies[1:n, "f32@16"]
 ----
-local __l3i_comp_28_error = error local __l3i_comp_28_typeof = typeof local __l3i_comp_28_buffer = buffer local __l3i_comp_28_table_create = table.create local __l3i_comp_28_table_move = table.move return (function() local __l3i_comp_7_slice_src = (bodies) local __l3i_comp_7_slice_first = (1) local __l3i_comp_7_slice_last = (n) if __l3i_comp_28_typeof(__l3i_comp_7_slice_src) ~= "buffer" then __l3i_comp_28_error("JSL typed slice source must be a buffer") end if __l3i_comp_28_typeof(__l3i_comp_7_slice_last) ~= "number" or __l3i_comp_7_slice_last % 1 ~= 0 then __l3i_comp_28_error("JSL slice last bound must be a finite integer") end local __l3i_comp_7_slice_len = (if __l3i_comp_28_buffer.len(__l3i_comp_7_slice_src) - 4 < 0 then 0 else (__l3i_comp_28_buffer.len(__l3i_comp_7_slice_src) - 4) // 16 + 1) if __l3i_comp_7_slice_first < 1 then __l3i_comp_7_slice_first = 1 end if __l3i_comp_7_slice_last > __l3i_comp_7_slice_len then __l3i_comp_7_slice_last = __l3i_comp_7_slice_len end local __l3i_comp_7_slice_n = 0 if __l3i_comp_7_slice_last >= __l3i_comp_7_slice_first then __l3i_comp_7_slice_n = __l3i_comp_7_slice_last - __l3i_comp_7_slice_first + 1 end local __l3i_comp_7_slice_out = __l3i_comp_28_buffer.create(__l3i_comp_7_slice_n * 4) for __l3i_comp_7_slice_i = 0, __l3i_comp_7_slice_n - 1 do __l3i_comp_28_buffer.writef32(__l3i_comp_7_slice_out, __l3i_comp_7_slice_i * 4, __l3i_comp_28_buffer.readf32(__l3i_comp_7_slice_src, (__l3i_comp_7_slice_first + __l3i_comp_7_slice_i - 1) * 16)) end return __l3i_comp_7_slice_out end)()
+local __l3i_comp_28_error = error local __l3i_comp_28_typeof = typeof local __l3i_comp_28_buffer = buffer local __l3i_comp_28_table_create = table.create local __l3i_comp_28_table_move = table.move return (function() local __l3i_comp_7_slice_src = (bodies) local __l3i_comp_7_slice_first = (1) local __l3i_comp_7_slice_last = (n) if __l3i_comp_28_typeof(__l3i_comp_7_slice_src) ~= "buffer" then __l3i_comp_28_error("JSL typed slice source must be a buffer") end if __l3i_comp_28_typeof(__l3i_comp_7_slice_last) ~= "number" or __l3i_comp_7_slice_last % 1 ~= 0 then __l3i_comp_28_error("JSL slice last bound must be a finite integer") end local __l3i_comp_7_slice_len = (__l3i_comp_28_buffer.len(__l3i_comp_7_slice_src) - 4) // 16 + 1 if __l3i_comp_7_slice_first < 1 then __l3i_comp_7_slice_first = 1 end if __l3i_comp_7_slice_last > __l3i_comp_7_slice_len then __l3i_comp_7_slice_last = __l3i_comp_7_slice_len end local __l3i_comp_7_slice_n = 0 if __l3i_comp_7_slice_last >= __l3i_comp_7_slice_first then __l3i_comp_7_slice_n = __l3i_comp_7_slice_last - __l3i_comp_7_slice_first + 1 end local __l3i_comp_7_slice_out = __l3i_comp_28_buffer.create(__l3i_comp_7_slice_n * 4) for __l3i_comp_7_slice_i = 0, __l3i_comp_7_slice_n - 1 do __l3i_comp_28_buffer.writef32(__l3i_comp_7_slice_out, __l3i_comp_7_slice_i * 4, __l3i_comp_28_buffer.readf32(__l3i_comp_7_slice_src, (__l3i_comp_7_slice_first + __l3i_comp_7_slice_i - 1) * 16)) end return __l3i_comp_7_slice_out end)()
 --prelude 5
 --segment 0 198 7 28 synthetic
 --segment 198 205 0 7 copied
@@ -1621,8 +2847,8 @@ local __l3i_comp_28_error = error local __l3i_comp_28_typeof = typeof local __l3
 --segment 328 329 17 17 synthetic
 --segment 329 330 16 17 synthetic
 --segment 330 462 7 13 synthetic
---segment 462 1537 16 17 synthetic
---slice 0 call=205,1537 source=249,255 first=291,292 last=327,328
+--segment 462 1463 16 17 synthetic
+--slice 0 call=205,1463 source=249,255 first=291,292 last=327,328
 ==== typed_slice_bad_kind
 return [for v in samples[a:b, "f16"] => v]
 ----
@@ -2351,6 +3577,128 @@ local __l3i_comp_47_error = error local __l3i_comp_47_typeof = typeof local __l3
 --segment 2406 2459 46 47 synthetic
 --site 0 call=153,2459 projection=1995,1996
 --clause binding=1921,1922 expression=153,153 sliceSource=676,681 sliceFirst=713,716 sliceLast=747,750
+==== sink_buffer_scaled
+into(out, "f32@16", 8)[for v in src[a:b, "f32@16+4"] => v * 2]
+----
+local __l3i_comp_62_error = error local __l3i_comp_62_typeof = typeof local __l3i_comp_62_rawequal = rawequal local __l3i_comp_62_buffer = buffer (function() local __l3i_comp_22_into = (out) if __l3i_comp_62_typeof(__l3i_comp_22_into) ~= "buffer" then __l3i_comp_62_error("JSL sink buffer destination must be a buffer") end local __l3i_comp_22_into_len = __l3i_comp_62_buffer.len(__l3i_comp_22_into) local __l3i_comp_22_into_at = (8) if __l3i_comp_62_typeof(__l3i_comp_22_into_at) ~= "number" or __l3i_comp_22_into_at % 1 ~= 0 or __l3i_comp_22_into_at < 0 then __l3i_comp_62_error("JSL sink buffer offset must be a non-negative integer") end local __l3i_comp_22_g0_src = (src) local __l3i_comp_22_g0_first = (a) local __l3i_comp_22_g0_last = (b) if __l3i_comp_62_typeof(__l3i_comp_22_g0_src) ~= "buffer" then __l3i_comp_62_error("JSL typed slice source must be a buffer") end if __l3i_comp_62_typeof(__l3i_comp_22_g0_first) ~= "number" or __l3i_comp_22_g0_first % 1 ~= 0 then __l3i_comp_62_error("JSL slice first bound must be a finite integer") end if __l3i_comp_62_typeof(__l3i_comp_22_g0_last) ~= "number" or __l3i_comp_22_g0_last % 1 ~= 0 then __l3i_comp_62_error("JSL slice last bound must be a finite integer") end if __l3i_comp_62_rawequal(__l3i_comp_22_g0_src, __l3i_comp_22_into) then __l3i_comp_62_error("JSL sink destination must not be a pipeline source") end local __l3i_comp_22_g0_len = (__l3i_comp_62_buffer.len(__l3i_comp_22_g0_src) - 8) // 16 + 1 if __l3i_comp_22_g0_first < 1 then __l3i_comp_22_g0_first = 1 end if __l3i_comp_22_g0_last > __l3i_comp_22_g0_len then __l3i_comp_22_g0_last = __l3i_comp_22_g0_len end local __l3i_comp_22_g0_n = 0 if __l3i_comp_22_g0_last >= __l3i_comp_22_g0_first then __l3i_comp_22_g0_n = __l3i_comp_22_g0_last - __l3i_comp_22_g0_first + 1 end local __l3i_comp_22_n = 0 for __l3i_comp_22_g0_i = __l3i_comp_22_g0_first, __l3i_comp_22_g0_last do local v = __l3i_comp_62_buffer.readf32(__l3i_comp_22_g0_src, (__l3i_comp_22_g0_i - 1) * 16 + 4) local __l3i_comp_22_value = (v * 2) if __l3i_comp_22_value == nil then __l3i_comp_62_error("L3i comprehension projection produced nil; filter nil explicitly") end if __l3i_comp_22_into_at + __l3i_comp_22_n * 16 + 4 > __l3i_comp_22_into_len then __l3i_comp_62_error("JSL sink buffer destination is full") end __l3i_comp_62_buffer.writef32(__l3i_comp_22_into, __l3i_comp_22_into_at + __l3i_comp_22_n * 16, __l3i_comp_22_value) __l3i_comp_22_n += 1 end return __l3i_comp_22_into, __l3i_comp_22_n end)()
+--prelude 4
+--segment 0 146 22 62 synthetic
+--segment 146 158 0 62 synthetic
+--segment 158 185 5 8 synthetic
+--segment 185 186 5 5 synthetic
+--segment 186 189 5 8 copied
+--segment 189 190 8 8 synthetic
+--segment 190 400 5 8 synthetic
+--segment 400 430 20 21 synthetic
+--segment 430 431 20 20 synthetic
+--segment 431 432 20 21 copied
+--segment 432 433 21 21 synthetic
+--segment 433 642 20 21 synthetic
+--segment 642 671 23 52 synthetic
+--segment 671 672 32 32 synthetic
+--segment 672 675 32 35 copied
+--segment 675 676 35 35 synthetic
+--segment 676 708 32 35 synthetic
+--segment 708 709 36 36 synthetic
+--segment 709 710 36 37 copied
+--segment 710 711 37 37 synthetic
+--segment 711 742 36 37 synthetic
+--segment 742 743 38 38 synthetic
+--segment 743 744 38 39 copied
+--segment 744 745 39 39 synthetic
+--segment 745 746 38 39 synthetic
+--segment 746 876 32 35 synthetic
+--segment 876 1050 36 37 synthetic
+--segment 1050 1899 38 39 synthetic
+--segment 1899 1900 27 28 copied
+--segment 1900 1989 38 39 synthetic
+--segment 1989 2017 56 61 synthetic
+--segment 2017 2018 56 56 synthetic
+--segment 2018 2023 56 61 copied
+--segment 2023 2024 61 61 synthetic
+--segment 2024 2435 56 61 synthetic
+--segment 2435 2488 61 62 synthetic
+--site 0 call=146,2488 projection=2018,2023
+--clause binding=1899,1900 expression=146,146 sliceSource=671,676 sliceFirst=708,711 sliceLast=742,745
+==== sink_buffer_scaled_by_local
+local k = 2 into(out, "f64")[for v in src[a:b, "f64"] => v * k]
+----
+local __l3i_comp_63_error = error local __l3i_comp_63_typeof = typeof local __l3i_comp_63_rawequal = rawequal local __l3i_comp_63_buffer = buffer local k = 2 ;(function() local __l3i_comp_28_into = (out) if __l3i_comp_63_typeof(__l3i_comp_28_into) ~= "buffer" then __l3i_comp_63_error("JSL sink buffer destination must be a buffer") end local __l3i_comp_28_into_len = __l3i_comp_63_buffer.len(__l3i_comp_28_into) local __l3i_comp_28_into_at = 0 if __l3i_comp_63_typeof(__l3i_comp_28_into_at) ~= "number" or __l3i_comp_28_into_at % 1 ~= 0 or __l3i_comp_28_into_at < 0 then __l3i_comp_63_error("JSL sink buffer offset must be a non-negative integer") end local __l3i_comp_28_g0_src = (src) local __l3i_comp_28_g0_first = (a) local __l3i_comp_28_g0_last = (b) if __l3i_comp_63_typeof(__l3i_comp_28_g0_src) ~= "buffer" then __l3i_comp_63_error("JSL typed slice source must be a buffer") end if __l3i_comp_63_typeof(__l3i_comp_28_g0_first) ~= "number" or __l3i_comp_28_g0_first % 1 ~= 0 then __l3i_comp_63_error("JSL slice first bound must be a finite integer") end if __l3i_comp_63_typeof(__l3i_comp_28_g0_last) ~= "number" or __l3i_comp_28_g0_last % 1 ~= 0 then __l3i_comp_63_error("JSL slice last bound must be a finite integer") end if __l3i_comp_63_rawequal(__l3i_comp_28_g0_src, __l3i_comp_28_into) then __l3i_comp_63_error("JSL sink destination must not be a pipeline source") end local __l3i_comp_28_g0_len = (__l3i_comp_63_buffer.len(__l3i_comp_28_g0_src) - 8) // 8 + 1 if __l3i_comp_28_g0_first < 1 then __l3i_comp_28_g0_first = 1 end if __l3i_comp_28_g0_last > __l3i_comp_28_g0_len then __l3i_comp_28_g0_last = __l3i_comp_28_g0_len end local __l3i_comp_28_g0_n = 0 if __l3i_comp_28_g0_last >= __l3i_comp_28_g0_first then __l3i_comp_28_g0_n = __l3i_comp_28_g0_last - __l3i_comp_28_g0_first + 1 end local __l3i_comp_28_n = 0 for __l3i_comp_28_g0_i = __l3i_comp_28_g0_first, __l3i_comp_28_g0_last do local v = __l3i_comp_63_buffer.readf64(__l3i_comp_28_g0_src, (__l3i_comp_28_g0_i - 1) * 8) local __l3i_comp_28_value = (v * k) if __l3i_comp_28_value == nil then __l3i_comp_63_error("L3i comprehension projection produced nil; filter nil explicitly") end if __l3i_comp_28_into_at + __l3i_comp_28_n * 8 + 8 > __l3i_comp_28_into_len then __l3i_comp_63_error("JSL sink buffer destination is full") end __l3i_comp_63_buffer.writef64(__l3i_comp_28_into, __l3i_comp_28_into_at + __l3i_comp_28_n * 8, __l3i_comp_28_value) __l3i_comp_28_n += 1 end return __l3i_comp_28_into, __l3i_comp_28_n end)()
+--prelude 4
+--segment 0 146 28 63 synthetic
+--segment 146 158 0 12 copied
+--segment 158 171 12 63 synthetic
+--segment 171 198 17 20 synthetic
+--segment 198 199 17 17 synthetic
+--segment 199 202 17 20 copied
+--segment 202 203 20 20 synthetic
+--segment 203 413 17 20 synthetic
+--segment 413 653 22 27 synthetic
+--segment 653 682 29 53 synthetic
+--segment 682 683 38 38 synthetic
+--segment 683 686 38 41 copied
+--segment 686 687 41 41 synthetic
+--segment 687 719 38 41 synthetic
+--segment 719 720 42 42 synthetic
+--segment 720 721 42 43 copied
+--segment 721 722 43 43 synthetic
+--segment 722 753 42 43 synthetic
+--segment 753 754 44 44 synthetic
+--segment 754 755 44 45 copied
+--segment 755 756 45 45 synthetic
+--segment 756 757 44 45 synthetic
+--segment 757 887 38 41 synthetic
+--segment 887 1061 42 43 synthetic
+--segment 1061 1909 44 45 synthetic
+--segment 1909 1910 33 34 copied
+--segment 1910 1994 44 45 synthetic
+--segment 1994 2022 57 62 synthetic
+--segment 2022 2023 57 57 synthetic
+--segment 2023 2028 57 62 copied
+--segment 2028 2029 62 62 synthetic
+--segment 2029 2438 57 62 synthetic
+--segment 2438 2491 62 63 synthetic
+--site 0 call=159,2491 projection=2023,2028
+--clause binding=1909,1910 expression=158,158 sliceSource=682,687 sliceFirst=719,722 sliceLast=753,756
+==== sink_buffer_scaled_by_global
+into(out, "f64")[for v in src[a:b, "f64"] => v * k]
+----
+local __l3i_comp_51_error = error local __l3i_comp_51_typeof = typeof local __l3i_comp_51_rawequal = rawequal local __l3i_comp_51_buffer = buffer (function() local __l3i_comp_16_into = (out) if __l3i_comp_51_typeof(__l3i_comp_16_into) ~= "buffer" then __l3i_comp_51_error("JSL sink buffer destination must be a buffer") end local __l3i_comp_16_into_len = __l3i_comp_51_buffer.len(__l3i_comp_16_into) local __l3i_comp_16_into_at = 0 if __l3i_comp_51_typeof(__l3i_comp_16_into_at) ~= "number" or __l3i_comp_16_into_at % 1 ~= 0 or __l3i_comp_16_into_at < 0 then __l3i_comp_51_error("JSL sink buffer offset must be a non-negative integer") end local __l3i_comp_16_g0_src = (src) local __l3i_comp_16_g0_first = (a) local __l3i_comp_16_g0_last = (b) if __l3i_comp_51_typeof(__l3i_comp_16_g0_src) ~= "buffer" then __l3i_comp_51_error("JSL typed slice source must be a buffer") end if __l3i_comp_51_typeof(__l3i_comp_16_g0_first) ~= "number" or __l3i_comp_16_g0_first % 1 ~= 0 then __l3i_comp_51_error("JSL slice first bound must be a finite integer") end if __l3i_comp_51_typeof(__l3i_comp_16_g0_last) ~= "number" or __l3i_comp_16_g0_last % 1 ~= 0 then __l3i_comp_51_error("JSL slice last bound must be a finite integer") end if __l3i_comp_51_rawequal(__l3i_comp_16_g0_src, __l3i_comp_16_into) then __l3i_comp_51_error("JSL sink destination must not be a pipeline source") end local __l3i_comp_16_g0_len = (__l3i_comp_51_buffer.len(__l3i_comp_16_g0_src) - 8) // 8 + 1 if __l3i_comp_16_g0_first < 1 then __l3i_comp_16_g0_first = 1 end if __l3i_comp_16_g0_last > __l3i_comp_16_g0_len then __l3i_comp_16_g0_last = __l3i_comp_16_g0_len end local __l3i_comp_16_g0_n = 0 if __l3i_comp_16_g0_last >= __l3i_comp_16_g0_first then __l3i_comp_16_g0_n = __l3i_comp_16_g0_last - __l3i_comp_16_g0_first + 1 end local __l3i_comp_16_n = 0 for __l3i_comp_16_g0_i = __l3i_comp_16_g0_first, __l3i_comp_16_g0_last do local v = __l3i_comp_51_buffer.readf64(__l3i_comp_16_g0_src, (__l3i_comp_16_g0_i - 1) * 8) local __l3i_comp_16_value = (v * k) if __l3i_comp_16_value == nil then __l3i_comp_51_error("L3i comprehension projection produced nil; filter nil explicitly") end if __l3i_comp_16_into_at + __l3i_comp_16_n * 8 + 8 > __l3i_comp_16_into_len then __l3i_comp_51_error("JSL sink buffer destination is full") end __l3i_comp_51_buffer.writef64(__l3i_comp_16_into, __l3i_comp_16_into_at + __l3i_comp_16_n * 8, __l3i_comp_16_value) __l3i_comp_16_n += 1 end return __l3i_comp_16_into, __l3i_comp_16_n end)()
+--prelude 4
+--segment 0 146 16 51 synthetic
+--segment 146 158 0 51 synthetic
+--segment 158 185 5 8 synthetic
+--segment 185 186 5 5 synthetic
+--segment 186 189 5 8 copied
+--segment 189 190 8 8 synthetic
+--segment 190 400 5 8 synthetic
+--segment 400 640 10 15 synthetic
+--segment 640 669 17 41 synthetic
+--segment 669 670 26 26 synthetic
+--segment 670 673 26 29 copied
+--segment 673 674 29 29 synthetic
+--segment 674 706 26 29 synthetic
+--segment 706 707 30 30 synthetic
+--segment 707 708 30 31 copied
+--segment 708 709 31 31 synthetic
+--segment 709 740 30 31 synthetic
+--segment 740 741 32 32 synthetic
+--segment 741 742 32 33 copied
+--segment 742 743 33 33 synthetic
+--segment 743 744 32 33 synthetic
+--segment 744 874 26 29 synthetic
+--segment 874 1048 30 31 synthetic
+--segment 1048 1896 32 33 synthetic
+--segment 1896 1897 21 22 copied
+--segment 1897 1981 32 33 synthetic
+--segment 1981 2009 45 50 synthetic
+--segment 2009 2010 45 45 synthetic
+--segment 2010 2015 45 50 copied
+--segment 2015 2016 50 50 synthetic
+--segment 2016 2425 45 50 synthetic
+--segment 2425 2478 50 51 synthetic
+--site 0 call=146,2478 projection=2010,2015
+--clause binding=1896,1897 expression=146,146 sliceSource=669,674 sliceFirst=706,709 sliceLast=740,743
 ==== sink_buffer_bad_kind
 return into(out, "f16")[for x in xs => x]
 ----
