@@ -120,8 +120,7 @@ fn every_short_loop_stays_inside_its_operands_and_settles_a_nan_in_every_lane() 
         for (name, graph, slots, scalar) in cases {
             for numeric in [Numeric::Strict, Numeric::Fast] {
                 let program = graph.compile_with(numeric).unwrap();
-                // A strict polynomial can take more than one loop, which no kept route runs.
-                assert!(program.keeps_its_loop() || name == "a polynomial", "{name} of {count}");
+                assert!(program.keeps_its_loop() || program.keeps_its_stages().is_some(), "{name} of {count}");
                 let clean: Vec<Vec<f32>> = (0..slots).map(|slot| numbers(count, slot + 1)).collect();
                 // A NaN with a sign and a payload in each place of each input in turn, after none at all.
                 for at in std::iter::once(None).chain((0..slots * count).map(Some)) {
@@ -205,6 +204,98 @@ fn every_column_stays_inside_its_operands_and_settles_a_nan_in_every_element() {
     for m in 1..=34 {
         for k in [1, 3, 4, 5, 7, 8, 9, 12, 13] {
             product(m, k, 1);
+        }
+    }
+}
+/// A product with a row added to each of its rows, rectified, or both: what one kernel does while the sums
+/// are in its registers gives the bits that each step over a whole result gives.
+#[test]
+fn every_tiny_layer_stays_inside_its_operands_and_settles_a_nan_in_every_element() {
+    let domain = domain();
+    for (m, k) in [(1, 1), (1, 5), (2, 3), (3, 2), (4, 1), (5, 4), (7, 3), (8, 2), (9, 5), (13, 2)] {
+        for n in 1..=26 {
+            let shapes = [Shape::Matrix(m, k), Shape::Matrix(k, n), Shape::Matrix(1, n)];
+            let slot = |id: usize| Expr::slot(id, shapes[id], domain.clone()).unwrap();
+            let product = slot(0).matmul(&slot(1)).unwrap();
+            let graphs = [
+                ("a bias", product.add(&slot(2)).unwrap(), true, false),
+                ("a bias, given first", slot(2).add(&product).unwrap(), true, false),
+                ("a bias and a rectifier", product.add(&slot(2)).unwrap().relu().unwrap(), true, true),
+                ("a rectifier", product.relu().unwrap(), false, true),
+            ];
+            // About half the sums are negative, and one that is -0 has to come out of a rectifier as +0.
+            let clean = [numbers(m * k, 1), numbers(k * n, 2), numbers(n, 3)];
+            for (name, graph, biased, rectified) in graphs {
+                for numeric in [Numeric::Strict, Numeric::Fast] {
+                    let program = graph.compile_with(numeric).unwrap();
+                    let inputs = if biased { 3 } else { 2 };
+                    for at in std::iter::once(None).chain((0..n).map(Some)) {
+                        let mut given = clean.clone();
+                        if let Some(at) = at {
+                            given[if biased { 2 } else { 1 }][at] = f32::from_bits(0xff81_2345);
+                        }
+                        let [a, b, bias] = &given;
+                        let want: Vec<f32> = (0..m * n)
+                            .map(|at| {
+                                let (i, j) = (at / n, at % n);
+                                let sum =
+                                    (0..k).fold(0.0, |sum, p| step(sum, a[i * k + p], b[p * n + j], fuses(numeric)));
+                                let sum = if biased { sum + bias[j] } else { sum };
+                                one_nan(if rectified && sum <= 0.0 { 0.0 } else { sum })
+                            })
+                            .collect();
+                        let label = format!("{m}x{k}x{n} {numeric:?} and {name}, a NaN at {at:?}");
+                        every_way(&program, &shapes[..inputs], &given[..inputs], &want, &label);
+                    }
+                }
+            }
+        }
+    }
+}
+/// Rows of every short length, through the kernels that keep a few in registers: the reference's bits, for
+/// numbers near and far apart, masked elements, infinities and a NaN in every place.
+#[test]
+fn every_short_row_is_summed_and_mapped_as_the_reference_does() {
+    let domain = domain();
+    let special = [f32::NEG_INFINITY, f32::INFINITY, f32::from_bits(0xff81_2345), 0.0, -0.0, 300.0, -300.0, 1e-42];
+    for rows in [1, 2, 3, 7, 8, 9] {
+        for cols in 1..=34 {
+            let shape = Shape::Matrix(rows, cols);
+            let x = Expr::slot(0, shape, domain.clone()).unwrap();
+            let (near, far) = (numbers(rows * cols, cols), numbers(rows * cols, rows));
+            let mut cases = vec![near.clone(), far.iter().map(|value| value * 60.0).collect()];
+            cases.extend(special.map(|value| vec![value; rows * cols]));
+            for at in 0..cols {
+                for value in special {
+                    let mut given = near.clone();
+                    given[(rows - 1) * cols + at] = value;
+                    cases.push(given);
+                }
+            }
+            for (name, graph) in [("softmax", x.softmax().unwrap()), ("sums", x.sum_rows().unwrap())] {
+                let program = graph.compile().unwrap();
+                for (nth, given) in cases.iter().enumerate() {
+                    let want: Vec<f32> = given
+                        .chunks(cols)
+                        .flat_map(|row| match name {
+                            "sums" => vec![one_nan(row.iter().fold(0.0, |sum, value| sum + value))],
+                            _ => {
+                                let mut out = vec![0.0; cols];
+                                let mut scratch = vec![0.0; super::reduction::softmax_scratch(cols)];
+                                super::reduction::softmax(row, &mut out, &mut scratch);
+                                out
+                            }
+                        })
+                        .collect();
+                    every_way(
+                        &program,
+                        &[shape],
+                        std::slice::from_ref(given),
+                        &want,
+                        &format!("{name} {rows}x{cols}, {nth}"),
+                    );
+                }
+            }
         }
     }
 }

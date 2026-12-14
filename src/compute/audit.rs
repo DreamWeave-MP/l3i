@@ -522,7 +522,8 @@ fn the_full_size_kernels_at_their_smallest_stay_inside_what_they_were_given() {
 }
 
 /// Products of every kind, and how a strict and a fused program of each computes it by a kept route, on
-/// a host with the explicit kernels and the fused instruction: the loops compiled for a size, one pass of
+/// a host with the explicit kernels and the fused instruction: the loops compiled for a size, those for a few
+/// columns that keep their sums in registers where they were measured soonest, one pass of
 /// the block kernels over `b` where it lies, their planned calls, and [`kernels::matmul`] with nothing to
 /// pack into, for the textbook loop, one row, one column and products too deep or too wide for one pass.
 /// A product that has to pack `b` keeps none.
@@ -530,12 +531,12 @@ type Kept = Option<&'static str>;
 const LONE: [((usize, usize, usize), Kept, Kept); 33] = [
     ((2, 2, 2), Some("fixed"), Some("fixed")),
     ((4, 4, 4), Some("fixed"), Some("fixed")),
-    ((8, 8, 8), Some("in place"), Some("fixed")),
-    ((4, 5, 4), Some("in place"), Some("in place")),
-    ((8, 12, 4), Some("in place"), Some("in place")),
-    ((17, 2, 8), Some("in place"), Some("in place")),
+    ((8, 8, 8), Some("narrow"), Some("fixed")),
+    ((4, 5, 4), Some("narrow"), Some("narrow")),
+    ((8, 12, 4), Some("narrow"), Some("narrow")),
+    ((17, 2, 8), Some("narrow"), Some("narrow")),
     ((1, 1, 1), Some("vector"), Some("vector")),
-    ((2, 1, 8), Some("unpacked"), Some("unpacked")),
+    ((2, 1, 8), Some("narrow"), Some("narrow")),
     ((8, 12, 1), Some("vector"), Some("vector")),
     ((8, 8, 1), Some("vector"), Some("vector")),
     ((32, 32, 1), Some("vector"), Some("vector")),
@@ -549,16 +550,16 @@ const LONE: [((usize, usize, usize), Kept, Kept); 33] = [
     ((100, 64, 256), None, None),
     ((300, 64, 300), None, None),
     ((64, 64, 200), Some("in place"), Some("planned")),
-    ((2, 2, 8), Some("in place"), Some("planned")),
+    ((2, 2, 8), Some("narrow"), Some("narrow")),
     ((2, 2, 32), Some("in place"), Some("planned")),
-    ((3, 5, 17), Some("in place"), Some("planned")),
-    ((6, 3, 16), Some("in place"), Some("planned")),
-    ((7, 4, 16), Some("in place"), Some("planned")),
+    ((3, 5, 17), Some("narrow"), Some("narrow")),
+    ((6, 3, 16), Some("in place"), Some("narrow")),
+    ((7, 4, 16), Some("narrow"), Some("planned")),
     ((9, 8, 32), Some("in place"), Some("planned")),
     ((5, 16, 40), Some("in place"), Some("planned")),
     ((8, 8, 64), Some("in place"), Some("planned")),
     ((12, 4, 56), Some("in place"), Some("planned")),
-    ((24, 24, 24), Some("in place"), Some("planned")),
+    ((24, 24, 24), Some("narrow"), Some("planned")),
     ((13, 2, 33), Some("in place"), Some("planned")),
     ((4, 200, 40), Some("in place"), Some("planned")),
 ];
@@ -694,16 +695,16 @@ const PLANNED: [((usize, usize, usize), bool); 48] = [
     ((3, 4, 40), true),
     ((7, 4, 40), true),
     ((7, 8, 16), true),
-    ((3, 5, 16), true),
+    ((3, 5, 16), false),
     ((7, 8, 24), true),
-    ((2, 2, 8), true),
+    ((2, 2, 8), false),
     ((2, 1, 8), false),
     ((8, 8, 8), false),
     ((2, 2, 7), false),
-    ((16, 3, 8), true),
+    ((16, 3, 8), false),
     ((17, 3, 8), false),
     ((17, 4, 8), true),
-    ((12, 3, 16), true),
+    ((12, 3, 16), false),
     ((13, 3, 16), false),
     ((13, 4, 16), true),
     ((8, 3, 24), true),
@@ -711,19 +712,19 @@ const PLANNED: [((usize, usize, usize), bool); 48] = [
     ((20, 4, 24), true),
     ((21, 4, 24), false),
     ((21, 5, 24), true),
-    ((6, 6, 12), true),
+    ((6, 6, 12), false),
     ((6, 7, 12), false),
-    ((7, 48, 9), true),
-    ((8, 48, 12), true),
+    ((7, 48, 9), false),
+    ((8, 48, 12), false),
     ((8, 49, 12), false),
-    ((9, 16, 15), true),
+    ((9, 16, 15), false),
     ((9, 17, 9), false),
-    ((100, 16, 12), true),
+    ((100, 16, 12), false),
     ((100, 17, 12), false),
-    ((3, 15, 20), true),
+    ((3, 15, 20), false),
     ((3, 16, 20), false),
     ((4, 64, 20), true),
-    ((9, 31, 23), true),
+    ((9, 31, 23), false),
     ((9, 32, 17), false),
     ((10, 64, 17), true),
     ((3, 64, 25), true),
@@ -797,6 +798,8 @@ fn a_lone_loop_takes_its_kept_route_only_for_inputs_lying_whole_and_in_order() {
                 out.assert_guards(&label);
                 assert_eq!(bits(out.out()), want, "{label}");
                 let mut routed = Guarded::new(size, 3);
+                // Several loops, or an operand repeated for every row or element, are kept as stages are.
+                let kept = kept || program.keeps_its_stages().is_some();
                 assert_eq!(program.runs_by_its_route(&views, routed.out()), kept, "{label}");
                 routed.assert_guards(&label);
                 assert!(!kept || bits(routed.out()) == want, "{label} by its route");
@@ -953,12 +956,12 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
             ("a normalization", x.normalize(1e-3, false).unwrap(), vec![mk], true),
             ("rows summed", x.sum_rows().unwrap(), vec![mk], true),
             ("a transposition", x.transpose().unwrap(), vec![mk], true),
-            // A lone loop keeps its own route or none: here an operand would be copied for every element.
+            // A row added to a row is an operand of the output's shape, and a loop alone a shorter route.
             (
                 "a loop with a row",
                 x.add(&matrix(1, 1, k)).unwrap().relu().unwrap(),
                 vec![mk, Shape::Matrix(1, k)],
-                false,
+                m != 1,
             ),
         ]
     };
@@ -1090,7 +1093,7 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
         }
     }
     if every_product_kept {
-        assert_eq!((kept_once, charged_once), (3 * (10 * 21 + 3 + 1 + 1), 3 * (10 * 18 + 3 + 1 + 1)));
+        assert_eq!((kept_once, charged_once), (3 * (10 * 21 + 3 + 8 + 1 + 1), 3 * (10 * 18 + 3 + 8 + 1 + 1)));
     }
 }
 
@@ -1303,6 +1306,7 @@ fn planned_tilings_match_the_textbook_at_every_width_and_row_count() {
                     .matmul(&Expr::slot(1, Shape::Matrix(k, n), domain.clone()).unwrap())
                     .unwrap();
                 let program = product.compile_with(Numeric::Fast).unwrap();
+                let narrow = n <= 24 && super::narrow::soonest(m, k, n, Isa::Fma);
                 // The textbook loop takes the smallest, and a loop of its own size 8x8x8. The general
                 // path is sooner where few rows leave a block's pass waiting on its own sums.
                 let held = match n {
@@ -1322,7 +1326,7 @@ fn planned_tilings_match_the_textbook_at_every_width_and_row_count() {
                     || (17..24).contains(&n) && (m == 3 && k >= 16 || m == 9 && k >= 32);
                 let tiled = m * k * n > 16 && (m, k, n) != (8, 8, 8);
                 let name = format!("{m}x{k}x{n}");
-                assert_eq!(program.plans_its_calls(), tiled && !held && !ragged, "{name}");
+                assert_eq!(program.plans_its_calls(), tiled && !narrow && !held && !ragged, "{name}");
                 let want: Vec<u32> = (0..m * n)
                     .map(|at| {
                         let (i, j) = (at / n, at % n);

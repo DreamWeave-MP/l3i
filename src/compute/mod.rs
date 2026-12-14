@@ -21,6 +21,8 @@ pub mod kernels;
 mod lanes;
 #[cfg(feature = "compute-testing")]
 pub mod lowering;
+#[cfg(target_arch = "x86_64")]
+mod narrow;
 pub mod program;
 #[cfg(feature = "compute-testing")]
 pub mod reference;

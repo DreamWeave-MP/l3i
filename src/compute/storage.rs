@@ -345,6 +345,11 @@ impl<'a> View<'a> {
     pub(crate) fn whole(&self, key: ShapeKey) -> Option<*const [u8; 4]> {
         (self.whole.key == key).then_some(self.whole.elements.as_ptr())
     }
+    /// What [`Self::whole`] gives for the view's own shape, for a caller that has asked it already.
+    #[inline(always)]
+    pub(crate) fn start(&self) -> *const [u8; 4] {
+        self.whole.elements.as_ptr()
+    }
     /// A row-major contiguous view of exactly `bytes`.
     pub fn contiguous(bytes: &'a [u8], shape: Shape) -> Result<Self> {
         if bytes.len() != shape.elements()? * 4 {

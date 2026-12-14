@@ -96,9 +96,9 @@ pub(super) mod x86 {
         __m128, __m256, _CMP_LE_OQ, _CMP_UNORD_Q, _mm_add_ps, _mm_andnot_ps, _mm_castps_si128, _mm_castsi128_ps,
         _mm_cmple_ps, _mm_cmpunord_ps, _mm_fmadd_ps, _mm_load_ss, _mm_loadl_epi64, _mm_loadu_ps, _mm_movehl_ps,
         _mm_movelh_ps, _mm_movemask_ps, _mm_mul_ps, _mm_or_ps, _mm_set1_ps, _mm_setzero_ps, _mm_store_ss,
-        _mm_storel_epi64, _mm_storeu_ps, _mm256_add_ps, _mm256_andnot_ps, _mm256_cmp_ps, _mm256_fmadd_ps,
-        _mm256_loadu_ps, _mm256_movemask_ps, _mm256_mul_ps, _mm256_or_ps, _mm256_set1_ps, _mm256_setzero_ps,
-        _mm256_storeu_ps,
+        _mm_storel_epi64, _mm_storeu_ps, _mm256_add_ps, _mm256_andnot_ps, _mm256_castps256_ps128, _mm256_cmp_ps,
+        _mm256_extractf128_ps, _mm256_fmadd_ps, _mm256_loadu_ps, _mm256_loadu_si256, _mm256_maskload_ps,
+        _mm256_movemask_ps, _mm256_mul_ps, _mm256_or_ps, _mm256_set1_ps, _mm256_setzero_ps, _mm256_storeu_ps,
     };
 
     /// Implements [`Lanes`] for one register type. `$fused` is the multiply-add, for a type whose
@@ -217,6 +217,47 @@ pub(super) mod x86 {
             _mm_store_ss(to.add(2), _mm_movehl_ps(value, value));
         }
     }
+    /// Five to seven elements in the low lanes of a wide register, as for two.
+    ///
+    /// # Safety
+    ///
+    /// The host has AVX, and `from` is valid for reading `COUNT` elements, which is five to seven.
+    #[inline(always)]
+    unsafe fn load_part<const COUNT: usize>(from: *const f32) -> __m256 {
+        const WINDOW: [i32; 11] = [-1, -1, -1, -1, -1, -1, -1, 0, 0, 0, 0];
+        // SAFETY: the caller's: the mask keeps `COUNT` lanes, and the load reads nothing for the others. Its own
+        // eight are inside the window from no later than the second on.
+        unsafe { _mm256_maskload_ps(from, _mm256_loadu_si256(WINDOW.as_ptr().add(7 - COUNT).cast())) }
+    }
+    /// In two pieces, since a masked store is dozens of times slower on some hosts.
+    ///
+    /// # Safety
+    ///
+    /// The host has AVX, and `to` is valid for writing `COUNT` elements, which is five to seven.
+    #[inline(always)]
+    unsafe fn store_part<const COUNT: usize>(to: *mut f32, value: __m256) {
+        // SAFETY: the caller's.
+        unsafe {
+            _mm_storeu_ps(to, _mm256_castps256_ps128(value));
+            let rest = _mm256_extractf128_ps::<1>(value);
+            match COUNT {
+                5 => _mm_store_ss(to.add(4), rest),
+                6 => store_two(to.add(4), rest),
+                _ => store_three(to.add(4), rest),
+            }
+        }
+    }
+    macro_rules! part_lanes {
+        ($(#[$about:meta])* $name:ident, $count:literal, $mask:literal, $fused:path) => {
+            lanes!($(#[$about])* $name, __m256, $count, $mask, {
+                load: load_part::<$count>, store: store_part::<$count>,
+                splat: _mm256_set1_ps, zero: _mm256_setzero_ps, add: _mm256_add_ps, mul: _mm256_mul_ps,
+                fused: $fused, le: _mm256_cmp_ps::<_CMP_LE_OQ>, andnot: _mm256_andnot_ps,
+                unordered: _mm256_cmp_ps::<_CMP_UNORD_Q>, or: _mm256_or_ps,
+                movemask: _mm256_movemask_ps,
+            });
+        };
+    }
     macro_rules! three_lanes {
         ($(#[$about:meta])* $name:ident, $fused:path) => {
             lanes!($(#[$about])* $name, __m128, 3, 0x7, {
@@ -272,6 +313,48 @@ pub(super) mod x86 {
         /// Four lanes of what every x86-64 host has.
         Four,
         unfused
+    );
+    part_lanes!(
+        /// Five lanes, with AVX2.
+        Five,
+        5,
+        0x1F,
+        unfused
+    );
+    part_lanes!(
+        /// Six lanes, with AVX2.
+        Six,
+        6,
+        0x3F,
+        unfused
+    );
+    part_lanes!(
+        /// Seven lanes, with AVX2.
+        Seven,
+        7,
+        0x7F,
+        unfused
+    );
+    part_lanes!(
+        /// Five lanes, with AVX2 and FMA.
+        FiveFused,
+        5,
+        0x1F,
+        _mm256_fmadd_ps
+    );
+    part_lanes!(
+        /// Six lanes, with AVX2 and FMA.
+        SixFused,
+        6,
+        0x3F,
+        _mm256_fmadd_ps
+    );
+    part_lanes!(
+        /// Seven lanes, with AVX2 and FMA.
+        SevenFused,
+        7,
+        0x7F,
+        _mm256_fmadd_ps
     );
     eight_lanes!(
         /// Eight lanes, with AVX2.

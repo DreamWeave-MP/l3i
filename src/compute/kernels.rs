@@ -98,7 +98,7 @@ pub(crate) fn settle(out: &mut [Element]) {
 }
 #[cold]
 #[inline(never)]
-fn settle_each(out: &mut [Element]) {
+pub(crate) fn settle_each(out: &mut [Element]) {
     for slot in out {
         *slot = settled(read(*slot)).to_le_bytes();
     }
@@ -329,9 +329,12 @@ impl<'a> Frame<'a> {
     }
 }
 
-/// The operands of a tile's loop that are constants, by operand. One that is a slice is zero here.
+/// What a tile's loop is given beside its slices: its operands that are constants, by operand. One that is
+/// a slice is zero here.
 #[derive(Clone, Copy)]
 struct Constants {
+    /// Whether the loop writes the output, where what it says of a NaN is heeded.
+    marks: bool,
     start: f32,
     x: [f32; TILE_STEPS],
     y: [f32; TILE_STEPS],
@@ -363,13 +366,14 @@ impl<'a> Ready<'a> {
     #[inline(always)]
     fn new(
         kernel: KernelFn,
+        marks: bool,
         start: Bound<'a>,
         x: [Bound<'a>; TILE_STEPS],
         y: [Bound<'a>; TILE_STEPS],
         coefficients: [f32; MOST_DEGREE],
     ) -> Self {
         let constants =
-            Constants { start: start.value(), x: x.map(Bound::value), y: y.map(Bound::value), coefficients };
+            Constants { marks, start: start.value(), x: x.map(Bound::value), y: y.map(Bound::value), coefficients };
         let mut slices = [Bound::Value(0.0); TILE_SOURCES];
         let mut count = 0;
         for operand in [start, x[0], y[0], x[1], y[1], x[2], y[2]] {
@@ -604,13 +608,15 @@ impl<S: Start, X: Start, C: Start, D: Start, T: Step, const FUSED: bool, const R
 /// a later loop over the same length loads exactly what was stored.
 ///
 /// The result is looked at for NaN while it is still in registers. Reading it back would wait for the
-/// stores, which for a few elements takes as long as everything else here.
+/// stores, which for a few elements takes as long as everything else here. A loop that only fills a
+/// register needn't look, and over many elements doesn't without `marks`: what a later step makes of them is
+/// looked at then.
 ///
 /// # Safety
 ///
 /// [`KernelFn`]'s, and the host has the instructions of each of `R`'s vectors.
 #[inline(always)]
-unsafe fn sweep<R: Arch>(out: *mut Element, n: usize, body: &impl Body) -> u32 {
+unsafe fn sweep<R: Arch>(out: *mut Element, n: usize, marks: bool, body: &impl Body) -> u32 {
     /// # Safety
     ///
     /// [`sweep`]'s, with `V::COUNT` elements left from `i` on.
@@ -628,16 +634,19 @@ unsafe fn sweep<R: Arch>(out: *mut Element, n: usize, body: &impl Body) -> u32 {
     // SAFETY: each vector is computed and stored only where that many elements are left.
     unsafe {
         if n >= 4 * wide {
-            let mut marks = R::Wide::splat(0.0);
+            let mut seen = R::Wide::splat(0.0);
             while n - i >= 4 * wide {
                 let a = one::<R::Wide>(out, i, body);
                 let b = one::<R::Wide>(out, i + wide, body);
                 let c = one::<R::Wide>(out, i + 2 * wide, body);
                 let d = one::<R::Wide>(out, i + 3 * wide, body);
-                marks = marks.or(a.unordered(b).or(c.unordered(d)));
+                // The same on every pass, so compiled as two loops.
+                if marks {
+                    seen = seen.or(a.unordered(b).or(c.unordered(d)));
+                }
                 i += 4 * wide;
             }
-            found = marks.any();
+            found = seen.any();
         }
         while n - i >= wide {
             let v = one::<R::Wide>(out, i, body);
@@ -741,7 +750,7 @@ macro_rules! arch {
                     let (bx, by) = (feeds.next(B::SX, bx), feeds.next(B::SY, by));
                     let (cx, cy) = (feeds.next(C::SX, cx), feeds.next(C::SY, cy));
                     let steps = std::marker::PhantomData::<(S, A, B, C)>;
-                    sweep::<$name>(out, n, &Fused { start, x: [ax, bx, cx], y: [ay, by, cy], steps })
+                    sweep::<Self>(out, n, constants.marks, &Fused { start, x: [ax, bx, cx], y: [ay, by, cy], steps })
                 }
             }
             $(#[target_feature(enable = $feature)])?
@@ -760,7 +769,7 @@ macro_rules! arch {
                 unsafe {
                     let start = feeds.next(S::SLICE, constants.start);
                     let x = feeds.next(X::SLICE, constants.x[0]);
-                    sweep::<$name>(out, n, &Horner::<S, X, FUSED, DEGREE> { start, x, coefficients, operands })
+                    sweep::<Self>(out, n, constants.marks, &Horner::<S, X, FUSED, DEGREE> { start, x, coefficients, operands })
                 }
             }
             $(#[target_feature(enable = $feature)])?
@@ -782,7 +791,7 @@ macro_rules! arch {
                     let c = feeds.next(C::SLICE, constants.x[1]);
                     let y = feeds.next(Y::SLICE, constants.y[1]);
                     let body = Led::<S, C, Y, X, FUSED, DEGREE> { start, c, y, x, coefficients, operands };
-                    sweep::<$name>(out, n, &body)
+                    sweep::<Self>(out, n, constants.marks, &body)
                 }
             }
             $(#[target_feature(enable = $feature)])?
@@ -812,7 +821,7 @@ macro_rules! arch {
                     let d = feeds.next(D::SLICE, constants.y[1]);
                     let third = [feeds.next(T::SX, constants.x[2]), feeds.next(T::SY, constants.y[2])];
                     let body = Products::<S, X, C, D, T, FUSED, RECTIFIED> { start, x, c, d, third, operands };
-                    sweep::<$name>(out, n, &body)
+                    sweep::<Self>(out, n, constants.marks, &body)
                 }
             }
         }
@@ -1100,7 +1109,7 @@ fn bind_products<'a>(tile: &Tile, bound: impl Fn(Operand) -> Bound<'a>, select: 
         y: is_slice(ty),
     };
     let kernel = select((is_slice(start), is_slice(x)), (is_slice(c), is_slice(d)), form, tile.rectified);
-    Ready::new(kernel, start, [x, c, tx], [unused, d, ty], tile.coefficients)
+    Ready::new(kernel, tile.dst == Dst::Output, start, [x, c, tx], [unused, d, ty], tile.coefficients)
 }
 
 /// The compiled loop for `tile` and its operands, as `bound` binds them. Always inlined: a small call
@@ -1137,7 +1146,7 @@ fn bind_tile<'a, R: Arch, const FUSED: bool>(
     } else {
         select(is_slice(start), [a.0, b.0, c.0])
     };
-    Ready::new(kernel, start, x, y, tile.coefficients)
+    Ready::new(kernel, tile.dst == Dst::Output, start, x, y, tile.coefficients)
 }
 /// The chunk loop, shared by every instantiation: one indirect call per tile per chunk. Loops and
 /// operands are bound once, here, because a run's bindings cannot change between chunks.
@@ -1240,6 +1249,19 @@ fn run_tile(
 pub(crate) const STACK_SCRATCH: usize = 8192;
 #[repr(align(64))]
 struct StackScratch(std::mem::MaybeUninit<[u8; STACK_SCRATCH]>);
+/// `body` with room on the stack for `bytes`, at most [`STACK_SCRATCH`], none of it initialized. It starts on
+/// a cache line.
+#[inline(always)]
+pub(crate) fn with_room<R>(bytes: usize, body: impl FnOnce(*mut u8) -> R) -> R {
+    /// Apart, so that only a run using the room makes it.
+    #[inline(never)]
+    fn roomy<R>(body: impl FnOnce(*mut u8) -> R) -> R {
+        let mut room = StackScratch(std::mem::MaybeUninit::uninit());
+        body(room.0.as_mut_ptr().cast())
+    }
+    assert!(bytes <= STACK_SCRATCH);
+    if bytes == 0 { body(std::ptr::NonNull::<StackScratch>::dangling().as_ptr().cast()) } else { roomy(body) }
+}
 /// Scratch lives only for the charged call. No thread-local allocation survives its budget.
 /// The planner writes every register before reading it.
 pub(crate) fn with_scratch<R>(bytes: usize, body: impl FnOnce(&mut [u8]) -> R) -> crate::Result<R> {
@@ -1418,41 +1440,48 @@ pub(crate) fn elementwise(
     }
 }
 
-/// One tile from sources that lie in the output's order into the whole output, bound when its program
-/// is compiled: what [`elementwise`] does for a stage that is one such tile, without the registers, the
-/// walks and the scratch such a stage has none of, and without choosing the loop again on every run.
+/// What a tile's slice operand is, whatever it lies in on a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Read {
+    Source(u16),
+    Register(u16),
+}
+/// One tile with its loop chosen when its program is compiled, for sources that lie in the output's order:
+/// what [`elementwise`] works out on every run.
 #[derive(Clone, Copy)]
 pub(crate) struct DirectLoop {
     kernel: KernelFn,
     /// How many slice operands the loop takes.
     count: usize,
     constants: Constants,
-    /// Which source each of the loop's slice operands is, `count` of them.
-    sources: [u8; TILE_SOURCES],
-    /// See [`Elementwise::settles`].
-    settles: bool,
+    /// What each of the loop's slice operands is, `count` of them.
+    reads: [Read; TILE_SOURCES],
 }
 impl std::fmt::Debug for DirectLoop {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DirectLoop").field("sources", &&self.sources[..self.count]).finish_non_exhaustive()
+        f.debug_struct("DirectLoop").field("reads", &&self.reads[..self.count]).finish_non_exhaustive()
     }
 }
 impl DirectLoop {
-    /// The loop for `tile`, whose operands are constants and at most [`TILE_SOURCES`] sources, on this
-    /// host for as long as the program lasts. `fused` says the tile is a `Numeric::Fast` one, which
-    /// `Isa::Fma` alone runs, and `settles` is its stage's.
-    pub(crate) fn new(tile: &Tile, fused: bool, isa: Isa, settles: bool) -> Self {
-        // Each source stands in as a slice whose length says which it is, so that whatever order the
-        // binding puts its operands in can be read back from it.
+    /// The loop for `tile` on this host for as long as the program lasts. `fused` says the tile is a
+    /// `Numeric::Fast` one, which `Isa::Fma` alone runs.
+    pub(crate) fn new(tile: &Tile, fused: bool, isa: Isa) -> Self {
+        // Each operand stands in as a slice whose length says which it is, so that whatever order the
+        // binding puts them in can be read back from it.
         static MARKS: [Element; TILE_SOURCES] = [[0; 4]; TILE_SOURCES];
         fn bind<R: Arch, const FUSED: bool>(
             tile: &Tile,
+            held: &[Option<Read>],
             (select, select_products): (impl Fn(bool, [Form; TILE_STEPS]) -> KernelFn, SelectProducts),
         ) -> Ready<'static> {
+            let marked = |read: Read| {
+                let nth = held.iter().position(|operand| *operand == Some(read)).expect("one of the tile's");
+                Bound::Direct(&MARKS[..nth])
+            };
             let bound = |operand: Operand| match operand {
                 Operand::Constant(value) => Bound::Value(value),
-                Operand::Source(source) => Bound::Direct(&MARKS[..source as usize]),
-                Operand::Register(_) => unreachable!("a lone tile into the output reads no register"),
+                Operand::Source(source) => marked(Read::Source(source)),
+                Operand::Register(register) => marked(Read::Register(register)),
             };
             if tile.sums_products() {
                 bind_products(tile, bound, select_products)
@@ -1461,57 +1490,64 @@ impl DirectLoop {
             }
         }
         assert!(isa.available(), "{isa:?} is not available on this host");
+        let [one, two, three] = tile.steps;
+        let held = [tile.start, one.x, one.y, two.x, two.y, three.x, three.y].map(|operand| match operand {
+            Operand::Constant(_) => None,
+            Operand::Source(source) => Some(Read::Source(source)),
+            Operand::Register(register) => Some(Read::Register(register)),
+        });
         let Ready { kernel, constants, slices, count } = match (isa, fused) {
             #[cfg(target_arch = "x86_64")]
-            (Isa::Fma, true) => bind::<Fma, true>(tile, (select_fast::<Fma>, select_products_fused::<Fma>)),
+            (Isa::Fma, true) => bind::<Fma, true>(tile, &held, (select_fast::<Fma>, select_products_fused::<Fma>)),
             #[cfg(target_arch = "aarch64")]
-            (Isa::Fma, true) => bind::<Base, true>(tile, (select_fast::<Base>, select_products_fused::<Base>)),
+            (Isa::Fma, true) => bind::<Base, true>(tile, &held, (select_fast::<Base>, select_products_fused::<Base>)),
             #[cfg(target_arch = "x86_64")]
             (Isa::Avx2 | Isa::Fma, _) => {
-                bind::<Avx2, false>(tile, (select_strict::<Avx2>, select_products_plain::<Avx2>))
+                bind::<Avx2, false>(tile, &held, (select_strict::<Avx2>, select_products_plain::<Avx2>))
             }
-            _ => bind::<Base, false>(tile, (select_strict::<Base>, select_products_plain::<Base>)),
+            _ => bind::<Base, false>(tile, &held, (select_strict::<Base>, select_products_plain::<Base>)),
         };
-        let mut sources = [0; TILE_SOURCES];
-        for (source, operand) in sources.iter_mut().zip(&slices[..count]) {
-            let Bound::Direct(mark) = operand else { unreachable!("a slice here is a source's mark") };
-            *source = mark.len() as u8;
+        let mut reads = [Read::Source(0); TILE_SOURCES];
+        for (read, operand) in reads.iter_mut().zip(&slices[..count]) {
+            let Bound::Direct(mark) = operand else { unreachable!("a slice here is an operand's mark") };
+            *read = held[mark.len()].expect("marked because it is one");
         }
-        Self { kernel, count, constants, sources, settles }
+        Self { kernel, count, constants, reads }
     }
 
-    /// Which source each of the tile's slice operands reads, in the order [`DirectLoop::run`] asks.
-    pub(crate) fn reads(&self) -> impl Iterator<Item = usize> {
-        self.sources[..self.count].iter().map(|&source| source as usize)
+    /// What each of the tile's slice operands is, in the order [`DirectLoop::run`] asks.
+    pub(crate) fn reads(&self) -> &[Read] {
+        &self.reads[..self.count]
     }
 
-    /// The tile into `out`, over what `source` gives for each of [`DirectLoop::reads`]. Runs nothing and
-    /// says so if it gives nothing for one of them.
+    /// The tile's first `n` elements into `out`, over what `source` gives for each of
+    /// [`DirectLoop::reads`]. None if it gives nothing for one of them, when nothing runs. Otherwise what
+    /// [`KernelFn`] says, if the tile writes the output, and 0 if it fills a register.
     ///
     /// # Safety
     ///
-    /// As many elements as `out` has can be read from all that `source` gives, none of them in `out`.
+    /// `out` is valid for writing `n` elements, and all that `source` gives for reading as many, none of
+    /// them in `out`.
     #[inline(always)]
-    pub(crate) unsafe fn run(&self, source: impl Fn(usize) -> Option<*const Element>, out: &mut [u8]) -> bool {
-        let (out, _) = out.as_chunks_mut::<4>();
-        let n = out.len();
+    pub(crate) unsafe fn run(
+        &self,
+        source: impl Fn(usize) -> Option<*const Element>,
+        out: *mut Element,
+        n: usize,
+    ) -> Option<u32> {
         let none = std::ptr::null();
-        let Some(first) = (if self.count > 0 { source(0) } else { Some(none) }) else { return false };
-        let Some(second) = (if self.count > 1 { source(1) } else { Some(none) }) else { return false };
+        let first = if self.count > 0 { source(0)? } else { none };
+        let second = if self.count > 1 { source(1)? } else { none };
         let mut rest = std::mem::MaybeUninit::<[*const Element; TILE_SOURCES - 2]>::uninit();
         for past in 2..self.count {
-            let Some(at) = source(past) else { return false };
+            let at = source(past)?;
             // SAFETY: `count` is at most `TILE_SOURCES`, so this is one of the places.
             unsafe { rest.as_mut_ptr().cast::<*const Element>().add(past - 2).write(at) };
         }
         // SAFETY: the caller's, for the `count` slices the loop takes, of which those past the second are
         // in `rest`, which outlives the call. `new` chose the loop after `Isa::available` confirmed its
         // instructions, on a host whose features do not change.
-        let found = unsafe { (self.kernel)(out.as_mut_ptr(), n, &self.constants, first, second, rest.as_ptr().cast()) };
-        if found != 0 && self.settles {
-            settle_each(out);
-        }
-        true
+        Some(unsafe { (self.kernel)(out, n, &self.constants, first, second, rest.as_ptr().cast()) })
     }
 }
 
@@ -4168,7 +4204,13 @@ macro_rules! column_kernel {
         /// [`COLUMN_BLOCK`] products.
         #[target_feature(enable = $features)]
         #[allow(clippy::cast_ptr_alignment)] // Every access below tolerates any alignment.
-        unsafe fn $name(out: *mut Element, a: *const Element, b: *const Element, product: &Product) -> u32 {
+        unsafe fn $name(
+            out: *mut Element,
+            a: *const Element,
+            b: *const Element,
+            _: *const Element,
+            product: &Product,
+        ) -> u32 {
             use std::arch::x86_64::{
                 __m256, _CMP_UNORD_Q, _mm_loadu_ps, _mm256_castps128_ps256, _mm256_cmp_ps, _mm256_insertf128_ps,
                 _mm256_movemask_ps, _mm256_set1_ps, _mm256_setzero_ps, _mm256_shuffle_ps, _mm256_storeu_ps,
@@ -4514,6 +4556,7 @@ unsafe fn fixed_base<const M: usize, const K: usize, const N: usize>(
     out: *mut Element,
     a: *const Element,
     b: *const Element,
+    _: *const Element,
     _: &Product,
 ) -> u32
 where
@@ -4531,6 +4574,7 @@ unsafe fn fixed_avx2<const M: usize, const K: usize, const N: usize>(
     out: *mut Element,
     a: *const Element,
     b: *const Element,
+    _: *const Element,
     _: &Product,
 ) -> u32
 where
@@ -4548,6 +4592,7 @@ unsafe fn fixed_fma<const M: usize, const K: usize, const N: usize>(
     out: *mut Element,
     a: *const Element,
     b: *const Element,
+    _: *const Element,
     _: &Product,
 ) -> u32
 where
@@ -4563,7 +4608,7 @@ where
 /// [`ProductFn`]'s.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
-unsafe fn fixed_eight(out: *mut Element, a: *const Element, b: *const Element, _: &Product) -> u32 {
+unsafe fn fixed_eight(out: *mut Element, a: *const Element, b: *const Element, _: *const Element, _: &Product) -> u32 {
     // SAFETY: the caller's.
     unsafe { fixed_product::<lanes::x86::EightFused, true, 8, 8>(out, a, b) }
 }
@@ -4579,6 +4624,9 @@ pub(crate) enum How {
     /// One pass of the block kernels over `b` where it lies.
     #[cfg(target_arch = "x86_64")]
     InPlace,
+    /// Whole rows of few columns in registers.
+    #[cfg(target_arch = "x86_64")]
+    Narrow,
     /// The kernel for one row or one column.
     Vector,
     /// [`matmul`] with nothing to pack into: the textbook loop, or passes over a `b` small enough to read
@@ -4592,8 +4640,9 @@ pub(crate) enum How {
 ///
 /// `a` is valid for reading the product's `m * k` elements and `b` for `k * n`, and the first argument
 /// for writing `m * n`, none of which is in the other two. The host has the instructions the product was
-/// made for.
-type ProductFn = unsafe fn(*mut Element, *const Element, *const Element, &Product) -> u32;
+/// made for. The fourth argument is null, or, for a product that is a [`Product::layer`], may be valid for
+/// reading a row of `n` elements that are not in the first either.
+pub(super) type ProductFn = unsafe fn(*mut Element, *const Element, *const Element, *const Element, &Product) -> u32;
 /// A product that packs nothing, with its kernel chosen for its size: choosing one for a small product
 /// costs more than its arithmetic does.
 #[derive(Debug)]
@@ -4603,6 +4652,8 @@ pub(crate) struct Product {
     k: usize,
     n: usize,
     how: How,
+    /// Whether each sum is rectified before it is written.
+    rectified: bool,
     #[cfg(target_arch = "x86_64")]
     plan: Option<Planned>,
 }
@@ -4618,6 +4669,7 @@ impl Product {
                 k,
                 n,
                 how,
+                rectified: false,
                 #[cfg(target_arch = "x86_64")]
                 plan: None,
             })
@@ -4626,11 +4678,19 @@ impl Product {
             return of(fixed, How::Fixed);
         }
         #[cfg(target_arch = "x86_64")]
+        if m > 1
+            && super::narrow::soonest(m, k, n, isa)
+            && let Some(narrow) = super::narrow::narrow_loop(m, k, n, isa)
+        {
+            return of(narrow, How::Narrow);
+        }
+        #[cfg(target_arch = "x86_64")]
         if lone_in_place(m, k, n, isa) {
             if isa == Isa::Fma
                 && let Some(plan) = Planned::new(m, k, n)
             {
-                return Some(Self { kernel: planned_product, m, k, n, how: How::Planned, plan: Some(plan) });
+                let how = How::Planned;
+                return Some(Self { kernel: planned_product, m, k, n, how, rectified: false, plan: Some(plan) });
             }
             return of(if isa == Isa::Fma { in_place::<true> } else { in_place::<false> }, How::InPlace);
         }
@@ -4653,6 +4713,31 @@ impl Product {
     pub(crate) fn how(&self) -> How {
         self.how
     }
+    /// The same product for [`Product::run_layer`]: with a row added to each of its rows, if a run gives one,
+    /// and then each element rectified if `rectified`. None where no kernel does that while the sums are
+    /// still in registers.
+    pub(crate) fn layer(&self, rectified: bool, isa: Isa) -> Option<Self> {
+        #[cfg(target_arch = "x86_64")]
+        {
+            let &Self { m, k, n, .. } = self;
+            let kernel = super::narrow::narrow_loop(m, k, n, isa)?;
+            Some(Self { kernel, m, k, n, how: How::Narrow, rectified, plan: None })
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let _ = (rectified, isa);
+            None
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn rectified(&self) -> bool {
+        self.rectified
+    }
+    /// The rows, the products to a sum and the columns.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn sizes(&self) -> (usize, usize, usize) {
+        (self.m, self.k, self.n)
+    }
     /// The bytes of `a`, of `b` and of the product.
     pub(crate) fn bytes(&self) -> [usize; 3] {
         let Self { m, k, n, .. } = *self;
@@ -4662,15 +4747,32 @@ impl Product {
     ///
     /// # Safety
     ///
-    /// `a`, `b` and `out` have the product's [`Product::bytes`], which `a` and `b` are valid for reading
-    /// and none of which is `out`'s.
+    /// `a` and `b` are valid for reading the product's [`Product::bytes`] and `out` for writing them, and
+    /// none of `out`'s is in the other two.
     #[inline(always)]
-    pub(crate) unsafe fn run(&self, a: *const Element, b: *const Element, out: &mut [u8]) {
-        let (out, _) = out.as_chunks_mut::<4>();
+    pub(crate) unsafe fn run(&self, a: *const Element, b: *const Element, out: *mut Element) {
+        // SAFETY: the caller's.
+        unsafe { self.run_layer(a, b, std::ptr::null(), out) };
+    }
+    /// [`Product::run`] with `bias` added to each row, unless it is null.
+    ///
+    /// # Safety
+    ///
+    /// [`Product::run`]'s. If `bias` isn't null, the product is a [`Product::layer`] and `bias` is valid for
+    /// reading a row of it, none of which is in `out`.
+    #[inline(always)]
+    pub(crate) unsafe fn run_layer(
+        &self,
+        a: *const Element,
+        b: *const Element,
+        bias: *const Element,
+        out: *mut Element,
+    ) {
         // SAFETY: the caller's. `new` found `isa` available, on a host whose features do not change.
-        let found = unsafe { (self.kernel)(out.as_mut_ptr(), a, b, self) };
+        let found = unsafe { (self.kernel)(out, a, b, bias, self) };
         if found != 0 {
-            settle_each(out);
+            // SAFETY: the caller's, and the kernel wrote every element.
+            settle_each(unsafe { std::slice::from_raw_parts_mut(out, self.m * self.n) });
         }
     }
     /// The operands and the output as slices.
@@ -4700,7 +4802,13 @@ impl Product {
 ///
 /// [`ProductFn`]'s.
 #[cfg(target_arch = "x86_64")]
-unsafe fn planned_product(out: *mut Element, a: *const Element, b: *const Element, product: &Product) -> u32 {
+unsafe fn planned_product(
+    out: *mut Element,
+    a: *const Element,
+    b: *const Element,
+    _: *const Element,
+    product: &Product,
+) -> u32 {
     let plan = product.plan.as_ref().expect("made with one");
     // SAFETY: the caller's: the plan was made for the product's sizes.
     unsafe {
@@ -4716,6 +4824,7 @@ unsafe fn in_place<const FUSED: bool>(
     out: *mut Element,
     a: *const Element,
     b: *const Element,
+    _: *const Element,
     product: &Product,
 ) -> u32 {
     // SAFETY: the caller's.
@@ -4733,6 +4842,7 @@ unsafe fn unpacked<const ISA: usize>(
     out: *mut Element,
     a: *const Element,
     b: *const Element,
+    _: *const Element,
     product: &Product,
 ) -> u32 {
     // SAFETY: the caller's.
@@ -4748,7 +4858,13 @@ macro_rules! vector_product {
         /// # Safety
         ///
         /// [`ProductFn`]'s.
-        unsafe fn $name(out: *mut Element, a: *const Element, b: *const Element, product: &Product) -> u32 {
+        unsafe fn $name(
+            out: *mut Element,
+            a: *const Element,
+            b: *const Element,
+            _: *const Element,
+            product: &Product,
+        ) -> u32 {
             // SAFETY: the caller's.
             let ($out, $a, $b) = unsafe { product.slices(out, a, b) };
             let ($k, $n) = (product.k, product.n);
@@ -4814,6 +4930,7 @@ macro_rules! row_kernel {
             out: *mut Element,
             a: *const Element,
             b: *const Element,
+            _: *const Element,
             product: &Product,
         ) -> u32 {
             // SAFETY: the caller's.
@@ -4838,6 +4955,7 @@ unsafe fn row_ragged<const FUSED: bool, const V: usize>(
     out: *mut Element,
     a: *const Element,
     b: *const Element,
+    _: *const Element,
     product: &Product,
 ) -> u32 {
     // SAFETY: the caller's: the whole row is one panel.
@@ -4965,7 +5083,7 @@ pub(crate) fn matmul_fixed(
     let Some(product) = Product::new(m, k, n, isa).filter(|product| product.how == How::Fixed) else { return false };
     assert_eq!([a.len() * 4, b.len() * 4, out.len()], product.bytes(), "a product runs on operands of its sizes");
     // SAFETY: the lengths were just asserted, and `out` is borrowed mutably.
-    unsafe { product.run(a.as_ptr(), b.as_ptr(), out) };
+    unsafe { product.run(a.as_ptr(), b.as_ptr(), out.as_mut_ptr().cast()) };
     true
 }
 /// The loop compiled for a product of this size with `isa`, if there is one. A fused loop for a size exists
@@ -5119,7 +5237,7 @@ fn column_eights(operands: &Operands<'_>, out: &mut [Element], isa: Isa) {
     // A worker given some of the rows has all of those from its first on.
     assert!(a.len() * 4 >= scales && b.len() * 4 >= factors, "a column of its operands' sizes");
     // SAFETY: the lengths were just asserted, and `out` is borrowed mutably.
-    unsafe { product.run(a.as_ptr(), b.as_ptr(), out.as_flattened_mut()) };
+    unsafe { product.run(a.as_ptr(), b.as_ptr(), out.as_mut_ptr()) };
 }
 /// One row or one column, in a function of its own: its short loops otherwise lose up to a tenth to where
 /// the block kernels' code happens to put them.
