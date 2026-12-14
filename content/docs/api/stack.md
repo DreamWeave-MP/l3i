@@ -457,8 +457,10 @@ the mirror against the API once at creation. `repr(C)`, 16 bytes.
 | Method | Meaning |
 |---|---|
 | `fn tag(&self) -> i32` | The `LUA_T*` tag |
-| `fn number(&self) -> f64`, `fn integer(&self) -> i64`, `fn boolean(&self) -> bool`, `fn vector(&self) -> [f32; 3]` | The payload of a slot of that tag |
+| `fn number(&self) -> f64`, `fn boolean(&self) -> bool`, `fn vector(&self) -> [f32; 3]` | The payload of a slot of that tag |
+| `fn pointer_bits(&self) -> u64` | The value word whatever the slot holds. A light userdata may be a packed scalar, so never follow it as a pointer |
 | `unsafe fn userdata(&self) -> (u8, *mut c_void)` | The tag byte and payload address of a full userdata slot |
+| `unsafe fn userdata_len(&self) -> usize`, `unsafe fn userdata_metatable(&self) -> *const c_void` | That userdata's payload length, and its metatable or null |
 
 ## Options
 
@@ -482,6 +484,8 @@ with string keys, hands the reader to `body`, and then fails if any key was neve
 | `fn or<T: for<'v> FromView<'v>>(&mut self, key: &str, default: T) -> Result<T>` | `optional` with a default |
 | `fn with_required<R>(&mut self, key: &str, body: impl FnOnce(ValueView<'_>) -> Result<R>) -> Result<R>` | The value's slot handed to `body`: borrowed conversions (`&str`, `&[u8]`, `BufferView`) work here. The body sees the slot and nothing else, so it cannot walk a table |
 | `fn with_optional<R>(&mut self, key: &str, body: impl FnOnce(ValueView<'_>) -> Result<R>) -> Result<Option<R>>` | |
+| `fn with_required_in<R>(&mut self, key: &str, body: impl FnOnce(&Frame<'_>, ValueView<'_>) -> Result<R>) -> Result<R>` | `with_required` with the reader's frame too, for an option that may be a value or a table to walk |
+| `fn with_optional_in<R>(&mut self, key: &str, body: impl FnOnce(&Frame<'_>, ValueView<'_>) -> Result<R>) -> Result<Option<R>>` | |
 | `fn required_str<R>(&mut self, key: &str, body: impl FnOnce(&str) -> Result<R>) -> Result<R>`, `optional_str` | A string borrowed for `body`, no copy |
 | `fn required_bytes<R>(&mut self, key: &str, body: impl FnOnce(&[u8]) -> Result<R>) -> Result<R>`, `optional_bytes` | Any Lua string as bytes, borrowed |
 | `fn required_table<R>(&mut self, key: &str, body: impl FnOnce(&Frame<'_>, TableView<'_>) -> Result<R>) -> Result<R>` | A table option walked in place: `body` gets the reader's frame and the table's view, nothing pinned. Any other type is a field error naming `table` |

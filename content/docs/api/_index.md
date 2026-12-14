@@ -13,7 +13,7 @@ hide_child_cards = true
 
 ```toml
 [dependencies]
-l3i = "3.0"
+l3i = "4"
 ```
 
 The crate is `l3i`. Its modules are public and are reached by their module path
@@ -30,14 +30,19 @@ the root.
 | `bytes-digests` | CRC-32, Adler-32, FNV-1a, xxHash, MD5, SHA-1, SHA-256, BLAKE3, one-shot and incremental | `bytes::digests` |
 | `bytes-crypto` | Bytes from the OS CSPRNG, HMAC and its constant-time verification, PKCS#1 v1.5 RSA and ECDSA signing | `bytes::crypto` |
 | `bytes-text` | Decoding and encoding every WHATWG-labelled text encoding | `bytes::text` |
-| `compute` | The `dream.compute` extension and `@dream/compute` module: typed f32 graphs compiled to reusable programs over native kernels | `compute` |
+| `bytes-regex` | `regex`: patterns over strings and buffers, matched in linear time | `bytes::regex` |
+| `fs` | The `dream.fs` extension and `@dream/fs` module: files, folders, streaming writers, durable replacement and locks | `fs` |
+| `fs-authenticated` | Files and buffers checked against a trusted commitment, one chunk at a time | `fs::authenticated` |
+| `process` | The `dream.process` extension and `@dream/process` module: child processes, the environment, the standard streams, exit and sleep | `process` |
+| `audio` | The `dream.audio` extension and `@dream/audio` module: MP3, Vorbis and Opus decoded to floats, a buffer at a time | `audio` |
+| `compute` | The `dream.compute` extension and `@dream/compute` module: array expressions, gradients and training compiled to reusable native programs, integer matrices, random fills, spectra and checkpoints | `compute` |
 | `crypto` | The `dream.crypto` extension and `@dream/crypto` module: authenticated encryption, signatures, key agreement, HKDF and passwords, with keys as handles | `crypto` |
 | `data` | The `dream.data` extension and `@dream/data` module: reductions, selections, gather and scatter, element-wise arithmetic, stable argsort and partition over typed buffer spans, with typed receivers lowered under `jit` | `data` |
 | `intern` | The `dream.intern` extension and `@dream/intern` module: pools that turn strings and buffer spans into dense number identities | `intern` |
 | `intl` | The `dream.intl` extension and `@dream/intl` module: BCP 47 locale identity, CLDR plural rules and decimal formatting | `intl` |
 | `tcp` | The `dream.tcp` extension and `@dream/tcp` module: nonblocking TCP listeners and byte streams over numeric addresses and a bounded, level-triggered readiness poller | `tcp` |
 | `dns` | The `dream.dns` extension and `@dream/dns` module: host name resolution through the OS resolver on a bounded worker pool | `dns`, `hostname` |
-| `tls` | The `dream.tls` extension and `@dream/tls` module: verified TLS 1.3 and 1.2 client and server sessions over `@dream/tcp` streams | `tls`, `hostname` |
+| `tls` | The `dream.tls` extension and `@dream/tls` module: verified TLS 1.3 and 1.2 client and server sessions over `@dream/tcp` streams, with post-quantum key exchange | `tls`, `hostname` |
 | `syntax` | The `dream.luau` extension and `@dream/luau` module: Luau's own parser, the tree, comments, errors and tokens of a source as tables | `syntax` |
 
 The default feature set is empty. The game transport is not a feature: `dream-net` is a
@@ -45,11 +50,12 @@ dependency and every runtime plan carries the `dream.udp` bridge; raw TCP is the
 
 | Page | Covers | Modules |
 |---|---|---|
-| [Runtime](@/docs/api/runtime.md) | `Runtime`, `RuntimeBuilder`, `CallScope`, `CallContext`, `MemoryCategory`, `Limits`, the profiler statistics, `Sandbox`, `Template`, `InstanceSpec`, `CompileOptions`, the flag policy, `Error`, diagnostics helpers, debug names | `runtime`, `runtime::profiler`, `sandbox`, `source`, `flags`, `error`, `diagnostics`, `debug_name` |
+| [Runtime](@/docs/api/runtime.md) | `Runtime`, `RuntimeBuilder`, `CallScope`, `CallContext`, `MemoryCategory`, `Limits`, the profiler statistics, `Sandbox`, `Template`, `InstanceSpec`, `CompileOptions`, export inlining, the flag policy, `Error`, diagnostics helpers, debug names | `runtime`, `runtime::profiler`, `sandbox`, `source`, `exports`, `flags`, `error`, `diagnostics`, `debug_name` |
 | [Stack and values](@/docs/api/stack.md) | `Stack`, `Frame`, `ValueView`, `TableView`, `Type`, `Scope`, `Value`, `Table`, `Function`, `FunctionView`, `CallResults`, `PushArgs`, every conversion type, `Options` | `stack`, `value`, `call`, `convert`, `options` |
 | [Binding and userdata](@/docs/api/bind.md) | `bind_function` shapes, `Call`, `Param`, `Return`, `VarArgs`, `ArgView`, `Overload`, `Variadic`, `ResultOrError`, `NilThen`, `Yield`, `Break`, `Userdata`, `tagged`, `untagged`, `MetatableBuilder`, iterators, `Owned`, `Borrowed`, `Storage`, `StableRef`, `LuauModule`, `ModuleBuilder`, read-only tables, `RequireNavigator`, the standard libraries | `bind`, `userdata`, `module`, `readonly`, `require`, `libraries` |
 | [Direct access and the VM](@/docs/api/direct.md) | `AtomCatalogue`, `DirectPlan`, `Registry`, `DirectAccess`, direct fields, `native::enter`, the vector buffer writer, `GcControl`, memory dumps, the buffer cage, embedder GC, `Thread`, the debug API and `RuntimeHooks` | `direct`, `native`, `vector_writer`, `memory`, `thread`, `debug` |
-| [Extensions and primitives](@/docs/api/extension.md) | `Extension`, `ExtensionDescriptor`, `UserdataBuilder`, `ModuleDecl`, `TagPolicy`, `CompilerTypePolicy`, `RuntimePlan`, `RuntimePolicy`, `InstallContext`, `PackedScalar`, `Packed`, `BufferPack`, `Sequence`, `Stream`, the `dream.quat`, `dream.raster`, `dream.udp` and `dream.soft_render` extensions | `extension`, `packed`, `sequence`, `quat`, `raster`, `udp`, `soft_render` |
+| [Extensions and primitives](@/docs/api/extension.md) | `Extension`, `ExtensionDescriptor`, `UserdataBuilder`, `ModuleDecl`, `TagPolicy`, `CompilerTypePolicy`, `RuntimePlan`, `RuntimePolicy`, `InstallContext`, `PackedScalar`, `Packed`, `BufferPack`, `Sequence`, `Stream`, and the Rust side of every built-in extension but compute | `extension`, `packed`, `sequence`, `quat`, `raster`, `udp`, `bits64`, `soft_render`, `bytes`, `data`, `intern`, `intl`, `syntax`, `tcp`, `dns`, `tls`, `hostname`, `crypto`, `fs`, `process`, `audio` |
+| [Compute](@/docs/api/compute.md) | `Expr`, `Program`, `Tensor`, `Budget`, `Domain`, `Executor`, `ComputeExtension`, integer matrices, random fills, spectra, checkpoints | `compute` |
 | [Native code and analysis](@/docs/api/native-code.md) | `NativeCodeGen`, `NativeCodeOptions`, `NativeCodeHooks`, `NativeContext`, `IrBuilder`, `IrCmd`, dumps and execution statistics; `Analysis`, `AnalysisOptions`, `SourceProvider`, `Definitions`, `PlanSources` | `native_code`, `analysis` |
 | [The raw C API](@/docs/api/ffi.md) | The `ffi` module, `TAG_LIMIT`, `LUAU_VERSION`, and the rules for hand-written `lua_CFunction`s | `ffi` |
 
@@ -102,7 +108,7 @@ crate returns. [The raw C API](@/docs/api/ffi.md) covers `ffi` and the two VM co
 - **`Result<T>` from a bound function raises.** `Ok(value)` pushes `value`'s results; `Err`
   raises the message with the caller's location, in `luaL_error` wording where the C++ binder
   had it (`invalid argument #2 to 'name' (number expected, got string)`).
-- **Integers.** Luau 0.747 has no integer type. Counts, sizes, lengths and small ids push as
+- **Integers.** Luau has no integer type. Counts, sizes, lengths and small ids push as
   numbers, exact or an error past 2^53: `i64`, `u64` and the other Rust integers push numbers.
   Opaque 64-bit values (hashes, client and protocol ids) are `Bits64`, and packed scalars
   `Packed<T>`, each its own type to scripts, compared and keyed by their bits. Reading a plain Rust

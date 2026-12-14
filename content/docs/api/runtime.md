@@ -449,6 +449,8 @@ A prepared sandbox for one VM: the base environment and the generators.
 | `fn load_template_in(&self, scope: &impl Scope, chunk_name: &str, source: &str) -> Result<Template>` | `load_template` on any scope of the VM, for a `require` loader written in Rust; needs no `Runtime`, since the initialization context and the native code generator live with the VM |
 | `fn instantiate(&self, runtime: &Runtime, template: &Template, env: Option<&Table>) -> Result<Function>` | A fresh closure sharing the template's prototype (`lua_clonefunction` + `lua_setfenv`), running in `env` or the real globals; the chunk loaded anew where an import the template resolved would read differently in `env` now. Seals `env`. Takes the root stack |
 | `fn instantiate_in(&self, scope: &impl Scope, template: &Template, env: Option<&Table>) -> Result<Function>` | `instantiate` on an existing scope of the template's VM |
+| `fn load_template_with_exports_in(&self, scope: &impl Scope, chunk_name: &str, source: &str, imports: &[(&str, &ExportSummary)]) -> Result<Template>` | `load_template_in` for an importer that copies from the modules `imports` names: [Export inlining](#export-inlining) |
+| `fn export_summary_in(&self, scope: &impl Scope, source: &str) -> Result<ExportSummary>` | A module's summary as this sandbox's templates compile it |
 | `fn run(&self, runtime: &Runtime, template: &Template, instance: &Instance, context: CallContext) -> Result<Vec<Value>>` | Instantiates `template` in `instance` and runs it inside a `ScriptCall` scope for `context`, returning everything the chunk returned |
 
 Errors: a package, loader, hidden value, template or environment from another VM is
@@ -475,6 +477,7 @@ A compiled script, loaded once, instantiated many times. `Debug`.
 |---|---|
 | `fn chunk_name(&self) -> &str` | The name it was loaded under |
 | `fn native_code(&self) -> Option<NativeCodeResult>` | Feature `jit`: how native compilation went, when the runtime has a generator |
+| `fn export_uses(&self) -> &[SummaryUse]` | The summaries it was compiled with; empty without any |
 
 ```rust
 use l3i::Runtime;
@@ -538,6 +541,11 @@ A constant the compiler may fold in place of a library member access. `Clone`, `
 Compiles Luau source to bytecode. A compile error is `Error::Runtime` carrying Luau's message
 (without a chunk name) rather than error bytecode. Freezes the flag policy first.
 
+{{ api_signature(value="fn disassemble(source: &str, options: &CompileOptions) -> Result<String>") }}
+
+What `compile` makes of the same arguments, as Luau prints it: every function's instructions, source
+lines, locals and constants. Dialect syntax keeps the lines of the source as written.
+
 {{ api_signature(value="fn lint_native_annotations(source: &str, options: &CompileOptions, known_userdata: &[&str]) -> Result<Vec<NativeAnnotationWarning>>") }}
 
 The parameters of native functions (`--!native` modules, `@native` functions) that `options`
@@ -560,6 +568,49 @@ according to the runtime's mode (always under `Eager`, when marked `--!native` u
 |---|---|
 | `fn load_bytecode(&self, chunk_name: &str, bytecode: &[u8]) -> Result<Function>` | Loads bytecode from `compile`, or a cache of it, and pins the chunk. A leading `@` or `=` on the chunk name is stripped in debug records. A failed load is `Error::Runtime` with Luau's message; a chunk name containing NUL is `Error::Logic` |
 | `fn load_source(&self, chunk_name: &str, source: &str, options: &CompileOptions) -> Result<Function>` | Compiles `source` with `options` and loads it the same way; a compile error carries the chunk name |
+
+## Export inlining
+
+Module `l3i::exports`: compiling an importer with copies of the small functions and constants its modules
+export. [Modules and sandboxes](@/docs/modules-and-sandboxes.md#export-inlining) says what is copied and what it
+saves.
+
+{{ api_signature(value="struct ExportsExtension") }}
+
+Installs the guard importers call at each copied `require`, the global `GUARD_GLOBAL` names
+(`"__l3i_exports"`). Every runtime that loads a specialized importer needs it.
+
+{{ api_signature(value="struct ExportSummary") }}
+
+What an importer may copy from one revision of a module. Cheap to clone.
+
+| Method | Meaning |
+|---|---|
+| `fn new(source: &str, options: &CompileOptions) -> Result<ExportSummary>` | For a sandbox with Luau's standard libraries. Give the options the module itself compiles with. Another environment uses `Sandbox::export_summary_in` |
+| `fn hash(&self) -> SummaryHash` | Two summaries with one hash copy the same |
+| `fn revision(&self) -> SummaryHash` | The hash of the source itself |
+| `fn functions(&self) -> impl Iterator<Item = &str>`, `fn constants(&self) -> impl Iterator<Item = &str>` | The exports an importer may copy |
+| `fn to_bytes(&self) -> Vec<u8>`, `fn from_bytes(bytes: &[u8]) -> Option<ExportSummary>` | For a cache. Bytes from another build of l3i read as `None` |
+
+{{ api_signature(value="fn compile_with_exports(source: &str, options: &CompileOptions, imports: &[(&str, &ExportSummary)]) -> Result<SpecializedChunk>") }}
+
+Compiles an importer. Each import is a specifier exactly as the importer's `require` spells it, with the
+summary of the module the host's loader returns for it. `disassemble_with_exports` takes the same arguments
+and returns the disassembly.
+
+{{ api_signature(value="struct SpecializedChunk { pub bytecode: Vec<u8>, pub uses: Vec<SummaryUse> }") }}
+
+`fn is_current(&self, resolve: impl FnMut(&str) -> Option<SummaryHash>) -> bool` asks whether every module is
+still the one that was copied from. Compile again when it is not. `SummaryUse { pub specifier: String, pub hash: SummaryHash }`.
+
+{{ api_signature(value="fn cache_key(source: &str, options: &CompileOptions, imports: &[(&str, &ExportSummary)]) -> Option<SummaryHash>") }}
+
+A key for that bytecode: the source, every option, the build of l3i and Luau, and each import's hash.
+`None` where the options answer library members without an identity.
+
+{{ api_signature(value="struct SummaryHash") }}
+
+128 bits, `to_bytes` and `from_bytes`. It tells versions apart. It does not stop someone making two that collide.
 
 ## Flags
 
