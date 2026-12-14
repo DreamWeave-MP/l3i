@@ -84,6 +84,9 @@ pub const LUAU_FLAGS: &[&str] = &[
     // Luau 0.750: a wrapped coroutine that fails drops the finalizers it could not run, which
     // `coroutine.close` then took for those of a suspended one.
     "LuauCoroWrapFinalizeClear",
+    // Luau 0.750: `@noinline` on a function keeps the compiler and the inliner from copying it into
+    // its callers.
+    "LuauNoInline",
 ];
 
 /// The rest of the policy, defined in Luau's CodeGen component. CodeGen is compiled only

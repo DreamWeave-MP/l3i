@@ -2,7 +2,11 @@
 //! a host can meet.
 
 use l3i::Runtime;
-use l3i::source::{CompileOptions, LoadScope};
+use l3i::source::{CompileOptions, LoadScope, disassemble};
+
+fn optimized() -> CompileOptions {
+    CompileOptions { optimization_level: 2, ..CompileOptions::default() }
+}
 
 /// What `source` returns, at every optimization level that changes how it is compiled.
 fn results(source: &str) -> Vec<String> {
@@ -74,4 +78,32 @@ fn a_wrapped_coroutine_that_fails_drops_its_finalizers() {
         return `{resumed} {problem}; {closed} {string.find(message, 'broken', 1, true) ~= nil}; {ran}`
     ";
     assert_eq!(results(source), ["false cannot run finalizers from a wrapped coroutine; false true; false"; 3]);
+}
+
+/// `LuauNoInline`: the attribute did not parse.
+#[test]
+fn a_noinline_function_is_called() {
+    let call = |attribute: &str| {
+        let source = format!("{attribute}\nlocal function add(a, b) return a + b end\nreturn tostring(add(1, 2))");
+        assert_eq!(results(&source), ["3"; 3]);
+        disassemble(&source, &optimized()).unwrap()
+    };
+    assert!(!call("").contains("MOVE"), "inlined, so nothing is left to call");
+    assert!(call("@noinline").contains("MOVE"), "called");
+}
+
+#[cfg(feature = "syntax")]
+fn parser() -> Runtime {
+    use l3i::extension::{RuntimePlan, RuntimePolicy};
+
+    let policy = RuntimePolicy::new().compat_global("@dream/luau", "luau");
+    let plan = RuntimePlan::builder().policy(policy).extension(l3i::syntax::SyntaxExtension).finalize().unwrap();
+    Runtime::from_plan(&plan).unwrap()
+}
+
+#[cfg(feature = "syntax")]
+#[test]
+fn the_parser_names_the_noinline_attribute() {
+    let source = r#"return luau.parse("@noinline local function f() end").root.body[1].func.attributes[1].type"#;
+    assert_eq!(parser().eval::<String>(source).unwrap(), "noinline");
 }
