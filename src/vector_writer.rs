@@ -11,7 +11,7 @@
 //! Every other name goes to Luau's own `__index`. There is no
 //! `__namecall`: a host that replaces `__index` has its methods called as Luau calls them, and
 //! passes `writef32x3` on to the `__index` it replaced. The code generation half, lowering the call
-//! to three native f32 stores, is [`crate::native_code::vector_buffer::VectorBufferWriter`] (`jit`
+//! to one native vector store, is [`crate::native_code::vector_buffer::VectorBufferWriter`] (`jit`
 //! feature), part of the default native code hooks; natively compiled functions never reach this
 //! one unless a guard fails, and then it provides the exact semantics.
 

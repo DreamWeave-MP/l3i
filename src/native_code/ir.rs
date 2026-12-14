@@ -183,7 +183,7 @@ impl IrBuilder<'_> {
     ///
     /// # Panics
     /// When the fields leave a byte of `T` unwritten, overlap, or go past it. A type with padding
-    /// names it as a field.
+    /// names it as a field. A hook runs under Luau's code generator, so its panic aborts the process.
     pub fn new_userdata<T: Userdata + Copy>(
         &mut self,
         context: &NativeContext<'_>,

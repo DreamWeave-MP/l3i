@@ -307,5 +307,5 @@ assert(buffer.readf32(b, 4) == 1.5 and buffer.readf32(b, 12) == 1e10)
 ```
 
 Under the `jit` feature, `native_code::vector_buffer::VectorBufferWriter` lowers the same call
-to three native f32 stores; natively compiled functions reach this one only when a guard fails.
+to one native vector store; natively compiled functions reach this one only when a guard fails.
 [Native code](@/docs/native-code.md) covers the hooks.
