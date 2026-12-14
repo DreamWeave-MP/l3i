@@ -87,8 +87,14 @@ assert(schema:maxPayload(schema:eventId("Move")) == 12)
 ### Schema, client, server
 
 Creating the server and minting client tokens are ordinary Luau operations. The only authority
-required is the host-granted `network.transport` capability; token bytes are safe to distribute to
-clients, while the signing key remains private to the server userdata:
+required is the host-granted `network.transport` capability. The signing key stays private to the
+server userdata.
+
+**A connect token is a secret.** It holds the session's encryption keys, so whoever reads one can read
+and forge that player's traffic, or connect in their place. Send each token only to the player it was
+made for, over an encrypted and authenticated connection such as [`dream.tls`](#dream-tls). Never log,
+store or broadcast one. Give tokens a short life and limit how often an account can ask for one: the
+server remembers each token until it expires, and refuses new ones once 2048 are remembered.
 
 ```luau
 local bits64 = require("@dream/bits64")
@@ -2741,10 +2747,11 @@ pair. The other makes a message from its public half, and both then hold the sam
 -- The server has a signing key, `identity`, whose public half every client was given as `known`.
 local mine = crypto.generateAgreementKey('mlkem1024-p384')
 local offer = mine:publicKey():export()
-local signature = identity:sign(offer)
+-- `nonce` is 32 random bytes the client made for this conversation and sent first.
+local signature = identity:sign('chat v1 offer' .. nonce .. buffer.tostring(offer))
 
--- The client checks whose key it is before it agrees with it.
-if not known:verify(offer, signature) then
+-- The client checks that the offer is the server's, for this purpose and this conversation.
+if not known:verify('chat v1 offer' .. nonce .. buffer.tostring(offer), signature) then
     error('this is not the server')
 end
 local message, secret = crypto.encapsulate(crypto.importAgreementPublicKey('mlkem1024-p384', offer))
@@ -2775,6 +2782,8 @@ Two things it does not do:
 
 - **It doesn't say who the peer is.** Someone in the middle can agree with each side and read
   everything. Check a signature over the public key, as above, or get the key some way you trust.
+  Sign a purpose and the client's nonce with it. Without the nonce an old offer can be used again, and
+  without the purpose a signature made for something else could pass as an offer.
 - **It doesn't report an altered message.** `decapsulate` usually gives a different secret instead of
   `nil`, and the failure shows when the first sealed message doesn't open.
 
@@ -2894,7 +2903,7 @@ most preferred first:
 | P-384 with ML-KEM-1024 (`SecP384r1MLKEM1024`) | TLS 1.3 |
 | P-384 | TLS 1.3 with a peer that has neither hybrid, and TLS 1.2, which has no hybrids |
 
-A hybrid stays secure while either of its halves does, so a recorded session is safe from a later
+A hybrid stays secure while either of its halves does, so a recorded session that used one is safe from a later
 quantum computer. Plain X25519 and P-256 are left out since the December 2026 advisories on
 classical cryptanalysis. A peer with none of the three cannot connect: a client sees `"tlsAlert"`,
 a server `"tlsIncompatible"`. A client sends its key share for the first group only, so a TLS 1.3

@@ -453,10 +453,12 @@ fn two_peers_agree_seal_open_sign_and_verify() {
             -- Server: a key for this conversation, signed.
             local mine = crypto.generateAgreementKey('mlkem1024-p384')
             local offer = mine:publicKey():export()
-            local signature = identity:sign(offer)
+            local nonce = string.rep('n', 32) -- random, from the client
+            local signature = identity:sign('chat v1 offer' .. nonce .. buffer.tostring(offer))
 
             -- Client: the offer is the server's, so agree with it.
-            assert(known:verify(offer, signature))
+            assert(known:verify('chat v1 offer' .. nonce .. buffer.tostring(offer), signature))
+            assert(not known:verify('chat v1 offer' .. string.rep('m', 32) .. buffer.tostring(offer), signature))
             local message, secret = crypto.encapsulate(crypto.importAgreementPublicKey('mlkem1024-p384', offer))
             local toServer = secret:deriveKey('aes-256-gcm', 'chat v1 client to server')
             local toClient = secret:deriveKey('aes-256-gcm', 'chat v1 server to client')
