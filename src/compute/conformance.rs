@@ -296,6 +296,10 @@ fn computing(shape: (usize, usize), domain: &std::sync::Arc<Domain>) -> Vec<(&'s
         ("a sum over a product", sum.concat_rows(&product).unwrap()),
         ("rows gathered from a sum", sum.gather(&numbers).unwrap()),
         ("moved three times", sum.gather(&numbers).unwrap().concat_rows(&sum).unwrap().transpose().unwrap()),
+        ("matmulEach, NaN left", x.matmul_each(&turned, 1).unwrap()),
+        ("matmulEach, NaN right", slot(1, shape, domain).matmul_each(&x.transpose().unwrap(), 1).unwrap()),
+        ("squaredDistances", x.squared_distances(&y).unwrap()),
+        ("squaredDistances, NaN second", y.squared_distances(&x).unwrap()),
         ("scatterAdd", x.scatter_add(&numbers, 1).unwrap()),
         ("scatterAdd, then sliced", x.scatter_add(&numbers, 1).unwrap().slice_rows(0, 1).unwrap()),
         ("softmax", x.softmax().unwrap()),
@@ -1033,4 +1037,35 @@ fn scattered_rows_are_added_in_the_order_of_the_updates() {
     let inputs: [Input<'_>; 2] = [(&updates, (8, 3)), (&numbers, (8, 1))];
     let expr = slot(0, (8, 3), &domain).scatter_add(&slot(1, (8, 1), &domain), 3).unwrap();
     conforms_in_both_modes(&expr, &inputs, &expected, "scatterAdd");
+}
+
+/// Three roundings a column, in order, and the same bits in both modes, where a product would fuse.
+#[test]
+fn squared_distances_round_each_difference_square_and_sum() {
+    let domain = domain();
+    // Columns of `x - y`, and the result worked out by hand.
+    let cases: &[(&[u32], &[u32], u32)] = &[
+        // (1 + 2^-12)^2 is 1 + 2^-11 + 2^-24, whose last term the square's rounding loses before 2^-24
+        // is added to it, a tie that goes down to the even neighbor. Fused, it is 1 + 2^-11 + 2^-23.
+        (&[0x3980_0000, 0x3f80_0800], &[0, 0], 0x3f80_1000),
+        // 1 - 2^-25 is a tie between 1 and the value below, and goes to 1.
+        (&[ONE], &[0x3300_0000], ONE),
+        // 2^-75 squared is half the least subnormal, a tie, and goes to +0.
+        (&[0x1a00_0000; 3], &[0; 3], 0),
+        // 2^64 squared overflows.
+        (&[0x5f80_0000], &[0], INF),
+        (&[1 << 31], &[0], 0),
+        (&[INF], &[INF], NAN),
+        (&[INF], &[0xff80_0000], INF),
+        (&[0x4040_0000, 0x4080_0000], &[0, 0], 0x41c8_0000),
+    ];
+    for (x, y, expected) in cases {
+        let cols = x.len();
+        for (rows, others) in [(1, 1), (3, 2), (2, 9)] {
+            let expr = slot(0, (rows, cols), &domain).squared_distances(&slot(1, (others, cols), &domain)).unwrap();
+            let (from, to) = (x.repeat(rows), y.repeat(others));
+            let inputs: [Input<'_>; 2] = [(&from, (rows, cols)), (&to, (others, cols))];
+            conforms_in_both_modes(&expr, &inputs, &vec![*expected; rows * others], "squaredDistances");
+        }
+    }
 }

@@ -15,6 +15,7 @@
 //! - `lowering`: the same validated plan as generated Luau and as a Jess shader program.
 //! - `forward`: a synthetic forward pass, the composition workload tests and benches share.
 #![allow(clippy::missing_errors_doc, clippy::missing_panics_doc)]
+mod distance;
 #[cfg(feature = "compute-testing")]
 pub mod forward;
 pub mod gather;
@@ -35,6 +36,8 @@ pub mod storage;
 mod adversarial;
 #[cfg(all(test, feature = "compute-testing"))]
 mod audit;
+#[cfg(all(test, feature = "compute-testing"))]
+mod batched;
 #[cfg(all(test, feature = "compute-testing"))]
 mod conformance;
 #[cfg(all(test, feature = "compute-testing", unix))]

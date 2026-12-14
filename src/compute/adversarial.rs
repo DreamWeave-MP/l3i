@@ -1799,3 +1799,35 @@ fn views_cannot_reach_the_gap_between_a_parents_rows() {
     assert_eq!(floats(&parent.view(one, 48, [0, 0]).unwrap().readback().unwrap()), [12.0]);
     assert_eq!(floats(&parent.view(Shape::Matrix(2, 1), 4, [48, 0]).unwrap().readback().unwrap()), [1.0, 13.0]);
 }
+
+/// The page's bound, which is relative: rows near each other and far apart, against the exact distance
+/// worked out as `a * a - 2 * a * b + b * b`, whose terms f64 holds whole.
+#[test]
+fn a_squared_distance_honours_its_bound_against_exact_arithmetic() {
+    let (budget, domain) = (Budget::new(1 << 20), Domain::new(1 << 12, 1 << 12));
+    let mut rng = Rng(0x0dd5_eed5_1234_9876);
+    for cols in [1, 2, 3, 8, 17, 64, 65, 200] {
+        for kind in 0..4 {
+            let mut unit = || (rng.next() >> 40) as f32 / (1 << 24) as f32 - 0.5;
+            let x: Vec<f32> = (0..cols).map(|_| unit() * 64.0).collect();
+            // Within a millionth, a thousandth and one of each other, and nowhere near.
+            let apart = [1.0e-6, 1.0e-3, 1.0, 1.0e6][kind];
+            let y: Vec<f32> = x.iter().map(|value| value + unit() * apart).collect();
+            let slot = |id: usize| Expr::slot(id, Shape::Matrix(1, cols), domain.clone()).unwrap();
+            let program = slot(0).squared_distances(&slot(1)).unwrap().compile().unwrap();
+            let (from, to) = (laid_out(&x, 1, cols, 1, false), laid_out(&y, 1, cols, 1, false));
+            let mut out = [0u8; 4];
+            program.run_into(&[from.borrow(), to.borrow()], &mut out, &budget).unwrap();
+            let doubled = y.iter().map(|value| -2.0 * value);
+            let left: Vec<f32> = x.iter().chain(&x).chain(&y).copied().collect();
+            let right: Vec<f32> = x.iter().copied().chain(doubled).chain(y.iter().copied()).collect();
+            let (exact, _) = exact_dot(&left, &right);
+            let roundings = (cols + 2) as f64 * 2f64.powi(-24);
+            let growth = roundings / (1.0 - roundings);
+            let bound = growth * exact + (1.0 + growth) * cols as f64 * 2f64.powi(-150);
+            let error = (f64::from(floats(&out)[0]) - exact).abs();
+            // The exact value's own error is some f64 ulps of the greatest term.
+            assert!(error <= bound + 1.0e-9 * bound + 1.0e-25, "{cols} columns, kind {kind}: {error:e} over {bound:e}");
+        }
+    }
+}

@@ -40,7 +40,7 @@ engine may compute anything in any way that gives those bits.
 
 Which it does depends on the CPU, the shapes, the layout, whether weights were prepared and how the
 work was shared. The same call with the same inputs, layouts and workers on the same CPU gives the
-same bits again. Row operations (the row reductions, `softmax`, `rmsNorm` and `layerNorm`) and
+same bits again. Row operations (the row reductions, `squaredDistances`, `softmax`, `rmsNorm` and `layerNorm`) and
 everything said here about NaN are the same in both modes.
 
 ## Operations
@@ -65,6 +65,8 @@ elements were stored. It changes no value.
 | `a:where(c, b)` | `a` where `c > 0`, otherwise `b`: for a zero of either sign and for NaN |
 | `x:exp()`, `x:log()`, `x:sigmoid()`, `x:tanh()`, `x:silu()`, `x:gelu()` | [below](#the-approximated-operations) |
 | `a:matmul(b)` | `s = +0`, then `s = s + a[i, k] * b[k, j]` for `k` in increasing order: the product rounded, then the sum |
+| `a:matmulEach(b, n)` | what `matmul` gives for the pair of matrices its row is in |
+| `x:squaredDistances(y)` | `s = +0`, then `d = x[i, k] - y[j, k]` and `s = s + d * d` for `k` in increasing order: three roundings in `f32` |
 | `x:sumRows()` | `s = +0`, then `s = s + x[i, j]` for `j` in increasing order, in `f32` |
 | `x:meanRows()` | `x:sumRows()` divided by the number of columns, in `f32`: one more rounding |
 | `x:maxRows()`, `x:minRows()` | NaN if the row has one, otherwise the greatest or the least, with `-0` less than `+0` |
@@ -233,10 +235,15 @@ same bound with `A` the sum of `|x[j]|`, and needs no second term, because addin
 never loses a bit below the smallest subnormal. So does each element of a `scatterAdd`, with `k` the
 number of updates its row is given.
 
+**A squared distance.** No term is negative, so nothing cancels. With `k` columns, `D` the exact squared
+distance and `h = (k + 2) * u / (1 - (k + 2) * u)`, the result is within `h * D + (1 + h) * k * 2^-150`
+of `D`, while `(1 + h) * (D + k * 2^-150)` is at most the largest finite `f32`. The first part is
+relative to the distance itself.
+
 **A mean.** `meanRows` over `k` columns is within `((1 + g) * (1 + u) - 1) * A / k + 2^-150` of the
 exact mean, with `A` and the condition of `sumRows`. The sum can overflow where the mean would not.
 
-These are absolute bounds. When terms cancel, the exact sum can be far smaller than `A`, and the
+The bounds of sums, products and means are absolute. When terms cancel, the exact sum can be far smaller than `A`, and the
 relative error can then be anything. The second term is underflow: the smallest subnormal times `0.5`
 is exactly `2^-150` and rounds to zero, which no multiple of `A` allows for.
 

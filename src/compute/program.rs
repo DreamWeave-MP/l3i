@@ -11,7 +11,7 @@ use crate::compute::kernels::How;
 use crate::compute::kernels::{self, CHUNK, Element, Isa, Read, Rows, Source};
 use crate::compute::storage::{Aligned, Unwritten};
 use crate::compute::storage::{Allocation, PreparedSide, ShapeKey};
-use crate::compute::{Budget, Executor, Shape, Tensor, View, error, gather, math, reduction};
+use crate::compute::{Budget, Executor, Shape, Tensor, View, distance, error, gather, math, reduction};
 use std::fmt::Write;
 use std::sync::{Arc, Mutex};
 
@@ -233,6 +233,21 @@ enum Work {
         first: usize,
         from: usize,
     },
+    /// `count` products of `inner` terms an element, one above another in `shape`.
+    Each {
+        a: Value,
+        b: Value,
+        shape: Shape,
+        inner: usize,
+        count: usize,
+    },
+    /// `cols` is how many columns the rows of either side have.
+    Distances {
+        x: Value,
+        y: Value,
+        shape: Shape,
+        cols: usize,
+    },
 }
 impl Work {
     fn shape(&self) -> Shape {
@@ -246,6 +261,8 @@ impl Work {
             | Self::Scatter { shape, .. }
             | Self::Stack { shape, .. }
             | Self::Slice { shape, .. }
+            | Self::Each { shape, .. }
+            | Self::Distances { shape, .. }
             | Self::MatMul { shape, .. } => *shape,
         }
     }
@@ -269,7 +286,9 @@ impl Work {
             Self::MatMul { a, b, .. }
             | Self::Gather { table: a, indices: b, .. }
             | Self::Scatter { updates: a, indices: b, .. }
-            | Self::Stack { above: a, below: b, .. } => {
+            | Self::Stack { above: a, below: b, .. }
+            | Self::Each { a, b, .. }
+            | Self::Distances { x: a, y: b, .. } => {
                 read(*a);
                 read(*b);
             }
@@ -523,7 +542,7 @@ struct Link {
     held: [bool; TILE_SOURCES],
     to: Option<usize>,
 }
-/// A stage that takes rows or elements from where they lie, and computes at most their sums.
+/// A stage that takes its operands a row at a time, by number or against another's rows.
 #[derive(Debug)]
 enum Moved {
     /// The rows that `count` indices name of a table of `rows` rows of `cols` columns.
@@ -535,6 +554,9 @@ enum Moved {
     Stacked { above: Place, below: Place, split: usize },
     /// The source's `all` bytes from `skip` on, as many as the stage's result has.
     Part { source: Place, skip: usize, all: usize },
+    /// The squared distances from `rows` rows to `others`, each of `cols` columns, with any NaN the one NaN if
+    /// `settles`.
+    Apart { x: Place, y: Place, rows: usize, others: usize, cols: usize, isa: Isa, settles: bool },
 }
 /// What one stage of a small program does.
 #[derive(Debug)]
@@ -546,6 +568,13 @@ enum Does {
         b: Place,
         bias: Option<Place>,
         product: kernels::Product,
+    },
+    /// `count` products, one after another in each place.
+    Products {
+        a: Place,
+        b: Place,
+        product: kernels::Product,
+        count: usize,
     },
     /// Each of `links` in turn over `chunk` elements at a time, after `tiled` is laid out.
     Loop {
@@ -583,7 +612,7 @@ impl Staged {
             && match &self.does {
                 Does::Product { a, b, bias, .. } => [a, b].into_iter().chain(bias).all(from_input),
                 Does::Rows { source, rows, .. } => from_input(source) && rows.room() == 0,
-                Does::Loop { .. } | Does::Turned { .. } | Does::Moved(_) => false,
+                Does::Products { .. } | Does::Loop { .. } | Does::Turned { .. } | Does::Moved(_) => false,
             }
     }
 }
@@ -784,6 +813,22 @@ impl Small {
                     let row = shape.dims().1 * 4;
                     let all = from * row;
                     Does::Moved(Moved::Part { source: reading(place(*source)?, all), skip: first * row, all })
+                }
+                Work::Each { a, b, shape, inner, count } => {
+                    let (rows, n) = shape.dims();
+                    let (m, k) = (rows / count, *inner);
+                    // Sums of no terms, which `execute` fills in: no kernel is asked for them.
+                    if k == 0 {
+                        return None;
+                    }
+                    let product = kernels::Product::new(m, k, n, isa)?;
+                    let (a, b) = (reading(place(*a)?, rows * k * 4), reading(place(*b)?, count * k * n * 4));
+                    Does::Products { a, b, product, count: *count }
+                }
+                Work::Distances { x, y, shape, cols } => {
+                    let (rows, others) = shape.dims();
+                    let (x, y) = (reading(place(*x)?, rows * cols * 4), reading(place(*y)?, others * cols * 4));
+                    Does::Moved(Moved::Apart { x, y, rows, others, cols: *cols, isa, settles: stage.settles })
                 }
                 Work::RowMap { source, shape, operation } => {
                     let (rows, cols) = shape.dims();
@@ -1019,6 +1064,14 @@ impl Small {
             Does::Product { a, b, bias, product } => unsafe {
                 product.run_layer(from(*a), from(*b), bias.map_or(std::ptr::null(), from), target);
             },
+            Does::Products { a, b, product, count } => {
+                let (a, b) = (from(*a), from(*b));
+                let [scales, factors, results] = product.bytes().map(|bytes| bytes / 4);
+                for nth in 0..*count {
+                    // SAFETY: as laid out, `count` of each of the product's sizes.
+                    unsafe { product.run(a.add(nth * scales), b.add(nth * factors), target.add(nth * results)) };
+                }
+            }
             Does::Rows { source, rows, at } => {
                 // SAFETY: as laid out, and every range of the arena starts on a cache line.
                 #[allow(clippy::cast_ptr_alignment)]
@@ -1080,6 +1133,13 @@ impl Small {
             }
             Moved::Part { source, skip, all } => {
                 target.copy_from_slice(&read(source, all)[skip / 4..][..bytes / 4]);
+            }
+            Moved::Apart { x, y, rows, others, cols, isa, settles } => {
+                let (x, y) = (read(x, rows * cols * 4), read(y, others * cols * 4));
+                distance::squared_distances(x, y, cols, target, isa);
+                if settles {
+                    kernels::settle(target);
+                }
             }
         }
         Ok(())
@@ -1711,6 +1771,21 @@ impl Program {
                     first,
                     from: steps[a].shape.dims().0,
                 }
+            } else if let Instruction::MatMulEach(a, b, count) = steps[id].op {
+                Work::Each {
+                    a: boundary[a].expect("operand materialized"),
+                    b: boundary[b].expect("operand materialized"),
+                    shape: steps[id].shape,
+                    inner: steps[a].shape.dims().1,
+                    count,
+                }
+            } else if let Instruction::Distances(a, b) = steps[id].op {
+                Work::Distances {
+                    x: boundary[a].expect("operand materialized"),
+                    y: boundary[b].expect("operand materialized"),
+                    shape: steps[id].shape,
+                    cols: steps[a].shape.dims().1,
+                }
             } else if let Instruction::Reduce(operation, a) = steps[id].op {
                 Work::Reduce {
                     source: boundary[a].expect("operand materialized"),
@@ -1736,7 +1811,12 @@ impl Program {
                 // Its kernels give the one NaN themselves, and never another.
                 Work::RowMap { .. } => false,
                 Work::Elementwise(_) => !matches!(steps[id].op, Instruction::Slot(_)),
-                Work::MatMul { .. } | Work::SumRows { .. } | Work::Reduce { .. } | Work::Scatter { .. } => true,
+                Work::MatMul { .. }
+                | Work::SumRows { .. }
+                | Work::Reduce { .. }
+                | Work::Scatter { .. }
+                | Work::Each { .. }
+                | Work::Distances { .. } => true,
             };
             stages.push(Stage { work, release: Vec::new(), live: false, settles });
         }
@@ -1795,7 +1875,9 @@ impl Program {
                     (*shape, columns.saturating_mul(6))
                 }
                 Work::Reduce { shape, columns, .. } => (*shape, *columns),
-                Work::MatMul { shape, inner, .. } => (*shape, *inner),
+                Work::MatMul { shape, inner, .. } | Work::Each { shape, inner, .. } => (*shape, *inner),
+                // Each column of each pair of rows, once.
+                Work::Distances { shape, cols, .. } => (*shape, *cols),
                 // Each element of the result written once.
                 Work::Gather { shape, .. }
                 | Work::Scatter { shape, .. }
@@ -1948,6 +2030,12 @@ impl Program {
                 }
                 Work::Slice { source, shape, first, .. } => {
                     writeln!(text, "stage {index}: slice_rows {shape:?} {source:?} from {first}").unwrap();
+                }
+                Work::Each { a, b, shape, count, .. } => {
+                    writeln!(text, "stage {index}: matmul_each {count} {shape:?} {a:?} {b:?}").unwrap();
+                }
+                Work::Distances { x, y, shape, .. } => {
+                    writeln!(text, "stage {index}: squared_distances {shape:?} {x:?} {y:?}").unwrap();
                 }
                 Work::Transpose { source, shape } => {
                     writeln!(text, "stage {index}: transpose {shape:?} {source:?}").unwrap();
@@ -2277,6 +2365,25 @@ impl Program {
                     let part = View::lying(input.bytes, *shape, input.offset + skipped, input.strides);
                     Source::bind(part, *shape).materialize(target);
                 }
+                Work::Each { a, b, shape, inner, count } => {
+                    let (rows, n) = shape.dims();
+                    let (m, k) = (rows / count, *inner);
+                    let (a, b) = (contiguous(view_of(*a), budget)?, contiguous(view_of(*b), budget)?);
+                    let (left, right) = (a.elements(), b.elements());
+                    let needed = kernels::matmul_scratch(m, k, n, isa);
+                    let _charge = charge(budget, needed)?;
+                    kernels::with_scratch(needed, |scratch| {
+                        each_product(left, right, (m, k, n), target, |a, b, out| {
+                            let operands = kernels::Operands { a, b, k, n, stride: n, left: None, right: None };
+                            kernels::matmul(&operands, out, scratch, isa);
+                        });
+                    })?;
+                }
+                Work::Distances { x, y, cols, .. } => {
+                    let (x, y) = (contiguous(view_of(*x), budget)?, contiguous(view_of(*y), budget)?);
+                    let (distances, _) = target.as_chunks_mut::<4>();
+                    distance::squared_distances(x.elements(), y.elements(), *cols, distances, isa);
+                }
                 Work::Reduce { source, operation, columns, .. } => {
                     let input = view_of(*source);
                     let (outputs, _) = target.as_chunks_mut::<4>();
@@ -2525,6 +2632,27 @@ fn pack_among(
     Ok(unsafe { pack.written() })
 }
 
+/// As many products of these sizes as `out` holds, each by `product`: the left matrices one after
+/// another in `a`, the right in `b`. No terms leave each element the `+0` its sum starts from, and no
+/// kernel is asked for that. A product of no rows or no columns is no bytes, and nothing is a piece of
+/// those.
+#[inline(always)]
+pub(super) fn each_product(
+    left: &[Element],
+    right: &[Element],
+    (m, k, n): (usize, usize, usize),
+    out: &mut [u8],
+    mut product: impl FnMut(&[Element], &[Element], &mut [u8]),
+) {
+    if k == 0 {
+        out.fill(0);
+        return;
+    }
+    for (item, out) in out.chunks_exact_mut((m * n * 4).max(1)).enumerate() {
+        product(&left[item * m * k..][..m * k], &right[item * k * n..][..k * n], out);
+    }
+}
+
 /// A charge for what a stage needs beyond its output, which small stages often don't: then the
 /// budget's shared counters aren't touched at all.
 fn charge(budget: &Budget, bytes: usize) -> Result<Option<crate::compute::storage::Charge<'_>>> {
@@ -2574,6 +2702,8 @@ fn materialization_boundaries(steps: &[Step]) -> Vec<bool> {
             materialized[a] = true;
         }
         if let Instruction::MatMul(a, b)
+        | Instruction::MatMulEach(a, b, _)
+        | Instruction::Distances(a, b)
         | Instruction::Gather(a, b)
         | Instruction::ScatterAdd(a, b)
         | Instruction::ConcatRows(a, b) = step.op
@@ -2586,6 +2716,8 @@ fn materialization_boundaries(steps: &[Step]) -> Vec<bool> {
         if matches!(
             step.op,
             Instruction::MatMul(..)
+                | Instruction::MatMulEach(..)
+                | Instruction::Distances(..)
                 | Instruction::Gather(..)
                 | Instruction::ScatterAdd(..)
                 | Instruction::ConcatRows(..)

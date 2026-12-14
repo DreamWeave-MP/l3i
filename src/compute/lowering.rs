@@ -38,6 +38,8 @@ impl Program {
         for step in &self.steps {
             match step.op {
                 Instruction::MatMul(..)
+                | Instruction::MatMulEach(..)
+                | Instruction::Distances(..)
                 | Instruction::Gather(..)
                 | Instruction::ScatterAdd(..)
                 | Instruction::ConcatRows(..)
@@ -121,6 +123,8 @@ impl Program {
                 }
                 Instruction::Keep(a, condition, other) => format!("if v{condition} > 0 then v{a} else v{other}"),
                 Instruction::MatMul(..)
+                | Instruction::MatMulEach(..)
+                | Instruction::Distances(..)
                 | Instruction::Gather(..)
                 | Instruction::ScatterAdd(..)
                 | Instruction::ConcatRows(..)
@@ -196,6 +200,8 @@ impl Program {
                     unreachable!("refused with the bounds")
                 }
                 Instruction::MatMul(..)
+                | Instruction::MatMulEach(..)
+                | Instruction::Distances(..)
                 | Instruction::Gather(..)
                 | Instruction::ScatterAdd(..)
                 | Instruction::ConcatRows(..)
