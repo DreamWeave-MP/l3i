@@ -100,7 +100,9 @@ generator, with no Lua API and no panics (a panic aborts the process).
 `NamecallSite` carries `arg_res_reg` (the function slot; the receiver copy is at `+1`, the
 arguments start at `+2`, and the results land from `arg_res_reg`), `source_reg` (the receiver),
 `params` (the argument count including the receiver), `results` (or `LUA_MULTRET`, -1) and
-`pcpos`. `AccessSite` carries `result_reg`, `source_reg` and `pcpos`.
+`pcpos`. `AccessSite` carries `result_reg`, `source_reg`, `pcpos` and `direct_slot`: the slot the
+type's `direct_index` last left at this access, 0 if it has not run there, or `None` where the VM
+does not try direct access, as for a member without an atom or a vector.
 
 ### The IR builder
 

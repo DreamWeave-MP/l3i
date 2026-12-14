@@ -564,3 +564,61 @@ fn native_code_takes_the_interpreters_direct_paths() {
     assert_eq!(native.0, interpreted.0);
     assert_eq!(native.1, interpreted.1, "index, newindex, namecall, cache hits, cache misses");
 }
+
+/// A lowering hook gets the slot the interpreter cached at the access it lowers.
+#[cfg(feature = "jit")]
+#[test]
+fn a_lowering_hook_sees_the_slot_cached_at_its_access() {
+    use std::sync::Mutex;
+
+    use l3i::native_code::hooks::{AccessSite, NativeCodeHooks, NativeContext};
+    use l3i::native_code::ir::IrBuilder;
+    use l3i::native_code::{AssemblyOptions, NativeCodeGen, NativeCodeMode, NativeCodeOptions};
+    use l3i::source::{CompileOptions, LoadScope};
+    use l3i::value::Function;
+
+    static SEEN: Mutex<Vec<(String, Option<u16>)>> = Mutex::new(Vec::new());
+
+    struct Watch;
+
+    impl NativeCodeHooks for Watch {
+        fn userdata_access(
+            &self,
+            _: &NativeContext<'_>,
+            _: &mut IrBuilder<'_>,
+            _: u8,
+            member: &str,
+            site: AccessSite,
+        ) -> bool {
+            SEEN.lock().unwrap().push((member.to_owned(), site.direct_slot));
+            false
+        }
+    }
+
+    let options = NativeCodeOptions::default().mode(NativeCodeMode::Annotated).hooks(Watch).userdata_types(["Foo"]);
+    let runtime = Runtime::builder().atom_catalogue(catalogue()).native_code(options).build().unwrap();
+    let Some(generator) = runtime.native_code().filter(|generator| NativeCodeGen::is_available(generator)) else {
+        return;
+    };
+    install_foo(&runtime);
+    let stack = runtime.stack();
+    let options =
+        CompileOptions { userdata_types: vec![c"Foo".to_owned()], type_info_level: 1, ..CompileOptions::default() };
+    let source = "local function read(foo: Foo) return foo.name, foo.unknown end return read, ud";
+    let (read, foo): (Function, l3i::value::Value) =
+        stack.load_source("=read", source, &options).unwrap().invoke(&stack, ()).unwrap();
+    let slots = || {
+        SEEN.lock().unwrap().clear();
+        stack
+            .with_frame(|frame| {
+                let view = read.push_to(frame)?;
+                generator.assembly(frame, view.index(), AssemblyOptions::default())
+            })
+            .unwrap();
+        std::mem::take(&mut *SEEN.lock().unwrap())
+    };
+    let unknown = ("unknown".to_owned(), None);
+    assert_eq!(slots(), [("name".to_owned(), Some(0)), unknown.clone()], "not run yet");
+    let _: (f64, String) = read.invoke(&stack, (&foo,)).unwrap();
+    assert_eq!(slots(), [("name".to_owned(), Some(1026)), unknown]);
+}

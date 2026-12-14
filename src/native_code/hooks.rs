@@ -35,6 +35,10 @@ pub struct AccessSite {
     pub result_reg: c_int,
     pub source_reg: c_int,
     pub pcpos: c_int,
+    /// The slot [`DirectAccess::direct_index`](crate::direct::DirectAccess::direct_index) last left
+    /// at this access, 0 if it has not run here. `None` where the VM does not try direct access: the
+    /// member has no atom, or the value is a vector.
+    pub direct_slot: Option<u16>,
 }
 
 /// A metamethod operation on userdata operands.
@@ -321,7 +325,7 @@ unsafe extern "C" fn vector_access(
     pcpos: c_int,
 ) -> bool {
     let (chain, member, native) = unsafe { (chain(context), member(text, length), native_context(context)) };
-    let site = AccessSite { result_reg, source_reg, pcpos };
+    let site = AccessSite { result_reg, source_reg, pcpos, direct_slot: None };
     unsafe {
         with_builder(build, |build| chain.first_lowering(|hooks| hooks.vector_access(&native, build, member, site)))
     }
@@ -373,9 +377,10 @@ unsafe extern "C" fn userdata_access(
     result_reg: c_int,
     source_reg: c_int,
     pcpos: c_int,
+    direct_slot: c_int,
 ) -> bool {
     let (chain, member, native) = unsafe { (chain(context), member(text, length), native_context(context)) };
-    let site = AccessSite { result_reg, source_reg, pcpos };
+    let site = AccessSite { result_reg, source_reg, pcpos, direct_slot: u16::try_from(direct_slot).ok() };
     unsafe {
         with_builder(build, |build| {
             chain.first_lowering(|hooks| hooks.userdata_access(&native, build, kind, member, site))
