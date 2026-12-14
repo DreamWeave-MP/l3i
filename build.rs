@@ -137,6 +137,17 @@ fn sources(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
+/// Reruns this script when a file of `csrc/` that it compiles changes. The C++ suites are built by hand, so a
+/// change to one of those rebuilds nothing.
+fn watch_csrc() {
+    for entry in std::fs::read_dir("csrc").expect("csrc").flatten() {
+        let path = entry.path();
+        if !path.to_string_lossy().ends_with("_test.cpp") {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
+}
+
 // A build script is one linear recipe; splitting it into functions would only scatter the order.
 #[allow(clippy::too_many_lines)]
 fn main() {
@@ -144,7 +155,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(l3i_compare)");
     println!("cargo:rustc-check-cfg=cfg(l3i_matrix)");
     println!("cargo:rerun-if-changed=luau");
-    println!("cargo:rerun-if-changed=csrc");
+    watch_csrc();
     println!("cargo:rustc-env=L3I_TAG_LIMIT={TAG_LIMIT}");
 
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("luau");
