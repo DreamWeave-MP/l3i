@@ -201,4 +201,21 @@ mod checker {
         let found = errors("x = setmetatable(x, {})\nfor _ in x do end\n");
         assert!(found.iter().any(|(_, text)| text.contains("Unknown global 'x'")), "{found:?}");
     }
+
+    /// `LuauSupportNegationOfIntersectionType`: a type function that negates an intersection failed
+    /// one of Luau's assertions.
+    #[test]
+    fn a_type_function_can_negate_an_intersection() {
+        let source = r"type function but(all, part)
+    local rest = types.intersectionof(all, types.negationof(part))
+    return types.intersectionof(types.number, types.negationof(rest))
+end
+local x: but<string, 'a'> = 5
+local y: but<string, 'a'> = 'b'
+print(x, y)
+";
+        let found = errors(source);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].0, 5, "{found:?}");
+    }
 }

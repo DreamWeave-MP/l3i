@@ -169,6 +169,8 @@ pub const LUAU_ANALYSIS_FLAGS: &[&str] = &[
     // Luau 0.750: a `for` over a table made by `x = setmetatable(x, {})` is checked, where the checker
     // overflowed its stack.
     "LuauIterableMetatableSelfReference",
+    // A type function can negate an intersection, where that failed one of Luau's assertions.
+    "LuauSupportNegationOfIntersectionType",
 ];
 
 static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
