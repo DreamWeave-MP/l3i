@@ -91,11 +91,11 @@ fn a_refused_call_collects_garbage_retries_and_otherwise_raises_recoverably() {
 
 #[test]
 fn a_checkpoint_is_loaded_within_the_budget_or_not_at_all() {
-    let runtime = Runtime::from_plan(&limited(3900, 64, 8)).unwrap();
+    let runtime = remembering(&limited(3900, 64, 8));
     runtime
         .exec(
             "local a, b = compute.f32(buffer.create(1600), 20, 20), compute.f32(buffer.create(1200), 10, 30)
-             saved = compute.save({ a = a, b = b })
+             local saved = compute.save({ a = a, b = b })
              -- With both still held there is no room for the first copy.
              local ok, message = pcall(compute.load, saved)
              assert(not ok and string.find(message, 'budget', 1, true), message)
@@ -104,7 +104,7 @@ fn a_checkpoint_is_loaded_within_the_budget_or_not_at_all() {
              a = nil
              local ok2, message2 = pcall(compute.load, saved)
              assert(not ok2 and string.find(message2, 'budget', 1, true), message2)
-             held = b",
+             state.saved, state.held = saved, b",
         )
         .unwrap();
     runtime.collect_garbage();
@@ -112,8 +112,8 @@ fn a_checkpoint_is_loaded_within_the_budget_or_not_at_all() {
         .exec(
             "assert(compute.used() == 1200, compute.used())
              -- With neither held, what the load is refused it finds by collecting, and asking again.
-             held = nil
-             local loaded = compute.load(saved)
+             state.held = nil
+             local loaded = compute.load(state.saved)
              assert(compute.used() == 2800, compute.used())
              assert(buffer.len(loaded.a:read()) == 1600 and buffer.len(loaded.b:read()) == 1200)",
         )
