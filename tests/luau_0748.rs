@@ -261,6 +261,16 @@ mod checker {
         assert!(found.iter().all(|(_, text)| text.contains("is not iterable")), "{found:?}");
     }
 
+    /// `LuauDisallowRedefiningBuiltinTypes`: the new definition used to win without a word.
+    #[test]
+    fn a_builtin_type_cannot_be_redefined() {
+        let found = errors(&[("main", "type number = string\nlocal x: number = 1\nprint(x)\n")]);
+        assert!(
+            found.iter().any(|(line, text)| *line == 0 && text.contains("Redefinition of type 'number'")),
+            "{found:?}"
+        );
+    }
+
     /// `LuauDeclarationFixCrashOnBadUnicode`: the parser compared names it did not have.
     #[test]
     fn bad_unicode_in_a_declaration_is_an_error() {

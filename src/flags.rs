@@ -171,6 +171,8 @@ pub const LUAU_ANALYSIS_FLAGS: &[&str] = &[
     // say the value cannot be called.
     "LuauTypeCheckGeneralizedIterationSoundness",
     "LuauTypeCheckUseNotIterable",
+    // `type number = string` is an error, where it used to be accepted.
+    "LuauDisallowRedefiningBuiltinTypes",
 ];
 
 static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();

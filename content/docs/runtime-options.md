@@ -240,6 +240,7 @@ everything". Every flag on it is there for a stated reason, in the source next t
     declares for `f`.
   - `LuauTypeCheckGeneralizedIterationSoundness` refuses a `for` over a value that may not be
     iterable, such as `number | { number }`, and `LuauTypeCheckUseNotIterable` says so in the error.
+  - `LuauDisallowRedefiningBuiltinTypes` refuses `type number = string`.
 - `LuauCoroutineFinally` is the one flag not on the list: the builder's `coroutine_finalizers`
   raises it, once per process, before the first VM.
 
