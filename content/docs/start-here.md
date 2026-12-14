@@ -11,11 +11,11 @@ kind = "tutorial"
 
 ```toml
 [dependencies]
-l3i = { version = "3", features = ["jit"] }
+l3i = { version = "4", features = ["jit"] }
 ```
 
-The crate's name in code is `l3i`. It needs Rust 1.95 or newer and edition 2024. Three features
-are optional:
+The crate's name in code is `l3i`. It needs Rust 1.95 or newer and edition 2024. Nothing is on by
+default:
 
 | Feature | Adds |
 |---|---|
@@ -26,8 +26,15 @@ are optional:
 | `bytes-codecs`, `bytes-digests`, `bytes-text`, `bytes-regex` | Its codecs (DEFLATE, LZ4, zstd, LZMA), digests (CRC-32 to BLAKE3), text encodings and regular expressions, each pulling in its pure-Rust dependencies |
 | `bytes-crypto` | Its secure random bytes, HMAC, RSA and ECDSA signing, through AWS-LC |
 | `crypto` | The `dream.crypto` extension: authenticated encryption, signatures, key agreement, key derivation and passwords, with keys as handles |
+| `data` | The `dream.data` extension: reductions, selections, sorts and arithmetic over typed spans of buffers |
+| `compute` | The `dream.compute` extension: matrix expressions, gradients and training compiled to reusable programs on native kernels |
 | `intern` | The `dream.intern` extension: textual identities as dense numbers, from strings or buffer spans, exact or ASCII case-insensitive |
 | `intl` | The `dream.intl` extension: BCP 47 locales, CLDR cardinal and ordinal plural categories, and locale-aware decimal formatting |
+| `fs`, `fs-authenticated` | The `dream.fs` extension: files, folders and locks, and reads checked against a trusted commitment |
+| `process` | The `dream.process` extension: child processes, the environment and the standard streams |
+| `tcp`, `dns`, `tls` | The `dream.tcp`, `dream.dns` and `dream.tls` extensions; `tls` turns on `tcp` |
+| `audio` | The `dream.audio` extension: MP3, Vorbis and Opus decoding |
+| `syntax` | The `dream.luau` extension: Luau's parser for scripts |
 
 dream-net is not a feature: l3i depends on it and owns the Luau bridge to it, so every runtime
 has the network and the policy decides what scripts may do with it.

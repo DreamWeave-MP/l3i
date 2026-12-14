@@ -113,7 +113,7 @@ has the measurements.
 
 ```toml
 [dependencies]
-l3i = { version = "3", features = ["jit"] }
+l3i = { version = "4", features = ["jit"] }
 ```
 
 | Feature | Default | Adds |

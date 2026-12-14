@@ -67,7 +67,7 @@ creation: every single bit, zero, all ones and non-canonical patterns through a 
 equality, inequality under another tag and a table key, or the runtime is not made.
 
 **Bytecode from an older build is refused, not misread.** Luau 0.747 dropped the integer constant
-but kept bytecode version 14, so `load_bytecode` walks a chunk's constants first and refuses one
+but kept bytecode version 14, which 0.750 still writes, so `load_bytecode` walks a chunk's constants first and refuses one
 holding an integer constant, a constant kind this build does not know, or a function cut short,
 with an error naming the chunk. The same version number does not mean the same bytecode: Luau
 0.748 writes call instructions 0.747 did not. Key a cache that outlives the build on the l3i
@@ -93,7 +93,7 @@ accidental wording told the caller nothing; Luau 0.747 then removed the integer 
 
 ## Luau facts the ecosystem builds on
 
-**Luau 0.747 has no integer type.** A double holds every whole number up to 2^53 exactly, so l3i
+**Luau has no integer type** since 0.747. A double holds every whole number up to 2^53 exactly, so l3i
 pushes counts, sizes, offsets and small ids as numbers and refuses, rather than rounds, one past
 that. An opaque 64-bit pattern (a digest, a client or protocol id) is a `Bits64`; a packed scalar
 is its kind's type. Both compare and key tables by their bits, never equal a number, and have no
