@@ -413,6 +413,10 @@ const CRYPTO_SCRIPT: (&str, &str) = (
      local stored = crypto.importSigningKey(algorithm, signing:exportSecret())\n\
      local other = crypto.importVerifyingKey('ed25519', public:export())\n\
      local named: dream_crypto_VerifyingAlgorithm = other.algorithm\n\
+     local hash: string = crypto.hashPassword('password', { passes = 4 })\n\
+     local matches: boolean = crypto.verifyPassword(buffer.create(8), hash)\n\
+     local locked: dream_crypto_Key = crypto.passwordKey('password', buffer.create(16), { algorithm = 'aes-256-gcm', memoryKiB = 65536 })\n\
+     print(hash, matches, locked)\n\
      print(opened, again, same, derived, right, stored, named)\n",
 );
 

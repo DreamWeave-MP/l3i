@@ -304,6 +304,142 @@ fn hkdf_agrees_with_openssl() {
 }
 
 /// Live handles are bounded, and a collected one gives its place back.
+/// The cheapest parameters a new hash may have.
+const CHEAP: &str = "{ memoryKiB = 19456, passes = 2, lanes = 1 }";
+
+#[test]
+fn a_stored_hash_verifies_its_own_password_only() {
+    runtime()
+        .exec(&format!(
+            r"
+            local stored = crypto.hashPassword('hunter2', {CHEAP})
+            assert(string.match(stored, '^%$argon2id%$v=19%$m=19456,t=2,p=1%$[%w+/]+%$[%w+/]+$'), stored)
+            assert(stored ~= crypto.hashPassword('hunter2', {CHEAP}), 'a salt repeated')
+            assert(crypto.verifyPassword('hunter2', stored) == true)
+            assert(crypto.verifyPassword(buffer.fromstring('hunter2'), stored) == true)
+            for _, wrong in {{ 'hunter3', 'hunter', 'hunter22', 'Hunter2', '' }} do
+                assert(crypto.verifyPassword(wrong, stored) == false, wrong)
+            end
+            assert(string.find(crypto.hashPassword('hunter2'), 'm=65536,t=3,p=4', 1, true), 'the defaults changed')
+            "
+        ))
+        .unwrap();
+}
+
+#[test]
+fn passwords_agree_with_the_reference_implementation_and_openssl() {
+    runtime()
+        .exec(
+            r"
+            -- phc-winner-argon2's own test of Argon2id.
+            local stored = '$argon2id$v=19$m=65536,t=2,p=1$c29tZXNhbHQ$CTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc'
+            assert(crypto.verifyPassword('password', stored))
+            assert(not crypto.verifyPassword('passwore', stored))
+            -- openssl kdf -keylen 32 -kdfopt pass:hunter2 -kdfopt salt:0123456789abcdef -kdfopt iter:3
+            --   -kdfopt memcost:65536 -kdfopt lanes:4 ARGON2ID
+            local key = crypto.passwordKey('hunter2', '0123456789abcdef', { algorithm = 'aes-256-gcm' })
+            local secret = key:exportSecret()
+            local hex = {}
+            for at = 0, buffer.len(secret) - 1 do
+                hex[at + 1] = string.format('%02x', buffer.readu8(secret, at))
+            end
+            assert(table.concat(hex) == '32c308c1b133bc9be1a13cc2764ad45ee0f8f64efa001c46aa8607cddd33a010')
+            assert(key.algorithm == 'aes-256-gcm')
+            ",
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_password_key_needs_the_same_salt_and_cost() {
+    runtime()
+        .exec(
+            r"
+            local function key(password, salt, passes)
+                return crypto.passwordKey(password, salt,
+                    { algorithm = 'chacha20-poly1305', memoryKiB = 19456, passes = passes, lanes = 1 })
+            end
+            local salt = string.rep('s', 16)
+            local sealed = key('hunter2', salt, 2):seal('save')
+            assert(buffer.tostring(key('hunter2', salt, 2):open(sealed)) == 'save')
+            assert(key('hunter3', salt, 2):open(sealed) == nil)
+            assert(key('hunter2', string.rep('t', 16), 2):open(sealed) == nil)
+            assert(key('hunter2', salt, 3):open(sealed) == nil)
+            local short = refused(key, 'hunter2', string.rep('s', 15), 2)
+            assert(string.find(short, 'a salt is at least 16 random bytes, got 15', 1, true), short)
+            assert(string.find(refused(crypto.passwordKey, 'hunter2', salt, {}), 'algorithm', 1, true))
+            assert(refused(crypto.passwordKey, 'hunter2', salt, { algorithm = 'rot13' }))
+            ",
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_new_hash_may_not_be_cheap_and_errors_never_quote_a_password() {
+    runtime()
+        .exec(
+            r"
+            for _, options in {
+                { memoryKiB = 19455 }, { passes = 1 }, { lanes = 0 }, { passes = -1 }, { memoryKiB = 2 ^ 40 },
+                { memoryKiB = 19456.5 }, { memory = 65536 }, { passes = '3' },
+            } do
+                local err = refused(crypto.hashPassword, 'hunter2', options)
+                assert(not string.find(err, 'hunter2', 1, true), err)
+            end
+            for _, stored in { '', 'hunter2', '$argon2i$v=19$m=65536,t=2,p=1$c29tZXNhbHQ$CTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc' } do
+                local err = refused(crypto.verifyPassword, 'hunter2', stored)
+                assert(string.find(err, 'not an Argon2id version 19 hash', 1, true), err)
+                assert(not string.find(err, 'hunter2', 1, true), err)
+            end
+            ",
+        )
+        .unwrap();
+}
+
+#[test]
+fn a_hostile_stored_hash_is_refused_before_it_costs_anything() {
+    let runtime = runtime();
+    let started = std::time::Instant::now();
+    runtime
+        .exec(
+            r"
+            local rest = '$c29tZXNhbHQ$CTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc'
+            for _, cost in {
+                'm=4294967295,t=1,p=1', 'm=262145,t=1,p=1', 'm=65536,t=4294967295,p=1', 'm=262144,t=17,p=1',
+                'm=65536,t=1,p=4294967295', 'm=65536,t=1,p=0', 'm=65536,t=0,p=1', 'm=0,t=1,p=1',
+            } do
+                refused(crypto.verifyPassword, 'hunter2', '$argon2id$v=19$' .. cost .. rest)
+            end
+            ",
+        )
+        .unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_millis(200), "{:?}", started.elapsed());
+}
+
+#[test]
+fn the_host_and_the_runtime_bound_a_passwords_memory() {
+    let hash = "crypto.hashPassword('hunter2')";
+    let cheap = format!("crypto.hashPassword('hunter2', {CHEAP})");
+    let refused = |runtime: &Runtime, allowed: u32| {
+        runtime
+            .exec(&format!(
+                "local err = refused(function() return {hash} end) \
+                 assert(string.find(err, 'than the {allowed} KiB this runtime allows', 1, true), err)"
+            ))
+            .unwrap();
+        runtime.exec(&cheap).unwrap();
+    };
+    refused(&runtime_with(CryptoExtension::new().max_password_memory(32 << 20)), 32 * 1024);
+
+    // The runtime's own limit counts as it stands at the call.
+    let runtime = runtime();
+    runtime.exec(hash).unwrap();
+    let mut limits = runtime.limits();
+    limits.memory_bytes = 48 << 20;
+    runtime.set_limits(limits);
+    refused(&runtime, 48 * 1024);
+}
+
 #[test]
 fn a_runtime_holds_only_so_many_keys() {
     runtime_with(CryptoExtension::new().max_keys(4))
