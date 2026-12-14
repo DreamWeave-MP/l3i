@@ -142,9 +142,9 @@ struct Comprehension
     // Both empty for a table sink.
     Range sinkKind;
     Range sinkOffset;
-    // A sink whose `into` follows a token that can end an expression statement, so it begins
-    // a new statement; the lowered call then needs a separator from the previous statement.
-    bool sinkStatement = false;
+    // A sink or a reducer whose name follows a token that can end an expression, so it begins a
+    // new statement; the lowered call then needs a separator from the previous statement.
+    bool statement = false;
     Range open;
     Range close;
     Range arrow;

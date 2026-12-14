@@ -2614,14 +2614,15 @@ public:
 
     void finish()
     {
-        // What a rewrite opens a statement with separates it: a slice or sink there must not.
+        // What a rewrite opens a statement with separates it: what begins there must not.
         std::unordered_set<size_t> opened;
         for (const Rewrite& rewrite : document.rewrites)
             if (rewrite.kind == Rewrite::Open || (rewrite.kind == Rewrite::Split && rewrite.range.empty())) opened.insert(rewrite.range.begin);
         for (Slice& slice : document.slices)
             if (opened.count(slice.range.begin)) slice.statement = false;
-        for (Comprehension& sink : document.comprehensions)
-            if (sink.sinkStatement && opened.count(sink.sinkPrefix.begin)) sink.sinkStatement = false;
+        for (Comprehension& node : document.comprehensions)
+            if (node.statement && opened.count(node.sinkPrefix.empty() ? node.reducerPrefix.begin : node.sinkPrefix.begin))
+                node.statement = false;
     }
 
     void unfound()

@@ -491,6 +491,8 @@ public:
         auto it = std::lower_bound(edits.begin(), edits.end(), from, [](const Edit& edit, size_t at) { return edit.begin < at; });
         for (; it != edits.end() && it->end <= to; ++it)
         {
+            // Reads where an expression begins end the statement before it: they are not inside.
+            if (it->extract && it->begin == input.begin) continue;
             if (it->rewrite)
             {
                 const Range span = document.rewrites[it->index].span;
@@ -538,22 +540,53 @@ private:
         int rewrite = 0;       // Indexes document.rewrites, when not 0.
     };
     std::vector<Edit> edits;
-    // Whether a statement beginning with a parenthesis follows `closer`, the last thing written
-    // where it stands; a pattern's reads end their own statement.
+    // Where the code that is at or after `at` begins.
+    size_t code(size_t at) const
+    {
+        const auto skip = [&] {
+            while (at < source.size() && std::isspace(static_cast<unsigned char>(source[at]))) ++at;
+        };
+        skip();
+        if (at < source.size() && source[at] == '-')
+            for (auto comment = std::lower_bound(document.comments.begin(), document.comments.end(), at,
+                     [](Range comment, size_t begin) { return comment.begin < begin; });
+                 comment != document.comments.end() && comment->begin == at; ++comment)
+            {
+                at = comment->end;
+                skip();
+            }
+        return at;
+    }
+    // Whether a statement follows `closer`, the last thing written where it stands, that begins
+    // with a parenthesis or is written as one that does not separate itself; a pattern's reads
+    // end their own statement.
     bool endsStatement(std::vector<Edit>::const_iterator closer) const
     {
         const auto next = closer + 1;
         if (next != edits.end() && next->begin == closer->end && (next->rewrite == closer->rewrite || next->extract)) return false;
-        size_t at = closer->end;
-        auto comment = std::lower_bound(document.comments.begin(), document.comments.end(), at,
-            [](Range comment, size_t begin) { return comment.begin < begin; });
-        for (;; ++comment)
+        const size_t at = code(closer->end);
+        if (at >= source.size()) return false;
+        if (source[at] == '(') return true;
+        auto construct = std::lower_bound(constructs.begin(), constructs.end(), at,
+            [](const Construct& construct, size_t begin) { return construct.begin < begin; });
+        if (construct == constructs.end()) return false;
+        if (construct->slice) return construct->begin == at && !document.slices[construct->index].statement;
+        const Comprehension& node = document.comprehensions[construct->index];
+        const bool starts = construct->begin == at || (!node.reducerPrefix.empty() && node.reducerPrefix.begin == at);
+        return starts && !node.statement;
+    }
+    // Ends the statement before a construct that begins one at `begin`: Luau would call its result.
+    // A pattern's reads already did, and Luau has no empty statement.
+    void separate(Text& out, size_t begin) const
+    {
+        for (auto it = std::upper_bound(edits.begin(), edits.end(), begin, [](size_t at, const Edit& edit) { return at < edit.begin; });
+             it != edits.begin();)
         {
-            while (at < source.size() && std::isspace(static_cast<unsigned char>(source[at]))) ++at;
-            if (comment == document.comments.end() || comment->begin != at) break;
-            at = comment->end;
+            --it;
+            if (code(it->end) != begin) break;
+            if (it->extract && (recovery || it->parameter || !document.locals[it->index].pattern.fields.empty())) return;
         }
-        return at < source.size() && source[at] == '(';
+        out += ";";
     }
     // What the rewrites need of the prelude.
     bool raises = false;
@@ -1026,8 +1059,7 @@ private:
         out.anchor = node.range;
         SliceSite site;
         site.slice = index;
-        if (node.statement)
-            out += ";"; // Separate the call from the previous statement; Luau would otherwise call its result.
+        if (node.statement) separate(out, node.range.begin);
         const size_t callBegin = out.size();
         out += std::string(node.varargs ? "(function(...)" : "(function()") + " local " + prefix + "_src = ";
         site.source = expression(out, node.source, "({} :: {any})");
@@ -2111,8 +2143,7 @@ private:
         out.anchor = {sink ? node.sinkPrefix.begin : reducer != Reducer::None ? node.reducerPrefix.begin : count ? node.lengthPrefix.begin : node.range.begin, node.range.end};
         if (node.postfix)
             out += "["; // Recovery-only index fence; strict compilation rejects the document.
-        if (node.sinkStatement)
-            out += ";"; // Separate the call from the previous statement; Luau would otherwise call its result.
+        if (node.statement) separate(out, out.anchor.begin);
         const size_t callBegin = out.size();
         // Analysis gives the result the type of the local it initializes, so the projection is
         // checked against its element type, as the loop the comprehension stands for would be.
@@ -2212,6 +2243,12 @@ size_t originalBegin(const std::vector<Segment>& segments, size_t generated)
     if (it == segments.begin()) return 0;
     const Segment& segment = *--it;
     return segment.copied ? segment.originalBegin + (generated - segment.begin) : segment.originalBegin;
+}
+
+bool copied(const std::vector<Segment>& segments, size_t generated)
+{
+    auto it = std::upper_bound(segments.begin(), segments.end(), generated, [](size_t at, const Segment& s) { return at < s.begin; });
+    return it != segments.begin() && (--it)->copied;
 }
 
 // A comprehension that is a whole `return` value gets, as its annotation, the one type the
@@ -2316,7 +2353,12 @@ void locate(const Text& first, const std::function<std::string(const Pattern&)>&
         auto it = locals.find(node->vars.data[0]->name.value);
         if (it == locals.end()) return;
         LocalPattern& local = document.locals[it->second];
-        local.extract = originalEnd(first.segments, offset(node->location.end));
+        // Luau counts a ';' to the statement it ends. One that separates a construct from this
+        // declaration is that construct's, and the reads go before it.
+        size_t end = offset(node->location.end);
+        if (end > 0 && first.text[end - 1] == ';' && node->values.size > 0 && !copied(first.segments, end - 1))
+            end = offset(node->values.data[node->values.size - 1]->location.end);
+        local.extract = originalEnd(first.segments, end);
         if (node->values.size > 1)
         {
             const size_t at = originalBegin(first.segments, offset(node->values.data[1]->location.begin));

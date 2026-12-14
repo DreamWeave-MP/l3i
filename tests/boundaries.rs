@@ -70,6 +70,8 @@ fn a_chunk_may_begin_with_any_construct() {
         ("(function() note('first') end)() local y = [for x in {1} => x] note('ran' .. #y)", "first ran1"),
         ("(note)('first') into({})[for x in {1} => x] note('ran')", "first ran"),
         ("(note)('first') local y = {1, 2}[1:1] note('ran' .. #y)", "first ran1"),
+        ("--[[why]] (note)('first') local y = {1, 2}[1:1] note('ran' .. #y)", "first ran1"),
+        ("--!strict\n({note})[1:1][1]('ran')", "ran"),
         // One that needs no declaration before it.
         ("(note)('first') local {x} = {x = 'x'} note(x)", "first x"),
     ] {
@@ -104,5 +106,80 @@ fn a_default_ends_where_luau_ends_it() {
     for operator in ["or", "??"] {
         let error = notes(&format!("local a, f = nil, note local x = a {operator} f\n(note)('ran')")).unwrap_err();
         assert!(error.contains("Ambiguous syntax"), "{operator}: {error}");
+    }
+}
+
+#[test]
+fn a_construct_may_begin_the_statement_after_any_other() {
+    // None calls what the statement before it ends with, and a pattern's names are bound by then.
+    let setup = "local n, a, f = 'outer', nil, function() return note end \
+                 local o = {{n = 'inner', m = {n = 'inner'}, run = function(x) note('ran ' .. x) end}} ";
+    let before = [
+        ("f()", "outer"),
+        ("f() ''", " outer"),
+        ("local x = 1", "outer"),
+        ("local x = f", "outer"),
+        ("local x = f :: any", "outer"),
+        ("local x = function() end", "outer"),
+        ("local x: number? = 1", "outer"),
+        ("a = f", "outer"),
+        ("do end", "outer"),
+        ("repeat until f", "outer"),
+        ("local x = a ?? 1", "outer"),
+        ("local x = a ?? function() end", "outer"),
+        ("local x = a ?? f :: any?", "outer"),
+        ("local x = a ?? f :: Array<any>", "outer"),
+        ("local x = a ?? o[1:1]", "outer"),
+        ("a ??= 1", "outer"),
+        ("o[1]?.run('safe')", "ran safe outer"),
+        ("local x = o[1:1]", "outer"),
+        ("local x = #[for y in o => y]", "outer"),
+        ("local {n} = o[1]", "inner"),
+        ("local {m: {n}} = o[1]", "inner"),
+        ("local {n, m: {n: k}} = o[1]", "inner"),
+        ("local {} = o[1]", "outer"),
+        ("local {n} = o[1] :: any", "inner"),
+        ("local {n} = a ?? o[1]", "inner"),
+        ("local {n} = o[1:1][1]", "inner"),
+        ("local {n} = first[for y in o => y]", "inner"),
+        ("local x = n else error('none') end", "outer"),
+        ("match n when 'outer' then end", "outer"),
+    ];
+    let after = [
+        "into({})[for y in o => y.run(n) or 1]",
+        "o[1:1][1].k = first[for y in o => y.run(n) or 1]",
+        "first[for y in o => y].run(n)",
+        "o[1:1][1].run(n)",
+        "o[1:1][1]?.run(n)",
+        "o?[1].run(n)",
+        "(o[1] ?? a).run(n)",
+        "({o[1]})[1:1][1].run(n)",
+    ];
+    for (first, expected) in before {
+        for second in after {
+            for between in [" ", "\n", ";", " ; ", "; ", " -- why\n", " --[[ why ]] "] {
+                // A parenthesis after what can be called calls it, in Luau.
+                if second.starts_with('(') && !between.contains(';') {
+                    continue;
+                }
+                let expected = match expected.rsplit_once(' ') {
+                    Some((said, n)) => format!("{said} ran {n}"),
+                    None => format!("ran {expected}"),
+                };
+                check(&format!("type Array<T> = {{T}} {setup}{first}{between}{second}"), &expected);
+            }
+        }
+    }
+    // The first statement of a body has none before it, and Luau has no empty one.
+    for header in [
+        "local function g({n})",
+        "local function g({n}): ()",
+        "local function g<T>({n}: any): (T?) -> number",
+        "if n then",
+    ] {
+        for second in &after[..6] {
+            let (call, name) = if header.starts_with("if") { ("", "outer") } else { (" g(o[1])", "inner") };
+            check(&format!("{setup}{header} {second} end{call}"), &format!("ran {name}"));
+        }
     }
 }
