@@ -6,7 +6,7 @@
 //! wording with the caller's location prefix.
 //!
 //! Nothing here may assume that Luau made the call or what the arguments are: these functions are
-//! ordinary Lua values. Members check their own receiver ([`Receiver::Unchecked`]).
+//! ordinary Lua values. Members check their own receiver (`Receiver::Unchecked`).
 //!
 //! Bound members are stored in the dispatch tables as `MemberEntry` userdata and run
 //! directly on the dispatcher's stack; a plain function (an unbound method) is `lua_call`ed.
