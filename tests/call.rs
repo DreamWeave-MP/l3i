@@ -96,7 +96,7 @@ fn call_family_error_parity_and_balance() {
 fn multi_enforces_the_result_budget() {
     let runtime = Runtime::new().unwrap();
     runtime
-        .exec("function returnValues(n) local t = {} for i = 1, n do t[i] = 1 end return table.unpack(t) end")
+        .initialize("function returnValues(n) local t = {} for i = 1, n do t[i] = 1 end return table.unpack(t) end")
         .unwrap();
     let ok = load(&runtime, "return function() return returnValues(256) end");
     let too_many = load(&runtime, "return function() return returnValues(300) end");

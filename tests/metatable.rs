@@ -250,10 +250,6 @@ fn metamethod_debug_names_compose_from_the_type() {
         tagged::push(&frame, Baz).unwrap();
         frame.set_global("composed").unwrap();
     }
-    // currfuncname reports the closure's own debug name unless it is literally "__namecall".
-    let error = runtime.exec("composed:anything()").unwrap_err().to_string();
-    assert!(error.contains("invalid argument #1 to 'dreamweave.tests.Baz.__namecall' (probe expected"), "{error}");
-
     tagged::register::<Bar>(&runtime, 20, |ty| {
         ty.metamethod("__len", |bar: &Bar, _extra: l3i::stack::ValueView| bar.value.get())?;
         ty.metamethod("__tostring", |bar: &Bar| format!("Bar({})", bar.value.get()))?;
@@ -263,6 +259,10 @@ fn metamethod_debug_names_compose_from_the_type() {
     })
     .unwrap();
     set_global_bar(&runtime, "bar", 42);
+
+    // currfuncname reports the closure's own debug name unless it is literally "__namecall".
+    let error = runtime.exec("composed:anything()").unwrap_err().to_string();
+    assert!(error.contains("invalid argument #1 to 'dreamweave.tests.Baz.__namecall' (probe expected"), "{error}");
     runtime
         .exec("assert(#bar == 42) assert(tostring(bar) == 'Bar(42)') assert(bar(1, 2, 3) == 3) assert(bar() == 0)")
         .unwrap();

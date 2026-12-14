@@ -274,7 +274,7 @@ impl RuntimeHooks for SurfaceBreakpoint {
 #[test]
 fn surface_breakpoints_and_coverage_use_original_projection_line() {
     let runtime = Runtime::new().unwrap();
-    runtime.exec("values = {1, 2}").unwrap();
+    runtime.initialize("values = {1, 2}").unwrap();
     let options =
         CompileOptions { optimization_level: 1, debug_level: 2, coverage_level: 2, ..CompileOptions::default() };
     let source = concat!(

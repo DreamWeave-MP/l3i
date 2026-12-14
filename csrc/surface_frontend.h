@@ -63,6 +63,8 @@ struct LocalPattern
     // Filled by lowering from Luau's own parse of the declaration: where the value ends, and so
     // where the field reads go. SIZE_MAX until known (or when the declaration did not parse).
     size_t extract = SIZE_MAX;
+    // The value is a whole buffer layout: its rewrites bind the names, with no field reads.
+    bool layout = false;
 };
 
 // A record pattern parameter of a function: the argument in that position is destructured on
@@ -78,8 +80,9 @@ struct ParameterPattern
 };
 
 // The JSL reducer consuming a comprehension: `sum`, `min`, `max` accumulate every accepted
-// projection; `any` and `all` are language-level short-circuit reducers.
-enum class Reducer { None, Sum, Min, Max, Any, All };
+// projection; `any`, `all` and `first` are language-level short-circuit reducers; `keyed` builds
+// a table from a key and a value.
+enum class Reducer { None, Sum, Min, Max, Any, All, First, Keyed };
 
 struct Clause
 {
@@ -123,8 +126,8 @@ struct Comprehension
     // Immediately preceding real '#' token, ignoring comment trivia. Empty
     // when absent; unary length stays separate from the comprehension range.
     Range lengthPrefix;
-    // Immediately preceding code Name naming a reducer (`sum`, `min`, `max`, `any`,
-    // `all`), ignoring trivia, unless preceded by '.' or ':'. JSL-owned reducer syntax,
+    // Immediately preceding code Name naming a reducer (`sum`, `min`, `max`, `any`, `all`,
+    // `first`, `keyed`), ignoring trivia, unless preceded by '.' or ':'. JSL-owned reducer syntax,
     // not a lexical/global helper call. Empty when absent; the consumer is excluded from
     // the comprehension range.
     Range reducerPrefix;
@@ -147,6 +150,12 @@ struct Comprehension
     Range arrow;
     Range projection;
     std::string projectionSuffix; // Recovery-only, like Clause::expressionSuffix.
+    // The projection cannot be nil whatever metamethods exist, so compiling it needs no guard.
+    bool neverNil = false;
+    // `keyed[... => key, value]`: the key; the projection is then the value. Empty otherwise.
+    Range key;
+    std::string keySuffix;
+    bool keyNeverNil = false;
     std::vector<Clause> clauses;
     bool postfix = false; // Invalid unparenthesized collection-index usage.
     bool complete = false;
@@ -182,6 +191,106 @@ struct Slice
     size_t loop = SIZE_MAX;
 };
 
+// `local names = values else block end`: when the first name is falsy the block runs, and must
+// leave the enclosing block.
+struct LocalElse
+{
+    Range local; // `local`
+    Range name;  // The first name.
+    Range token; // `else`
+    Range end;   // `end`; empty when missing.
+};
+
+// `a?.b`, `a?[k]`, `a?:m()`, `a ?? b` and `x ??= v`.
+struct NilOperator
+{
+    enum Kind { Name, Index, Method, Coalesce, Assign } kind;
+    Range token; // The `?`, `??` or `??=`.
+};
+
+// `match subject when patterns [if guard] then block ... [else block] end`.
+struct MatchArm
+{
+    Range when;
+    std::vector<Range> commas; // Between its patterns.
+    Range guard;               // `if`; empty without one.
+    Range then;                // Empty when missing.
+};
+struct Match
+{
+    Range keyword; // `match`
+    std::vector<MatchArm> arms;
+    Range otherwise; // `else`; empty without one.
+    Range end;       // `end`; empty when missing.
+};
+
+// `layout Name = { field: kind [@ offset], ... }`. Compile-time only: what a field access needs is
+// its kind and its byte offset, so a layout could also come from outside its source.
+struct LayoutField
+{
+    Range key;
+    Range kindRange;
+    std::string name;
+    std::string kind;
+    size_t offset = 0;
+};
+struct Layout
+{
+    Range range; // `layout` through `}`.
+    Range nameRange;
+    std::string name;
+    std::vector<LayoutField> fields;
+    size_t size = 0;
+};
+
+// `[Name @ offset]` or `[Name.field @ offset]` after a buffer.
+struct LayoutAccess
+{
+    Range bracket;
+    Range name;
+    Range field; // Empty for the whole layout.
+    size_t layout = SIZE_MAX; // Indexes the document's layouts; SIZE_MAX when there is none.
+};
+
+// One piece of a rewrite's text: as written, after the name of the lowering's operations, after
+// the generated name of the construct at `offset`, or a copy of that much source at `offset`.
+struct Part
+{
+    enum Kind { Literal, Operation, Stem, Source } kind;
+    std::string text;
+    size_t offset;
+};
+
+// Luau's libraries, in the order of `src/seal.rs`'s LIBRARIES: bit `i` of Bindings::libraries is
+// `libraryNames[i]`.
+inline constexpr const char* libraryNames[] = {"coroutine", "table", "os", "string", "bit32", "buffer", "utf8", "math", "debug", "vector", "class"};
+
+// What the environment a chunk runs in guarantees (`src/seal.rs`). L3i loads every chunk into a
+// sealed environment: a global never changes while the chunk runs, and reading one runs no code.
+// Only host initialization runs unsealed. Of Luau's libraries, `libraries` has a bit set for each
+// the environment holds as a frozen table: reading a member of one runs no code and cannot fail.
+// The default is a sealed environment with Luau's standard libraries (all but `class`), as a
+// runtime has by default.
+struct Bindings
+{
+    bool sealed = true;
+    unsigned libraries = (1u << 10) - 1;
+};
+
+// Generated text in place of `range` (an insertion when it is empty), attributed to `anchor`.
+// Insertions at one offset keep the order of their kinds.
+struct Rewrite
+{
+    Range range;
+    enum Kind { Close, Split, Open, Replace } kind;
+    Range anchor;
+    std::vector<Part> parts;
+    // What an insertion and its partner enclose. Empty: it stands alone.
+    Range span{};
+    // The lowering it belongs to: types and the program may be told the same thing differently.
+    enum Policy { Both, Compile, Types } policy = Both;
+};
+
 struct Document
 {
     // Flat, sorted by opening offset; nested ranges retain their original offsets.
@@ -194,6 +303,13 @@ struct Document
     // remain on their Clause.
     std::vector<LocalPattern> locals;
     std::vector<ParameterPattern> parameters;
+    // Constructs masked before this document was parsed (surface_constructs.h), and what lowers them.
+    std::vector<LocalElse> localElses;
+    std::vector<NilOperator> nilOperators;
+    std::vector<Match> matches;
+    std::vector<Layout> layouts;
+    std::vector<LayoutAccess> layoutAccesses;
+    std::vector<Rewrite> rewrites;
     // Original Comment/BlockComment/BrokenComment token ranges, in source order.
     // The no-surface fast path may leave this empty; stock parsing owns trivia
     // when no rewrite is needed. Resource truncation retains only lexed trivia.
@@ -202,5 +318,6 @@ struct Document
 
 // Tolerant structural parse using stock Luau tokens. Ordinary expression/type checking
 // belongs to Luau; strict consumers reject structural recovery before emitting bytecode.
-Document parseSurface(std::string_view source);
+// `masks` stand for constructs of it where Luau validates a function literal.
+Document parseSurface(std::string_view source, const std::vector<Rewrite>* masks = nullptr);
 }

@@ -94,6 +94,10 @@ impl Runtime {
                 frame.push_string(library.global_name())?;
                 frame.raising(2, 0, |state| {
                     ffi::lua_call(state, 1, 0);
+                    // Opening the library made a new metatable, so nothing is in the way.
+                    if matches!(library, Library::Vector) {
+                        let _ = crate::vector_writer::install(state);
+                    }
                     0
                 })
             }
@@ -102,7 +106,7 @@ impl Runtime {
 
     /// Luau's own sandbox (`luaL_sandbox`): freezes every library table and the globals table
     /// itself, marks it safe, and gives the string metatable read-only protection. After this,
-    /// [`crate::thread::Thread::sandbox`] gives threads writable global proxies.
+    /// [`crate::thread::Thread::sandbox`] gives threads global proxies, sealed by their first chunk.
     ///
     /// # Errors
     /// Running out of memory.

@@ -213,6 +213,36 @@ fn overlaps(a: &[u8], b: &[u8]) -> bool {
     a.start != a.end && b.start != b.end && a.start < b.end && b.start < a.end
 }
 
+/// [`run_buffers_into`] for a program that keeps how it runs, given what it reads.
+/// None if it didn't: nothing was written, and what is wrong, if anything is, is for [`run_buffers_into`]
+/// to say.
+#[inline(always)]
+fn run_buffers_at_once(
+    program: &ScriptProgram,
+    out: &mut BufferView<'_>,
+    given: [Option<&BufferView<'_>>; 3],
+) -> Option<Result<()>> {
+    let mut held: [&[u8]; 3] = [&[]; 3];
+    let mut count = 0;
+    // SAFETY: as in `run_buffers_into`: nothing runs Lua or writes another view before this returns, and
+    // the exclusive slice is made only after every input was found to share no byte with it.
+    unsafe {
+        for input in given {
+            let Some(input) = input else { break };
+            let bytes = input.bytes_unchecked();
+            if overlaps(bytes, out.bytes_unchecked()) {
+                return None;
+            }
+            held[count] = bytes;
+            count += 1;
+        }
+        if given[count..].iter().any(Option::is_some) {
+            return None;
+        }
+        program.program.run_whole(&held[..count], out.bytes_mut_unchecked(), &program.budget)
+    }
+}
+
 /// `program:runInto(out, a, b, ...)`: Luau buffers, borrowed for this call and never retained. The
 /// first few arrive as separate parameters so that the usual call collects nothing.
 fn run_buffers_into(
@@ -235,7 +265,7 @@ fn run_buffers_into(
         let target = out.bytes_unchecked();
         if rest.is_empty() {
             // The usual call: its few views in place, with nothing to grow.
-            let mut views = [UNFILLED; 3];
+            let mut views = [View::UNFILLED; 3];
             for ((view, input), slot) in views.iter_mut().zip(first).zip(slots.iter()) {
                 let Some(input) = input else { break };
                 *view = whole(input, target, slot)?;
@@ -303,13 +333,7 @@ fn run_buffers_listed<'a>(
                     if held.len() != *bytes {
                         return Err(Error::runtime("input byte size mismatch"));
                     }
-                    views.push(View {
-                        bytes: held,
-                        shape: *shape,
-                        offset: 0,
-                        strides: [shape.dims().1 * 4, 4],
-                        prepared: None,
-                    });
+                    views.push(View::lying(held, *shape, 0, [shape.dims().1 * 4, 4]));
                 }
             }
             // A few outputs are listed on the stack, and more than that in a list of their own.
@@ -332,8 +356,6 @@ fn run_buffers_listed<'a>(
         }
     })
 }
-/// The place of a view not made yet.
-const UNFILLED: View<'static> = View { bytes: &[], shape: Shape::Scalar, offset: 0, strides: [0, 0], prepared: None };
 /// The whole of `input` as the input of `shape` it has to be `bytes` long for, once it is shown to
 /// share no byte with `target`.
 ///
@@ -350,7 +372,7 @@ unsafe fn whole<'a>(input: &'a BufferView<'_>, target: &[u8], (shape, bytes): &(
     if held.len() != *bytes {
         return Err(Error::runtime("input byte size mismatch"));
     }
-    Ok(View { bytes: held, shape: *shape, offset: 0, strides: [shape.dims().1 * 4, 4], prepared: None })
+    Ok(View::lying(held, *shape, 0, [shape.dims().1 * 4, 4]))
 }
 
 fn describe_tensor(d: &mut ExtensionDescriptor) {
@@ -686,11 +708,14 @@ fn describe_program(d: &mut ExtensionDescriptor) {
              second: Option<BufferView<'_>>,
              third: Option<BufferView<'_>>,
              rest: VarArgs<BufferView<'_>>| {
-                if p.single {
-                    let given = [first.as_ref(), second.as_ref(), third.as_ref()];
-                    return collecting(call, &p.budget, || run_buffers_into(p, &mut out, given, &rest.values));
+                if !p.single {
+                    return run_buffers_listed(p, call, out, [first, second, third], rest.values);
                 }
-                run_buffers_listed(p, call, out, [first, second, third], rest.values)
+                let given = [first.as_ref(), second.as_ref(), third.as_ref()];
+                collecting(call, &p.budget, || {
+                    let ran = if rest.values.is_empty() { run_buffers_at_once(p, &mut out, given) } else { None };
+                    ran.unwrap_or_else(|| run_buffers_into(p, &mut out, given, &rest.values))
+                })
             },
         )
         .signature("(self, out: buffer, ...: buffer)")

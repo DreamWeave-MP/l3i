@@ -20,20 +20,23 @@ namespace L3i::Surface
 {
 namespace
 {
-void shift(Range& range, size_t offset)
+// Calls `at` on each output position a site records.
+template <typename F>
+void positions(Range& range, const F& at)
 {
-    range.begin += offset;
-    range.end += offset;
+    at(range.begin);
+    at(range.end);
 }
 
-void shift(PatternSite& site, size_t offset)
+template <typename F>
+void positions(PatternSite& site, const F& at)
 {
-    shift(site.holder, offset);
+    positions(site.holder, at);
     if (site.boundary != SIZE_MAX)
-        site.boundary += offset;
+        at(site.boundary);
     for (auto* list : {&site.declarations, &site.targets, &site.reads, &site.probes})
         for (Range& range : *list)
-            shift(range, offset);
+            positions(range, at);
 }
 
 struct Text
@@ -47,6 +50,9 @@ struct Text
     std::vector<std::pair<size_t, PatternSite>> localSites;
     std::vector<std::pair<size_t, PatternSite>> parameterSites;
     Range anchor;
+    // Where the construct being written began: `apart` treats it as the start of the text, as a
+    // construct written into a fresh Text of its own would.
+    size_t floor = 0;
 
     size_t size() const { return text.size(); }
     void record(Segment segment)
@@ -74,58 +80,46 @@ struct Text
         record({begin, size(), anchor.begin, anchor.end, false});
         return *this;
     }
-    void append(const Text& value)
+    // How many sites of each kind are recorded: where a construct written in place starts.
+    struct Marks
     {
-        const size_t begin = size();
-        text += value.text;
-        for (auto segment : value.segments)
+        size_t sites, slices, locals, parameters;
+    };
+    Marks marks() const { return {sites.size(), sliceSites.size(), localSites.size(), parameterSites.size()}; }
+    // The sites recorded since `from` belong to a construct written in place from `floor`: a
+    // position one never set is 0, where a construct written into a Text of its own and copied
+    // in would have had it moved to where it began. Set or not, no position lies below `floor`.
+    void settle(Marks from, size_t floor)
+    {
+        if (floor == 0)
+            return;
+        const auto at = [floor](size_t& position) {
+            if (position == 0)
+                position = floor;
+        };
+        for (size_t k = from.sites; k < sites.size(); ++k)
         {
-            segment.begin += begin;
-            segment.end += begin;
-            record(segment);
-        }
-        for (auto site : value.sites)
-        {
-            shift(site.call, begin);
-            shift(site.projection, begin);
-            shift(site.sink, begin);
-            shift(site.sinkOffset, begin);
+            ComprehensionSite& site = sites[k];
+            for (Range* range : {&site.call, &site.projection, &site.key, &site.sink, &site.sinkOffset})
+                positions(*range, at);
             for (auto& clause : site.clauses)
             {
-                shift(clause.binding, begin);
-                for (auto& binding : clause.bindings)
-                    shift(binding, begin);
-                shift(clause.expression, begin);
-                for (auto& argument : clause.rangeArguments)
-                    shift(argument, begin);
-                for (auto& argument : clause.zipArguments)
-                    shift(argument, begin);
-                shift(clause.sliceSource, begin);
-                shift(clause.sliceFirst, begin);
-                shift(clause.sliceLast, begin);
+                for (Range* range : {&clause.binding, &clause.expression, &clause.sliceSource, &clause.sliceFirst, &clause.sliceLast})
+                    positions(*range, at);
+                for (auto* list : {&clause.bindings, &clause.rangeArguments, &clause.zipArguments})
+                    for (Range& range : *list)
+                        positions(range, at);
                 for (auto& pattern : clause.patterns)
-                    shift(pattern, begin);
+                    positions(pattern, at);
             }
-            sites.push_back(std::move(site));
         }
-        for (auto [index, site] : value.localSites)
-        {
-            shift(site, begin);
-            localSites.emplace_back(index, std::move(site));
-        }
-        for (auto [index, site] : value.parameterSites)
-        {
-            shift(site, begin);
-            parameterSites.emplace_back(index, std::move(site));
-        }
-        for (auto site : value.sliceSites)
-        {
-            shift(site.call, begin);
-            shift(site.source, begin);
-            shift(site.first, begin);
-            shift(site.last, begin);
-            sliceSites.push_back(std::move(site));
-        }
+        for (size_t k = from.slices; k < sliceSites.size(); ++k)
+            for (Range* range : {&sliceSites[k].call, &sliceSites[k].source, &sliceSites[k].first, &sliceSites[k].last})
+                positions(*range, at);
+        for (size_t k = from.locals; k < localSites.size(); ++k)
+            positions(localSites[k].second, at);
+        for (size_t k = from.parameters; k < parameterSites.size(); ++k)
+            positions(parameterSites[k].second, at);
     }
     void copy(std::string_view source, Range range)
     {
@@ -133,6 +127,34 @@ struct Text
         text.append(source.data() + range.begin, range.end - range.begin);
         record({begin, size(), range.begin, range.end, true});
     }
+};
+
+// A construct written straight into the Text it is part of, as if into a fresh one: its anchor
+// starts empty, `apart` sees nothing before it, and the positions its sites leave unset are where
+// it began, as copied in they would be; anchor and floor are given back when it is done. Writing
+// in place spares a copy of the text and its sites at every level of nesting.
+class Nested
+{
+public:
+    explicit Nested(Text& out) : out(out), anchor(out.anchor), floor(out.floor), from(out.marks())
+    {
+        out.anchor = {};
+        out.floor = out.size();
+    }
+    ~Nested()
+    {
+        out.settle(from, out.floor);
+        out.anchor = anchor;
+        out.floor = floor;
+    }
+    Nested(const Nested&) = delete;
+    Nested& operator=(const Nested&) = delete;
+
+private:
+    Text& out;
+    Range anchor;
+    size_t floor;
+    Text::Marks from;
 };
 
 class Lowerer
@@ -169,6 +191,7 @@ public:
         for (size_t k = 0; k < document.locals.size(); ++k)
         {
             const LocalPattern& local = document.locals[k];
+            if (local.layout) continue;
             if (!local.exported.empty())
                 edits.push_back({local.exported.begin, local.exported.end, false, false, k, true});
             edits.push_back({local.pattern.range.begin, local.pattern.range.end, false, false, k});
@@ -182,8 +205,25 @@ public:
             if (parameter.extract != SIZE_MAX)
                 edits.push_back({parameter.extract, parameter.extract, true, true, k});
         }
+        for (size_t k = 0; k < document.rewrites.size(); ++k)
+        {
+            const Rewrite& rewrite = document.rewrites[k];
+            if (rewrite.policy != Rewrite::Both && (rewrite.policy == Rewrite::Compile) != dynamicGenerators) continue;
+            for (const Part& part : rewrite.parts)
+            {
+                if (part.kind != Part::Operation) continue;
+                raises = raises || part.text.rfind("_error", 0) == 0;
+                usesBuffer = usesBuffer || part.text.rfind("_buffer", 0) == 0;
+                usesVector = usesVector || part.text.rfind("_vector", 0) == 0;
+            }
+            edits.push_back({rewrite.range.begin, rewrite.range.end, false, false, k, false, 1 + int(rewrite.kind)});
+        }
         // Parameters of one function share their body's insertion point and keep parameter order.
-        std::stable_sort(edits.begin(), edits.end(), [](const Edit& a, const Edit& b) { return a.begin < b.begin; });
+        // What closes an expression comes before the reads of a pattern it is the value of.
+        const auto rank = [](const Edit& e) { return e.rewrite == 1 + Rewrite::Close ? 0 : e.rewrite ? 2 + e.rewrite : 1; };
+        std::stable_sort(edits.begin(), edits.end(), [&](const Edit& a, const Edit& b) {
+            return a.begin != b.begin ? a.begin < b.begin : rank(a) < rank(b);
+        });
         // A comprehension inside a sink destination is lowered as part of that destination
         // expression, so the walk over nodes in opening order must not emit it first.
         sinkParent.assign(document.comprehensions.size(), SIZE_MAX);
@@ -207,14 +247,16 @@ public:
     Text lower()
     {
         Text result;
-        if (document.comprehensions.empty() && document.slices.empty())
+        if (document.comprehensions.empty() && document.slices.empty() && !raises && !usesBuffer && !usesVector)
         {
             // Record patterns alone need no lowering-owned operations, so no prelude.
             preludeStatements = 0;
-            result.append(range({0, source.size()}));
+            range(result, {0, source.size()});
             return result;
         }
-        result.anchor = document.comprehensions.empty() ? document.slices.front().range : document.comprehensions.front().range;
+        result.anchor = !document.comprehensions.empty() ? document.comprehensions.front().range
+            : !document.slices.empty()                   ? document.slices.front().range
+                                                         : document.rewrites.front().anchor;
         size_t prefix = 0;
         auto comment = document.comments.begin();
         for (;;)
@@ -249,15 +291,19 @@ public:
         }
         // One receiver per distinct layout the recognized pipelines read (byte slices are u8).
         std::vector<SliceLayout> layouts;
+        bool data = false;
         for (size_t index = 0; dynamicGenerators && index < document.comprehensions.size(); ++index)
         {
             const Comprehension& node = document.comprehensions[index];
-            if (!knownDataOp(node, plan(node, {}, fuse && !node.lengthPrefix.empty(), node.reducer), index)) continue;
+            const auto op = knownDataOp(node, plan(node, {}, fuse && !node.lengthPrefix.empty(), node.reducer), index);
+            if (!op || op->copy) continue;
+            data = true;
+            if (op->consumer == Consumer::Sink) continue; // A bound call: no receiver.
             const auto layout = sliceLayout(node.clauses.front().sliceKind).value_or(SliceLayout{"u8", 1, 1});
             if (std::none_of(layouts.begin(), layouts.end(), [&](const SliceLayout& known) { return known.receiver() == layout.receiver(); }))
                 layouts.push_back(layout);
         }
-        if (!layouts.empty())
+        if (data)
         {
             // The data plane's alias global (nil when the runtime did not install the extension)
             // and the receivers, annotated so Luau's code generator lowers the calls.
@@ -278,9 +324,15 @@ public:
         const bool hasTypedSlices = std::any_of(document.comprehensions.begin(), document.comprehensions.end(), [](const Comprehension& node) {
             return std::any_of(node.clauses.begin(), node.clauses.end(), [](const Clause& clause) { return !clause.sliceKind.empty(); });
         });
-        if (!document.slices.empty() || !bufferGenerators.empty() || dynamicGenerators || hasBufferSinks || hasTypedSlices)
+        if (!document.slices.empty() || !bufferGenerators.empty() || (dynamicGenerators && !document.comprehensions.empty()) ||
+            hasBufferSinks || hasTypedSlices || usesBuffer)
         {
             result += "local " + operations + "_buffer = buffer ";
+            ++preludeStatements;
+        }
+        if (usesVector)
+        {
+            result += "local " + operations + "_vector = vector ";
             ++preludeStatements;
         }
         // Sized materialization is the one shape that preallocates (see Pipeline::single).
@@ -304,15 +356,15 @@ public:
             result += "local " + operations + "_table_move = table.move ";
             ++preludeStatements;
         }
-        result.append(range({prefix, source.size()}));
+        range(result, {prefix, source.size()});
         return result;
     }
 
     size_t prelude() const { return preludeStatements; }
 
-    Text range(Range input)
+    void range(Text& result, Range input)
     {
-        Text result;
+        const Nested nested(result);
         size_t copied = input.begin;
         auto it = std::lower_bound(document.comprehensions.begin(), document.comprehensions.end(), input.begin,
             [](const Comprehension& node, size_t begin) { return node.open.begin < begin; });
@@ -338,8 +390,8 @@ public:
                 const bool sink = !it->sinkPrefix.empty() && it->sinkPrefix.begin >= copied;
                 const Reducer reducer = !it->reducerPrefix.empty() && it->reducerPrefix.begin >= copied ? it->reducer : Reducer::None;
                 const size_t begin = sink ? it->sinkPrefix.begin : reducer != Reducer::None ? it->reducerPrefix.begin : count ? it->lengthPrefix.begin : it->range.begin;
-                copy(result, copied, begin);
-                result.append(comprehension(size_t(it - document.comprehensions.begin()), count, reducer));
+                copy(result, copied, begin, input, {begin, it->range.end});
+                comprehension(result, size_t(it - document.comprehensions.begin()), count, reducer);
                 copied = it->range.end;
                 ++it;
             }
@@ -358,42 +410,55 @@ public:
                     // a function literal called as the source against the iterator protocol, and
                     // reads a local holding its result as the table it is.
                     const std::string name = stem(sliceIt->range.begin) + "_slice_for";
-                    copy(result, copied, sliceIt->loop);
-                    Text bound;
-                    bound.anchor = sliceIt->range;
-                    bound += "local " + name + " = ";
-                    bound.append(slice(index));
-                    bound += " ";
-                    result.append(bound);
-                    copy(result, sliceIt->loop, sliceIt->range.begin);
-                    Text read;
-                    read.anchor = sliceIt->range;
-                    read += name;
-                    result.append(read);
+                    copy(result, copied, sliceIt->loop, input);
+                    const Range outer = result.anchor;
+                    result.anchor = sliceIt->range;
+                    result += "local " + name + " = ";
+                    slice(result, index);
+                    result += " ";
+                    result.anchor = outer;
+                    // Past the `for`: what ends right before it was written above.
+                    result.copy(source, {sliceIt->loop, sliceIt->loop + 3});
+                    copy(result, sliceIt->loop + 3, sliceIt->range.begin, input, sliceIt->range);
+                    result.anchor = sliceIt->range;
+                    result += name;
+                    result.anchor = outer;
                 }
                 else
                 {
-                    copy(result, copied, sliceIt->range.begin);
-                    result.append(slice(index));
+                    copy(result, copied, sliceIt->range.begin, input, sliceIt->range);
+                    slice(result, index);
                 }
                 copied = sliceIt->range.end;
                 ++sliceIt;
             }
         }
-        copy(result, copied, input.end);
-        return result;
+        copy(result, copied, input.end, input);
+        return;
     }
 
     // Copies source[from, to) and lowers the record pattern edits inside it. Comprehension and
     // slice ranges are never copied here, so an edit inside one is lowered by its own recursion.
-    void copy(Text& out, size_t from, size_t to)
+    // `input` is what is being lowered and `nested` the comprehension or slice that follows: an
+    // insertion that encloses part of one only is that one's, though they share an offset.
+    void copy(Text& out, size_t from, size_t to, Range input, Range nested = {})
     {
+        const auto inside = [](Range inner, Range outer) { return inner.begin >= outer.begin && inner.end <= outer.end; };
         auto it = std::lower_bound(edits.begin(), edits.end(), from, [](const Edit& edit, size_t at) { return edit.begin < at; });
         for (; it != edits.end() && it->end <= to; ++it)
         {
-            out.copy(source, {from, it->begin});
+            if (it->rewrite)
+            {
+                const Range span = document.rewrites[it->index].span;
+                if (!span.empty() && (!inside(span, input) ||
+                        (!nested.empty() && inside(span, nested) && span.end - span.begin < nested.end - nested.begin)))
+                    continue;
+            }
+            // In a source that does not parse, one may begin inside another.
+            if (it->begin < from && it->begin != it->end) continue;
+            if (it->begin > from) out.copy(source, {from, it->begin});
             edit(out, *it);
-            from = it->end;
+            from = std::max(from, it->end);
         }
         out.copy(source, {from, to});
     }
@@ -419,8 +484,13 @@ private:
         bool extract = false;   // Inserts the field reads, else replaces the pattern by its holder.
         size_t index = 0;
         bool unexport = false; // Drops a declaration's `export`: its names are exported, not its holder.
+        int rewrite = 0;       // Indexes document.rewrites, when not 0.
     };
     std::vector<Edit> edits;
+    // What the rewrites need of the prelude.
+    bool raises = false;
+    bool usesBuffer = false;
+    bool usesVector = false;
     std::vector<size_t> sinkParent;
     size_t preludeStatements = 1;
     const std::vector<Range>& bufferGenerators;
@@ -428,7 +498,40 @@ private:
     const std::vector<size_t>& localFilters;
 
 public:
-    std::vector<size_t> pendingLocalFilters;
+    std::vector<size_t> pendingLocalFilters, assumedLocalFilters;
+    std::unordered_set<std::string_view> declaredNames;
+    bool declaredNamesKnown = false;
+
+    // Whether the source may declare a local called `name`: some occurrence follows `local`,
+    // `const`, `for`, `function`, a comma or an opening bracket. A guess the compiler checks.
+    bool maybeDeclared(std::string_view name)
+    {
+        if (!declaredNamesKnown)
+        {
+            declaredNamesKnown = true;
+            bool declares = false;
+            for (size_t at = 0; at < source.size();)
+            {
+                const auto word = [&](size_t i) { return std::isalnum(static_cast<unsigned char>(source[i])) || source[i] == '_'; };
+                if (!word(at))
+                {
+                    if (!std::isspace(static_cast<unsigned char>(source[at]))) declares = source[at] == ',' || source[at] == '(' || source[at] == '{';
+                    ++at;
+                    continue;
+                }
+                const size_t begin = at;
+                while (at < source.size() && word(at)) ++at;
+                const std::string_view text = std::string_view(source).substr(begin, at - begin);
+                if (text == "local" || text == "const" || text == "for" || text == "function") declares = true;
+                else
+                {
+                    if (declares) declaredNames.insert(text);
+                    declares = false;
+                }
+            }
+        }
+        return declaredNames.count(name) != 0;
+    }
 
 private:
 
@@ -453,10 +556,37 @@ private:
         }
     }
 
+    // Keeps generated text apart from a word right before it: `local{x}` has no space.
+    static void apart(Text& out, char first)
+    {
+        const auto part = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; };
+        if (out.text.size() > out.floor && part(out.text.back()) && part(first)) out += " ";
+    }
+
     // A pattern edit: the holder in place of the pattern, or the field reads after the value
     // (or before the body). Sites are recorded by index and merged by the final assembly.
     void edit(Text& out, const Edit& e)
     {
+        if (e.rewrite)
+        {
+            const Rewrite& rewrite = document.rewrites[e.index];
+            const Range saved = out.anchor;
+            out.anchor = rewrite.anchor;
+            bool begun = false;
+            for (const Part& part : rewrite.parts)
+            {
+                std::string named;
+                if (part.kind == Part::Stem) named = stem(part.offset);
+                const std::string_view lead = part.kind == Part::Operation ? operations : part.kind == Part::Stem ? named : part.text;
+                if (!begun && !lead.empty()) apart(out, lead.front());
+                if (part.kind == Part::Operation || part.kind == Part::Stem) out += lead;
+                if (part.kind == Part::Source) out.copy(source, {part.offset, part.offset + part.text.size()});
+                else out += part.text;
+                begun = part.kind != Part::Source && (begun || !lead.empty());
+            }
+            out.anchor = saved;
+            return;
+        }
         const Pattern& pattern = e.parameter ? document.parameters[e.index].pattern : document.locals[e.index].pattern;
         if (e.unexport) return;
         PatternSite site;
@@ -464,9 +594,10 @@ private:
         out.anchor = pattern.range;
         if (!e.extract)
         {
-            const size_t begin = out.size();
-            out += holder(pattern);
-            site.holder = {begin, out.size()};
+            const std::string name = holder(pattern);
+            apart(out, name.front());
+            out += name;
+            site.holder = {out.size() - name.size(), out.size()};
         }
         else
         {
@@ -491,22 +622,58 @@ private:
     // indexing, no record and no call; each read is attributed to its field. `lead` puts each
     // declaration's separator before it (insertions into copied source) instead of after it
     // (the comprehension emitter's convention).
-    void reads(Text& out, const Pattern& record, const std::string& from, PatternSite& site, bool lead,
+    void reads(Text& out, const Pattern& root, const std::string& rootFrom, PatternSite& site, bool lead,
         bool exported = false)
     {
         const Range saved = out.anchor;
-        bool read = false;
-        for (const PatternField& field : record.fields)
+        // One frame per record being read, innermost last: a nested record's reads follow its
+        // field's, before the next field of the enclosing record. Walked without recursion.
+        struct Frame
         {
+            const Pattern* record;
+            std::string from;
+            size_t next = 0;
+            bool read = false;
+        };
+        std::vector<Frame> open;
+        open.push_back({&root, rootFrom});
+        while (!open.empty())
+        {
+            Frame& frame = open.back();
+            const Pattern& record = *frame.record;
+            if (frame.next == record.fields.size())
+            {
+                if (recovery && !frame.read)
+                {
+                    // Tooling only: a record with no field yet still gets one read of its holder, so an
+                    // editor can complete its first field with Luau's own property completion. The name
+                    // extends the holder's stem, so it is hygienic and hidden; strict lowering never
+                    // emits it, and Analysis drops whatever it diagnoses.
+                    out.anchor = {record.open.end, record.open.end};
+                    const std::string probe = frame.from + "_probe";
+                    out += lead ? " local " : "local ";
+                    const size_t name = out.size();
+                    out += probe;
+                    site.declarations.push_back({name, out.size()});
+                    out += " = " + frame.from + ".";
+                    const size_t key = out.size();
+                    out += probe;
+                    site.probes.push_back({key, out.size()});
+                    out += lead ? ";" : " ";
+                }
+                open.pop_back();
+                continue;
+            }
+            const PatternField& field = record.fields[frame.next++];
             if (field.key.empty() || (!field.target.record && field.target.range.empty()))
                 continue; // Recovery: nothing to bind yet.
-            read = true;
+            frame.read = true;
             out.anchor = field.range;
             out += lead ? " " : "";
             if (exported && !field.target.record) out += "export ";
             out += "local ";
             const size_t name = out.size();
-            const std::string nested = field.target.record ? holder(field.target) : std::string();
+            std::string nested = field.target.record ? holder(field.target) : std::string();
             if (field.target.record)
                 out += nested;
             else
@@ -518,7 +685,7 @@ private:
             // The read is the key's: a missing field is diagnosed at its name, alias or not.
             out.anchor = field.key;
             const size_t read = out.size();
-            out += from + ".";
+            out += frame.from + ".";
             out.copy(source, field.key);
             site.reads.push_back({read, out.size()});
             out.anchor = field.range;
@@ -526,25 +693,7 @@ private:
             // with `(g)()`, would otherwise continue it as a call.
             out += lead ? ";" : " ";
             if (field.target.record)
-                reads(out, field.target, nested, site, lead, exported);
-        }
-        if (recovery && !read)
-        {
-            // Tooling only: a record with no field yet still gets one read of its holder, so an
-            // editor can complete its first field with Luau's own property completion. The name
-            // extends the holder's stem, so it is hygienic and hidden; strict lowering never
-            // emits it, and Analysis drops whatever it diagnoses.
-            out.anchor = {record.open.end, record.open.end};
-            const std::string probe = from + "_probe";
-            out += lead ? " local " : "local ";
-            const size_t name = out.size();
-            out += probe;
-            site.declarations.push_back({name, out.size()});
-            out += " = " + from + ".";
-            const size_t key = out.size();
-            out += probe;
-            site.probes.push_back({key, out.size()});
-            out += lead ? ";" : " ";
+                open.push_back({&field.target, std::move(nested)}); // `frame` is not used past here.
         }
         out.anchor = saved;
     }
@@ -562,7 +711,7 @@ private:
         if (original.empty())
             out += missing; // Tooling only: strict lowering never reaches a structural hole.
         else
-            out.append(range(original));
+            range(out, original);
         if (!suffix.empty())
         {
             out.anchor = {original.end, original.end};
@@ -636,11 +785,11 @@ private:
         }
     }
 
-    Text slice(size_t index)
+    void slice(Text& out, size_t index)
     {
         const Slice& node = document.slices[index];
         const std::string prefix = stem(node.range.begin) + "_slice";
-        Text out;
+        const Nested nested(out);
         out.anchor = node.range;
         SliceSite site;
         site.slice = index;
@@ -678,13 +827,13 @@ private:
             out += "return " + prefix + "_out end)" + call(node.varargs);
             site.call = {callBegin, out.size()};
             out.sliceSites.push_back(std::move(site));
-            return out;
+            return;
         }
         sliceChecks(out, prefix, node.source, node.first, node.last, true);
         out += "local " + prefix + "_len = 0 if " + prefix + "_kind == \"buffer\" then " + prefix + "_len = " + operations + "_buffer.len(" + prefix + "_src :: any) else " + prefix + "_len = #(" + prefix + "_src :: any) end if " + prefix + "_first < 1 then " + prefix + "_first = 1 end if " + prefix + "_last > " + prefix + "_len then " + prefix + "_last = " + prefix + "_len end local " + prefix + "_n = 0 if " + prefix + "_last >= " + prefix + "_first then " + prefix + "_n = " + prefix + "_last - " + prefix + "_first + 1 end if " + prefix + "_kind == \"buffer\" then local " + prefix + "_out = (" + operations + "_buffer.create(" + prefix + "_n) :: any) :: typeof(" + prefix + "_src) if " + prefix + "_n > 0 then " + operations + "_buffer.copy(" + prefix + "_out :: any, 0, " + prefix + "_src :: any, " + prefix + "_first - 1, " + prefix + "_n) end return " + prefix + "_out else local " + prefix + "_out = (" + operations + "_table_create(" + prefix + "_n) :: any) :: typeof(" + prefix + "_src) if " + prefix + "_n > 0 then " + operations + "_table_move(" + prefix + "_src :: any, " + prefix + "_first, " + prefix + "_last, 1, " + prefix + "_out :: any) end return " + prefix + "_out end end)" + call(node.varargs);
         site.call = {callBegin, out.size()};
         out.sliceSites.push_back(std::move(site));
-        return out;
+        return;
     }
 
     void projection(Text& out, const Comprehension& node, const std::string& name, ComprehensionSite& site,
@@ -693,7 +842,15 @@ private:
         out.anchor = node.projection;
         out += "local " + name + "_value" + (type.empty() ? "" : ": " + type) + " = ";
         site.projection = expression(out, node.projection, "(nil :: any)", node.projectionSuffix);
-        out += " if " + name + "_value == nil then " + operations
+        out += " ";
+    }
+
+    void nilGuard(Text& out, const Comprehension& node, const std::string& name)
+    {
+        // Analysis keeps every guard: the check is what narrows the stored type.
+        if (dynamicGenerators && node.neverNil) return;
+        out.anchor = node.projection;
+        out += "if " + name + "_value == nil then " + operations
             + "_error(\"L3i comprehension projection produced nil; filter nil explicitly\") end ";
     }
 
@@ -736,9 +893,10 @@ private:
 
     // What the pipeline feeds. Materialize builds the dense result; Count and Sum accumulate
     // a number from 0; Min and Max keep the least/greatest projection by Luau ordering and
-    // reject an empty pipeline; Any and All return at the first deciding projection.
+    // reject an empty pipeline; Any and All return at the first deciding projection, First at the
+    // first one of all; Keyed stores each value at its key in a new table.
     // Sink writes accepted projections into a caller-owned table and evaluates to it.
-    enum class Consumer { Materialize, Count, Sum, Min, Max, Any, All, Sink };
+    enum class Consumer { Materialize, Count, Sum, Min, Max, Any, All, First, Keyed, Sink };
 
     static Consumer consumerOf(bool count, Reducer reducer, bool sink)
     {
@@ -750,6 +908,8 @@ private:
         case Reducer::Max: return Consumer::Max;
         case Reducer::Any: return Consumer::Any;
         case Reducer::All: return Consumer::All;
+        case Reducer::First: return Consumer::First;
+        case Reducer::Keyed: return Consumer::Keyed;
         case Reducer::None: break;
         }
         return count ? Consumer::Count : Consumer::Materialize;
@@ -764,7 +924,9 @@ private:
         case Consumer::Min: return "_min";
         case Consumer::Max: return "_max";
         case Consumer::Any:
-        case Consumer::All: return "";
+        case Consumer::All:
+        case Consumer::First:
+        case Consumer::Keyed: return "";
         case Consumer::Materialize:
         case Consumer::Count:
         case Consumer::Sink: break;
@@ -815,19 +977,26 @@ private:
     // A pipeline whose buffer path is a known data operation: a lone leading slice generator,
     // the projection exactly its binding, no filter or one `binding <op> literal` filter, and a
     // consumer the data plane computes bit for bit as the scalar loop would (sum, min, max,
-    // count). Everything else keeps the fused scalar loop: arbitrary expressions have effects.
+    // count); or a float buffer scaled into another. Everything else keeps the fused scalar loop:
+    // arbitrary expressions have effects.
     // How many identifier-threshold candidates one chunk may hand the compiler's second pass.
     static constexpr size_t maxLocalFilterCandidates = 256;
     // Below this many elements the receiver's unrolled native sum beats the bound call under
     // jit; above it the bound call's vectorized loop wins (dream.data, "What it costs").
     static constexpr size_t boundSumThreshold = 4096;
+    // From here the bound `data.scale` call takes about what the native loop takes, and a fraction
+    // of what the interpreted one does. Elements with gaps between them take the call longer.
+    static constexpr size_t boundScaleThreshold = 10, boundStridedScaleThreshold = 13;
+    // From here `buffer.copy` beats the loop.
+    static constexpr size_t copyThreshold = 4;
 
     struct KnownDataOp
     {
         Consumer consumer = Consumer::Count;
         std::string comparison; // Data-plane comparison name; empty without a filter.
-        std::string threshold;  // The literal or identifier, as written.
+        std::string threshold;  // The literal or identifier, as written. A sink's factor.
         bool identifier = false; // The threshold is an identifier verified to be an outer local.
+        bool copy = false;       // A sink that `buffer.copy` fills: no data plane is needed.
     };
 
     static bool identifierName(std::string_view text)
@@ -879,6 +1048,18 @@ private:
         text = trim(text);
         if (!numberLiteral(text) && !(identifierName(text) && text != name)) return false;
         threshold = std::string(text);
+        return true;
+    }
+
+    // `name * factor` or `factor * name`, a number literal or another name, and nothing else.
+    static bool scaling(std::string_view text, std::string_view name, std::string& factor)
+    {
+        const size_t times = text.find('*');
+        if (times == std::string_view::npos) return false;
+        std::string_view left = trim(text.substr(0, times)), right = trim(text.substr(times + 1));
+        if (right == name) std::swap(left, right);
+        if (left != name || (!numberLiteral(right) && !(identifierName(right) && right != name))) return false;
+        factor = std::string(right);
         return true;
     }
 
@@ -953,11 +1134,25 @@ private:
             if (node.clauses.size() != 1 || !literalComparison(text(node.projection), name, op.comparison, op.threshold))
                 return std::nullopt;
             break;
-        case Consumer::Materialize:
         case Consumer::Sink:
+        {
+            // A buffer scaled into another of the same float layout, or copied as it is. A loop
+            // quiets a NaN of f32, as scaling by one does; of the other kinds it changes no bit.
+            const auto from = sliceLayout(generator.sliceKind), to = sliceLayout(node.sinkKind);
+            if (node.clauses.size() != 1 || !from || !to || from->name() != to->name()) return std::nullopt;
+            const bool copied = trim(text(node.projection)) == name;
+            if (copied && from->kind == "f32") op.threshold = "1";
+            else if (copied && from->contiguous() && to->contiguous()) op.copy = true;
+            else if (copied || (from->kind != "f32" && from->kind != "f64") || !scaling(text(node.projection), name, op.threshold))
+                return std::nullopt;
+            break;
+        }
+        case Consumer::Materialize:
+        case Consumer::First:
+        case Consumer::Keyed:
             return std::nullopt;
         }
-        if (!op.comparison.empty() && !numberLiteral(op.threshold))
+        if (!op.threshold.empty() && !numberLiteral(op.threshold))
         {
             // An identifier: only once the compiler has verified it names an outer local, read
             // once instead of per element with no observable difference. The candidate list is
@@ -965,10 +1160,18 @@ private:
             op.identifier = true;
             if (std::find(localFilters.begin(), localFilters.end(), index) == localFilters.end())
             {
-                if (pendingLocalFilters.size() < maxLocalFilterCandidates &&
-                    std::find(pendingLocalFilters.begin(), pendingLocalFilters.end(), index) == pendingLocalFilters.end())
+                const bool assume = !localFilters.empty() && localFilters.front() == SIZE_MAX && maybeDeclared(op.threshold);
+                if (std::find(pendingLocalFilters.begin(), pendingLocalFilters.end(), index) != pendingLocalFilters.end())
+                {
+                    if (!assume) return std::nullopt;
+                }
+                else
+                {
+                    if (pendingLocalFilters.size() >= maxLocalFilterCandidates) return std::nullopt;
                     pendingLocalFilters.push_back(index);
-                return std::nullopt;
+                    if (!assume) return std::nullopt;
+                    assumedLocalFilters.push_back(index);
+                }
             }
         }
         return op;
@@ -1070,6 +1273,8 @@ private:
             // names the element type; it never runs, as analysis never does.
             out += "local " + e.output + " = (" + (size.empty() ? "{}" : operations + "_table_create(" + size + ")") +
                 " :: any) :: (" + e.type + ") if not " + e.output + " then return (nil :: any) end ";
+        else if (e.pipeline.consumer == Consumer::Keyed)
+            out += "local " + e.output + " = {} ";
         else if (!e.scalar)
             out += "local " + e.output + " = " + (size.empty() ? "{} " : operations + "_table_create(" + size + ") :: typeof({}) ");
         if (e.needsCursor)
@@ -1088,12 +1293,12 @@ private:
         // field offset is an argument, not part of the receiver.
         std::string receiver() const { return "_data_" + kind + (stride == size ? "" : "_" + std::to_string(stride)); }
         std::string name() const { return stride == size ? kind : kind + "@" + std::to_string(stride); }
-        // How many elements a buffer of `length` bytes holds: the last element's bytes must fit,
-        // so `(length - offset - size) // stride + 1`, or zero when even the first does not.
+        // How many elements a buffer of `length` bytes holds: the last element's bytes must fit.
+        // A field ends inside its stride, so a buffer without room for one divides to -1.
         std::string count(const std::string& length) const
         {
-            const std::string room = length + " - " + std::to_string(offset + size);
-            return "(if " + room + " < 0 then 0 else (" + room + ") // " + std::to_string(stride) + " + 1)";
+            if (stride == 1) return length;
+            return "(" + length + " - " + std::to_string(offset + size) + ") // " + std::to_string(stride) + " + 1";
         }
         // The byte position of element `index` (a generated expression, 1-based).
         std::string at(const std::string& index) const
@@ -1278,14 +1483,45 @@ private:
     // The consumer's per-element step: the projection, then what the consumer does with it.
     void step(Text& out, Emission& e)
     {
+        const Consumer consumer = e.pipeline.consumer;
+        if (dynamicGenerators && e.node.neverNil && (consumer == Consumer::Any || consumer == Consumer::All))
+        {
+            // Nothing else reads the value, so a comparison branches without becoming a boolean.
+            out.anchor = e.node.projection;
+            out += consumer == Consumer::Any ? "if (" : "if not (";
+            e.site.projection = expression(out, e.node.projection, "(nil :: any)", e.node.projectionSuffix);
+            out += consumer == Consumer::Any ? ") then return true end " : ") then return false end ";
+            return;
+        }
+        const std::string value = e.name + "_value", key = e.name + "_key";
+        const bool keyed = e.pipeline.consumer == Consumer::Keyed;
+        if (keyed)
+        {
+            out.anchor = e.node.key;
+            out += "local " + key + " = ";
+            e.site.key = expression(out, e.node.key, "(nil :: any)", e.node.keySuffix);
+            out += " ";
+        }
         projection(out, e.node, e.name, e.site, e.type.empty() ? std::string() : "typeof(" + e.output + "[1])");
-        const std::string value = e.name + "_value";
+        if (keyed && !(dynamicGenerators && e.node.keyNeverNil))
+        {
+            out.anchor = e.node.key;
+            out += "if " + key + " == nil then " + operations + "_error(\"JSL keyed reducer produced a nil key\") end ";
+            out.anchor = e.node.projection;
+        }
+        // The result is private to the wrapper and lost when the guard raises, so compiled code
+        // stores first: the value is then in its table slot's path and the check is cheap. A
+        // sink's destination is the caller's, so its guard comes before the write, and a keyed
+        // store raises for a NaN key, which a nil value comes before.
+        const bool storeFirst = dynamicGenerators && e.pipeline.consumer == Consumer::Materialize;
+        if (!storeFirst) nilGuard(out, e.node, e.name);
         switch (e.pipeline.consumer)
         {
         case Consumer::Materialize:
             if (e.needsCursor)
                 out += e.cursor + " += 1 ";
             out += e.output + "[" + (e.directIndex ? e.pipeline.stages.front().prefix + "_i" : e.cursor) + "] = " + value + " ";
+            if (storeFirst) nilGuard(out, e.node, e.name);
             return;
         case Consumer::Count:
             out += e.cursor + " += 1 ";
@@ -1321,6 +1557,13 @@ private:
         case Consumer::All:
             out += "if not " + value + " then return false end ";
             return;
+        case Consumer::First:
+            // Inside a block: a `return` must end its own.
+            out += "do return " + value + " end ";
+            return;
+        case Consumer::Keyed:
+            out += e.output + "[" + key + "] = " + value + " ";
+            return;
         }
     }
 
@@ -1334,7 +1577,12 @@ private:
         switch (e.pipeline.consumer)
         {
         case Consumer::Materialize:
+        case Consumer::Keyed:
             out += "return " + e.output + " end)" + args;
+            return;
+        case Consumer::First:
+            // Typed `never`, so the result is the projection's type and not optional.
+            out += "return (" + operations + "_error(\"JSL first reducer received no elements\") :: never) end)" + args;
             return;
         case Consumer::Count:
         case Consumer::Sum:
@@ -1378,10 +1626,33 @@ private:
         const std::string offset = layout.contiguous() && layout.stride == 1 ? p + "_first - 1" : layout.at(p + "_first");
         const std::string span = p + "_src, " + offset + ", " + p + "_n";
         const std::string receiver = operations + layout.receiver() + ":";
+        if (op.copy)
+        {
+            const std::string bytes = p + "_n * " + std::to_string(layout.size);
+            out += "if " + p + "_n >= " + std::to_string(copyThreshold) + " and " + e.sink + "_at + " + bytes + " <= " + e.sink + "_len then " +
+                operations + "_buffer.copy(" + e.sink + ", " + e.sink + "_at, " + p + "_src, " + offset + ", " + bytes + ") " + e.cursor +
+                " = " + p + "_n ";
+            return;
+        }
         // An empty span after normalization may start past the buffer (`buf[300:400]` of 256
         // bytes); the loop runs zero times and the data plane is not consulted.
         out += "if " + operations + "_data" +
-            (op.identifier ? " and " + operations + "_typeof(" + op.threshold + ") == \"number\"" : "") + " then ";
+            (op.identifier ? " and " + operations + "_typeof(" + op.threshold + ") == \"number\"" : "");
+        if (op.consumer == Consumer::Sink)
+        {
+            // Only when every write fits: otherwise the loop writes what does, then raises.
+            const std::string at = e.sink + "_at" + (e.sinkField ? " + " + std::to_string(e.sinkField) : "");
+            // A NaN factor takes the loop too: which of two NaNs a multiply keeps is unspecified.
+            if (op.identifier) out += " and " + op.threshold + " == " + op.threshold;
+            const bool packed = e.sinkStride == e.sinkSize;
+            out += " and " + p + "_n >= " + std::to_string(layout.contiguous() ? boundScaleThreshold : boundStridedScaleThreshold) +
+                " and " + at + (packed ? " + " + p + "_n * " + std::to_string(e.sinkSize)
+                                       : " + (" + p + "_n - 1) * " + std::to_string(e.sinkStride) + " + " + std::to_string(e.sinkSize)) +
+                " <= " + e.sink + "_len then " + operations + "_data.scale(" + p + "_src, \"" + layout.name() + "\", " + offset + ", " + p + "_n, " + op.threshold + ", " + e.sink +
+                ", " + at + ") " + e.cursor + " = " + p + "_n ";
+            return;
+        }
+        out += " then ";
         // `sumGt(span, t)`, `min(span)`, `anyLe(span, t)`: the member and its arguments.
         const std::string suffix = op.comparison.empty() ? "" : capitalized(op.comparison);
         const std::string arguments = span + (op.comparison.empty() ? "" : ", " + op.threshold);
@@ -1417,101 +1688,110 @@ private:
         }
     }
 
-    // Stages `from` onward, then the step, then the closers: a recursive walk so that one
-
-    // stage may emit the rest of the pipeline under more than one representation.
-    void stages(Text& out, Emission& e, size_t from)
+    // The pipeline's loops and tests, nested, then the step inside them. Each stage writes its
+    // opener and leaves its closer, and what is inside, to a stack of work: a comprehension of many
+    // clauses nests as deep as it likes without taking the thread's stack, and Luau's parser then
+    // rejects one nested too deep. An untyped slice when compiling has a loop per representation,
+    // and what is inside is written in each.
+    void stages(Text& out, Emission& e, size_t first)
     {
-        if (from == e.pipeline.stages.size())
+        struct Work
         {
-            step(out, e);
-            return;
-        }
-        const Stage& stage = e.pipeline.stages[from];
-        const Clause& clause = e.node.clauses[stage.clause];
-        ClauseSite& site = e.site.clauses[stage.clause];
-        // Synthetic scaffolding of a clause is attributed to that clause; the loop closers to
-        // the closing bracket. Copied user expressions keep their own provenance.
-        out.anchor = clause.range;
-        if (!stage.generator)
+            enum Kind { Stage, Close, SecondLoop } kind;
+            size_t from = 0;
+            const char* text = nullptr; // A Close's.
+        };
+        std::vector<Work> work{{Work::Stage, first}};
+        const auto close = [&](const char* text) { work.push_back({Work::Close, 0, text}); };
+        const auto inner = [&](size_t from) { work.push_back({Work::Stage, from + 1}); };
+        while (!work.empty())
         {
-            out += "if ";
-            site.expression = expression(out, clause.expression, "true", clause.expressionSuffix);
-            out += " then ";
-            stages(out, e, from + 1);
-            out.anchor = e.node.close;
-            out += "end ";
-            return;
-        }
-        const auto typed = stage.kind == SourceKind::Slice ? sliceLayout(clause.sliceKind) : std::nullopt;
-        if (typed && e.sized)
-        {
-            // A typed slice reads a buffer as its layout: one loop, no representation dispatch,
-            // and the data plane when the pipeline is a known operation.
-            sliceSetup(out, stage, clause, site, e, false, false, &*typed);
-            const auto op = dynamicGenerators ? knownDataOp(e.node, e.pipeline, e.index) : std::nullopt;
-            if (op)
+            const Work next = work.back();
+            work.pop_back();
+            if (next.kind == Work::Close)
             {
-                dataOp(out, e, stage, *op, *typed);
-                out += "else ";
-                sliceLoop(out, stage, clause, site, false, &*typed);
-                stages(out, e, from + 1);
                 out.anchor = e.node.close;
-                out += "end end ";
+                out += next.text;
+                continue;
             }
-            else
+            const size_t from = next.from;
+            if (from == e.pipeline.stages.size())
             {
-                sliceLoop(out, stage, clause, site, false, &*typed);
-                stages(out, e, from + 1);
-                out.anchor = e.node.close;
-                out += "end ";
+                step(out, e);
+                continue;
             }
-            return;
-        }
-        if (stage.kind == SourceKind::Slice && e.sized && dynamicGenerators && !bufferGenerator(clause.sliceSource))
-        {
-            // Compilation has no types: dispatch on the runtime representation once, outside
-            // the loop, and traverse each representation with its own specialized loop.
-            sliceSetup(out, stage, clause, site, e, false, true);
-            out += "if " + stage.prefix + "_kind == \"buffer\" then ";
-            if (const auto op = knownDataOp(e.node, e.pipeline, e.index))
-            {
-                // JSL byte slices are u8 spans; the data plane computes this consumer over the
-                // normalized span exactly as the scalar loop would.
-                dataOp(out, e, stage, *op, SliceLayout{"u8", 1, 1});
-                out += "else ";
-                sliceLoop(out, stage, clause, site, true);
-                stages(out, e, from + 1);
-                out.anchor = e.node.close;
-                out += "end end else ";
-            }
-            else
-            {
-                sliceLoop(out, stage, clause, site, true);
-                stages(out, e, from + 1);
-                out.anchor = e.node.close;
-                out += "end else ";
-            }
-
+            const Stage& stage = e.pipeline.stages[from];
+            const Clause& clause = e.node.clauses[stage.clause];
+            ClauseSite& site = e.site.clauses[stage.clause];
+            // Synthetic scaffolding of a clause is attributed to that clause; the loop closers to
+            // the closing bracket. Copied user expressions keep their own provenance.
             out.anchor = clause.range;
-            sliceLoop(out, stage, clause, site, false);
-            stages(out, e, from + 1);
-            out.anchor = e.node.close;
-            out += "end end ";
-            return;
+            if (next.kind == Work::SecondLoop)
+            {
+                sliceLoop(out, stage, clause, site, false);
+                continue;
+            }
+            // Pushed in reverse: the last to run first.
+            if (!stage.generator)
+            {
+                out += "if ";
+                site.expression = expression(out, clause.expression, "true", clause.expressionSuffix);
+                out += " then ";
+                close("end ");
+                inner(from);
+                continue;
+            }
+            const auto typed = stage.kind == SourceKind::Slice ? sliceLayout(clause.sliceKind) : std::nullopt;
+            if (typed && e.sized)
+            {
+                // A typed slice reads a buffer as its layout: one loop, no representation dispatch,
+                // and the data plane when the pipeline is a known operation.
+                sliceSetup(out, stage, clause, site, e, false, false, &*typed);
+                const auto op = dynamicGenerators ? knownDataOp(e.node, e.pipeline, e.index) : std::nullopt;
+                if (op)
+                {
+                    dataOp(out, e, stage, *op, *typed);
+                    out += "else ";
+                }
+                sliceLoop(out, stage, clause, site, false, &*typed);
+                close(op ? "end end " : "end ");
+                inner(from);
+                continue;
+            }
+            if (stage.kind == SourceKind::Slice && e.sized && dynamicGenerators && !bufferGenerator(clause.sliceSource))
+            {
+                // Compilation has no types: dispatch on the runtime representation once, outside
+                // the loop, and traverse each representation with its own specialized loop.
+                sliceSetup(out, stage, clause, site, e, false, true);
+                out += "if " + stage.prefix + "_kind == \"buffer\" then ";
+                const auto op = knownDataOp(e.node, e.pipeline, e.index);
+                if (op)
+                {
+                    // JSL byte slices are u8 spans; the data plane computes this consumer over the
+                    // normalized span exactly as the scalar loop would.
+                    dataOp(out, e, stage, *op, SliceLayout{"u8", 1, 1});
+                    out += "else ";
+                }
+                sliceLoop(out, stage, clause, site, true);
+                close("end end ");
+                inner(from);
+                work.push_back({Work::SecondLoop, from});
+                close(op ? "end end else " : "end else ");
+                inner(from);
+                continue;
+            }
+            generator(out, stage, clause, site, e);
+            close("end ");
+            inner(from);
         }
-        generator(out, stage, clause, site, e);
-        stages(out, e, from + 1);
-        out.anchor = e.node.close;
-        out += "end ";
     }
 
-    Text comprehension(size_t index, bool count, Reducer reducer)
+    void comprehension(Text& out, size_t index, bool count, Reducer reducer)
     {
         const Comprehension& node = document.comprehensions[index];
         const std::string name = stem(node.open.begin);
         const Pipeline pipeline = plan(node, name, count, reducer);
-        Text out;
+        const Nested nested(out);
         const bool sink = pipeline.consumer == Consumer::Sink;
         out.anchor = {sink ? node.sinkPrefix.begin : reducer != Reducer::None ? node.reducerPrefix.begin : count ? node.lengthPrefix.begin : node.range.begin, node.range.end};
         if (node.postfix)
@@ -1542,10 +1822,11 @@ private:
         const Consumer consumer = pipeline.consumer;
         Emission e(node, pipeline, site, name, name + "_out", name + accumulator(consumer), index);
         e.type = type;
-        e.scalar = consumer != Consumer::Materialize;
+        e.scalar = consumer != Consumer::Materialize && consumer != Consumer::Keyed;
         e.sized = single && first != SourceKind::Range;
         e.directIndex = single && node.clauses.size() == 1 && first != SourceKind::Range && first != SourceKind::Slice;
-        e.needsCursor = (consumer != Consumer::Any && consumer != Consumer::All) && (e.scalar || !e.directIndex);
+        e.needsCursor = consumer != Consumer::Any && consumer != Consumer::All && consumer != Consumer::First &&
+            consumer != Consumer::Keyed && (e.scalar || !e.directIndex);
         if (consumer == Consumer::Min || consumer == Consumer::Max)
             e.seed = "nil";
         if (sink && node.sinkKind.empty())
@@ -1593,7 +1874,7 @@ private:
         if (node.postfix)
             out += "]";
         out.sites.push_back(std::move(site));
-        return out;
+        return;
     }
 };
 }
@@ -1672,10 +1953,21 @@ void returnTypes(const Text& first, std::string_view source, Document& document)
     parsed.root->visit(&finder);
 }
 
-bool bindsName(const Pattern& pattern)
+bool bindsName(const Pattern& root)
 {
-    return std::any_of(pattern.fields.begin(), pattern.fields.end(),
-        [](const PatternField& field) { return !field.target.record || bindsName(field.target); });
+    // Walked without recursion: a field binds a name, or a nested record of it does.
+    std::vector<const Pattern*> pending{&root};
+    while (!pending.empty())
+    {
+        const Pattern* pattern = pending.back();
+        pending.pop_back();
+        for (const PatternField& field : pattern->fields)
+        {
+            if (!field.target.record) return true;
+            pending.push_back(&field.target);
+        }
+    }
+    return false;
 }
 
 // Luau owns where a declaration's value ends and where a function body starts. The first
@@ -1750,12 +2042,26 @@ void merge(std::vector<PatternSite>& sites, std::vector<std::pair<size_t, Patter
 }
 
 LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, const std::vector<Range>& bufferGenerators,
-    bool dynamicGenerators, const std::vector<size_t>& localFilters, bool estimated)
+    bool dynamicGenerators, const std::vector<size_t>& localFilters, bool estimated, bool constructs, const Bindings& bindings)
 {
-    Document document = parseSurface(source);
+    Candidates candidates;
+    if (constructs) candidates = scanConstructs(source);
+    if (constructs && candidates.empty())
+    {
+        // Whoever asks has a lowering without constructs already.
+        LoweredSource none;
+        none.source = std::string(source);
+        return none;
+    }
+    // The masked source stands for the source until every boundary in it is known.
+    const std::string_view given = source;
+    const std::string_view structure = constructs ? std::string_view(candidates.masked) : source;
+    Document document = parseSurface(structure, &candidates.masks);
     const bool patterns = !document.locals.empty() || !document.parameters.empty();
     LoweredSource result;
-    if ((document.comprehensions.empty() && document.slices.empty() && !patterns) || (!recovery && !document.errors.empty()))
+    result.constructs = constructs;
+    if (constructs && document.comments.empty()) document.comments = comments(source);
+    if ((document.comprehensions.empty() && document.slices.empty() && !patterns && !constructs) || (!recovery && !document.errors.empty()))
     {
         result.source = std::string(source);
         result.document = std::move(document);
@@ -1769,12 +2075,14 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
     };
     const bool exportNames = std::any_of(document.locals.begin(), document.locals.end(),
         [](const LocalPattern& local) { return !local.exportName.empty(); });
-    result.estimated = patterns && estimated && !exportNames && known(document.locals) && known(document.parameters);
+    result.estimated = patterns && estimated && !exportNames && !constructs && known(document.locals) && known(document.parameters);
+    // Luau reads the masked source with the masks that take more room than the source gave them.
+    if (constructs) document.rewrites = candidates.masks;
     if (patterns && !result.estimated)
     {
         for (auto& local : document.locals) local.extract = SIZE_MAX;
         for (auto& parameter : document.parameters) parameter.extract = SIZE_MAX;
-        Lowerer first(source, document, recovery, fuseLength, bufferGenerators, dynamicGenerators, localFilters);
+        Lowerer first(structure, document, recovery, fuseLength, bufferGenerators, dynamicGenerators, localFilters);
         locate(first.lower(), [&](const Pattern& pattern) { return first.holder(pattern); }, document);
         if (!recovery && !document.errors.empty())
         {
@@ -1782,6 +2090,36 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
             result.document = std::move(document);
             return result;
         }
+    }
+    if (constructs)
+    {
+        // Recovery, so that a hole elsewhere never hides a construct's structure.
+        const std::vector<Range> noBuffers; // The lowerer keeps a reference.
+        const std::vector<size_t> noFilters;
+        Lowerer first(structure, document, true, false, noBuffers, false, noFilters);
+        const Text text = first.lower();
+        std::vector<Rewrite> masks = std::move(document.rewrites);
+        document.rewrites.clear();
+        std::vector<std::pair<Range, Range>> calls;
+        for (const SliceSite& site : text.sliceSites)
+            calls.emplace_back(site.call, document.slices[site.slice].range);
+        locateConstructs(candidates, given, text.text, text.segments, calls, dynamicGenerators ? Rewrite::Compile : Rewrite::Types,
+            document, bindings);
+
+        if (!fuseLength)
+        {
+            // The masked source's tree: its patterns are read as any other.
+            document.rewrites = std::move(masks);
+            for (LocalPattern& local : document.locals) local.layout = false;
+        }
+
+        if (!recovery && !document.errors.empty())
+        {
+            result.source = std::string(source);
+            result.document = std::move(document);
+            return result;
+        }
+        if (!fuseLength) source = structure;
     }
     // Analysis types a comprehension that is a whole `return` value by the declared result of
     // the function it returns from; which function that is, Luau's parse of a first lowering says.
@@ -1793,18 +2131,28 @@ LoweredSource lower(std::string_view source, bool recovery, bool fuseLength, con
     }
     Lowerer lowerer(source, document, recovery, fuseLength, bufferGenerators, dynamicGenerators, localFilters);
     Text output = lowerer.lower();
-    result.map = SourceMap(source, output.text, std::move(output.segments));
+    result.map = SourceMap(given, output.text, std::move(output.segments));
     result.source = std::move(output.text);
     result.sites = std::move(output.sites);
     result.sliceSites = std::move(output.sliceSites);
     result.preludeStatements = lowerer.prelude();
     result.pendingLocalFilters = std::move(lowerer.pendingLocalFilters);
+    result.assumedLocalFilters = std::move(lowerer.assumedLocalFilters);
     result.localSites.resize(document.locals.size());
     result.parameterSites.resize(document.parameters.size());
     merge(result.localSites, output.localSites);
     merge(result.parameterSites, output.parameterSites);
     result.document = std::move(document);
     return result;
+}
+
+bool constructsNeeded(const LoweredSource& lowered, std::string_view source)
+{
+    if (lowered.constructs || !mayHaveConstructs(source)) return false;
+    if (!lowered.document.errors.empty()) return true;
+    Luau::Allocator allocator;
+    Luau::AstNameTable names(allocator);
+    return !Luau::Parser::parse(lowered.source.data(), lowered.source.size(), names, allocator).errors.empty();
 }
 
 bool boundariesHold(const LoweredSource& lowered, const Luau::ParseResult& parsed)
