@@ -296,7 +296,7 @@ What changes, and what does not:
   `cache_key` let a cache find that out first: the key follows the summaries, not the module's
   revision, so a private edit that leaves a summary the same keeps the importer's bytecode.
 
-On the spike's benchmark corpus, copies run as fast as the module's code pasted into the
+On the benchmark corpus, copies run as fast as the module's code pasted into the
 importer: the cursor reader from 32 to 3.4 ns, `vertexAt` from 21 to 7.8 ns, native. The
 importer's bytecode and its first run grow with the copies; `benches/export-inlining.md` has the
 measurements and the design.

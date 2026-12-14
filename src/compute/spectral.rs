@@ -1,8 +1,8 @@
 //! Spectra of real signals: a forward FFT of rows of samples, and the magnitudes of its bins.
 //!
 //! The transform is unnormalized, with `e^(-2πi·k·t/n)`: an impulse is 1 in every bin, a constant `c`
-//! is `n·c` at bin 0, and a cosine on bin `k` is `n/2` there, as `@jess/tensor`'s spectrum is. A row
-//! of `n` samples, `n` a power of two from 2 to 2^20, gives `n/2 + 1` bins, Nyquist one of its own.
+//! is `n·c` at bin 0, and a cosine on bin `k` is `n/2` there. A row of `n` samples, `n` a power of two
+//! from 2 to 2^20, gives `n/2 + 1` bins, Nyquist one of its own.
 //!
 //! Everything is worked in f64 and each output rounded once to f32. The twiddles are this module's own
 //! sine and cosine, fixed polynomials on an eighth of the circle reached by exact symmetries, so the

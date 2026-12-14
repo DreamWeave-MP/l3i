@@ -256,6 +256,22 @@ Luau's IR builder for the function being compiled, valid for one hook invocation
 | `fn new_userdata<T: Userdata + Copy>(&mut self, context: &NativeContext<'_>, pcpos: c_int, result_reg: c_int, fields: &[(usize, FieldStore)]) -> bool` | Creates a `T` in VM register `result_reg` from its fields, each a byte offset and a value; `false` when `T` is not registered tagged here. Panics, which in a hook aborts the process, unless the fields write every byte of `T` once |
 | `fn namecall_call(&mut self, pcpos: c_int)` | The generic namecall at `pcpos` and the call after it, as Luau emits them when no hook lowers the pair: a userdata namecall hook's slow path, since returning `true` skips both instructions |
 
+### Packed scalars and userdata payloads
+
+Module `l3i::native_code::packed_ir`: the one place hooks load and store a packed scalar.
+
+| Function | Meaning |
+|---|---|
+| `fn load_checked(build: &mut IrBuilder<'_>, reg: IrOp, kind: u8, exit: IrOp) -> IrOp` | The 64 bits in `reg`, or out through `exit` unless it holds nibble kind `kind` |
+| `fn load_checked_payload(build: &mut IrBuilder<'_>, reg: IrOp, kind: u8, payload_bits: u32, exit: IrOp) -> IrOp` | The same for a kind whose payload is only `payload_bits` wide: the unused bits must be zero |
+| `fn load_wide(build: &mut IrBuilder<'_>, reg: IrOp, exit: IrOp) -> IrOp` | A wide kind (`Color16`, `Bits64`): the type alone is checked |
+| `fn store(build: &mut IrBuilder<'_>, result: IrOp, bits: IrOp, tag: LightTag)` | Writes a packed scalar to `result` |
+| `const RESULT_TYPE: u8` | What a `*_type` hook answers when the result is a packed scalar |
+
+`native_code::USERDATA_PAYLOAD_OFFSET` (16) is where a userdata's payload starts from its object. A hook
+that reads through an address the payload holds passes that address less the offset. The build fails if
+Luau moves the field.
+
 ## The vector buffer writer
 
 Module `l3i::native_code::vector_buffer`.

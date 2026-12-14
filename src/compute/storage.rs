@@ -7,7 +7,7 @@ use std::sync::{
 };
 
 /// Host-provided immutable storage. The owner must retain its bytes for its entire lifetime.
-/// Jess can adapt its `SharedBuffer` here without copying, moving its allocation, or exposing writes.
+/// A host can lend memory of its own this way without copying it or exposing writes.
 pub trait Storage: Send + Sync + std::fmt::Debug {
     fn bytes(&self) -> &[u8];
 }

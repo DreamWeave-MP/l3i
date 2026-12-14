@@ -552,9 +552,8 @@ pub enum Instruction {
     Distances(usize, usize),
 }
 impl Instruction {
-    /// The name a script calls this by, which is the name `@jess/tensor` gives the same operation:
-    /// `slot` and `constant` for what a program is given, `where` for [`Self::Keep`], and `rmsNorm` or
-    /// `layerNorm` for [`Self::Normalize`] as it centres or does not.
+    /// The name a script calls this by: `slot` and `constant` for what a program is given, `where` for
+    /// [`Self::Keep`], and `rmsNorm` or `layerNorm` for [`Self::Normalize`] as it centres or does not.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {

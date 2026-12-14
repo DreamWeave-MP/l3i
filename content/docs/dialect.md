@@ -1,6 +1,6 @@
 +++
 title = "The l3i dialect"
-description = "Comprehensions, reducers, sinks, slices and record patterns: source syntax that lowers to the handwritten loop, how the frontend keeps tooling in original coordinates, what it costs, and what it refuses to be."
+description = "Comprehensions, reducers, sinks, slices, record patterns, match, safe navigation and buffer layouts: source syntax that lowers to handwritten Luau, how the frontend keeps tooling in original coordinates, what it costs, and what it refuses to be."
 weight = 92
 
 [extra]
@@ -348,7 +348,7 @@ because Luau then captures by reference.
 ## Local declarations with `else`
 
 ```luau
-local folders, problem = fs.list 'jpk' else
+local folders, problem = fs.list 'saves' else
   error(`cannot list: {problem}`, 0)
 end
 

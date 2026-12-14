@@ -28,7 +28,7 @@ crate = "l3i"
 [[requires]]
 id = "f82752ac-e7f6-43c0-8c2f-d91b7f6b3dda"
 name = "dream-net"
-version = "=2.1.0"
+version = "=3.0.0"
 url = "https://DreamWeave-MP.github.io/dream-net/"
 reason = "Runtime infrastructure: the @dream/udp module is in every plan, and l3i owns the bridge."
 
@@ -49,6 +49,16 @@ url = "https://luau.org"
 name = "Más Bandwidth LLC"
 role = "netcode and reliable, the C beneath dream-net (BSD-3-Clause; a binary that ships it reproduces dream-net's NOTICE.md)"
 url = "https://mas-bandwidth.com"
+
+[[credits]]
+name = "Amazon Web Services and the BoringSSL and OpenSSL authors"
+role = "AWS-LC, the cryptography behind @dream/crypto, @dream/tls and bytes-crypto (Apache-2.0 OR ISC, with parts under other permissive licenses; its LICENSE has them all)"
+url = "https://github.com/aws/aws-lc"
+
+[[credits]]
+name = "RustCrypto Developers"
+role = "argon2, the password hash behind @dream/crypto (MIT OR Apache-2.0)"
+url = "https://github.com/RustCrypto/password-hashes"
 
 [[credits]]
 name = "Xiph.Org Foundation and contributors"
@@ -592,4 +602,75 @@ migration = """
 Take 3.1.0 in place of 3.0.0. Nothing a caller wrote changes.
 
 A script that waits measures the wait with `os.clock()`, which Luau reads from a monotonic wall clock, not CPU time, on Windows, Apple platforms, Linux, Android, FreeBSD and wasm32. A host whose frames must not block overrides `check_sleep` in the policy it already passes to `with_input_policy`.
+"""
+
+[[releases]]
+version = "4.0.0"
+date = 2026-12-14
+summary = "Every environment is sealed by the first chunk loaded into it, so no script can change a global or a library under another. Two new modules: @dream/compute, array math and training with the same bits on every machine, and @dream/crypto, encryption, signatures, key agreement and passwords. TLS key exchange is post-quantum. The dialect gains match, safe navigation, nil defaults, local declarations with else and named buffer layouts, and modules can export values and inline into each other. Luau 0.750."
+breaking = [
+    "The first chunk loaded into an environment seals it for good: its globals, every Luau library table, and the string and vector metatables are frozen. A script that assigns a global raises `attempt to modify a readonly table`. Environments given to `load_with_env`, sandbox instances and `Thread::sandbox` proxies are sealed the same way. A host sets globals before that, with `Runtime::set_global` or the new `Runtime::initialize(source)`; afterwards those and `Runtime::sandbox` fail, and `Runtime::is_sealed` answers true. `setfenv` is gone, and `getfenv` no longer turns Luau's fast paths off.",
+    "Luau 0.750 (from 0.747). Bytecode keeps version 14, and what 3.1.0 compiled loads, but without the compiler's fixes and without its newer instructions. Key a bytecode cache on the l3i version.",
+    "The type checker finds more, and scripts that passed can report new errors: a `function Library.f(...)` that does not match the type `Library` declares for `f`, a loop over a value that may not be iterable, `type number = string`, an assignment such as `list[1] = 2` where `list` is `{ string } | { number }`, and `pcall(pcall)`.",
+    "Every runtime has coroutine finalizers (`coroutine.finally`). `RuntimeBuilder::coroutine_finalizers` is gone, since Luau no longer makes them optional.",
+    "`@dream/tls` agrees on keys with X25519 with ML-KEM-768, P-384 with ML-KEM-1024, or P-384. Plain X25519 and P-256 are refused, so a peer that offers nothing else cannot connect: a client sees `'tlsAlert'`, a server `'tlsIncompatible'`.",
+    "dream-net 3.0.0 (from 2.1.0). `udp.server` listens on `address` and nowhere else, where it used to listen on every interface. Behind NAT, or to listen everywhere, give it the new `bind`. 3.x and 4.0 peers still connect to each other.",
+    "`@dream/udp` transports are bounded: 64 servers and clients open per runtime, or what `RuntimePlanBuilder::max_udp_sockets` says. A connect token lives 60 seconds by default and 300 at most, where it was 300 and a day. `udp::Server::with` and `UdpClient::with` return an `Option`, which is `None` once a script closed the transport.",
+    "Rust: `AccessSite`, what a lowering hook is given, has a new field `direct_slot`. Every userdata type that passes through an instruction shares its slot, so a hook checks it before use. `stack::Type` is `#[non_exhaustive]`, so a `match` on it needs a wildcard arm.",
+    "`@dream/luau` trees: the type in `(): (number)` is a `TypeReference`, where it was a `TypeGroup` around one.",
+]
+added = [
+    "`@dream/compute` (`compute`): expressions over f32 matrices, compiled once into a program that runs on native kernels, over script buffers or immutable tensors. Elementwise operations, row reductions, matrix and batched products, distances, gather and scatter, softmax and normalization; gradients, losses, SGD, momentum and AdamW as expressions; programs with several outputs; int8 and int4 matrices; random fills fixed by a seed and a counter; spectra; and checkpoints with a hash of their content. `compile` gives the same bits on every CPU, and The numbers of @dream/compute specifies them. A host can lend worker threads, bound memory and work, and build programs from Rust.",
+    "`@dream/crypto` (`crypto`): authenticated encryption, signatures with ML-DSA, ECDSA P-384 or RSA (and checking of older ones), key agreement with MLKEM1024-P384, HKDF, and Argon2id passwords. Keys are handles: `seal` makes its own nonce, `destroy()` wipes a key at once, and a failed `open` or `verify` never says why.",
+    "Dialect: `match` with constant patterns, guards and a check that every case is covered; `a?.b`, `a?[k]`, `a?:m()`, `a ?? b` and `x ??= v`; `local x, why = f() else ... end`; the reducers `first[...]` and `keyed[... => key, value]`; and `layout Body = { x: f32, y: f32 }`, which names the fields of records in a buffer and compiles to the reads and writes you would have typed.",
+    "Modules can export values: `export local`, `export const` and `export function` at the top level, returned to whoever requires the module as a frozen table. `export local {x, y} = position` exports both names.",
+    "Export inlining (`l3i::exports`): compile an importer with the summaries of the modules it requires, and calls of their small exported functions become copies Luau inlines. A native loop over a cursor reader went from 32 to 3.4 ns a call. A guard checks at each `require` that the module is the one copied from.",
+    "Lowering hooks can create userdata: `IrBuilder::new_userdata` makes a tagged userdata and fills its fields in native code. A 4x4 matrix product went from 1,324 instructions through the binder to 323, and two chained from 2,657 to 387.",
+    "`TypedField` and `l3i::member!`: a direct field whose values have one type, declared once. Native code reads a member in 5 instructions and a computed field in 12, where a direct field took 102.",
+    "`@dream/udp` servers and clients have `close()` and `closed`. `@dream/tls` streams have `keyExchangeGroup`, and a configuration with `requireHybrid = true` refuses a peer without a post-quantum exchange.",
+    "`@noinline` on a function keeps the compiler and the inliner from copying it into its callers.",
+    "`vector:writef32x3(buffer, offset)` in every runtime, native code or not.",
+    "For work on l3i itself: `scripts/gate.sh` runs every check a commit needs, `L3I_CHECK_ONLY` skips the C++ in a build that never links, and `scripts/quick.sh` compiles through ccache where it is installed.",
+]
+changed = [
+    "AWS-LC replaces ring behind `tls` and `bytes-crypto`. Both handshakes of a TLS connection went from 43.0 to 7.3 million instructions, about four times less time. A stripped HTTPS client grew from 6.57 to 8.93 MB, and its first build takes longer. `bytes-crypto` now builds for wasm32-emscripten.",
+    "Native code reaches userdata members more cheaply: a method went from 461 to 399 instructions, a getter from 515 to 360, and a table method through a frozen metatable from 229 to 200. `vector:writef32x3` went from 23 to 18 and `Vertices:write` from 68 to 60.",
+    "Luau 0.748 counts the functions a script calls, at 4 instructions an interpreted call. In return, a runtime with the inliner on runs the code it rebuilds: 13 to 32 percent fewer cycles on the calls it can inline.",
+    "Comprehensions drop nil checks they can prove unnecessary. `sum[for i in range(1, 4096) => i * 2]` went from 9.2 to 4.7 ns an element, interpreted.",
+    "A generated userdata dispatcher checks its receiver itself, which costs about 10 ns a call for types that use one. Direct access does not.",
+]
+fixed = [
+    "A generated userdata dispatcher trusted Luau to have checked the receiver. A script that got hold of one and called it with something else is now refused.",
+    "Nested slice generators doubled the lowered source at every level, and deeply nested comprehensions could overflow the native stack while compiling. Lowering now grows with the source, and the 129th level of nesting is an error.",
+    "Malformed PEM text in `bytes.rsaSign` and `bytes.ecdsaSign` could abort the process, and a damaged header could put the key in the error message. Both are an ordinary error that quotes nothing.",
+    "Luau fixes that reach running scripts: an inlined call could overwrite a captured local; a table built in one copy of inlined or unrolled code could become the constant of the copy before it; a write to a table through the name an `if local` binds went unseen by later reads; a wrapped coroutine that failed kept its finalizers; and native code lost track of a value when storing another moved it.",
+    "The type checker no longer crashes or gives up on `if local`, a global used in its own first assignment, a loop over a table whose metatable is itself, recursive types without their type pack, `select` past the last argument, or a bad character in a type declaration. Generic functions match a union's members, and `any` passes through nested generic calls.",
+    "Completion offers the name of a function being declared, and a typed callback in a method call with explicit type arguments (`object:method<<string>>(...)`).",
+]
+migration = """
+Set globals before you load anything. Move `set_global` calls that came after a load in front of it, and put Luau setup that assigns globals in `Runtime::initialize(source)`. Scripts that kept state in globals keep it in locals, in what their module returns, or in a table the host gives them:
+
+```luau
+-- 3.x
+score = 0
+function addScore(points) score += points end
+
+-- 4.0
+local score = 0
+export function addScore(points: number) score += points end
+```
+
+Create the sandbox before the first load too. A script that called `setfenv` takes its environment from the host: `Runtime::load_with_env`, or a sandbox instance.
+
+Rebuild every bytecode cache. An old one still loads, which is exactly how you would miss that its scripts were compiled without the fixes below.
+
+Delete `.coroutine_finalizers(true)` from your builder. `coroutine.finally` is always there.
+
+Give a `udp.server` behind NAT its machine's own address in `bind`, or `0.0.0.0` with the port to listen on every interface as before. Mint a connect token when a player asks to join: it lasts a minute unless you say otherwise, and five at most. A host that depends on dream-net itself moves to 3.0.0.
+
+If a TLS peer stops connecting, see which key exchange groups it offers. It needs one of the two ML-KEM hybrids or P-384.
+
+A lowering hook reads `site.direct_slot` only after checking that it belongs to its own type. A host's `match` on `stack::Type` gets a `_` arm.
+
+Run the type checker over your scripts before shipping. What it newly reports was wrong before, and ran anyway.
 """

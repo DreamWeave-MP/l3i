@@ -25,7 +25,7 @@ Documentation: **<https://DreamWeave-MP.github.io/l3i/>**. This file is the shor
 | | |
 |---|---|
 | **No `mlua`, no binding crate** | Luau is a git submodule compiled by `build.rs`. The whole C API is declared by hand in `l3i::ffi`, and a safe, scoped layer sits over it. |
-| **Arguments read from the value layout** | The typed binder reads stack slots straight from Luau's 16-byte `TValue`. A bound `(f64, f64) -> f64` call retires 320 instructions against 182 for a bare `lua_CFunction`. |
+| **Arguments read from the value layout** | The typed binder reads stack slots straight from Luau's 16-byte `TValue`. A bound `(f64, f64) -> f64` call retires 315 instructions against 179 for a bare `lua_CFunction`. |
 | **Tags, atoms and slots are plan data** | A `RuntimePlan` assigns userdata tags, Luau's 32 compiler type slots, atoms and direct-access slots per VM, so one Rust type can be tag 8 in one runtime and untagged in another. |
 | **Typed by construction** | Every module member carries a Luau signature. The plan renders the `.d.luau`, and the `analysis` feature type checks strict scripts against it in the crate's own tests. |
 | **The game transport is not optional** | Every plan carries the `dream.udp` bridge; the policy's capabilities decide what a script may do with it. Raw TCP is a separate, optional extension. |
@@ -37,7 +37,7 @@ Nothing here is a catalogue: tags, atoms, type names and debug-name roots are ho
 
 ```toml
 [dependencies]
-l3i = { version = "3", features = ["jit"] }   # jit, analysis, soft-render, bytes(-codecs, -crypto, -digests, -text, -regex), crypto, data, intern, intl, syntax, fs, process, tcp, dns, tls are optional
+l3i = { version = "4", features = ["jit"] }   # everything is optional; Features below lists it
 ```
 
 l3i builds only with **clang, lld and cross-language thin LTO**, and Cargo does not inherit a
@@ -95,13 +95,13 @@ Each row is a page of the guide.
 |---|---|---|
 | **Stack and values** | Borrowed views bound to a `Frame`, owned registry pins, and a typed binder that accepts scalars, views, `&T` receivers, `Option<T>` with the C++ binder's rules, `VarArgs`, `Overload`, and returns tuples, `Owned<T>`, `Result<T>` and more. | [Stack and values](https://DreamWeave-MP.github.io/l3i/docs/stack-and-values/) |
 | **Userdata** | Tagged (inline payload, one tag read to check) or untagged (exact metatable identity, borrowed engine objects), decided per runtime; `MetatableBuilder` for methods, properties, metamethods and `__iter` factories; generated dispatchers that cost one Luau call frame. | [Userdata](https://DreamWeave-MP.github.io/l3i/docs/userdata/) |
-| **Modules and sandboxes** | Frozen package tables, read-only views, a sandbox prelude, one environment per script instance cloned from a compiled template, `require` over a host navigator. | [Modules and sandboxes](https://DreamWeave-MP.github.io/l3i/docs/modules-and-sandboxes/) |
+| **Modules and sandboxes** | Frozen package tables, environments sealed by the first chunk loaded, one environment per script instance cloned from a compiled template, modules whose small exports inline into their importers, `require` over a host navigator. | [Modules and sandboxes](https://DreamWeave-MP.github.io/l3i/docs/modules-and-sandboxes/) |
 | **Runtime options** | Watchdog on time and heap, memory categories, call scopes with self-time accounting, collector control, a sampling profiler, frozen fast flags. | [Runtime options](https://DreamWeave-MP.github.io/l3i/docs/runtime-options/) |
 | **Direct access** | Atoms let `GETTABLEKS`/`NAMECALL` reach a native callback with no metatable walk; `DirectPlan` validates Luau's inline cache in O(1) and serves a type under any tag. | [Direct access](https://DreamWeave-MP.github.io/l3i/docs/direct-access/) |
 | **Extensions and plans** | A crate declares its Luau surface once (`describe`), a plan composes crates and assigns every tag, slot and atom (`finalize`), a runtime is built from it (`from_plan`); the plan renders the `.d.luau` and can type check it. | [Extensions](https://DreamWeave-MP.github.io/l3i/docs/extensions/) |
 | **Primitives** | `BytesView`, `BufferView`, `Exact<T>`, `Bits64`, `PackedScalar` with a kind registry and one checked carrier, strict `Options` tables, in-place table walks, `Sequence` and `Stream` views. | [Primitives](https://DreamWeave-MP.github.io/l3i/docs/primitives/) |
-| **Built-in extensions** | `@dream/udp` (in every plan), `@dream/quat`, `@dream/raster`, `@dream/bytes`, `@dream/data`, `@dream/intern`, `@dream/intl`, `@dream/luau`, `@dream/soft-render`, `@dream/fs`, `@dream/process`, `@dream/tcp`, `@dream/dns`, `@dream/tls`, `@dream/audio`. | [Built-in extensions](https://DreamWeave-MP.github.io/l3i/docs/builtin-extensions/) |
-| **The dialect** | `[for e in entities if e.active => e.id]`, `sum[...]`, `into(out)[...]`, `t[a:b]`, `buf[1:n, "f32@16"]` and `local {x, y} = p`: source syntax lowered by one frontend to the same-contract handwritten loop, with tooling in original coordinates. | [The l3i dialect](https://DreamWeave-MP.github.io/l3i/docs/dialect/) |
+| **Built-in extensions** | `@dream/udp` and `@dream/bits64` (in every plan), `@dream/quat`, `@dream/raster`, `@dream/bytes`, `@dream/data`, `@dream/compute`, `@dream/crypto`, `@dream/intern`, `@dream/intl`, `@dream/luau`, `@dream/soft-render`, `@dream/fs`, `@dream/process`, `@dream/tcp`, `@dream/dns`, `@dream/tls`, `@dream/audio`. | [Built-in extensions](https://DreamWeave-MP.github.io/l3i/docs/builtin-extensions/) |
+| **The dialect** | `[for e in entities if e.active => e.id]`, `sum[...]`, `into(out)[...]`, `t[a:b]`, `local {x, y} = p`, `match`, `a?.b ?? c`, `local x, why = f() else ... end` and buffer `layout`s: source syntax one frontend lowers to the Luau you would have typed, with tooling in original coordinates. | [The l3i dialect](https://DreamWeave-MP.github.io/l3i/docs/dialect/) |
 | **Native code** | Luau's CodeGen with lowering hooks written in Rust; which call sites lower and why. | [Native code](https://DreamWeave-MP.github.io/l3i/docs/native-code/) |
 | **The rest of the VM** | Coroutines, the debug API, memory and GC controls, libraries, `require`, Luau's analysis frontend. | [Coroutines, debugging and the rest](https://DreamWeave-MP.github.io/l3i/docs/vm/) |
 | **Rust API** | Every public module. | [Rust API](https://DreamWeave-MP.github.io/l3i/docs/api/) |
@@ -115,7 +115,7 @@ Each row is a page of the guide.
 | `dream.raster` | `@dream/raster` | RGBA8 colours, clip rectangles and RGBA16 colours as packed values; `raster.math()` lowers colour arithmetic. |
 | `dream.bits64` | `@dream/bits64` | In every plan: opaque 64-bit values (digests, client and protocol ids) to and from exact numbers, halves, hex and buffer bytes. |
 | `dream.bytes` (`bytes`) | `@dream/bytes` | For parsing foreign file formats in script: searching, C strings, varints, big-endian and half-float reads lowered natively, plus codecs, digests and text codepages behind `bytes-codecs`, `bytes-digests`, `bytes-text`. |
-| `dream.compute` (`compute`) | `@dream/compute` | Typed f32 matrix computations compiled once and run on precompiled native kernels, with no runtime code generation. |
+| `dream.compute` (`compute`) | `@dream/compute` | Expressions over f32 matrices compiled once and run on native kernels, with the same bits on every CPU: gradients, losses and optimizers, int8 and int4 matrices, random fills, spectra and checkpoints. No runtime code generation. |
 | `dream.crypto` (`crypto`) | `@dream/crypto` | Authenticated encryption, signatures and key agreement (both with post-quantum algorithms), key derivation and Argon2id passwords, with keys as handles: `seal` makes its own nonce, and a failed `open` or `verify` never says why ([dream.crypto](https://DreamWeave-MP.github.io/l3i/docs/builtin-extensions/#dream-crypto)). |
 | `dream.data` (`data`) | `@dream/data` | The generic bulk-data plane: typed spans of buffers reduced, compared into selections, gathered, scattered, filled, combined, stably argsorted and partitioned natively with no per-element callbacks; reductions also lower to native loops under `jit`, and the dialect's recognized pipelines over buffer slices use it automatically ([dream.data](https://DreamWeave-MP.github.io/l3i/docs/builtin-extensions/#dream-data)). |
 | `dream.intern` (`intern`) | `@dream/intern` | Textual identity as dense numbers: pools that intern strings or buffer spans exactly, ASCII case-insensitively, or by their normal form under byte rules (case, replaced bytes, collapsed runs, trimmed ends), folding inside the hash, with no Luau string made for a duplicate. |
@@ -126,7 +126,7 @@ Each row is a page of the guide.
 | `dream.process` (`process`) | `@dream/process` | Child processes with their exit code and output, behind `process.spawn`; the environment and the user's known folders behind `process.environment`; the platform; unbuffered writes to stdout and stderr. |
 | `dream.tcp` (`tcp`) | `@dream/tcp` | Raw TCP byte streams over numeric addresses: `readInto` into caller buffers with end of stream kept apart from would-block, partial writes with no hidden queue, half-close, and a bounded, level-triggered poller that never calls Luau. Behind `network.tcp.connect`, `network.tcp.listen` and `network.tcp.public`. |
 | `dream.dns` (`dns`) | `@dream/dns` | Host name resolution through the OS resolver on a bounded worker pool: one-shot requests that never block the script, IDNA names, both address families in the OS's order, deadlines and cancellation, watchable by the TCP poller. Behind `network.dns.resolve`. |
-| `dream.tls` (`tls`) | `@dream/tls` | Verified TLS 1.3 and 1.2 client and server sessions over TCP streams with rustls: the platform trust store or explicit roots, name verification independent of the address, ALPN and SNI, bounded buffers, close_notify kept apart from truncation, nonblocking and watchable; no way to skip verification. |
+| `dream.tls` (`tls`) | `@dream/tls` | Verified TLS 1.3 and 1.2 client and server sessions over TCP streams with rustls, agreeing on keys with a post-quantum hybrid where the peer can: the platform trust store or explicit roots, name verification independent of the address, ALPN and SNI, bounded buffers, close_notify kept apart from truncation, nonblocking and watchable; no way to skip verification. |
 | `dream.audio` (`audio`) | `@dream/audio` | MP3, Ogg Vorbis and Ogg Opus decoders that fill caller buffers with interleaved f32 frames: exact lengths, gapless trimming of encoder delay and padding, exact seeks (Opus after a 400 ms pre-roll), and damaged files reported, never fatal. |
 
 ## Features
@@ -141,7 +141,7 @@ Each row is a page of the guide.
 | `bytes-crypto` | Secure random bytes, HMAC with constant-time verification, RSA and ECDSA signing (RS256, ES256) | `aws-lc-rs`, `getrandom`, `zeroize` |
 | `bytes-text` | Every WHATWG text encoding | `encoding_rs` |
 | `bytes-regex` | Regular expressions over bytes, many ranges in one call | `regex` |
-| `compute` | The `@dream/compute` extension | none |
+| `compute` | The `@dream/compute` extension | `sha2` |
 | `crypto` | The `@dream/crypto` extension (turns on `bytes-crypto`) | `aws-lc-rs`, `zeroize`, `argon2` |
 | `data` | The `@dream/data` extension | none |
 | `intern` | The `@dream/intern` extension | none |
@@ -179,7 +179,7 @@ binder.
 - Tags are `1..254`; tag 0 is Luau's untagged default. Fast flags are one named policy,
   l3i's own, frozen before the first VM or compile; a flag the linked Luau lacks is an error,
   never a silent no-op.
-- Luau 0.747 has no integer type. Counts, sizes and small ids are numbers, exact or an error past
+- Luau has no integer type. Counts, sizes and small ids are numbers, exact or an error past
   2^53; opaque 64-bit values are `Bits64`; packed scalars ride in tagged light userdata on x86-64
   and AArch64 and interned userdata elsewhere, with bits that are never a pointer.
 
@@ -215,15 +215,15 @@ the GitHub release.
 
 Wall time is noise past a few nanoseconds, so the binder's own cost is tracked in retired
 instructions per call from the CPU's counters (`cargo bench -- instructions`), the loop
-subtracted, on Luau 0.747:
+subtracted, on Luau 0.750:
 
 | Per call | Instructions | Cycles |
 |---|---:|---:|
-| hand-written `lua_CFunction (f64, f64)` | 182 | 50 |
-| bound `(f64, f64) -> f64` | 320 | 73 |
-| typed direct namecall, the VM's leanest method path | 313 | 82 |
-| planned method `() -> f64` | 375 | 96 |
-| planned direct field | 69 | 9 |
+| hand-written `lua_CFunction (f64, f64)` | 179 | 51 |
+| bound `(f64, f64) -> f64` | 315 | 74 |
+| typed direct namecall, the VM's leanest method path | 303 | 75 |
+| planned method `() -> f64` | 368 | 88 |
+| planned direct field | 68 | 9 |
 
 Every scenario reports fewer than 0.005 cache, TLB and branch misses per call. A bare VM's heap
 is 64 KiB after a full collection; the binder's own state is a 600-byte shared block plus 32

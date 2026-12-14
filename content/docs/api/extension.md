@@ -1,6 +1,6 @@
 +++
 title = "Extensions and primitives"
-description = "Extension, ExtensionDescriptor and the declaration builders; RuntimePlan, RuntimePolicy and InstallContext; packed scalars and buffer layouts; sequences and streams; the dream.quat, dream.raster, dream.udp, dream.soft_render, dream.tcp, dream.dns and dream.tls extensions."
+description = "Extension, ExtensionDescriptor and the declaration builders; RuntimePlan, RuntimePolicy and InstallContext; packed scalars and buffer layouts; sequences and streams; and the Rust side of every built-in extension but compute."
 weight = 250
 
 [extra]
@@ -8,8 +8,10 @@ kind = "api"
 +++
 
 Modules `l3i::extension`, `l3i::packed`, `l3i::sequence`, `l3i::quat`, `l3i::raster`,
-`l3i::udp`, `l3i::bits64` and, with the `soft-render` feature, `l3i::soft_render`.
-[Extensions](@/docs/extensions.md), [Primitives](@/docs/primitives.md) and
+`l3i::udp` and `l3i::bits64`, and the modules of the built-in extensions that have a feature:
+`l3i::soft_render`, `l3i::bytes`, `l3i::data`, `l3i::intern`, `l3i::intl`, `l3i::luau`, `l3i::tcp`, `l3i::dns`,
+`l3i::tls`, `l3i::crypto`, `l3i::fs`, `l3i::process` and `l3i::audio`. `l3i::compute` has
+[a page of its own](@/docs/api/compute.md). [Extensions](@/docs/extensions.md), [Primitives](@/docs/primitives.md) and
 [Built-in extensions](@/docs/builtin-extensions.md) are the guides.
 
 ## The planner
@@ -634,6 +636,7 @@ key never reaches Luau; nothing calls into Luau from inside dream-net.
 | `EXTENSION_ID: &str` | `dream.udp` |
 | `MODULE: &str` | `@dream/udp` |
 | `TRANSPORT_CAPABILITY: &str` | `network.transport`: lets scripts create transport objects with `udp.client` and `udp.server` |
+| `DEFAULT_MAX_SOCKETS: u32` | 64 open at once per runtime, until `RuntimePlanBuilder::max_udp_sockets` says otherwise |
 
 {{ api_signature(value="type Clock = Rc<dyn Fn() -> f64>") }}
 
@@ -767,12 +770,18 @@ compiler type slot, both `Required`.
 
 Lower-case hex, the module's `toHex`.
 
+{{ api_signature(value="pub fn to_base64(data: &[u8]) -> String") }}
+
+Standard base64 with padding.
+
 | Module | Feature | Items |
 |---|---|---|
 | `bytes::numeric` | `bytes` | `f16_to_f32(bits: u16) -> f32`, `f32_to_f16(value: f32) -> u16` (round to nearest even, overflow to infinity), the read and write implementations |
 | `bytes::codecs` | `bytes-codecs` | `DEFAULT_MAX_SIZE` (1 GiB), `DEFAULT_MAX_DEFLATERS` (32) and `MAX_DEFLATERS_LIMIT` (1024), `Deflater` (`Userdata::NAME` `"dream.bytes.Deflater"`, untagged), the codec bindings |
 | `bytes` | `bytes-codecs` | `BytesExtension::with_max_deflaters(max: u32) -> BytesConfig`: the live-deflater limit per runtime, clamped to 1 to `MAX_DEFLATERS_LIMIT`. `BytesConfig` is itself an extension, describing what `BytesExtension` does |
 | `bytes::digests` | `bytes-digests` | `fnv1a32(&[u8]) -> u32`, `fnv1a64(&[u8]) -> u64`, `Hasher` (`Userdata::NAME` `"dream.bytes.Hasher"`, untagged) |
+| `bytes::crypto` | `bytes-crypto` | `random(count: usize) -> Result<Vec<u8>>` (at most `MAX_RANDOM_BYTES`, 65,536), `sign(data, key, name)` and `verify(data, key, name, tag)` (HMAC), `sign_rsa(data, key, name)` (PKCS#1 v1.5) and `sign_ecdsa(data, key, name)` (fixed-width, for JSON Web Tokens), all over byte slices |
+| `bytes::framing` | `bytes` | `frame(data, offset, finish, outer: Layout, inner: Option<Layout>) -> Frames`: the spans of length-prefixed chunks, and where and why the walk stopped. `Layout { header, length_at, length_size, big_endian }`; `Stop::Truncated` is a header that does not fit and `Stop::Overrun` a payload past the end |
 | `bytes::text` | `bytes-text` | The text bindings |
 | `bytes::lowering` | `jit` | `ByteMath`, the `NativeCodeHooks` set that lowers the receiver's integer methods; `lowered_sites()` |
 
@@ -848,13 +857,20 @@ Module `l3i::intern`, feature `intern`; the Luau side is in
 The extension; `id()` is `"dream.intern"`, the module path is `MODULE` (`"@dream/intern"`).
 `Clone`, `Copy`, `Debug`, `Default`.
 
-{{ api_signature(value="pub enum Policy { Exact, AsciiNoCase }") }}
+{{ api_signature(value="pub enum Policy { Exact, AsciiNoCase, Rules }") }}
 
-When two byte sequences are one identity. `parse("exact" | "ascii-nocase")`, `name()`.
+When two byte sequences are one identity. `parse("exact" | "ascii-nocase" | "rules")`, `name()`.
+
+{{ api_signature(value="pub struct Rules { pub nocase: bool, pub replace: Vec<(u8, u8)>, pub collapse: Option<u8>, pub trim_start: Option<u8>, pub trim_end: Option<u8> }") }}
+
+How `Policy::Rules` normalizes a key before it is compared, in this order: replace bytes (at most
+`Rules::MAX_REPLACEMENTS`, which is 2), lower `A` to `Z` among the rest, collapse runs of a byte to one, then
+remove a byte from the start and one from the end. `Default` changes nothing.
 
 {{ api_signature(value="pub struct Interner") }}
 
-The pool without Luau, for hosts that intern from Rust. `new(policy)`, `intern(&[u8]) ->
+The pool without Luau, for hosts that intern from Rust. `new(policy)`, `with_rules(Rules) ->
+Result<Interner>`, `rules()`, `intern(&[u8]) ->
 Result<u32>` (the token, added on first sight; an error only past 2^32 - 1 identities or 4 GiB
 of text), `find(&[u8]) -> Option<u32>`, `resolve(i64) -> Option<&[u8]>` (the first spelling),
 `len()`, `is_empty()`, `policy()`, `memory()` (native bytes held).
@@ -971,9 +987,9 @@ it. `local_address()`, `is_closed()`, `close()`.
 
 The userdata behind `tcp.connect` and `Listener:accept` (`"dream.tcp.Stream"`).
 `from_std(std::net::TcpStream) -> io::Result<Stream>` wraps a connected stream the host made;
-`push(scope, stream)`. `state() -> StreamState` (`Connecting`, `Connected`, `Failed`, `Closed`,
-with `name()` the script's spelling; `#[non_exhaustive]`, so match with a wildcard arm),
-`peer_address()`, `local_address()`, `close()`.
+`push(scope, stream)`. `state() -> StreamState` (`Connecting`, `Connected`, `Failed`, `Closed`, and
+`Consumed` once `tls.client` or `tls.server` took the socket; `name()` is the script's spelling;
+`#[non_exhaustive]`, so match with a wildcard arm), `peer_address()`, `local_address()`, `close()`.
 
 {{ api_signature(value="pub struct Poller") }}
 
@@ -1039,4 +1055,180 @@ TlsState` (`Handshaking`, `Open`, `Failed`, `Closed`, with `name()`; `#[non_exha
 |---|---|
 | `DEFAULT_BUFFER_LIMIT`, `MIN_BUFFER_LIMIT`, `MAX_BUFFER_LIMIT` | 64 KiB, 4 KiB, 16 MiB of pending ciphertext |
 | `DEFAULT_HANDSHAKE_TIMEOUT_MS`, `MAX_HANDSHAKE_TIMEOUT_MS` | 10000, 300000 |
-| `MAX_INPUT_BYTES`, `MAX_CHAIN`, `MAX_ROOTS` | 1 MiB per certificate or key input, 16 certificates, 1024 roots |
+| `MAX_INPUT_BYTES`, `MAX_LIST_BYTES`, `MAX_KEY_BYTES` | 1 MiB for one certificate input, 4 MiB for all of one list, 64 KiB for a private key |
+| `MAX_CHAIN`, `MAX_ROOTS` | 16 certificates, 1024 roots |
+
+## dream.crypto
+
+Module `l3i::crypto`, feature `crypto`; the Luau side is in
+[Built-in extensions](@/docs/builtin-extensions.md#dream-crypto).
+
+{{ api_signature(value="pub struct CryptoExtension") }}
+
+`id()` is `"dream.crypto"`, and it needs no capability. `new()` (also `Default`), `max_keys(u32)` (key
+handles alive per runtime, 1 to 1048576, default 4096) and `max_password_memory(usize)` (native
+bytes one password call may use, default 256 MiB, or the runtime's memory limit where that is
+smaller). Argon2 needs the memory to resist guessing: below 64 MiB the default parameters are refused,
+and below 19 MiB every new hash is. `Clone`, `Debug`.
+
+The userdata are opaque to a host. Each holds its key in native memory, wiped when the handle is
+destroyed or collected.
+
+| Type | `Userdata::NAME` | What it is |
+|---|---|---|
+| `Key` | `"dream.crypto.Key"` | Seals and opens messages |
+| `SigningKey`, `VerifyingKey` | `"dream.crypto.SigningKey"`, `"dream.crypto.VerifyingKey"` | The two halves of a signature key |
+| `AgreementKey`, `AgreementPublicKey` | `"dream.crypto.AgreementKey"`, `"dream.crypto.AgreementPublicKey"` | The two halves of a key agreement key |
+| `SharedSecret` | `"dream.crypto.SharedSecret"` | What both sides hold after an agreement. It only derives keys |
+
+`MAX_KEY_BYTES` (64 KiB) is the most an imported key may have.
+
+## dream.fs
+
+Module `l3i::fs`, feature `fs`; the Luau side is in
+[Built-in extensions](@/docs/builtin-extensions.md#dream-fs).
+
+{{ api_signature(value="pub struct FsExtension") }}
+
+`id()` is `"dream.fs"`. Reads need `READ_CAPABILITY` (`"filesystem.read"`) and changes need
+`WRITE_CAPABILITY` (`"filesystem.write"`). A grant covers the whole disk: a host that wants less gives
+scripts functions of its own. `Writer` (`"dream.fs.Writer"`) and `Lock` (`"dream.fs.Lock"`) are the
+userdata behind `fs.writer` and `fs.lock`.
+
+### Authenticated files
+
+Module `l3i::fs::authenticated`, feature `fs-authenticated`: random access to a file checked against
+a commitment of 32 bytes. Only the chunks a read touches are hashed, and no byte that fails the check
+is returned.
+
+```rust
+use std::fs::File;
+
+use l3i::fs::authenticated::{AuthError, AuthenticatedReader, DEFAULT_CHUNK_SIZE, VerifiedManifest, build_manifest};
+
+fn publish_and_read(path: &str) -> Result<Vec<u8>, AuthError> {
+    // The publisher: the manifest can be stored anywhere, the commitment must arrive by a trusted path.
+    let published = build_manifest(&File::open(path).map_err(AuthError::Io)?, DEFAULT_CHUNK_SIZE)?;
+
+    // The reader, who trusts only the commitment.
+    let manifest = VerifiedManifest::verify(&published.bytes, &published.commitment)?;
+    let mut reader = AuthenticatedReader::open(File::open(path).map_err(AuthError::Io)?, manifest)?;
+    reader.read_at(0, 16)
+}
+```
+
+{{ api_signature(value="fn build_manifest<S: RangeSource + ?Sized>(source: &S, chunk_size: u32) -> Result<PublishedManifest, AuthError>") }}
+
+Reads the whole source. `PublishedManifest { pub bytes: Vec<u8>, pub commitment: Commitment }`. The
+chunk size is a power of two from `MIN_CHUNK_SIZE` (512) to `MAX_CHUNK_SIZE` (16 MiB);
+`DEFAULT_CHUNK_SIZE` is 16 KiB.
+
+{{ api_signature(value="struct Commitment") }}
+
+The SHA-256 of a manifest. `const fn from_bytes(bytes: [u8; 32]) -> Commitment`, `fn from_hex(text: &[u8]) ->
+Result<Commitment, AuthError>`, `const fn as_bytes(&self) -> &[u8; 32]`; `Display` writes the hex.
+
+{{ api_signature(value="struct VerifiedManifest") }}
+
+`fn verify(bytes: &[u8], trusted: &Commitment) -> Result<VerifiedManifest, AuthError>` is the only way to
+make one, and it parses nothing before the hash matches. Share one between readers in an `Arc`.
+`bytes()`, `commitment()`, `object_length()`, `chunk_size()`, `chunk_count()`, and `const fn check_range(&self,
+offset: u64, length: u64) -> Result<(), AuthError>`.
+
+{{ api_signature(value="struct AuthenticatedReader<S>") }}
+
+| Method | Meaning |
+|---|---|
+| `fn open(source: S, manifest: impl Into<Arc<VerifiedManifest>>) -> Result<AuthenticatedReader<S>, AuthError>` | Checks the source's length |
+| `fn hold_bytes(self, bytes: u64) -> Self` | Verified chunks to keep for partial reads: `DEFAULT_HELD_BYTES` (256 KiB) until this is called, at most `MAX_HELD_BYTES` (64 MiB) |
+| `fn read_at(&mut self, offset: u64, length: usize) -> Result<Vec<u8>, AuthError>` | Exactly `length` verified bytes. Bound the length yourself for a request you don't trust |
+| `fn read_into(&mut self, offset: u64, target: &mut [u8]) -> Result<(), AuthError>` | A failure zeroes all of `target` |
+| `const fn manifest(&self) -> &Arc<VerifiedManifest>` | |
+
+{{ api_signature(value="trait RangeSource { fn read_at(&self, offset: u64, dst: &mut [u8]) -> io::Result<usize>; fn len(&self) -> io::Result<u64>; fn is_empty(&self) -> io::Result<bool> { .. } }") }}
+
+Where the bytes come from: implemented for `File`, `[u8]` and references, and by a host for its
+archives. A short read is retried, and zero means the end.
+
+{{ api_signature(value="enum AuthError") }}
+
+| Variant | |
+|---|---|
+| `ManifestMismatch`, `ManifestTooLong { length }` | The manifest isn't the one committed to, or is too long to be |
+| `MalformedManifest(&'static str)`, `UnsupportedVersion(u16)`, `UnsupportedAlgorithm(u8)` | It is, and this build can't read it |
+| `InvalidChunkSize(u64)`, `ObjectTooLarge { length, chunk_size }`, `InvalidCommitment` | Bad arguments |
+| `OutOfRange { offset, length, object_length }` | A read past the object. Nothing was read |
+| `LengthMismatch { expected, actual }`, `ShortChunk { index, expected, actual }`, `ChunkMismatch { index }` | The source isn't what was committed to |
+| `OutOfMemory { length }`, `Io(io::Error)` | |
+
+`FORMAT_VERSION` is 1, `DIGEST_LEN` 32 and `MAX_CHUNKS` 16,777,216; `MAX_MANIFEST_LEN` is the longest
+manifest `verify` hashes, and `MAX_SCRIPT_HELD_BYTES` (64 MiB) the most a script's reader may hold.
+
+## dream.process
+
+Module `l3i::process`, feature `process`; the Luau side is in
+[Built-in extensions](@/docs/builtin-extensions.md#dream-process).
+
+{{ api_signature(value="pub struct ProcessExtension") }}
+
+`id()` is `"dream.process"`. Each of its three powers is a capability: `SPAWN_CAPABILITY`
+(`"process.spawn"`), `ENVIRONMENT_CAPABILITY` (`"process.environment"`) and `STDIO_CAPABILITY`
+(`"process.stdio"`).
+
+| Method, also on `ProcessConfig` | Meaning |
+|---|---|
+| `fn with_max_children(self, max: u32) -> ProcessConfig` | Children alive at once per runtime: `DEFAULT_MAX_CHILDREN` (32), at most `MAX_CHILDREN_LIMIT` (1024) |
+| `fn with_input_policy(self, policy: Rc<dyn input::Policy>) -> ProcessConfig` | The host's own say on stdin and `process.sleep` |
+
+`MAX_TIMEOUT_MS` is a day: the longest `timeoutMs` a child may have.
+
+{{ api_signature(value="trait input::Policy { fn check(&self, operation: Operation) -> Result<()>; fn check_sleep(&self) -> Result<()> { Ok(()) } }") }}
+
+Asked before a script claims stdin (`Operation::Open`), blocks on it (`Operation::Wait`) or sleeps. A
+host with a window refuses the ones that would freeze it. The error raises in the script.
+
+{{ api_signature(value="struct input::Input") }}
+
+The same stdin consumer for a host. One exists at a time in the process.
+
+| Method | Meaning |
+|---|---|
+| `fn open() -> io::Result<Self>` | `WouldBlock` while another consumer holds stdin |
+| `fn read(&mut self, limit: usize) -> io::Result<Option<Vec<u8>>>` | Never blocks: `WouldBlock` when nothing has arrived, `None` at the end |
+| `fn read_line(&mut self, limit: usize) -> io::Result<Option<Vec<u8>>>` | Without its line ending |
+| `fn wait(&self, timeout: Duration) -> bool` | Waits for a read already asked for |
+| `fn close(&mut self)` | Lets another consumer open |
+
+`input::MAX_INPUT_BYTES` (1 MiB) is the most one read or line may have.
+
+## dream.audio
+
+Module `l3i::audio`, feature `audio`; the Luau side is in
+[Built-in extensions](@/docs/builtin-extensions.md#dream-audio).
+
+{{ api_signature(value="pub struct AudioExtension") }}
+
+`id()` is `"dream.audio"`, and it needs no capability. `DEFAULT_MAX_SIZE` (1 GiB of samples) is
+`audio.decode`'s default cap.
+
+{{ api_signature(value="struct Decoder") }}
+
+The decoder by itself, which a host can use without a runtime.
+
+| Method | Meaning |
+|---|---|
+| `fn new(bytes: Vec<u8>, format: Option<Format>) -> Result<Decoder, DecodeError>` | Detects the format when given `None` |
+| `fn read(&mut self, out: &mut [f32]) -> Result<usize, DecodeError>` | Fills `out` with interleaved samples and returns whole frames; 0 at the end |
+| `fn seek(&mut self, frame: u64) -> Result<(), DecodeError>`, `fn position(&self) -> u64` | In frames |
+| `fn format(&self) -> Format`, `fn rate(&self) -> u32`, `fn channels(&self) -> usize` | |
+| `fn frames(&self) -> Option<u64>` | The length, when the stream says |
+
+{{ api_signature(value="enum Format { Mp3, Vorbis, Opus }") }}
+
+`const fn name(self) -> &'static str`, `fn parse(name: &str) -> Option<Format>` and `fn detect(bytes: &[u8]) ->
+Option<Format>`.
+
+{{ api_signature(value="struct DecodeError") }}
+
+`fn kind(&self) -> DecodeErrorKind`: `Unrecognized` (not a format this reads), `Malformed`, `Unsupported`,
+or `Failed` (a decoder panicked on the stream). `Display` says what was wrong.

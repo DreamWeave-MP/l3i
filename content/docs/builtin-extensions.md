@@ -144,7 +144,8 @@ on both:
 `connected`, `rtt`, `jitter`, `packetLoss`, `sentKbps`, `receivedKbps`, `ackedKbps` (`number?`,
 nil before statistics exist). The server adds `broadcast`, `broadcastExcept(peer, ..)` (both
 return the number of peers refused), `disconnect(peer)`, `disconnectAll()`, `peers()`,
-`clientId(peer)`, `clientAddress(peer)`, `peerRtt(peer)` and the other per-peer statistics,
+`clientId(peer)`, `clientAddress(peer)`, the statistics `peerRtt(peer)`, `peerJitter(peer)`,
+`peerPacketLoss(peer)`, `peerSentKbps(peer)`, `peerReceivedKbps(peer)` and `peerAckedKbps(peer)`,
 `counters(peer)`, `memoryUsage()`, and the getters `numConnected`, `maxClients`, `address`.
 
 Both have `close()` and the getter `closed`. Closing tells the peers and frees the socket at once,
@@ -1089,8 +1090,9 @@ Feature `compute`; module `@dream/compute`, `l3i::compute::script::ComputeExtens
 matrix computations compiled once and run on precompiled native kernels, with no runtime code
 generation. The same program runs with or without `jit`.
 
-The feature is off by default. A host turns it on in its own manifest (`l3i = { version = "3", features = ["compute"] }`)
+The feature is off by default. A host turns it on in its own manifest (`l3i = { version = "4", features = ["compute"] }`)
 and registers `ComputeExtension`; until it does, `require("@dream/compute")` finds no module.
+[Compute](@/docs/api/compute.md) is the Rust side.
 
 ```luau
 local compute = require("@dream/compute")
@@ -1132,10 +1134,6 @@ to `out`, nothing allocated for it. It is the call that uses a prepared tensor's
 making a result tensor, so it suits weights that stay and outputs that are read at once. It raises
 if `out` overlaps a tensor's elements, and a call that raises leaves `out` as it was.
 
-The operation names are shared with Jess's `@jess/tensor`, whose GPU `chain` spells its steps `add`,
-`sub`, `mul`, `scale`, `relu`, `silu`, `sigmoid`, `tanh` and `gelu`: an operation both have has one
-name and one meaning. This module has all nine, and its `gelu` is the tanh approximation, as Jess's is.
-
 ### Elementwise operations
 
 Each works on one element at a time. An operation of two expressions broadcasts a dimension of one
@@ -1171,8 +1169,7 @@ results differ between hosts. The result is within 0.500001 of an f32 ulp of the
 0.5 is the nearest f32 there is: it is that nearest value unless the exact one lies within a few parts
 in 2^29 of the midpoint between two. `gelu`'s bound is against the formula in the table, not against
 the error function it approximates. A NaN gives NaN in all six. Another implementation of the same
-function, `@jess/tensor`'s on a GPU among them, agrees with these to its own error bound and not to
-the bit.
+function, one on a GPU for example, agrees with these to its own error bound and not to the bit.
 
 `div`, `min`, `max`, `clamp`, `abs`, `sqrt`, `rsqrt`, `where`, the six approximations, and `sub` of
 anything but a constant each run as a loop of their own. A chain through one of them does not fuse with the `add`, `mul` and
@@ -1647,8 +1644,6 @@ compute.magnitudes(levels, bins)
   its own.
 - The transform is unnormalized, with `e^(-2πi·k·t/n)`. An impulse is 1 in every bin, a constant
   `c` is `n·c` at bin 0, a cosine on bin `k` is `n/2` there, and alternating signs are `n` at Nyquist.
-  These are the conventions of `@jess/tensor`'s GPU spectrum, which gives the magnitudes alone, so
-  the two agree within that one's bound.
 - There is no window: multiply the samples by one before the transform.
 - The same samples give the same bits on every machine. The transform is worked in f64, its sines
   and cosines are this module's own fixed polynomials, and each output is rounded once to f32. A bin
@@ -1664,8 +1659,8 @@ compute.magnitudes(levels, bins)
 
 ### What is not bound
 
-- **Lowering.** `Program::native_source` and `Program::shader_source` give generated Luau and Jess
-  shader source for a program of one output, from Rust; neither is bound to Luau.
+- **Lowering.** With the `compute-testing` feature, `Program::native_source` and `Program::shader_source`
+  give generated Luau and shader source for a program of one output, from Rust; neither is bound to Luau.
   - The Luau source is a function of the input buffers and an output buffer. For an elementwise
     program over slots of one shape it is one loop. For any other it is a loop for each step,
     each writing its whole value before the next: `matmul`, `matmulEach`, `squaredDistances`,
@@ -1681,9 +1676,9 @@ compute.magnitudes(levels, bins)
   - The shader's exact mode is for elementwise programs over slots of one shape. It has `add`,
     `sub`, `mul` and `relu`, and refuses the others by name.
   - A backend with kernels of its own takes a program as data instead: `Program::steps` gives each
-    step's `Instruction`, whose `name` is the method a script calls and the name `@jess/tensor`
-    gives the same operation, whose `operands` are the earlier steps it reads, and the shape it
-    makes, row-major f32; `Program::roots` gives the step each output is, and
+    step's `Instruction`, whose `name` is the method a script calls, whose `operands` are the
+    earlier steps it reads, and the shape it makes, row-major f32; `Program::roots` gives the step
+    each output is, and
     `Program::signature` the slots' shapes. What such a backend has no kernel for it refuses by
     that name. Nothing promises it the strict bits.
 
