@@ -39,7 +39,7 @@ typedef bool (*db_vector_namecall_fn)(void* context, db_ir_builder* build, const
 typedef uint8_t (*db_userdata_type_fn)(void* context, uint8_t type, const char* member, size_t length);
 typedef uint8_t (*db_userdata_metamethod_type_fn)(void* context, uint8_t lhs, uint8_t rhs, int method);
 typedef bool (*db_userdata_access_fn)(void* context, db_ir_builder* build, uint8_t type, const char* member,
-    size_t length, int result_reg, int source_reg, int pcpos);
+    size_t length, int result_reg, int source_reg, int pcpos, int direct_slot);
 typedef bool (*db_userdata_metamethod_fn)(void* context, db_ir_builder* build, uint8_t lhs, uint8_t rhs,
     int result_reg, uint32_t lhs_op, uint32_t rhs_op, int method, int pcpos);
 typedef bool (*db_userdata_namecall_fn)(void* context, db_ir_builder* build, uint8_t type, const char* member,
@@ -144,10 +144,10 @@ namespace
         return g_hooks->userdata_namecall_type(g_hooks->context, type, member, length);
     }
     bool userdataAccess(CG::IrBuilder& build, uint8_t type, const char* member, size_t length, int resultReg,
-        int sourceReg, int pcpos)
+        int sourceReg, int pcpos, int directAccessSlot)
     {
         return g_hooks->userdata_access(
-            g_hooks->context, wrap(build), type, member, length, resultReg, sourceReg, pcpos);
+            g_hooks->context, wrap(build), type, member, length, resultReg, sourceReg, pcpos, directAccessSlot);
     }
     bool userdataMetamethod(CG::IrBuilder& build, uint8_t lhs, uint8_t rhs, int resultReg, CG::IrOp lhsOp,
         CG::IrOp rhsOp, CG::HostMetamethod method, int pcpos)
@@ -371,8 +371,8 @@ int db_ir_in_terminated_block(db_ir_builder* build)
 
 // The generic path of the NAMECALL at `pcpos` and the CALL after it, emitted into the current
 // block exactly as Luau translates the pair when no hook lowers it: one INVOKE_NAMECALL for a
-// NAMECALLUDATA, as under LuauCodegenUserdataDirect, and otherwise translateInstNamecall's
-// FALLBACK_NAMECALL, then IrBuilder's LOP_CALL case. A userdata namecall hook that lowers a
+// NAMECALLUDATA, and otherwise translateInstNamecall's FALLBACK_NAMECALL, then IrBuilder's LOP_CALL
+// case. A userdata namecall hook that lowers a
 // fast path emits this on its slow path and rejoins: the hook returning true skips both
 // instructions, so the call has to be in the hook's IR or it never happens.
 void db_ir_namecall_call(db_ir_builder* build, uint32_t pcpos)
