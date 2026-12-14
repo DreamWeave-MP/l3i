@@ -279,8 +279,9 @@ and `cargo doc`, which never link; a dependency's own C++ still compiles. A buil
 be linked, and archives an earlier build left in its `out` directory are stale.
 {% end %}
 
-Debug builds carry file and line tables and no other debug information, so a backtrace names its
-lines and a debugger shows no variables. `CARGO_PROFILE_DEV_DEBUG=full` brings them back.
+The Rust side of a debug build carries file and line tables and no other debug information, so a
+backtrace names its lines and a debugger shows no Rust variables. `CARGO_PROFILE_DEV_DEBUG=full` brings
+them back. The C++ keeps full debug information: Cargo tells a build script that it is on, not how much.
 
 ### The C++ suites
 
