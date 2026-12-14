@@ -6,6 +6,7 @@
 namespace Luau
 {
 struct ParseResult;
+class Allocator;
 }
 
 namespace L3i::Surface
@@ -21,8 +22,9 @@ void remapLocations(Luau::ParseResult& result, const SourceMap& map, bool skipUn
 // block that begins past the local's last read, and a lowering's synthetic statements can map
 // past reads that run after them. This moves such a statement's begin back to the earliest read
 // after it in its function, and raises a read's end where one local's reads would go backwards,
-// as Luau asserts they never do. On a tree whose coordinates were not reordered it changes
-// nothing. Call after `remapLocations`, only on a tree that will be compiled.
-void orderLocalReads(Luau::ParseResult& result);
+// as Luau asserts they never do; a call through such a read keeps its own line. On a tree whose
+// coordinates were not reordered it changes nothing. Call after `remapLocations`, only on a tree
+// that will be compiled, with the allocator it was parsed with.
+void orderLocalReads(Luau::ParseResult& result, Luau::Allocator& allocator);
 std::string originalParseMessage(std::string text, Position generatedContext, const SourceMap& map);
 }
