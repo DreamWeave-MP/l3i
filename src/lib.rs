@@ -80,6 +80,8 @@ pub mod call;
 #[cfg(feature = "compute")]
 pub mod compute;
 pub mod convert;
+#[cfg(feature = "crypto")]
+pub mod crypto;
 #[cfg(feature = "data")]
 pub mod data;
 pub mod debug;

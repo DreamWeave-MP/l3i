@@ -278,7 +278,7 @@ impl<'c, T: Userdata> ParamItem<'c> for &'c T {
     fn read_receiver(call: &'c Call<'c>, view: ValueView<'c>) -> Result<Self> {
         use super::VerifiedReceiver;
         let id = std::any::TypeId::of::<T>();
-        // SAFETY: the dispatcher reached this member through T's own tag or metatable, so the
+        // SAFETY: Luau reached this member through a direct callback for T's own tag, so the
         // userdata at slot 1 was created by the matching `push::<T>` with the stated storage,
         // and the raw slot is that userdata; the view keeps it reachable for the call.
         if let Some(raw) = call.raw_arg(1) {

@@ -38,6 +38,7 @@ binder's own C additions are `csrc/extra.cpp`; the shims over the C++-only APIs 
 | `LUAU_ENABLE_ASSERT` | Set when Rust's debug assertions are on | Luau's internal `api_check` assertions in debug builds; a release build with debuginfo keeps the release VM |
 | `-fno-math-errno` | Release only | Lets the compiler lower `sqrt` to one instruction |
 | `-std=c++17`, Cargo's optimisation level | `-O3` in release, no `-march` | The binary stays portable |
+| `-O1` | Debug builds, `-O2` on emscripten | Tests spend much of their time in Luau, and run in two thirds of the time |
 | `-fexceptions -fwasm-exceptions` | emscripten | `cc` adds `-fno-exceptions` for wasm32; Luau needs exceptions in the ABI Rust uses |
 | `-O2` in unoptimised profiles | emscripten | Unoptimised wasm frames take up to ten times the engine's stack, which a page cannot raise |
 | `/EHs` | MSVC targets | Luau raises errors as C++ exceptions out of its `extern "C"` API too |
@@ -87,7 +88,7 @@ lowering hooks are written against it, and the boxed combination is refused at b
 runs both carriers on x86-64 and AArch64 Linux and on macOS, and builds for
 `wasm32-unknown-emscripten` (the boxed carrier, no `jit`) and runs the integration suite under
 Node, goldens included, with every feature emscripten can back (all but `jit`, `process`, `tcp`,
-`dns`, `tls` and `bytes-crypto`), excluding by name only what emscripten cannot do: UDP sockets,
+`dns` and `tls`), excluding by name only what emscripten cannot do: UDP sockets,
 child processes, threads, and the filesystem semantics its Node filesystem lacks (advisory locks,
 permission bits, FIFOs, links and identity, direct writes) (`.github/workflows/carriers.yml`).
 `.cargo/config.toml` hands that target to emscripten's `em++`, `emcc` and `emar`; a test build
@@ -123,7 +124,8 @@ l3i = { version = "3", features = ["jit"] }
 | `bytes` | off | The `dream.bytes` extension (`l3i::bytes`) and `memchr` for its searches |
 | `bytes-codecs` | off | `miniz_oxide`, `lz4_flex`, `ruzstd`, `lzma-rs` and `crc32fast`: `inflate`, `deflate`, LZ4, zstd, LZMA/XZ |
 | `bytes-digests` | off | `crc32fast`, `adler2`, `xxhash-rust`, `md-5`, `sha1`, `sha2`, `blake3`: the checksums and digests |
-| `bytes-crypto` | off | `ring` and `zeroize`: `bytes.random` from the OS CSPRNG, `bytes.hmac`, `bytes.hmacVerify`, `bytes.rsaSign` and `bytes.ecdsaSign` |
+| `bytes-crypto` | off | `aws-lc-rs`, `getrandom` and `zeroize`: `bytes.random` from the OS CSPRNG, `bytes.hmac`, `bytes.hmacVerify`, `bytes.rsaSign` and `bytes.ecdsaSign` |
+| `crypto` | off | The `dream.crypto` extension (`l3i::crypto`), turning on `bytes-crypto`, and `argon2`: authenticated encryption, signatures, key agreement, HKDF and passwords, with keys as handles |
 | `bytes-text` | off | `encoding_rs`: text decoding and encoding for every WHATWG label |
 | `bytes-regex` | off | `regex`: `bytes.regex`, regular expressions over bytes, many ranges of a buffer in one call |
 | `compute` | off | The `dream.compute` extension (`l3i::compute`); pulls in `sha2`, for the hash of a checkpoint |
@@ -136,7 +138,7 @@ l3i = { version = "3", features = ["jit"] }
 | `process` | off | The `dream.process` extension (`l3i::process`); no dependencies |
 | `tcp` | off | The `dream.tcp` extension (`l3i::tcp`) with `mio` (epoll, kqueue, IOCP) and `socket2` (backlog, address reuse, Apple's `SO_NOSIGPIPE`): TCP listeners, streams and a readiness poller |
 | `dns` | off | The `dream.dns` extension (`l3i::dns`) with `idna` (over ICU4X's normalizer) and, on Unix, `libc` for `getaddrinfo`: host name resolution on a bounded worker pool |
-| `tls` | off | The `dream.tls` extension (`l3i::tls`), turning on `tcp`, with `rustls` (ring provider; ring's C and assembly built by cc with clang), `rustls-platform-verifier`, `zeroize` and `idna`: verified TLS client and server sessions |
+| `tls` | off | The `dream.tls` extension (`l3i::tls`), turning on `tcp`, with `rustls` (aws-lc-rs provider; AWS-LC's C and assembly built by cc with clang, and on x86-64 Windows its assembly comes prebuilt, so no NASM is needed), `rustls-platform-verifier`, `zeroize` and `idna`: verified TLS client and server sessions |
 
 The game transport is not a feature: `dream-net` is a normal dependency and the `dream.udp`
 bridge is in every plan. Raw TCP is the optional `tcp` feature.
@@ -150,7 +152,7 @@ or by building silently slow.
 | Side | Requirement | Where it is set |
 |---|---|---|
 | C++ (Luau, `csrc/`) | `clang++`; `build.rs` adds `-flto=thin` itself | `CXX=clang++` (`.cargo/config.toml` `[env]`) |
-| C (libopus under `audio`, BLAKE3's kernels, ring) | `clang`, never the system `cc`, which is GCC on many Linux hosts; `build.rs` holds libopus to the same rule as Luau | `CC=clang` (`.cargo/config.toml` `[env]`) |
+| C (libopus under `audio`, BLAKE3's kernels, AWS-LC) | `clang`, never the system `cc`, which is GCC on many Linux hosts; `build.rs` holds libopus to the same rule as Luau | `CC=clang` (`.cargo/config.toml` `[env]`) |
 | Rust | `-Clinker-plugin-lto -Clinker=clang -Clink-arg=-fuse-ld=lld`, all three checked by `build.rs` | `.cargo/config.toml` `[target.*] rustflags` |
 | Both | clang and rustc on the same LLVM major (`clang++ --version`, `rustc -vV`) | checked by `build.rs` |
 | MSVC targets | `clang-cl` compiles (`CXX_x86_64-pc-windows-msvc`), rustc links with `-Clinker=lld-link` | `.cargo/config.toml` |
@@ -203,7 +205,7 @@ Cargo does not inherit a dependency's configuration, so a crate that depends on 
 CXX = "clang++"
 CXX_x86_64-pc-windows-msvc = "clang-cl"
 CXX_aarch64-pc-windows-msvc = "clang-cl"
-# C (libopus under `audio`, BLAKE3's SIMD kernels, ring under `tls`) goes through the same
+# C (libopus under `audio`, BLAKE3's SIMD kernels, AWS-LC under `tls`) goes through the same
 # compiler: the system `cc` is GCC on many Linux hosts, and l3i is never built with GCC.
 CC = "clang"
 CC_x86_64-pc-windows-msvc = "clang-cl"
@@ -247,20 +249,40 @@ cross-language LTO, so one file's tests run with `cargo test <file>::`. The clea
 Two things keep that loop short. On Linux, `build.rs` gives the link a ThinLTO cache under the
 profile's target directory, capped at 2 GB, so a link only recompiles the modules an edit changed:
 a one-file change to a test relinks in about 4 seconds instead of about 24. `scripts/quick.sh`
-goes further, dropping LTO altogether in its own `target/quick`, at about a second:
+goes further, dropping LTO altogether in its own `target/quick`:
 
 ```sh
 scripts/quick.sh test --all-features --test integration data::
 ```
 
-That build is not the verified toolchain. Use it to iterate; run the plain commands before a
-commit, and add `--release` where a change touches what LLVM optimizes, since a debug run never
-exercises it. `dream.data`'s loops are the clearest case: their tests only mean something optimized.
+Install [ccache](https://ccache.dev) and `quick.sh` compiles C++ through it: a change to one file of
+`csrc/` compiles that file instead of all of Luau, and a second worktree or a cleaned target compiles
+almost none of it.
+
+That build is not the verified toolchain. Use it to iterate, and add `--release` where a change
+touches what LLVM optimizes, since a debug run never exercises it. `dream.data`'s loops are the
+clearest case: their tests only mean something optimized.
+
+`scripts/gate.sh` runs every check a commit needs: formatting, both Clippy runs, the minimum Rust
+version, the documentation and the tests. It stops at the first failure and keeps each step's log in
+`target/gate`. Its tests run without LTO. After a change to `build.rs`, the toolchain or the FFI,
+`scripts/gate.sh --verified` runs them as CI does.
+
+{% callout(kind="note", title="Limit the jobs of a plain test build") %}
+A plain `cargo test --all-features` links several binaries at once, each a whole ThinLTO run. Together
+they can take more than 7 GB of memory. `-j 4` keeps it in bounds, and `quick.sh` avoids it.
+{% end %}
 
 {% callout(kind="note", title="Clippy runs the build script") %}
 `cargo clippy` compiles Luau, so it needs the same clang and lld as a build; CI's daily quality
-job sets them up before running it.
+job sets them up before running it. `L3I_CHECK_ONLY=1` skips L3i's C++ and libopus for Clippy, `cargo check`
+and `cargo doc`, which never link; a dependency's own C++ still compiles. A build made with it cannot
+be linked, and archives an earlier build left in its `out` directory are stale.
 {% end %}
+
+The Rust side of a debug build carries file and line tables and no other debug information, so a
+backtrace names its lines and a debugger shows no Rust variables. `CARGO_PROFILE_DEV_DEBUG=full` brings
+them back. The C++ keeps full debug information: Cargo tells a build script that it is on, not how much.
 
 ### The C++ suites
 

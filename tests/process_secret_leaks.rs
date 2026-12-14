@@ -1,9 +1,7 @@
 //! What a secret given to a real Git leaves behind when Git's credential helper never answers:
-//! nothing. One test, in a test binary of its own, because it counts this process's descriptors
+//! nothing. One test, in a child process of its own, because it counts its process's descriptors
 //! exactly and looks for one particular descendant, and nothing else may be starting children
 //! meanwhile.
-
-#![cfg(target_os = "linux")]
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -12,6 +10,8 @@ use std::time::{Duration, Instant};
 use l3i::Runtime;
 use l3i::extension::{RuntimePlan, RuntimePolicy};
 use l3i::process::{ProcessExtension, SPAWN_CAPABILITY};
+
+use crate::passed_in_a_child_process;
 
 /// The sleep the helper runs, so that it can be found and told from any other.
 const HELPER: &str = "47.1173";
@@ -69,6 +69,11 @@ Arguments = { '-c', 'credential.helper=', '-c', 'credential.helper=!f() { sleep 
 
 #[test]
 fn a_git_whose_helper_hangs_is_stopped_and_leaves_no_process_and_no_descriptor() {
+    if passed_in_a_child_process(
+        "process_secret_leaks::a_git_whose_helper_hangs_is_stopped_and_leaves_no_process_and_no_descriptor",
+    ) {
+        return;
+    }
     let git = std::process::Command::new("git")
         .arg("--version")
         .stdout(std::process::Stdio::null())

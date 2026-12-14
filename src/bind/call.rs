@@ -10,9 +10,8 @@ use crate::value::Function;
 pub struct Call<'c> {
     stack: Stack<'c>,
     initial_top: c_int,
-    /// What a dispatcher established about the receiver at slot 1 (Luau's direct callback for
-    /// a tag, a metatable's own `__namecall`/`__index`): the `&T` receiver parameter then
-    /// skips its type check.
+    /// What Luau established about the receiver at slot 1 by calling a direct callback for its
+    /// tag: the `&T` receiver parameter then skips its type check.
     receiver: Option<VerifiedReceiver>,
     /// The first argument slot (`L->base`), read once on entry; argument reads go through it
     /// directly. Valid for the arguments only, and only until something grows the stack, which

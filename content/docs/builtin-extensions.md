@@ -49,7 +49,7 @@ crate and compiled with clang, so a build of l3i compiles that C too (l3i needs 
 - The transport clock is the plan's: `update()` reads a monotonic clock started with the bridge, or the clock the host gave `RuntimePlanBuilder::network_clock`, so a script cannot spoof time and a simulation can drive it.
 - The server private key never reaches Luau. A host may still hand scripts a `udp::Server` handle, or Luau may create one with `udp.server{}`; both `udp.server{}` and `udp.client{}` require the `network.transport` capability (`udp::TRANSPORT_CAPABILITY`). A Luau-created server keeps its generated key in native userdata and mints client tokens with `server:connectToken(clientId, expiresInSeconds?, timeoutSeconds?)`.
 - A connect token admits one session and one connection attempt: once a session is established with it, the server refuses it again, from any address, even after the session ends. Mint a fresh token for every attempt. A refused token is never answered, so the client reports `connectFailed` with the reason `"timeout"`. A Luau-created server's key is generated with it and never outlives it, so it accepts a token in the second it started: dream-net's restart floor, which guards servers whose key survives a restart, is set to its one-second minimum there. A host-created server keeps whatever floor the host built it with.
-- The protocol is NETCODE 1.03 (dream-net 2.1): peers on dream-net 2.0 or 1.x speak NETCODE 1.02 and never connect to it. Upgrade servers and clients together.
+- The protocol is NETCODE 1.03 (dream-net 2.1 and later): peers on dream-net 2.0 or 1.x speak NETCODE 1.02 and never connect to it. Upgrade servers and clients together.
 - Nothing calls into Luau from inside dream-net; the host drives one network phase per frame.
 
 ### The module
@@ -58,7 +58,7 @@ crate and compiled with clang, so a build of l3i compiles that C too (l3i needs 
 |---|---|
 | `schema(options)` | `(options: { version: number, maxMessagesPerPacket: number?, channels: { { [string]: any } }, events: { { [string]: any } } }) -> dream_udp_Schema` |
 | `client(options)` | `(options: { schema: dream_udp_Schema, bind: string? }) -> dream_udp_Client`, bound at install because it depends on the capability |
-| `server(options)` | `(options: { schema: dream_udp_Schema, address: string, protocolId: Bits64, maxClients: number? }) -> dream_udp_Server`, bound at install because it depends on the capability |
+| `server(options)` | `(options: { schema: dream_udp_Schema, address: string, bind: string?, protocolId: Bits64, maxClients: number? }) -> dream_udp_Server`, bound at install because it depends on the capability |
 | `CONNECT_TOKEN_BYTES`, `MAX_EVENT_PAYLOAD`, `MAX_CHANNELS` | Folded numbers: 2048, dream-net's payload limit, 64 |
 
 `udp.schema{}` is a strict option table. A channel is `{ name, delivery, capacity?, overflow?,
@@ -88,19 +88,32 @@ assert(schema:maxPayload(schema:eventId("Move")) == 12)
 ### Schema, client, server
 
 Creating the server and minting client tokens are ordinary Luau operations. The only authority
-required is the host-granted `network.transport` capability; token bytes are safe to distribute to
-clients, while the signing key remains private to the server userdata:
+required is the host-granted `network.transport` capability. The signing key stays private to the
+server userdata.
+
+**A connect token is a secret.** It holds the session's encryption keys, so whoever reads one can read
+and forge that player's traffic, or connect in their place. Send each token only to the player it was
+made for, over an encrypted and authenticated connection such as [`dream.tls`](#dream-tls). Never log,
+store or broadcast one. A token is for connecting at once: it lives 60 seconds unless
+`connectToken` is told otherwise, and 300 at most. Limit how often an account can ask for one too. The
+server remembers each token until it expires, and refuses new ones while it remembers 2048. Only a
+token whose attempt ran out without connecting makes room sooner.
 
 ```luau
 local bits64 = require("@dream/bits64")
 local server = udp.server{
     schema = schema,
-    address = "127.0.0.1:0", -- the bound and advertised address
+    address = "127.0.0.1:0", -- what clients connect to; 0 takes a free port
     protocolId = bits64.fromHex("0000000012345678"),
     maxClients = 4,
 }
-local token = server:connectToken(bits64.fromNumber(1)) -- buffer; expires after 300 seconds by default
+local token = server:connectToken(bits64.fromNumber(1)) -- buffer; expires after 60 seconds by default
 ```
+
+The server listens on `address` and nowhere else, so the one above is reachable from this machine
+alone. Set `bind` when clients come through an address the machine doesn't have, such as a
+router's or a cloud provider's public IP: `address` is then the public one and `bind` the
+machine's own. `bind = "0.0.0.0:7777"` listens on every interface. Both must be IPv4 or both IPv6.
 
 `dream_udp_Schema` is untagged: getters `version`, `fingerprint` (32 hex digits), `eventCount`,
 `channelCount`; methods `eventId(name)`, `channelId(name)` (`number?`), `eventName(id)`,
@@ -133,6 +146,11 @@ nil before statistics exist). The server adds `broadcast`, `broadcastExcept(peer
 return the number of peers refused), `disconnect(peer)`, `disconnectAll()`, `peers()`,
 `clientId(peer)`, `clientAddress(peer)`, `peerRtt(peer)` and the other per-peer statistics,
 `counters(peer)`, `memoryUsage()`, and the getters `numConnected`, `maxClients`, `address`.
+
+Both have `close()` and the getter `closed`. Closing tells the peers and frees the socket at once,
+where dropping the handle leaves that to the collector. Afterwards `status` is `closed`, `connected` is
+false, the statistics are nil and everything else raises. A runtime's scripts may have 64 servers and
+clients open together, or what the host sets with `RuntimePlanBuilder::max_udp_sockets`.
 
 ```luau
 local buf = buffer.create(64)
@@ -723,18 +741,17 @@ local signature = bytes.rsaSign(header .. '.' .. claims, privateKeyPem, 'sha256'
 each fixed-width and big-endian, which is the form JSON Web Tokens put in a token: `sha256` signs
 under a P-256 key (ES256, 64 bytes) and `sha384` under a P-384 key (ES384, 96 bytes). The key is
 PKCS#8 (`BEGIN PRIVATE KEY`) or SEC1 (`BEGIN EC PRIVATE KEY`, the form OpenSSL writes and most
-API consoles hand out), as PEM text or DER bytes, and must carry its public point, as both forms
-do when a tool generates them. ECDSA is randomized: every call makes a different signature, and
-every one of them verifies, so compare signatures by verifying them, never by their bytes. A key
+API consoles hand out), as PEM text or DER bytes. ECDSA is randomized: every call makes a
+different signature, and every one of them verifies, so compare signatures by verifying them, never by their bytes. A key
 on the other curve, an RSA key, or anything else is refused the way `rsaSign` refuses one.
 
 ```lua
 local signature = bytes.ecdsaSign(header .. '.' .. claims, ecPrivateKeyPem, 'sha256')
 ```
 
-All of it is ring, the provider `tls` already builds. There are no ciphers, no key generation
-and no key storage here, on purpose: a key arrives as bytes the caller already holds, and leaves
-with the call.
+Signing and HMAC are AWS-LC, the library `tls` already builds. A key arrives here as bytes the
+caller already holds, and leaves with the call. Encryption, key generation and checking signatures are in
+[`@dream/crypto`](#dream-crypto), which keeps keys as handles.
 
 ### Text (`bytes-text`)
 
@@ -3261,17 +3278,305 @@ wherever the OS sends them (the configured resolvers, hosts file, VPN), so a scr
 resolve can make the machine ask its resolvers about names of its choosing. This is not
 DNS-over-HTTPS and no public resolver is ever substituted.
 
+## dream.crypto
+
+Feature `crypto` (which turns on `bytes-crypto`); module `@dream/crypto`,
+`l3i::crypto::CryptoExtension`. Authenticated encryption, signatures, key agreement, key derivation
+and passwords, through AWS-LC, the library `tls` links, and the `argon2` crate. It needs no capability, because it
+reaches nothing outside the runtime.
+
+```lua
+local crypto = require('@dream/crypto')
+
+-- Encrypt a save file, bound to the slot it belongs to.
+local key = crypto.generateKey('aes-256-gcm')
+local sealed = key:seal(save, 'slot 3')
+local opened = key:open(sealed, 'slot 3')
+if not opened then
+    error('the save is damaged, or is not from this slot')
+end
+
+-- Sign a release, and check it with the public half alone.
+local signing = crypto.generateSigningKey('ml-dsa-87')
+local signature = signing:sign(archive)
+local published = signing:publicKey():export()
+assert(crypto.importVerifyingKey('ml-dsa-87', published):verify(archive, signature))
+```
+
+### Rules every function keeps
+
+- **A key is a handle, tied to one algorithm.** `tostring`, errors and properties never show its
+  bytes. They leave through `exportSecret` only, and the handle's copy is wiped when it is
+  collected, or at once by `handle:destroy()`. Using a destroyed handle raises. Luau can't wipe a string, so read a stored key into a `buffer` and `buffer.fill` it
+  after the import.
+- **Failure gives no reason.** `open` returns `nil` and `verify` returns `false`, whatever was
+  wrong. Telling a caller which part failed has broken real protocols.
+- **A mistake raises.** An unknown algorithm, a key of the wrong kind or size and a nonce of the
+  wrong length are bugs in the script, not answers.
+- **Handles are bounded.** A runtime holds at most 4096 live ones, or what the host sets with
+  `CryptoExtension::max_keys`, since their memory is outside the VM's limit. Every key, public key and
+  shared secret counts. A server that agrees on a key with each client uses about five handles per
+  client until it destroys those it is done with, so raise the maximum to fit, and `destroy` them
+  instead of waiting for the collector.
+
+### Which algorithms, and why
+
+| Use | Offered |
+|---|---|
+| Encryption | `aes-256-gcm`, `chacha20-poly1305` |
+| New signing keys | `ml-dsa-87`, `ecdsa-p384`, `rsa-3072`, `rsa-4096` |
+| Importing a signing key | `ml-dsa-87`, `ecdsa-p384`, `rsa-pss-sha384` (3072 bits or more) |
+| Agreeing on a key | `mlkem1024-p384`, ML-KEM-1024 and P-384 together |
+| Checking signatures | All of those, `ml-dsa-65`, `ml-dsa-44`, `ecdsa-p384-der`, `ecdsa-p256`, `ecdsa-p256-der`, `ed25519`, and `rsa-pss-` or `rsa-pkcs1-` with `sha256`, `sha384` or `sha512` (2048 bits or more) |
+
+In December 2026 several security agencies warned of progress against widely used public-key
+cryptography, without naming an algorithm. New keys therefore use ML-DSA, which is post-quantum, or
+the larger classical sizes. Ed25519 and P-256 are for checking what other systems already sign.
+TLS follows the same policy ([`dream.tls`](#dream-tls)).
+
+Choose `ml-dsa-87` when both sides are yours and a signature may be 4627 bytes. Choose `ecdsa-p384`
+(96 bytes) when size matters or the other side has no ML-DSA.
+
+### Encryption
+
+| Method | Meaning |
+|---|---|
+| `generateKey(algorithm)` | A new random key |
+| `importKey(algorithm, secret)` | The key whose 32 bytes are `secret`: random or derived, never a password |
+| `key:seal(plaintext, associatedData?)` | The 12-byte nonce, the ciphertext, the 16-byte tag |
+| `key:open(sealed, associatedData?)` | The plaintext, or `nil` |
+| `key:sealWithNonce(nonce, plaintext, associatedData?)` | The ciphertext and tag, for a protocol that fixes the nonce |
+| `key:openWithNonce(nonce, sealed, associatedData?)` | The plaintext, or `nil` |
+| `key:exportSecret()` | The 32 bytes, for the host to store |
+| `key:destroy()` | Wipes the key now. Every handle in this module has it |
+
+`associatedData` is checked but not encrypted or included. Put in it whatever the message must stay
+attached to, such as a slot, a user or a sequence number. Encryption alone doesn't stop someone from
+sending an old message again: number the messages and check the numbers.
+
+`seal` picks a random nonce for every message. Random nonces may repeat once a key has sealed about
+2^32 messages, and a repeat breaks the key, so a handle refuses to seal more than that. The count is
+the handle's own. If several handles or machines share a key, divide the limit between them. With
+`sealWithNonce` the script is responsible: two messages under one key and nonce reveal both and let
+anyone forge more.
+
+### Signatures
+
+| Method | Meaning |
+|---|---|
+| `generateSigningKey(algorithm)` | A new key pair. An RSA one can take a few seconds and blocks the thread |
+| `importSigningKey(algorithm, privateKey)` | An unencrypted private key in PEM or DER: PKCS#8, SEC1 for `ecdsa-p384`, PKCS#1 for RSA |
+| `signing:sign(data)` | The signature. It differs on every call |
+| `signing:publicKey()` | The verifying key |
+| `signing:exportSecret()` | The private key as PKCS#8 DER. An ML-DSA key imported without its seed can't be exported |
+| `importVerifyingKey(algorithm, publicKey)` | A `PUBLIC KEY` in PEM or DER, or the algorithm's raw bytes |
+| `verifying:verify(data, signature)` | `true` or `false` |
+| `verifying:export()` | The public key as DER |
+
+`ecdsa-p384` and `ecdsa-p256` signatures are `r` then `s` at a fixed width, as JSON Web Tokens have
+them. The `-der` names read the ASN.1 form OpenSSL and X.509 use. New RSA signatures are PSS with
+SHA-384.
+
+[`@dream/bytes`](#dream-bytes) is the exception to the policy above, on purpose: `rsaSign` takes RSA
+keys of 2048 bits, `ecdsaSign` takes P-256 and `hmac` offers SHA-1, because services already require
+them (RS256 and ES256 tokens, older webhooks). They also take the private key as bytes on every call,
+with no handle to wipe. Use them only where the other side leaves no choice.
+
+The algorithm comes from the script and never from the message. A token that names its own algorithm
+must be checked against the one you expect.
+
+### Agreeing on a key
+
+Two sides that share nothing can agree on a secret over a connection others can read. One has a key
+pair. The other makes a message from its public half, and both then hold the same secret:
+
+```lua
+-- The server has a signing key, `identity`, whose public half every client was given as `known`.
+local mine = crypto.generateAgreementKey('mlkem1024-p384')
+local offer = mine:publicKey():export()
+-- `nonce` is 32 random bytes the client made for this conversation and sent first.
+local signature = identity:sign('chat v1 offer' .. nonce .. buffer.tostring(offer))
+
+-- The client checks that the offer is the server's, for this purpose and this conversation.
+if not known:verify('chat v1 offer' .. nonce .. buffer.tostring(offer), signature) then
+    error('this is not the server')
+end
+local message, secret = crypto.encapsulate(crypto.importAgreementPublicKey('mlkem1024-p384', offer))
+local toServer = secret:deriveKey('aes-256-gcm', 'chat v1 client to server')
+local toClient = secret:deriveKey('aes-256-gcm', 'chat v1 server to client')
+
+-- The server turns the message into the same secret, and so the same keys.
+local shared = mine:decapsulate(message)
+if not shared then
+    error('malformed message')
+end
+local fromClient = shared:deriveKey('aes-256-gcm', 'chat v1 client to server')
+```
+
+| Method | Meaning |
+|---|---|
+| `generateAgreementKey(algorithm)` | A new key pair |
+| `mine:publicKey()` | The public half |
+| `public:export()` | Its 1665 bytes, to send |
+| `importAgreementPublicKey(algorithm, publicKey)` | The peer's public half. Raises when it is unusable |
+| `encapsulate(public)` | A new 1665-byte message for the key's holder, and the shared secret |
+| `mine:decapsulate(message)` | The shared secret, or `nil` when the message is malformed |
+| `secret:deriveKey(algorithm, info)` | The key for the purpose `info` names. Use one per purpose and per direction. It also depends on the algorithm, the public key and the message |
+| `mine:exportSecret()` | The private key's 3216 bytes, for the host to store |
+| `importAgreementKey(algorithm, secret)` | The private key from those bytes |
+
+Two things it does not do:
+
+- **It doesn't say who the peer is.** Someone in the middle can agree with each side and read
+  everything. Check a signature over the public key, as above, or get the key some way you trust.
+  Sign a purpose and the client's nonce with it. Without the nonce an old offer can be used again, and
+  without the purpose a signature made for something else could pass as an offer.
+- **It doesn't report an altered message.** `decapsulate` usually gives a different secret instead of
+  `nil`, and the failure shows when the first sealed message doesn't open.
+
+Make a new key pair for each conversation and drop it afterwards. Then a key stolen later opens
+nothing already sent. Where both sides are online, [`dream.tls`](#dream-tls) does all of this.
+
+The secret is safe while either ML-KEM-1024 or P-384 is, so it holds against a quantum computer and
+against a flaw found in ML-KEM. The combination is MLKEM1024-P384 from
+[draft-irtf-cfrg-concrete-hybrid-kems-04](https://datatracker.ietf.org/doc/draft-irtf-cfrg-concrete-hybrid-kems/04/).
+That is a draft, and a later version may change the bytes. If one does, it gets another algorithm
+name here, and this one keeps its meaning. The draft stores a private key as a 32-byte seed, which
+AWS-LC's Rust interface can't read, so `exportSecret` gives the two private keys one after the other:
+ML-KEM's 3168 bytes, then P-384's 48. Public keys, messages and secrets are the draft's.
+
+The draft allows that form only for keys that are never exported, because keys put together by hand
+can share a secret under different public keys. `deriveKey` closes that: the bytes it gives are HKDF
+with SHA-384, no salt, and as `info` the algorithm's name, a zero byte, SHA-384 of the public key
+followed by the message, then your `info`. Another program needs the same to derive the same keys.
+
+### Deriving keys
+
+`hkdf(secret, { algorithm, info, salt?, hash? })` derives a key from a secret you already have
+(RFC 5869).
+`info` says what the key is for. The same secret gives an unrelated key for every `info`, so use one
+per purpose and per direction. `hash` is `sha384` unless you choose `sha256` or `sha512` to match
+another system. The secret must already be hard to guess, and at least 16 bytes: for a password, use
+`passwordKey`. This is plain HKDF, so the algorithm doesn't change the bytes. If one secret makes keys
+for both ciphers, name the cipher in `info`.
+
+```lua
+local toServer = crypto.hkdf(secret, { algorithm = 'aes-256-gcm', info = 'chat v1 client to server', salt = salt })
+local toClient = crypto.hkdf(secret, { algorithm = 'aes-256-gcm', info = 'chat v1 server to client', salt = salt })
+```
+
+### Passwords
+
+```lua
+-- Keep the string, never the password.
+local stored = crypto.hashPassword(password)
+if crypto.verifyPassword(attempt, stored) then
+    if crypto.needsRehash(stored) then
+        stored = crypto.hashPassword(attempt)
+    end
+    signIn()
+end
+
+-- A file only its password opens. The salt is not secret: store it with the file.
+local salt = require('@dream/bytes').random(16)
+local key = crypto.passwordKey(password, salt, { algorithm = 'aes-256-gcm' })
+local sealed = key:seal(save)
+```
+
+| Function | Returns |
+|---|---|
+| `hashPassword(password, options?)` | A `$argon2id$...` string holding a random salt, the cost and the hash |
+| `verifyPassword(password, hash)` | `true` or `false`. It reads any Argon2id version 19 hash, and raises for anything else |
+| `needsRehash(hash, options?)` | Whether `hash` is cheaper to guess than a new one made with `options` would be |
+| `passwordKey(password, salt, options)` | The key for `options.algorithm`. The same password, salt and cost always give the same key |
+
+Each is Argon2id (RFC 9106), which is slow and takes a lot of memory so that guessing passwords is
+too. The options set that cost:
+
+| Option | Default | Least |
+|---|---:|---:|
+| `memoryKiB` | 65536 (64 MiB) | 19456 |
+| `passes` | 3 | 2 |
+| `lanes` | 4 | 1 |
+
+Store `passwordKey`'s options next to the salt, since a later version may change the defaults.
+
+What a password key seals starts with 32 more bytes, a commitment to that key. `open` checks them
+first, so a file opens under one password and no other, whoever made the file. A password key
+therefore has no `sealWithNonce`, `openWithNonce` or `exportSecret`: derive it again when you need it.
+
+`verifyPassword` accepts hashes of any cost, so old ones keep working. `needsRehash` finds the cheap
+ones while you still have the password.
+
+A call blocks its thread, and the runtime's execution time limit can't interrupt it. Where a pause
+matters, hash in a runtime on another thread. The memory is native, outside the VM's limit, so the host bounds it: `CryptoExtension::max_password_memory`
+(default 256 MiB), or the runtime's memory limit when that is smaller. One call may fill that much
+memory 16 times. A stored hash names its own cost and may be hostile, so the same limits apply to it,
+before anything is allocated. The limits are per call: a host running several runtimes at once
+should expect that much memory and time for each. A runtime limited to less than 64 MiB has to pass a smaller
+`memoryKiB`.
+
+### Cost
+
+Measured from Luau on an i7-10870H, one thread:
+
+| | `seal` | `open` |
+|---|---:|---:|
+| `aes-256-gcm`, 64 B | 0.32 µs | 0.27 µs |
+| `chacha20-poly1305`, 64 B | 0.36 µs | 0.32 µs |
+| `aes-256-gcm`, 1 MiB | 489 µs | 646 µs |
+| `chacha20-poly1305`, 1 MiB | 654 µs | 751 µs |
+
+| | Generate | `sign` | `verify` |
+|---|---:|---:|---:|
+| `ml-dsa-87` | 61 µs | 126 µs | 58 µs |
+| `ecdsa-p384` | 43 µs | 74 µs | 164 µs |
+| `rsa-3072` | varies, up to seconds | 1346 µs | 28 µs |
+
+| `mlkem1024-p384` | Time |
+|---|---:|
+| `generateAgreementKey` | 79 µs |
+| `encapsulate` | 236 µs |
+| `decapsulate` | 177 µs |
+| `deriveKey` | 2.6 µs |
+
+| One password | Time |
+|---|---:|
+| The least a new hash may cost | 18 ms |
+| The default cost | 113 ms |
+| The most the default limits allow | 2.2 s |
+
+### Not here
+
+Key storage is the host's. There is no unauthenticated encryption, no ECB or CBC, no raw curve
+or ML-KEM operation and no way to choose the random source. Encryption, signatures and HKDF are tested against
+Project Wycheproof's vectors and OpenSSL's output, Argon2id against RFC 9106's vector and OpenSSL's
+output, and key agreement against the draft's vectors.
+
 ## dream.tls
 
 Feature `tls` (which turns on `tcp`); module `@dream/tls`, `l3i::tls::TlsExtension`, which
 requires `dream.tcp` in the plan. Verified TLS 1.3 and 1.2 sessions over `@dream/tcp`
-streams, client and server, driven by nonblocking calls; rustls 0.23 with the ring provider.
+streams, client and server, driven by nonblocking calls; rustls 0.23 with the aws-lc-rs provider.
 TLS authenticates and encrypts; HTTP and every other protocol stay in Luau.
 
-Key exchange is P-384 only, client and server, in TLS 1.3 and 1.2. X25519 and P-256 are left
-out since the December 2026 advisories on classical cryptanalysis, so a peer without P-384 cannot
-connect: a client sees `"tlsAlert"`, a server `"tlsIncompatible"`. ring has no post-quantum key
-exchange; moving to one is the next step.
+Key exchange is post-quantum wherever the peer allows it. Client and server offer three groups,
+most preferred first:
+
+| Group | Where |
+|---|---|
+| X25519 with ML-KEM-768 (`X25519MLKEM768`) | TLS 1.3; the hybrid browsers and common servers offer |
+| P-384 with ML-KEM-1024 (`SecP384r1MLKEM1024`) | TLS 1.3 |
+| P-384 | TLS 1.3 with a peer that has neither hybrid, and TLS 1.2, which has no hybrids |
+
+A hybrid stays secure while either of its halves does, so a recorded session that used one is safe
+from a later quantum computer. One that fell back to P-384 is not. `keyExchangeGroup` says which a
+session agreed (`X25519MLKEM768`, `secp384r1MLKEM1024` or `secp384r1`), and `requireHybrid = true` in a
+configuration refuses peers without a hybrid, and TLS 1.2 with them. Plain X25519 and P-256 are left out since the December 2026 advisories on
+classical cryptanalysis. A peer with none of the three cannot connect: a client sees `"tlsAlert"`,
+a server `"tlsIncompatible"`. A client sends its key share for the first group only, so a TLS 1.3
+server without it costs one more round trip. Certificates are still classical: no public authority
+issues post-quantum ones yet.
 
 ```luau
 local tls = require("@dream/tls")
@@ -3286,8 +3591,8 @@ local count = secure:readInto(buffer.create(65536))  -- 0 only after close_notif
 
 | Member | Does |
 |---|---|
-| `clientConfig(options?)` | Client trust and protocols, built once and shared: `roots` (PEM or DER strings or buffers, or an array of them), `platform` (default `true`), `alpn`, `versions` (`{ "1.2", "1.3" }` by default). `nil, message, kind` for unusable roots (`"invalidCertificate"`) or an unusable platform store (`"trustStoreUnavailable"`) |
-| `serverConfig(options)` | `certChain` (PEM or DER), `privateKey` (PKCS #8, PKCS #1 or SEC1, PEM or DER), `alpn`, `versions`. The key is checked against the leaf certificate (`"keyMismatch"`); malformed input is `"invalidCertificate"` or `"invalidKey"` |
+| `clientConfig(options?)` | Client trust and protocols, built once and shared: `roots` (PEM or DER strings or buffers, or an array of them), `platform` (default `true`), `alpn`, `versions` (`{ "1.2", "1.3" }` by default), `requireHybrid` (default `false`). `nil, message, kind` for unusable roots (`"invalidCertificate"`) or an unusable platform store (`"trustStoreUnavailable"`) |
+| `serverConfig(options)` | `certChain` (PEM or DER), `privateKey` (PKCS #8, PKCS #1 or SEC1, PEM or DER), `alpn`, `versions`, `requireHybrid`. The key is checked against the leaf certificate (`"keyMismatch"`); malformed input is `"invalidCertificate"` or `"invalidKey"` |
 | `client(stream, options)` | Takes a connected, unwatched TCP stream for a client session: `serverName` (required), `config` (default: the platform store, built once per runtime), `alpn`, `bufferLimit`, `handshakeTimeoutMs` |
 | `server(stream, config, options?)` | Takes an accepted, unwatched TCP stream for a server session under `config`: `bufferLimit`, `handshakeTimeoutMs` |
 
@@ -3302,7 +3607,7 @@ local count = secure:readInto(buffer.create(65536))  -- 0 only after close_notif
 | `state`, `handshaking`, `closed` | `"handshaking"`, `"open"`, `"failed"` or `"closed"`; `close()` always leaves it `"closed"` |
 | `failure`, `failureKind` | Why the session failed, if it did, kept after `close` |
 | `wantsRead`, `wantsWrite` | Whether the session needs the peer's bytes, or has ciphertext waiting |
-| `alpn`, `protocolVersion`, `cipherSuite`, `serverName` | The negotiated protocol, `"1.3"` or `"1.2"`, the suite; a client's identity, or the name a client asked a server for (SNI) |
+| `alpn`, `protocolVersion`, `cipherSuite`, `keyExchangeGroup`, `serverName` | The negotiated protocol, `"1.3"` or `"1.2"`, the suite, the group; a client's identity, or the name a client asked a server for (SNI) |
 | `peerAddress`, `localAddress` | As the TCP stream's |
 
 A call that has to finish the handshake first does it, and answers `"wouldBlock"` while it is
@@ -3408,7 +3713,7 @@ script's. Treat the process's memory as holding the key. No message ever contain
 
 Client certificates (mutual TLS) are deferred: servers do not request them and clients do not
 offer them. Also not here: OCSP stapling, certificate pinning, session ticket configuration,
-key logging (deliberately), QUIC, and HTTP. Only the ring provider is built. The platform
+key logging (deliberately), QUIC, and HTTP. Only the aws-lc-rs provider is built. The platform
 verifier's behaviour has been exercised on Linux only.
 
 ### An HTTPS client and server in Luau
@@ -3446,14 +3751,14 @@ about 7 µs. 65 requests blocked on a stalled resolver, watched by one poller th
 
 | TLS 1.3 against TCP | TCP | TLS |
 |---|---:|---:|
-| connect, accept and close a pair (µs) | 42 | 368 (325 for both handshakes, ECDSA P-256, 198 allocations) |
-| a 16-byte round trip (µs) | 6.9 | 10.3 |
+| connect, accept and close a pair (µs) | 42 | 855 (812 for both handshakes, ECDSA P-256, 260 allocations) |
+| a 16-byte round trip (µs) | 6.7 | 9.6 |
 | a read with nothing ready (µs) | 0.4 | 0.4 |
-| throughput at 16 / 64 KiB writes (MiB/s) | 1937 / 3940 | 731 / 1113 |
-| held per connected pair, VM / native bytes | 416 / 176 | 2848 / 13302 open, 2848 / 266 closed |
+| throughput at 16 / 64 KiB writes (MiB/s) | 1992 / 4084 | 738 / 1048 |
+| held per connected pair, VM / native bytes | 416 / 176 | 2848 / 11314 open, 2848 / 266 closed |
 
-`tls.clientConfig` over explicit roots costs 4.3 µs, `tls.serverConfig` 18.8 µs (parsing and
-matching the key), and the platform store 3.7 ms. The throughput gap is cryptography: AES-GCM
+The handshakes agree X25519 with ML-KEM-768. `tls.clientConfig` over explicit roots costs 4.2 µs,
+`tls.serverConfig` 130 µs (parsing and matching the key), and the platform store 2.5 ms. The throughput gap is cryptography: AES-GCM
 on both ends of a single thread, plus rustls's copies and its output buffer per record (about
 two allocations per write, 192 per MiB at 64 KiB writes; a warm read makes none). It is not
 system calls: a read-side staging buffer that cut the `recv` count was measured at no gain and
@@ -3462,12 +3767,13 @@ VM's memory accounting sees it (the VM bytes above); its buffers are native and 
 them at once, so closed handles a script keeps cost almost nothing native.
 
 `dns` adds `idna` and ICU4X's normalizer (28 crates, Unicode-3.0 data, shared with `intl`);
-`tls` adds rustls, ring, rustls-webpki, rustls-platform-verifier with rustls-native-certs and
-openssl-probe (pure Rust, no OpenSSL), zeroize and the same `idna` (69 crates for this target
-with `tls`, against 27 with no features). ring compiles C and assembly through cc with clang.
-A stripped release build of `examples/https_get.rs` is 5.7 MiB against 3.5 MiB for the TCP-only
-`tcp_http_server` and 2.3 MiB for an example with no features (different programs, so only
-indicative).
+`tls` adds rustls, aws-lc-rs, rustls-webpki, rustls-platform-verifier with rustls-native-certs and
+openssl-probe (pure Rust, no OpenSSL), zeroize and the same `idna` (63 crates for this target
+with `tls`, build dependencies included, against 15 with no features). aws-lc-rs compiles AWS-LC's
+C and assembly through cc with clang, which took 21 s of a clean build on four cores. A stripped
+release build of `examples/https_get.rs` is 8.5 MiB against 4.0 MiB for the TCP-only
+`tcp_http_server` (different programs, so only indicative); AWS-LC is about 2.3 MiB more than the
+ring it replaced.
 
 ## dream.audio
 

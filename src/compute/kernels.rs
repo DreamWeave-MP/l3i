@@ -416,17 +416,70 @@ impl<'a> Ready<'a> {
     }
 }
 
+/// The loop that begins with this step, under one set of target features. A method of the step and not of
+/// [`Arch`] because rustc compiles a trait's method where its type is defined: as `Arch`'s, every one of these
+/// thousands of loops was in one codegen unit, and an unoptimized build spent minutes on it alone.
+macro_rules! chain {
+    ($run:ident, $arch:ident $(, $feature:literal)?) => {
+        /// # Safety
+        ///
+        /// [`KernelFn`]'s.
+        $(#[target_feature(enable = $feature)])?
+        unsafe fn $run<S: Start, B: Step, C: Step>(
+            out: *mut Element,
+            n: usize,
+            constants: &Constants,
+            first: *const Element,
+            second: *const Element,
+            rest: *const *const Element,
+        ) -> u32 {
+            let &Constants { start, x: [ax, bx, cx], y: [ay, by, cy], .. } = constants;
+            let mut feeds = Feeds { first, second, rest, taken: 0 };
+            // SAFETY: the caller's: these are the slices the loop was chosen for, in order.
+            unsafe {
+                let start = feeds.next(S::SLICE, start);
+                let (ax, ay) = (feeds.next(Self::SX, ax), feeds.next(Self::SY, ay));
+                let (bx, by) = (feeds.next(B::SX, bx), feeds.next(B::SY, by));
+                let (cx, cy) = (feeds.next(C::SX, cx), feeds.next(C::SY, cy));
+                let steps = std::marker::PhantomData::<(S, Self, B, C)>;
+                sweep::<$arch>(out, n, constants.marks, &Fused { start, x: [ax, bx, cx], y: [ay, by, cy], steps })
+            }
+        }
+    };
+}
 /// One operation of a fused loop, applied to the running value. Zero-sized: every combination of
 /// these is a separately compiled loop.
-trait Step {
+trait Step: Sized {
     /// Which operands this step reads as slices. One it doesn't is a constant, if it reads it at all.
     const SX: bool;
     const SY: bool;
     fn apply<V: Lanes>(acc: V, x: V, y: V) -> V;
+    chain!(run_base, Base);
+    #[cfg(target_arch = "x86_64")]
+    chain!(run_avx2, Avx2, "avx2");
+    #[cfg(target_arch = "x86_64")]
+    chain!(run_fma, Fma, "avx2,fma");
 }
+/// Defines a step. In a debug build, one that other steps follow is defined `in` a module of its own, which is
+/// where rustc compiles the loops that begin with it. An optimized build has far less code to
+/// generate, and units drawn this way cost some of its other kernels a few instructions.
 macro_rules! step {
-    ($name:ident, $sx:literal, $sy:literal, |$acc:ident, $x:ident, $y:ident| $body:expr) => {
+    ($name:ident in $module:ident, $($step:tt)*) => {
+        #[cfg(debug_assertions)]
+        mod $module {
+            pub(super) struct $name;
+        }
+        #[cfg(debug_assertions)]
+        use $module::$name;
+        #[cfg(not(debug_assertions))]
         struct $name;
+        step!(impl $name, $($step)*);
+    };
+    ($name:ident, $($step:tt)*) => {
+        struct $name;
+        step!(impl $name, $($step)*);
+    };
+    (impl $name:ident, $sx:literal, $sy:literal, |$acc:ident, $x:ident, $y:ident| $body:expr) => {
         impl Step for $name {
             const SX: bool = $sx;
             const SY: bool = $sy;
@@ -438,12 +491,12 @@ macro_rules! step {
         }
     };
 }
-step!(Nop, false, false, |acc, x, y| acc);
-step!(AddS, true, false, |acc, x, y| acc.add(x));
-step!(AddV, false, false, |acc, x, y| acc.add(x));
-step!(MulS, true, false, |acc, x, y| acc.mul(x));
-step!(MulV, false, false, |acc, x, y| acc.mul(x));
-step!(Relu, false, false, |acc, x, y| acc.relu());
+step!(Nop in nop, false, false, |acc, x, y| acc);
+step!(AddS in add_s, true, false, |acc, x, y| acc.add(x));
+step!(AddV in add_v, false, false, |acc, x, y| acc.add(x));
+step!(MulS in mul_s, true, false, |acc, x, y| acc.mul(x));
+step!(MulV in mul_v, false, false, |acc, x, y| acc.mul(x));
+step!(Relu in relu, false, false, |acc, x, y| acc.relu());
 // Operations that are a tile by themselves: the running value is the tile's start, and no other step
 // follows. Compiling these into every combination of three steps would multiply the loops by each.
 step!(SubS, true, false, |acc, x, y| acc.each(x, y, |a, x, _| a - x));
@@ -471,13 +524,13 @@ step!(KeepVS, false, true, |acc, x, y| acc.each(x, y, math::keep));
 step!(KeepVV, false, false, |acc, x, y| acc.each(x, y, math::keep));
 // `Numeric::Fast` only: a fused multiply-add, under an instantiation that has the instruction.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-step!(MaSS, true, true, |acc, x, y| acc.mul_add(x, y));
+step!(MaSS in ma_ss, true, true, |acc, x, y| acc.mul_add(x, y));
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-step!(MaSV, true, false, |acc, x, y| acc.mul_add(x, y));
+step!(MaSV in ma_sv, true, false, |acc, x, y| acc.mul_add(x, y));
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-step!(MaVS, false, true, |acc, x, y| acc.mul_add(x, y));
+step!(MaVS in ma_vs, false, true, |acc, x, y| acc.mul_add(x, y));
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-step!(MaVV, false, false, |acc, x, y| acc.mul_add(x, y));
+step!(MaVV in ma_vv, false, false, |acc, x, y| acc.mul_add(x, y));
 
 /// Whether an operand of a loop is a slice.
 trait Start {
@@ -719,17 +772,8 @@ trait Arch {
     type Wide: Lanes;
     type Narrow: Lanes;
     type Pair: Lanes;
-    /// # Safety
-    ///
-    /// [`KernelFn`]'s.
-    unsafe fn run<S: Start, A: Step, B: Step, C: Step>(
-        out: *mut Element,
-        n: usize,
-        constants: &Constants,
-        first: *const Element,
-        second: *const Element,
-        rest: *const *const Element,
-    ) -> u32;
+    /// The loop over `S`, then the steps `A`, `B` and `C`.
+    fn run<S: Start, A: Step, B: Step, C: Step>() -> KernelFn;
     /// # Safety
     ///
     /// [`KernelFn`]'s.
@@ -766,31 +810,14 @@ trait Arch {
 }
 /// Implements [`Arch`] for a set of vectors, under the target features they need.
 macro_rules! arch {
-    ($name:ident, $wide:ty, $narrow:ty, $pair:ty $(, $feature:literal)?) => {
+    ($name:ident, $run:ident, $wide:ty, $narrow:ty, $pair:ty $(, $feature:literal)?) => {
         impl Arch for $name {
             type Wide = $wide;
             type Narrow = $narrow;
             type Pair = $pair;
-            $(#[target_feature(enable = $feature)])?
-            unsafe fn run<S: Start, A: Step, B: Step, C: Step>(
-                out: *mut Element,
-                n: usize,
-                constants: &Constants,
-                first: *const Element,
-                second: *const Element,
-                rest: *const *const Element,
-            ) -> u32 {
-                let &Constants { start, x: [ax, bx, cx], y: [ay, by, cy], .. } = constants;
-                let mut feeds = Feeds { first, second, rest, taken: 0 };
-                // SAFETY: the caller's: these are the slices the loop was chosen for, in order.
-                unsafe {
-                    let start = feeds.next(S::SLICE, start);
-                    let (ax, ay) = (feeds.next(A::SX, ax), feeds.next(A::SY, ay));
-                    let (bx, by) = (feeds.next(B::SX, bx), feeds.next(B::SY, by));
-                    let (cx, cy) = (feeds.next(C::SX, cx), feeds.next(C::SY, cy));
-                    let steps = std::marker::PhantomData::<(S, A, B, C)>;
-                    sweep::<Self>(out, n, constants.marks, &Fused { start, x: [ax, bx, cx], y: [ay, by, cy], steps })
-                }
+            #[inline(always)]
+            fn run<S: Start, A: Step, B: Step, C: Step>() -> KernelFn {
+                A::$run::<S, B, C>
             }
             $(#[target_feature(enable = $feature)])?
             unsafe fn horner<S: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
@@ -869,19 +896,19 @@ macro_rules! arch {
 /// What every host of this architecture has.
 struct Base;
 #[cfg(target_arch = "x86_64")]
-arch!(Base, lanes::x86::Four, lanes::x86::Four, lanes::x86::Two);
+arch!(Base, run_base, lanes::x86::Four, lanes::x86::Four, lanes::x86::Two);
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-arch!(Base, lanes::arm::Four, lanes::arm::Four, lanes::arm::Two);
+arch!(Base, run_base, lanes::arm::Four, lanes::arm::Four, lanes::arm::Two);
 #[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", target_endian = "little"))))]
-arch!(Base, lanes::Array<4>, lanes::Array<4>, lanes::Array<2>);
+arch!(Base, run_base, lanes::Array<4>, lanes::Array<4>, lanes::Array<2>);
 #[cfg(target_arch = "x86_64")]
 struct Avx2;
 #[cfg(target_arch = "x86_64")]
-arch!(Avx2, lanes::x86::Eight, lanes::x86::Four, lanes::x86::Two, "avx2");
+arch!(Avx2, run_avx2, lanes::x86::Eight, lanes::x86::Four, lanes::x86::Two, "avx2");
 #[cfg(target_arch = "x86_64")]
 struct Fma;
 #[cfg(target_arch = "x86_64")]
-arch!(Fma, lanes::x86::EightFused, lanes::x86::FourFused, lanes::x86::TwoFused, "avx2,fma");
+arch!(Fma, run_fma, lanes::x86::EightFused, lanes::x86::FourFused, lanes::x86::TwoFused, "avx2,fma");
 
 /// What loop a step needs, once a run's bindings say which operands are slices.
 #[derive(Clone, Copy)]
@@ -976,7 +1003,7 @@ macro_rules! with_step {
 /// any other tile. `Numeric::Fast` tiles use it too: none of these has a multiplication to fuse.
 fn select_alone<R: Arch>(start: bool, form: Form) -> Option<KernelFn> {
     fn of<R: Arch, T: Step>(start: bool) -> KernelFn {
-        if start { R::run::<FromSlice, T, Nop, Nop> } else { R::run::<FromValue, T, Nop, Nop> }
+        if start { R::run::<FromSlice, T, Nop, Nop>() } else { R::run::<FromValue, T, Nop, Nop>() }
     }
     Some(match (form.op, form.x, form.y) {
         (Op::Pair(Pair::Sub), true, _) => of::<R, SubS>(start),
@@ -1108,17 +1135,17 @@ fn select_products_fused<R: Arch>(a: (bool, bool), b: (bool, bool), third: Form,
 /// Chooses the compiled loop for a strict tile: up to three steps.
 fn select_strict<R: Arch>(start: bool, f: [Form; TILE_STEPS]) -> KernelFn {
     fn third<R: Arch, S: Start, A: Step, B: Step>(f: [Form; TILE_STEPS]) -> KernelFn {
-        with_step!(f[2], C => R::run::<S, A, B, C>, plain)
+        with_step!(f[2], C => R::run::<S, A, B, C>(), plain)
     }
     fn second<R: Arch, S: Start, A: Step>(f: [Form; TILE_STEPS]) -> KernelFn {
         if f[1].op == Op::None {
-            return R::run::<S, A, Nop, Nop>;
+            return R::run::<S, A, Nop, Nop>();
         }
         with_step!(f[1], B => third::<R, S, A, B>(f), plain)
     }
     fn first<R: Arch, S: Start>(f: [Form; TILE_STEPS]) -> KernelFn {
         if f[0].op == Op::None {
-            return R::run::<S, Nop, Nop, Nop>;
+            return R::run::<S, Nop, Nop, Nop>();
         }
         with_step!(f[0], A => second::<R, S, A>(f), plain)
     }
@@ -1129,17 +1156,17 @@ fn select_strict<R: Arch>(start: bool, f: [Form; TILE_STEPS]) -> KernelFn {
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 fn select_fast<R: Arch>(start: bool, f: [Form; TILE_STEPS]) -> KernelFn {
     fn third<R: Arch, S: Start, A: Step, B: Step>(f: [Form; TILE_STEPS]) -> KernelFn {
-        with_step!(f[2], C => R::run::<S, A, B, C>, fused)
+        with_step!(f[2], C => R::run::<S, A, B, C>(), fused)
     }
     fn second<R: Arch, S: Start, A: Step>(f: [Form; TILE_STEPS]) -> KernelFn {
         if f[1].op == Op::None {
-            return R::run::<S, A, Nop, Nop>;
+            return R::run::<S, A, Nop, Nop>();
         }
         with_step!(f[1], B => third::<R, S, A, B>(f), fused)
     }
     fn first<R: Arch, S: Start>(f: [Form; TILE_STEPS]) -> KernelFn {
         if f[0].op == Op::None {
-            return R::run::<S, Nop, Nop, Nop>;
+            return R::run::<S, Nop, Nop, Nop>();
         }
         with_step!(f[0], A => second::<R, S, A>(f), fused)
     }

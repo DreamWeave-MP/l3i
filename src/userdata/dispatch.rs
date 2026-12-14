@@ -5,12 +5,15 @@
 //! exception unwind through them, exactly as the C++ thunks did. Messages use `luaL_error`
 //! wording with the caller's location prefix.
 //!
+//! Nothing here may assume that Luau made the call or what the arguments are: these functions are
+//! ordinary Lua values. Members check their own receiver (`Receiver::Unchecked`).
+//!
 //! Bound members are stored in the dispatch tables as `MemberEntry` userdata and run
 //! directly on the dispatcher's stack; a plain function (an unbound method) is `lua_call`ed.
 
 use std::ffi::{CStr, c_int};
 
-use crate::bind::MemberEntry;
+use crate::bind::{MemberEntry, Receiver};
 use crate::diagnostics;
 use crate::raw::ffi;
 use crate::raw::trampoline::AbortOnPanic;
@@ -35,6 +38,7 @@ pub(crate) unsafe extern "C-unwind" fn index(state: *mut ffi::lua_State) -> c_in
     // A bound getter runs through the member entry under this guard (see `direct_method`).
     let _guard = AbortOnPanic::new();
     unsafe {
+        ffi::lua_settop(state, 2);
         ffi::lua_pushvalue(state, 2);
         if ffi::lua_rawget(state, ffi::lua_upvalueindex(1)) == ffi::LUA_TUSERDATA {
             let entry = pop_entry(state);
@@ -45,7 +49,7 @@ pub(crate) unsafe extern "C-unwind" fn index(state: *mut ffi::lua_State) -> c_in
             let mut record: *mut std::ffi::c_void = std::ptr::null_mut();
             let mut base: *const crate::convert::RawValue = std::ptr::null();
             ffi::l3i_direct_enter(state, &mut record, &mut base);
-            return entry.call_recorded(state, 1, record, base);
+            return entry.call_recorded(state, 1, record, base, Receiver::Unchecked);
         }
         // A method function, or nil for a miss: either is the answer.
         1
@@ -72,7 +76,7 @@ pub(crate) unsafe extern "C-unwind" fn namecall(state: *mut ffi::lua_State) -> c
             ffi::lua_rawget(state, ffi::lua_upvalueindex(1))
         };
         match kind {
-            ffi::LUA_TUSERDATA => pop_entry(state).call_recorded(state, top, record, base),
+            ffi::LUA_TUSERDATA => pop_entry(state).call_recorded(state, top, record, base, Receiver::Unchecked),
             ffi::LUA_TFUNCTION => {
                 ffi::lua_insert(state, 1);
                 let _lua_call = crate::runtime::shared::LuaCall::enter(state);
@@ -93,6 +97,8 @@ pub(crate) unsafe extern "C-unwind" fn namecall(state: *mut ffi::lua_State) -> c
 pub(crate) unsafe extern "C-unwind" fn newindex(state: *mut ffi::lua_State) -> c_int {
     let _guard = AbortOnPanic::new();
     unsafe {
+        // The setter below counts on the value being there, as Luau always passes it.
+        ffi::lua_settop(state, 3);
         ffi::lua_pushvalue(state, 2);
         match ffi::lua_rawget(state, ffi::lua_upvalueindex(1)) {
             ffi::LUA_TUSERDATA => {
@@ -102,7 +108,7 @@ pub(crate) unsafe extern "C-unwind" fn newindex(state: *mut ffi::lua_State) -> c
                 let mut record: *mut std::ffi::c_void = std::ptr::null_mut();
                 let mut base: *const crate::convert::RawValue = std::ptr::null();
                 ffi::l3i_direct_enter(state, &mut record, &mut base);
-                entry.call_recorded(state, 2, record, base);
+                entry.call_recorded(state, 2, record, base, Receiver::Unchecked);
                 return 0;
             }
             ffi::LUA_TFUNCTION => {

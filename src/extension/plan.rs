@@ -131,6 +131,7 @@ pub struct RuntimePlanBuilder {
     services: HashMap<TypeId, (&'static str, Rc<dyn Any>)>,
     pinned_tags: BTreeMap<String, RuntimeTag>,
     network_clock: Option<crate::udp::Clock>,
+    max_udp_sockets: u32,
 }
 
 impl Default for RuntimePlanBuilder {
@@ -147,6 +148,7 @@ impl RuntimePlanBuilder {
             services: HashMap::new(),
             pinned_tags: BTreeMap::new(),
             network_clock: None,
+            max_udp_sockets: crate::udp::DEFAULT_MAX_SOCKETS,
         }
     }
 
@@ -175,6 +177,14 @@ impl RuntimePlanBuilder {
         self
     }
 
+    /// At most `max` `@dream/udp` servers and clients open per runtime at once (1 to 4096, default
+    /// 64). Each holds a socket and native memory the VM's memory limit does not see. Those the host
+    /// makes itself do not count.
+    pub fn max_udp_sockets(mut self, max: u32) -> Self {
+        self.max_udp_sockets = max.clamp(1, 4096);
+        self
+    }
+
     pub fn extension(mut self, extension: impl Extension) -> Self {
         self.extensions.push(Box::new(extension));
         self
@@ -187,7 +197,7 @@ impl RuntimePlanBuilder {
 
     /// Runs every `describe`, resolves the plan, and freezes it.
     pub fn finalize(self) -> Result<Rc<RuntimePlan>> {
-        let RuntimePlanBuilder { policy, mut extensions, services, pinned_tags, network_clock } = self;
+        let RuntimePlanBuilder { policy, mut extensions, services, pinned_tags, network_clock, max_udp_sockets } = self;
 
         // The network bridge is runtime infrastructure: every plan carries l3i's own, the id is
         // reserved so nothing can stand in for it, and the policy decides what scripts may do.
@@ -201,7 +211,7 @@ impl RuntimePlanBuilder {
             Some(clock) => crate::udp::UdpExtension::with_clock(clock),
             None => crate::udp::UdpExtension::new(),
         };
-        extensions.insert(0, Box::new(bridge));
+        extensions.insert(0, Box::new(bridge.max_sockets(max_udp_sockets)));
         // So is `@dream/bits64`: the bridge takes and returns `Bits64` values (client and protocol
         // ids), and a script needs the module to make and read one.
         if extensions.iter().any(|extension| extension.id() == crate::bits64::EXTENSION_ID) {
