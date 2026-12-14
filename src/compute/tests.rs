@@ -532,7 +532,7 @@ fn empty_shapes_and_budget_exhaustion_recover() {
         .compile()
         .unwrap();
     let (zero, one) = (tensor(&[], Shape::Matrix(0, 3), &budget), tensor(&[1., 2., 3.], Shape::Matrix(1, 3), &budget));
-    assert_eq!(read(&e.run(&[&zero, &one], &budget).unwrap()), []);
+    assert_eq!(read(&e.run(&[&zero, &one], &budget).unwrap()), [0.0_f32; 0]);
     // Exhaustion fails cleanly, charges nothing further, and recovery succeeds.
     let big = Expr::slot(0, Shape::Matrix(1, 3), domain.clone()).unwrap().compile().unwrap();
     let hog = budget.allocate(52).unwrap();
