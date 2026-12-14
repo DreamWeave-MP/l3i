@@ -9,7 +9,7 @@
 //! loops vectorize without reassociation, and it loses no accuracy to a single ordered sum.
 // `inline(always)` is how a body gets compiled under each instantiation's target features.
 #![allow(clippy::inline_always, clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-use crate::compute::kernels::{ARITHMETIC_NAN, Element, Isa, settled};
+use crate::compute::kernels::{ARITHMETIC_NAN, Element, Isa, settle_each, settled};
 
 /// Independent f64 accumulators per row.
 pub(crate) const LANES: usize = 4;
@@ -296,7 +296,17 @@ fn sum_rows_baseline(rows: &[Element], stride: usize, cols: usize, out: &mut [El
 }
 #[cfg(target_arch = "x86_64")]
 mod x86 {
-    use super::{Element, normalize_body, softmax_body, sum_rows_body};
+    use super::{Element, LANES, Rows, divided, normalize_body, softmax_body, sum_rows_body};
+    use std::arch::x86_64::{
+        __m128, __m128i, __m256d, _CMP_LT_OQ, _mm_blendv_ps, _mm_castps_pd, _mm_castsi128_ps, _mm_cmpneq_ps,
+        _mm_cmpunord_ps, _mm_cvtss_f32, _mm_loadu_ps, _mm_loadu_si128, _mm_maskload_ps, _mm_max_ps, _mm_movehl_ps,
+        _mm_movemask_ps, _mm_or_ps, _mm_set1_ps, _mm_setzero_ps, _mm_shuffle_ps, _mm_store_ss, _mm_storel_pd,
+        _mm_storeu_ps, _mm256_add_epi64, _mm256_add_pd, _mm256_andnot_pd, _mm256_castpd_si256, _mm256_castsi256_pd,
+        _mm256_cmp_pd, _mm256_cvtpd_ps, _mm256_cvtps_pd, _mm256_mul_pd, _mm256_set1_epi64x, _mm256_set1_pd,
+        _mm256_setzero_pd, _mm256_slli_epi64, _mm256_storeu_pd, _mm256_sub_pd,
+    };
+    /// Most elements of a row [`short_softmaxes`] takes.
+    pub(super) const SHORT: usize = 16;
     #[target_feature(enable = "avx2")]
     pub(super) fn softmax(values: &[Element], out: &mut [Element], exponentials: &mut [f64]) {
         softmax_body(values, out, exponentials);
@@ -308,6 +318,160 @@ mod x86 {
     #[target_feature(enable = "avx2")]
     pub(super) fn sum_rows(rows: &[Element], stride: usize, cols: usize, out: &mut [Element]) {
         sum_rows_body(rows, stride, cols, out);
+    }
+    /// # Safety
+    ///
+    /// [`super::RowsFn`]'s.
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn sums(out: *mut Element, source: *const Element, _: *mut f64, rows: &Rows) -> u32 {
+        // SAFETY: the caller's.
+        unsafe { super::sums_body(out, source, rows) }
+    }
+    /// # Safety
+    ///
+    /// [`super::RowsFn`]'s.
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn softmaxes(out: *mut Element, source: *const Element, scratch: *mut f64, rows: &Rows) -> u32 {
+        // SAFETY: the caller's.
+        unsafe { super::softmaxes_body(out, source, scratch, rows, |values, out, terms| softmax(values, out, terms)) }
+    }
+    /// [`super::exp_nonpositive`] of each, by the same operations in the same order.
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    fn exp_nonpositive(x: __m256d) -> __m256d {
+        let (add, mul, sub, all) = (_mm256_add_pd, _mm256_mul_pd, _mm256_sub_pd, _mm256_set1_pd);
+        let shift = all(6_755_399_441_055_744.0);
+        let rounded = add(mul(x, all(std::f64::consts::LOG2_E)), shift);
+        let k = sub(rounded, shift);
+        let r = sub(sub(x, mul(k, all(6.931_471_803_691_238e-1))), mul(k, all(1.908_214_929_270_587_7e-10)));
+        let r2 = mul(r, r);
+        let r4 = mul(r2, r2);
+        // `(a + r * b) + r2 * (c + r * d)`
+        let four = |[a, b, c, d]: [f64; 4]| {
+            add(add(all(1.0 / a), mul(r, all(1.0 / b))), mul(r2, add(all(1.0 / c), mul(r, all(1.0 / d)))))
+        };
+        let low = four([2.0, 6.0, 24.0, 120.0]);
+        let middle = four([720.0, 5_040.0, 40_320.0, 362_880.0]);
+        let high = four([3_628_800.0, 39_916_800.0, 479_001_600.0, 6_227_020_800.0]);
+        let p = add(all(1.0), add(r, mul(r2, add(low, mul(r4, add(middle, mul(r4, high)))))));
+        let exponent = _mm256_add_epi64(_mm256_castpd_si256(rounded), _mm256_set1_epi64x(1023));
+        let scale = _mm256_castsi256_pd(_mm256_slli_epi64::<52>(exponent));
+        _mm256_andnot_pd(_mm256_cmp_pd::<_CMP_LT_OQ>(x, all(super::EXP_CUTOFF)), mul(p, scale))
+    }
+    /// A row with a NaN or no finite largest element, whose result is no arithmetic.
+    #[cold]
+    #[inline(never)]
+    fn special(values: &[Element], out: &mut [Element]) {
+        softmax_body(values, out, &mut [0.0; SHORT]);
+    }
+    /// The first `count` lanes, one to three. In pieces, since a masked store is dozens of times slower on some
+    /// hosts.
+    ///
+    /// # Safety
+    ///
+    /// `to` is valid for writing `count` elements.
+    #[inline]
+    #[target_feature(enable = "avx2")]
+    #[allow(clippy::cast_ptr_alignment)] // Every access below tolerates any alignment.
+    unsafe fn store_some(to: *mut f32, values: __m128, count: usize) {
+        // SAFETY: the caller's.
+        unsafe {
+            if count == 1 {
+                return _mm_store_ss(to, values);
+            }
+            _mm_storel_pd(to.cast(), _mm_castps_pd(values));
+            if count == 3 {
+                _mm_store_ss(to.add(2), _mm_movehl_ps(values, values));
+            }
+        }
+    }
+    /// [`softmaxes`] of rows of at most [`SHORT`] elements, each row's terms in registers or on the stack. A
+    /// row's last few are read beside negative infinities, whose terms are +0 and change no total.
+    ///
+    /// # Safety
+    ///
+    /// [`super::RowsFn`]'s, for rows of 1 to [`SHORT`] elements. It uses no scratch.
+    #[target_feature(enable = "avx2")]
+    #[allow(clippy::cast_ptr_alignment)] // Every access below tolerates any alignment.
+    pub(super) unsafe fn short_softmaxes(out: *mut Element, source: *const Element, _: *mut f64, rows: &Rows) -> u32 {
+        static WINDOW: [i32; 2 * LANES] = [-1, -1, -1, -1, 0, 0, 0, 0];
+        const APART: f64 = 4.440_892_098_500_626e-16; // 2^-51, as in `quotients`
+        let cols = rows.cols;
+        let last = (cols - 1) / LANES;
+        let none = _mm_set1_ps(f32::NEG_INFINITY);
+        // SAFETY: the caller's. A row's last group has 1 to `LANES` elements, so the window starts 0 to
+        // `LANES - 1` elements in; every whole group is inside the row, and the masks of the last one leave
+        // out what is past it. `terms` has a group for each of at most `SHORT` elements.
+        unsafe {
+            let past = (last + 1) * LANES - cols;
+            let mask: __m128i = _mm_loadu_si128(WINDOW.as_ptr().add(past).cast());
+            for row in 0..rows.rows {
+                let (source, out) = (source.add(row * cols).cast::<f32>(), out.add(row * cols).cast::<f32>());
+                let group = |at: usize| -> __m128 {
+                    let values = source.add(at * LANES);
+                    if at < last {
+                        _mm_loadu_ps(values)
+                    } else {
+                        _mm_blendv_ps(none, _mm_maskload_ps(values, mask), _mm_castsi128_ps(mask))
+                    }
+                };
+                let (mut largest, mut unordered) = (none, _mm_setzero_ps());
+                for at in 0..=last {
+                    let values = group(at);
+                    largest = _mm_max_ps(values, largest);
+                    unordered = _mm_or_ps(unordered, _mm_cmpunord_ps(values, values));
+                }
+                let pairs = _mm_max_ps(largest, _mm_movehl_ps(largest, largest));
+                let max = _mm_cvtss_f32(_mm_max_ps(pairs, _mm_shuffle_ps::<1>(pairs, pairs)));
+                if _mm_movemask_ps(unordered) != 0 || !max.is_finite() {
+                    special(
+                        std::slice::from_raw_parts(source.cast(), cols),
+                        std::slice::from_raw_parts_mut(out.cast(), cols),
+                    );
+                    continue;
+                }
+                let max = _mm256_set1_pd(f64::from(max));
+                let (mut terms, mut totals) = ([_mm256_setzero_pd(); SHORT / LANES], _mm256_setzero_pd());
+                for (at, term) in terms[..=last].iter_mut().enumerate() {
+                    *term = exp_nonpositive(_mm256_sub_pd(_mm256_cvtps_pd(group(at)), max));
+                    totals = _mm256_add_pd(totals, *term);
+                }
+                let mut lanes = [0.0f64; LANES];
+                _mm256_storeu_pd(lanes.as_mut_ptr(), totals);
+                let total = lanes[0] + lanes[1] + lanes[2] + lanes[3];
+                let inverse = 1.0 / total;
+                let (low, high) = (_mm256_set1_pd(inverse * (1.0 - APART)), _mm256_set1_pd(inverse * (1.0 + APART)));
+                let mut apart = _mm_setzero_ps();
+                for (at, term) in terms[..=last].iter().enumerate() {
+                    let under = _mm256_cvtpd_ps(_mm256_mul_pd(*term, low));
+                    let over = _mm256_cvtpd_ps(_mm256_mul_pd(*term, high));
+                    apart = _mm_or_ps(apart, _mm_cmpneq_ps(under, over));
+                    let target = out.add(at * LANES);
+                    if at < last || past == 0 {
+                        _mm_storeu_ps(target, under);
+                    } else {
+                        store_some(target, under, LANES - past);
+                    }
+                }
+                if _mm_movemask_ps(apart) != 0 {
+                    let terms = std::slice::from_raw_parts(terms.as_ptr().cast::<f64>(), cols);
+                    divided(terms, total, std::slice::from_raw_parts_mut(out.cast::<Element>(), cols));
+                }
+            }
+        }
+        0
+    }
+    /// # Safety
+    ///
+    /// [`super::RowsFn`]'s.
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn normalizations(out: *mut Element, source: *const Element, _: *mut f64, rows: &Rows) -> u32 {
+        // SAFETY: the caller's.
+        unsafe {
+            super::normalizations_body(out, source, rows, |values, out, epsilon, center| {
+                normalize(values, out, epsilon, center);
+            })
+        }
     }
 }
 
@@ -340,6 +504,227 @@ pub(crate) fn sum_rows(rows: &[Element], stride: usize, cols: usize, out: &mut [
         Isa::Avx2 | Isa::Fma => unsafe { x86::sum_rows(rows, stride, cols, out) },
         _ => sum_rows_baseline(rows, stride, cols, out),
     }
+}
+
+/// Writes what a whole matrix's rows give to the first argument, from the second, and says whether that
+/// holds a NaN that isn't the one NaN.
+///
+/// # Safety
+///
+/// The second is valid for reading the matrix's `rows * cols` elements, the first for writing the result's,
+/// and the third, aligned for an f64, for `room` bytes of both. None shares a byte with another. The host
+/// has the instructions the kernel was compiled for.
+type RowsFn = unsafe fn(*mut Element, *const Element, *mut f64, &Rows) -> u32;
+/// A row operation over a whole matrix lying in order, its kernel chosen once.
+#[derive(Debug)]
+#[allow(clippy::struct_field_names)] // A matrix's rows are its rows.
+pub(crate) struct Rows {
+    kernel: RowsFn,
+    rows: usize,
+    cols: usize,
+    /// Of a normalization.
+    epsilon: f64,
+    center: bool,
+    /// Bytes of scratch a run is charged for, and of those its kernel uses.
+    scratch: usize,
+    room: usize,
+    /// Elements of the result.
+    results: usize,
+}
+impl Rows {
+    /// The ordered sum of each row. See [`sum_rows`].
+    pub(crate) fn sums(rows: usize, cols: usize, isa: Isa) -> Self {
+        assert!(isa.available(), "{isa:?} is not available on this host");
+        let kernel: RowsFn = match isa {
+            #[cfg(target_arch = "x86_64")]
+            Isa::Avx2 | Isa::Fma if rows >= SUM_ROWS => x86::sums,
+            _ if rows < SUM_ROWS => few_sums,
+            _ => sums,
+        };
+        Self { kernel, rows, cols, epsilon: 0.0, center: false, scratch: 0, room: 0, results: rows }
+    }
+    /// Each row's softmax. See [`softmax_row`].
+    pub(crate) fn softmax(rows: usize, cols: usize, isa: Isa) -> Self {
+        assert!(isa.available(), "{isa:?} is not available on this host");
+        let scratch = softmax_scratch(cols) * size_of::<f64>();
+        let (kernel, room): (RowsFn, usize) = match isa {
+            #[cfg(target_arch = "x86_64")]
+            Isa::Avx2 | Isa::Fma if (1..=x86::SHORT).contains(&cols) => (x86::short_softmaxes, 0),
+            #[cfg(target_arch = "x86_64")]
+            Isa::Avx2 | Isa::Fma => (x86::softmaxes, scratch),
+            _ => (softmaxes, scratch),
+        };
+        Self { kernel, rows, cols, epsilon: 0.0, center: false, scratch, room, results: rows * cols }
+    }
+    /// Each row normalized, with `epsilon` already validated. See [`normalize_row`].
+    pub(crate) fn normalized(rows: usize, cols: usize, (epsilon, center): (f64, bool), isa: Isa) -> Self {
+        assert!(isa.available(), "{isa:?} is not available on this host");
+        let kernel: RowsFn = match isa {
+            #[cfg(target_arch = "x86_64")]
+            Isa::Avx2 | Isa::Fma => x86::normalizations,
+            _ => normalizations,
+        };
+        Self { kernel, rows, cols, epsilon, center, scratch: 0, room: 0, results: rows * cols }
+    }
+    /// Bytes of scratch a run is charged for: what a row by itself takes, whatever this kernel does.
+    pub(crate) fn scratch(&self) -> usize {
+        self.scratch
+    }
+    /// Bytes of scratch [`Self::run`] needs, aligned for an f64.
+    pub(crate) fn room(&self) -> usize {
+        self.room
+    }
+    /// The rows of `source` into `out`, with any NaN the one NaN.
+    ///
+    /// # Safety
+    ///
+    /// [`RowsFn`]'s.
+    #[inline(always)]
+    pub(crate) unsafe fn run(&self, source: *const Element, scratch: *mut f64, out: *mut Element) {
+        // SAFETY: the caller's. The constructors found the instantiation available.
+        let found = unsafe { (self.kernel)(out, source, scratch, self) };
+        if found != 0 {
+            // SAFETY: the caller's, and the kernel wrote every one.
+            settle_each(unsafe { std::slice::from_raw_parts_mut(out, self.results) });
+        }
+    }
+}
+/// [`sum_rows_body`] of rows with nothing between them.
+///
+/// # Safety
+///
+/// [`RowsFn`]'s.
+#[inline(always)]
+unsafe fn sums_body(out: *mut Element, source: *const Element, rows: &Rows) -> u32 {
+    let &Rows { rows, cols, .. } = rows;
+    // SAFETY: the caller's, for a row and a column the matrix has.
+    let read = |row: usize, col: usize| f32::from_le_bytes(unsafe { *source.add(row * cols + col) });
+    let (mut first, mut found) = (0, 0);
+    while rows - first >= SUM_ROWS {
+        let mut sums = [0.0f32; SUM_ROWS];
+        for col in 0..cols {
+            for (lane, sum) in sums.iter_mut().enumerate() {
+                *sum += read(first + lane, col);
+            }
+        }
+        for (lane, sum) in sums.into_iter().enumerate() {
+            // SAFETY: the caller's: one of the `rows` results.
+            unsafe { *out.add(first + lane) = sum.to_le_bytes() };
+            found |= u32::from(sum.is_nan());
+        }
+        first += SUM_ROWS;
+    }
+    // SAFETY: the caller's: the rows that are left.
+    found | unsafe { last_sums(out.add(first), source.add(first * cols), rows - first, cols) }
+}
+/// The ordered sum of each of `rows` rows, one after another.
+///
+/// # Safety
+///
+/// [`RowsFn`]'s, for a matrix of `rows` by `cols`.
+#[inline(always)]
+unsafe fn last_sums(out: *mut Element, source: *const Element, rows: usize, cols: usize) -> u32 {
+    let mut found = 0;
+    for row in 0..rows {
+        let mut sum = 0.0f32;
+        for col in 0..cols {
+            // SAFETY: the caller's, for a row and a column the matrix has.
+            sum += f32::from_le_bytes(unsafe { *source.add(row * cols + col) });
+        }
+        // SAFETY: the caller's: one of the `rows` results.
+        unsafe { *out.add(row) = sum.to_le_bytes() };
+        found |= u32::from(sum.is_nan());
+    }
+    found
+}
+/// [`sums`] of fewer rows than it takes at once.
+///
+/// # Safety
+///
+/// [`RowsFn`]'s.
+unsafe fn few_sums(out: *mut Element, source: *const Element, _: *mut f64, rows: &Rows) -> u32 {
+    // SAFETY: the caller's.
+    unsafe { last_sums(out, source, rows.rows, rows.cols) }
+}
+/// `row` for each row of a matrix of at least one column, and of the result. It is a function of its own, taking
+/// slices: that is what tells the compiler that a row and its result are apart, without which neither kernel's
+/// loops become vectors.
+///
+/// # Safety
+///
+/// [`RowsFn`]'s.
+#[inline(always)]
+unsafe fn each_row(
+    out: *mut Element,
+    source: *const Element,
+    rows: &Rows,
+    mut row: impl FnMut(&[Element], &mut [Element]),
+) {
+    for at in 0..rows.rows {
+        // SAFETY: the caller's, and nothing else refers to this row of the result.
+        unsafe {
+            let values = std::slice::from_raw_parts(source.add(at * rows.cols), rows.cols);
+            row(values, std::slice::from_raw_parts_mut(out.add(at * rows.cols), rows.cols));
+        }
+    }
+}
+/// # Safety
+///
+/// [`RowsFn`]'s.
+#[inline(always)]
+unsafe fn softmaxes_body(
+    out: *mut Element,
+    source: *const Element,
+    scratch: *mut f64,
+    rows: &Rows,
+    row: impl Fn(&[Element], &mut [Element], &mut [f64]),
+) -> u32 {
+    let length = softmax_scratch(rows.cols);
+    // SAFETY: the caller's: `scratch` is room for `length`, every one written before the slice is made.
+    let exponentials = unsafe {
+        for at in 0..length {
+            scratch.add(at).write(0.0);
+        }
+        std::slice::from_raw_parts_mut(scratch, length)
+    };
+    // SAFETY: the caller's.
+    unsafe { each_row(out, source, rows, |values, out| row(values, out, exponentials)) };
+    0
+}
+/// # Safety
+///
+/// [`RowsFn`]'s.
+#[inline(always)]
+unsafe fn normalizations_body(
+    out: *mut Element,
+    source: *const Element,
+    rows: &Rows,
+    row: impl Fn(&[Element], &mut [Element], f64, bool),
+) -> u32 {
+    // SAFETY: the caller's.
+    unsafe { each_row(out, source, rows, |values, out| row(values, out, rows.epsilon, rows.center)) };
+    0
+}
+/// # Safety
+///
+/// [`RowsFn`]'s.
+unsafe fn sums(out: *mut Element, source: *const Element, _: *mut f64, rows: &Rows) -> u32 {
+    // SAFETY: the caller's.
+    unsafe { sums_body(out, source, rows) }
+}
+/// # Safety
+///
+/// [`RowsFn`]'s.
+unsafe fn softmaxes(out: *mut Element, source: *const Element, scratch: *mut f64, rows: &Rows) -> u32 {
+    // SAFETY: the caller's.
+    unsafe { softmaxes_body(out, source, scratch, rows, softmax_baseline) }
+}
+/// # Safety
+///
+/// [`RowsFn`]'s.
+unsafe fn normalizations(out: *mut Element, source: *const Element, _: *mut f64, rows: &Rows) -> u32 {
+    // SAFETY: the caller's.
+    unsafe { normalizations_body(out, source, rows, normalize_baseline) }
 }
 
 /// Ordered f32 reduction, with one rounding after every addition. Starts at +0.

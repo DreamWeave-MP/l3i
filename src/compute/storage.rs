@@ -276,6 +276,31 @@ fn view_end(shape: Shape, offset: usize, strides: [usize; 2]) -> Result<usize> {
     end.ok_or_else(|| error("view outside storage"))
 }
 
+/// A shape as one word, which a run compares with one instruction where the shape itself takes three.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ShapeKey(u64);
+impl ShapeKey {
+    /// No shape's.
+    const NONE: Self = Self(u64::MAX);
+    const SCALAR: Self = Self(u64::MAX - 1);
+    /// `shape`'s, if each of its dimensions fits half of a word with room for the two above.
+    #[inline(always)]
+    pub(crate) fn of(shape: Shape) -> Option<Self> {
+        let (rows, cols) = match shape {
+            Shape::Scalar => return Some(Self::SCALAR),
+            Shape::Matrix(rows, cols) => (rows as u64, cols as u64),
+        };
+        (rows.max(cols) < u64::from(u32::MAX)).then_some(Self(rows << 32 | cols))
+    }
+}
+/// Where a view's elements begin if they lie whole and in row-major order, shown when the view is made.
+#[derive(Clone, Copy, Debug)]
+struct Whole<'a> {
+    /// [`ShapeKey::NONE`] if they do not, and otherwise the view's shape, whose elements `elements` is.
+    key: ShapeKey,
+    elements: &'a [[u8; 4]],
+}
+
 /// A borrowed, checked f32 view: the one thing executors read. A view of a [`Tensor`] borrows
 /// its owner; a view of a Luau buffer lasts one native call and is never retained.
 #[derive(Clone, Copy, Debug)]
@@ -285,14 +310,52 @@ pub struct View<'a> {
     pub(crate) offset: usize,
     pub(crate) strides: [usize; 2],
     pub(crate) prepared: Option<&'a Prepared>,
+    /// Of the fields above as they were when the view was made. Only this module can make one.
+    whole: Whole<'a>,
 }
 impl<'a> View<'a> {
+    /// A view of nothing, for a place whose view is not made yet.
+    pub(crate) const UNFILLED: Self = Self {
+        bytes: &[],
+        shape: Shape::Scalar,
+        offset: 0,
+        strides: [0, 0],
+        prepared: None,
+        whole: Whole { key: ShapeKey::NONE, elements: &[] },
+    };
+    /// `shape` from `offset` on in `bytes`, its rows and columns `strides` bytes apart. Reading an element
+    /// that is not in `bytes` panics.
+    #[inline(always)]
+    pub(crate) fn lying(bytes: &'a [u8], shape: Shape, offset: usize, strides: [usize; 2]) -> Self {
+        let (rows, cols) = shape.dims();
+        // A dimension of one takes no step.
+        let in_order = (cols == 1 || strides[1] == 4) && (rows == 1 || cols.checked_mul(4) == Some(strides[0]));
+        let whole = || {
+            let key = ShapeKey::of(shape).filter(|_| in_order)?;
+            let length = rows.checked_mul(cols)?.checked_mul(4)?;
+            let elements = bytes.get(offset..offset.checked_add(length)?)?.as_chunks::<4>().0;
+            Some(Whole { key, elements })
+        };
+        let whole = whole().unwrap_or(Self::UNFILLED.whole);
+        Self { bytes, shape, offset, strides, prepared: None, whole }
+    }
+    /// Where the elements begin, if the view is of `key`'s shape, they lie whole and in order, and
+    /// nothing is packed ahead for them. All of that shape's elements can be read from there.
+    #[inline(always)]
+    pub(crate) fn whole(&self, key: ShapeKey) -> Option<*const [u8; 4]> {
+        (self.whole.key == key).then_some(self.whole.elements.as_ptr())
+    }
+    /// What [`Self::whole`] gives for the view's own shape, for a caller that has asked it already.
+    #[inline(always)]
+    pub(crate) fn start(&self) -> *const [u8; 4] {
+        self.whole.elements.as_ptr()
+    }
     /// A row-major contiguous view of exactly `bytes`.
     pub fn contiguous(bytes: &'a [u8], shape: Shape) -> Result<Self> {
         if bytes.len() != shape.elements()? * 4 {
             return Err(error("input byte size mismatch"));
         }
-        Ok(Self { bytes, shape, offset: 0, strides: [shape.dims().1 * 4, 4], prepared: None })
+        Ok(Self::lying(bytes, shape, 0, [shape.dims().1 * 4, 4]))
     }
     #[must_use]
     pub fn shape(&self) -> Shape {
@@ -512,12 +575,11 @@ impl Tensor {
     }
     #[must_use]
     pub fn borrow(&self) -> View<'_> {
-        View {
-            bytes: self.owner.bytes(),
-            shape: self.shape,
-            offset: self.offset,
-            strides: self.strides,
-            prepared: self.prepared.as_deref(),
+        let view = View::lying(self.owner.bytes(), self.shape, self.offset, self.strides);
+        match self.prepared.as_deref() {
+            None => view,
+            // For the kernels that read them packed, which no run by [`View::whole`] chooses.
+            prepared => View { prepared, whole: View::UNFILLED.whole, ..view },
         }
     }
     #[must_use]
