@@ -37,7 +37,7 @@ fn schema_of(runtime: &Runtime) -> dream_net::Schema {
 #[test]
 fn schema_builds_from_options_and_reports_ids() {
     let runtime = Runtime::from_plan(&plan(false)).unwrap();
-    runtime.exec(SCHEMA).unwrap();
+    runtime.initialize(SCHEMA).unwrap();
     runtime
         .exec(
             "assert(schema.version == 1) assert(schema.eventCount == 3 and schema.channelCount == 2) \
@@ -71,7 +71,7 @@ fn schema_builds_from_options_and_reports_ids() {
 #[test]
 fn client_creation_is_gated_by_the_transport_capability() {
     let runtime = Runtime::from_plan(&plan(false)).unwrap();
-    runtime.exec(SCHEMA).unwrap();
+    runtime.initialize(SCHEMA).unwrap();
     let error = runtime.exec("udp.client{ schema = schema }").unwrap_err().to_string();
     assert!(error.contains("network.transport"), "{error}");
     let error =
@@ -82,52 +82,53 @@ fn client_creation_is_gated_by_the_transport_capability() {
 #[test]
 fn events_flow_both_ways_over_localhost() {
     let runtime = Runtime::from_plan(&plan(true)).unwrap();
+    runtime.initialize(&format!("S = {{}} {SCHEMA}")).unwrap();
     runtime
         .exec(&format!(
-            "{SCHEMA} server = udp.server{{ schema = schema, address = '127.0.0.1:0', protocolId = bits64.fromHex('{PROTOCOL:x}'), maxClients = 4 }} \
-             token = server:connectToken(bits64.fromHex('8000000000000077'), 30, 5) assert(buffer.len(token) == udp.CONNECT_TOKEN_BYTES)"
+            "S.server = udp.server{{ schema = schema, address = '127.0.0.1:0', protocolId = bits64.fromHex('{PROTOCOL:x}'), maxClients = 4 }} \
+             S.token = S.server:connectToken(bits64.fromHex('8000000000000077'), 30, 5) assert(buffer.len(S.token) == udp.CONNECT_TOKEN_BYTES)"
         ))
         .unwrap();
-    let error = runtime.exec("server:connectToken(bits64.fromNumber(77), 0)").unwrap_err().to_string();
+    let error = runtime.exec("S.server:connectToken(bits64.fromNumber(77), 0)").unwrap_err().to_string();
     assert!(error.contains("expiresInSeconds must be in [1, 86400]"), "{error}");
 
     runtime
         .exec(
-            "client = udp.client{ schema = schema } assert(client.status == 'disconnected') assert(not client.connected) \
-             assert(client.rtt == nil) client:connect(token) \
-             buf = buffer.create(64) log = {} pings, pongs, moves = 0, 0, 0 \
-             function step() \
-                 server:update() client:update() \
+            "S.client = udp.client{ schema = schema } assert(S.client.status == 'disconnected') assert(not S.client.connected) \
+             assert(S.client.rtt == nil) S.client:connect(S.token) \
+             S.buf = buffer.create(64) S.log = {} S.pings, S.pongs, S.moves = 0, 0, 0 \
+             function S.step() \
+                 S.server:update() S.client:update() \
                  while true do \
-                     local kind, peer, a, b, c = server:pollInto(buf) \
+                     local kind, peer, a, b, c = S.server:pollInto(S.buf) \
                      if not kind then break end \
-                     table.insert(log, 'server:' .. kind) \
-                     if kind == 'connected' then assert(a == bits64.fromHex('8000000000000077'), 'a client id above 2^53, all 64 bits') serverPeer = peer end \
-                     if kind == 'connected' then assert(bits64.parts(a) == 0x80000000, 'high half') serverPeer = peer end \
+                     table.insert(S.log, 'server:' .. kind) \
+                     if kind == 'connected' then assert(a == bits64.fromHex('8000000000000077'), 'a client id above 2^53, all 64 bits') S.serverPeer = peer end \
+                     if kind == 'connected' then assert(bits64.parts(a) == 0x80000000, 'high half') S.serverPeer = peer end \
                      if kind == 'message' then \
-                         if a == schema:eventId('Ping') then pings += 1 assert(c == 4 and buffer.readstring(buf, 0, 4) == 'ping') \
-                             server:sendEvent(peer, schema:eventId('Pong'), 'pong!') \
-                         elseif a == schema:eventId('Move') then moves += 1 assert(b == schema:channelId('state')) \
-                             assert(buffer.readf32(buf, 0) == 1.5) end \
+                         if a == schema:eventId('Ping') then S.pings += 1 assert(c == 4 and buffer.readstring(S.buf, 0, 4) == 'ping') \
+                             S.server:sendEvent(peer, schema:eventId('Pong'), 'pong!') \
+                         elseif a == schema:eventId('Move') then S.moves += 1 assert(b == schema:channelId('state')) \
+                             assert(buffer.readf32(S.buf, 0) == 1.5) end \
                      end \
                  end \
                  while true do \
-                     local kind, _, a, b, c = client:pollInto(buf) \
+                     local kind, _, a, b, c = S.client:pollInto(S.buf) \
                      if not kind then break end \
-                     table.insert(log, 'client:' .. kind) \
+                     table.insert(S.log, 'client:' .. kind) \
                      if kind == 'connected' then \
-                         local out = buffer.create(16) buffer.writestring(out, 0, 'ping') client:sendEvent(schema:eventId('Ping'), out, 0, 4) \
-                         local move = buffer.create(12) buffer.writef32(move, 0, 1.5) client:sendEvent(schema:eventId('Move'), move) \
+                         local out = buffer.create(16) buffer.writestring(out, 0, 'ping') S.client:sendEvent(schema:eventId('Ping'), out, 0, 4) \
+                         local move = buffer.create(12) buffer.writef32(move, 0, 1.5) S.client:sendEvent(schema:eventId('Move'), move) \
                      end \
-                     if kind == 'message' and a == schema:eventId('Pong') then pongs += 1 assert(buffer.readstring(buf, 0, c) == 'pong!') end \
+                     if kind == 'message' and a == schema:eventId('Pong') then S.pongs += 1 assert(buffer.readstring(S.buf, 0, c) == 'pong!') end \
                  end \
-                 server:flush() client:flush() \
+                 S.server:flush() S.client:flush() \
              end",
         )
         .unwrap();
 
-    let step = runtime.load_function("return step").unwrap();
-    let done = runtime.load_function("return function() return pongs >= 1 and moves >= 1 end").unwrap();
+    let step = runtime.load_function("return S.step").unwrap();
+    let done = runtime.load_function("return function() return S.pongs >= 1 and S.moves >= 1 end").unwrap();
     let mut finished = false;
     for _ in 0..3000 {
         step.invoke::<(), ()>(&runtime.stack(), ()).unwrap();
@@ -140,38 +141,40 @@ fn events_flow_both_ways_over_localhost() {
     assert!(finished, "handshake or events did not complete");
     runtime
         .exec(
-            "assert(pings == 1 and pongs == 1 and moves == 1, 'counts') assert(client.connected and client.status == 'connected') \
-             assert(server.numConnected == 1) assert(#server:peers() == 1 and server:peers()[1] == serverPeer) \
-             assert(server:clientId(serverPeer) == bits64.fromHex('8000000000000077')) assert(server:clientAddress(serverPeer):find('127.0.0.1')) \
-             assert(type(server:peerRtt(serverPeer)) == 'number') assert(type(client.rtt) == 'number') assert(client.packetLoss ~= nil) \
-             assert(server:counters(serverPeer).eventsReceived >= 2) assert(client:counters().eventsSent >= 2) \
-             assert(server:memoryUsage().total > 0 and client:memoryUsage().total >= 0) \
-             assert(tostring(server):find('1 connected')) assert(tostring(client) == 'dream.udp.Client(connected)') \
-             assert(log[1] == 'server:connected' or log[1] == 'client:connected')",
+            "assert(S.pings == 1 and S.pongs == 1 and S.moves == 1, 'counts') assert(S.client.connected and S.client.status == 'connected') \
+             assert(S.server.numConnected == 1) assert(#S.server:peers() == 1 and S.server:peers()[1] == S.serverPeer) \
+             assert(S.server:clientId(S.serverPeer) == bits64.fromHex('8000000000000077')) assert(S.server:clientAddress(S.serverPeer):find('127.0.0.1')) \
+             assert(type(S.server:peerRtt(S.serverPeer)) == 'number') assert(type(S.client.rtt) == 'number') assert(S.client.packetLoss ~= nil) \
+             assert(S.server:counters(S.serverPeer).eventsReceived >= 2) assert(S.client:counters().eventsSent >= 2) \
+             assert(S.server:memoryUsage().total > 0 and S.client:memoryUsage().total >= 0) \
+             assert(tostring(S.server):find('1 connected')) assert(tostring(S.client) == 'dream.udp.Client(connected)') \
+             assert(S.log[1] == 'server:connected' or S.log[1] == 'client:connected')",
         )
         .unwrap();
     // Misuse is a script error, not a panic.
-    let error = runtime.exec("client:sendEvent(999, 'x')").unwrap_err().to_string();
+    let error = runtime.exec("S.client:sendEvent(999, 'x')").unwrap_err().to_string();
     assert!(error.contains("dream.udp"), "{error}");
-    let error = runtime.exec("client:sendEvent(schema:eventId('Ping'), 'toolong', 0, 40)").unwrap_err().to_string();
+    let error = runtime.exec("S.client:sendEvent(schema:eventId('Ping'), 'toolong', 0, 40)").unwrap_err().to_string();
     assert!(error.contains("exceeds the 7-byte buffer"), "{error}");
-    let error = runtime.exec("server:sendEvent(12345, schema:eventId('Ping'), 'x')").unwrap_err().to_string();
+    let error = runtime.exec("S.server:sendEvent(12345, schema:eventId('Ping'), 'x')").unwrap_err().to_string();
     assert!(error.contains("dream.udp"), "{error}");
     // A too-small poll buffer reports the size it needed and consumes nothing: the same event
     // is still there for a big enough buffer afterwards.
-    runtime.exec("server:sendEvent(serverPeer, schema:eventId('Pong'), string.rep('z', 40)) server:flush()").unwrap();
+    runtime
+        .exec("S.server:sendEvent(S.serverPeer, schema:eventId('Pong'), string.rep('z', 40)) S.server:flush()")
+        .unwrap();
     let mut got = false;
     for _ in 0..3000 {
         runtime
             .exec(
-                "client:update() local tiny = buffer.create(8) local ok, err = pcall(client.pollInto, client, tiny) \
+                "S.client:update() local tiny = buffer.create(8) local ok, err = pcall(S.client.pollInto, S.client, tiny) \
                  if not ok then assert(string.find(err, 'too small'), err) \
-                     local kind, _, a, _, c = client:pollInto(buf) assert(kind == 'message' and a == schema:eventId('Pong') and c == 40, kind) \
-                     assert(buffer.readstring(buf, 0, 40) == string.rep('z', 40)) small = true end",
+                     local kind, _, a, _, c = S.client:pollInto(S.buf) assert(kind == 'message' and a == schema:eventId('Pong') and c == 40, kind) \
+                     assert(buffer.readstring(S.buf, 0, 40) == string.rep('z', 40)) S.small = true end",
             )
             .unwrap();
         let small: bool = runtime
-            .load_function("return function() return small == true end")
+            .load_function("return function() return S.small == true end")
             .unwrap()
             .invoke(&runtime.stack(), ())
             .unwrap();
@@ -182,7 +185,7 @@ fn events_flow_both_ways_over_localhost() {
         std::thread::sleep(Duration::from_millis(1));
     }
     assert!(got, "expected a too-small poll buffer error followed by the event");
-    runtime.exec("client:disconnect() assert(client.status == 'disconnected')").unwrap();
+    runtime.exec("S.client:disconnect() assert(S.client.status == 'disconnected')").unwrap();
     let _ = Error::LuaErrorOnStack;
 }
 
@@ -202,8 +205,15 @@ fn the_plan_supplies_the_transport_clock() {
     let policy = RuntimePolicy::new().compat_global("@dream/udp", "udp").capability(udp::TRANSPORT_CAPABILITY);
     let plan = RuntimePlan::builder().policy(policy).network_clock(clock).finalize().unwrap();
     let runtime = Runtime::from_plan(&plan).unwrap();
-    runtime.exec(&format!("{SCHEMA} client = udp.client({{ schema = schema }}) client:update()")).unwrap();
+    runtime.initialize(SCHEMA).unwrap();
+    let client = runtime
+        .eval::<l3i::value::Value>("local client = udp.client({ schema = schema }) client:update() return client")
+        .unwrap();
     assert!(reads.get() > 0, "the client read the plan's clock");
     now.set(11.0);
-    runtime.exec("client:update()").unwrap();
+    runtime
+        .load_function("return function(client) client:update() end")
+        .unwrap()
+        .invoke::<(), _>(&runtime.stack(), (&client,))
+        .unwrap();
 }

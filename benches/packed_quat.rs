@@ -69,7 +69,7 @@ fn through_luau(c: &mut Criterion) {
         RuntimePlan::builder().policy(policy()).extension(QuatExtension).extension(QuatBaseline).finalize().unwrap();
     let runtime = Runtime::from_plan(&plan).unwrap();
     runtime
-        .exec(
+        .initialize(
             "a = quat.axisAngle(vector.create(0, 0, 1), 0.3) b = quat.axisAngle(vector.create(1, 0, 0), 0.7) \
              ua = quatud.axisAngle(vector.create(0, 0, 1), 0.3) ub = quatud.axisAngle(vector.create(1, 0, 0), 0.7) \
              v = vector.create(1, 2, 3)",

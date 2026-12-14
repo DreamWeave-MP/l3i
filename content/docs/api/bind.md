@@ -452,8 +452,8 @@ recognised later.
 | `fn make_read_only_view(runtime: &Runtime, table: &Table) -> Result<Table>` | A frozen proxy reading through `table` |
 | `fn make_strict_read_only_view(runtime: &Runtime, table: &Table) -> Result<Table>` | The same; a missing key raises `Key not found` |
 | `fn make_strict_read_only(runtime: &Runtime, table: &Table) -> Result<()>` | Freezes in place with the shared strict metatable. The table must not already be frozen or have a metatable |
-| `fn set_read_only_field<T: Push + ?Sized>(runtime: &Runtime, table: &Table, key: &str, value: &T) -> Result<()>` | Sets `key` on a frozen table (or a view's backing table), restoring the frozen state afterwards. For tables the host owns |
-| `fn make_frozen_package(runtime: &Runtime, package: &Table, to_string: &Function) -> Result<()>` | Freezes a package table after giving it a metatable with only `__tostring` |
+| `fn set_read_only_field<T: Push + ?Sized>(runtime: &Runtime, table: &Table, key: &str, value: &T) -> Result<()>` | Sets `key` on a frozen table (or a view's backing table), restoring the frozen state afterwards. For tables the host owns; a table the seal froze is an error |
+| `fn make_frozen_package(runtime: &Runtime, package: &Table, to_string: &Function) -> Result<()>` | Freezes a package table after giving it a metatable with only `__tostring`; the table must be neither frozen nor have a metatable |
 
 A table from another VM is `Error::Logic`.
 
@@ -534,7 +534,7 @@ On `Runtime`:
 | Method | Meaning |
 |---|---|
 | `fn open_library(&self, library: Library) -> Result<()>` | Opens one library selectively; `Base` must come first |
-| `fn sandbox_luau(&self) -> Result<()>` | `luaL_sandbox`: freezes every library table and the globals table, marks it safe; `Thread::sandbox` then gives threads writable global proxies. Fails with `Err` when it runs out of memory |
+| `fn sandbox_luau(&self) -> Result<()>` | `luaL_sandbox`: freezes every library table and the globals table, marks it safe; `Thread::sandbox` then gives threads global proxies, each sealed by the first chunk loaded on it. Fails with `Err` when it runs out of memory |
 | `fn register_library(&self, name: &str, functions: &[(&str, lua_CFunction)]) -> Result<Table>` | `luaL_register`: creates or reuses the global table `name`, fills it with C functions named `name.function`, returns it pinned |
 | `fn find_table(&self, path: &str) -> Result<Table>` | `luaL_findtable`: the table at dotted `path` under the globals, created along the way; an error names the first segment that is not a table |
 | `fn set_jit_inliner(&self, enabled: bool)` | Luau's experimental inliner for this VM |
