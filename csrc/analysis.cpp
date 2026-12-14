@@ -251,6 +251,34 @@ namespace
         return !index.snapshot.lowered.map.empty() && index.probe(generatedRange(index.snapshot, loc));
     }
 
+    // Where a module names what it exports. Only top-level statements can export.
+    std::vector<Luau::Location> exportedNames(const Luau::SourceModule* source)
+    {
+        std::vector<Luau::Location> names;
+        if (!source || !source->root)
+            return names;
+        const auto add = [&](const Luau::AstLocal* local)
+        {
+            if (local->isExported)
+                names.push_back(local->location);
+        };
+        for (Luau::AstStat* statement : source->root->body)
+        {
+            if (const auto* local = statement->as<Luau::AstStatLocal>())
+                std::for_each(local->vars.begin(), local->vars.end(), add);
+            else if (const auto* function = statement->as<Luau::AstStatLocalFunction>())
+                add(function->name);
+        }
+        return names;
+    }
+
+    // Luau's linter does not know exports: it calls one its own module never reads unused.
+    bool unusedName(Luau::LintWarning::Code code)
+    {
+        return code == Luau::LintWarning::Code_LocalUnused || code == Luau::LintWarning::Code_FunctionUnused ||
+            code == Luau::LintWarning::Code_ImportUnused;
+    }
+
     // Whether a generated location begins in text the lowering wrote rather than copied.
     bool generatedStatement(const SourceSnapshot& snapshot, const Luau::Location& loc)
     {
@@ -927,8 +955,11 @@ int db_analysis_check(db_analysis* analysis, const char* name, size_t name_lengt
                 analysis->files.originalLocation(error.moduleName, error.location));
         }
         const auto* snapshot = analysis->files.snapshot(module);
+        const auto exports = lint ? exportedNames(analysis->frontend->getSourceModule(module)) : std::vector<Luau::Location>{};
         auto emitLint = [&](const Luau::LintWarning& warning, int kind) {
             if (snapshot && synthetic(indexOf(*snapshot), warning.location))
+                return;
+            if (unusedName(warning.code) && std::find(exports.begin(), exports.end(), warning.location) != exports.end())
                 return;
             // Lowering keeps line structure, so a pattern's generated reads share their source's
             // line. A same-line warning for a statement the lowering wrote is not the user's.

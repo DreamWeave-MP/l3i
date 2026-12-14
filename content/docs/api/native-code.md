@@ -154,7 +154,7 @@ A `value:method(...)` call site: the register of the first argument and of the r
 receiver's register, the argument count including the receiver, the result count or
 `LUA_MULTRET`, and the bytecode position for VM exits.
 
-{{ api_signature(value="struct AccessSite { pub result_reg: c_int, pub source_reg: c_int, pub pcpos: c_int }") }}
+{{ api_signature(value="struct AccessSite { pub result_reg: c_int, pub source_reg: c_int, pub pcpos: c_int, pub direct_slot: Option<u16> }") }}
 
 {{ api_signature(value="struct MetamethodSite { pub lhs_type: u8, pub rhs_type: u8, pub result_reg: c_int, pub lhs: IrOp, pub rhs: IrOp, pub method: HostMetamethod, pub pcpos: c_int }") }}
 

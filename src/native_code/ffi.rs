@@ -28,7 +28,7 @@ pub type db_vector_namecall_fn = unsafe extern "C" fn(
 pub type db_userdata_type_fn = unsafe extern "C" fn(*mut c_void, u8, *const c_char, usize) -> u8;
 pub type db_userdata_metamethod_type_fn = unsafe extern "C" fn(*mut c_void, u8, u8, c_int) -> u8;
 pub type db_userdata_access_fn =
-    unsafe extern "C" fn(*mut c_void, *mut db_ir_builder, u8, *const c_char, usize, c_int, c_int, c_int) -> bool;
+    unsafe extern "C" fn(*mut c_void, *mut db_ir_builder, u8, *const c_char, usize, c_int, c_int, c_int, c_int) -> bool;
 pub type db_userdata_metamethod_fn =
     unsafe extern "C" fn(*mut c_void, *mut db_ir_builder, u8, u8, c_int, u32, u32, c_int, c_int) -> bool;
 pub type db_userdata_namecall_fn = unsafe extern "C" fn(
