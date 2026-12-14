@@ -27,7 +27,6 @@ is entrenched by the constructor.
 | `atom_catalogue(AtomCatalogue)` | none | This VM's atoms, installed before the libraries open; see [Direct access](@/docs/direct-access.md) |
 | `buffer_cage(cage)` | none | Routes every `buffer` allocation through a `memory::BufferCage` |
 | `native_code(options)` (`jit`) | off | Luau native code generation; see [Native code](@/docs/native-code.md) |
-| `coroutine_finalizers(bool)` | off | Luau's coroutine finalizers: `coroutine.finally` for scripts, `Thread::add_finalizer` and `Thread::finalizer_function` for the host. The flag is process-wide, so the first runtime built in a process decides for every runtime after it: asking once a runtime exists without them fails `build`, and a runtime that does not ask gets them anyway once one has. `RuntimePlan` has no finalizer option, so a plan-built runtime cannot ask; build one plain runtime with them first |
 
 ```rust
 use std::time::Duration;
@@ -245,8 +244,7 @@ everything". Every flag on it is there for a stated reason, in the source next t
   - `LuauDisallowRedefiningBuiltinTypes` refuses `type number = string`.
   - `LuauDoesCallErrorUnwrapsGroups` treats `(assert)(x)` and `(error)(..)` as it does the calls
     without the parentheses.
-- `LuauCoroutineFinally` is the one flag not on the list: the builder's `coroutine_finalizers`
-  raises it, once per process, before the first VM.
+- `LuauCoroutineFinally`, for `coroutine.finally` in scripts and `Thread::add_finalizer` in the host.
 
 These of 0.748's flags are off, each for its reason:
 

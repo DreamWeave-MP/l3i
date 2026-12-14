@@ -497,56 +497,11 @@ fn buffer_cage_reclaims_pages_across_allocation_cycles() {
     assert_eq!(allocations, frees, "all cage allocations must be freed when the VM closes");
 }
 
-/// The first runtime of a process decides whether it has coroutine finalizers, and this binary's
-/// other tests build runtimes without them. A scenario that needs them runs alone in a child
-/// process of the binary. True in the parent, once the child has passed; false in the child.
-fn passed_in_a_child_process(name: &str) -> bool {
-    if std::env::var_os("L3I_FINALIZER_CHILD").is_some() {
-        return false;
-    }
-    let output = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", name, "--test-threads=1", "--nocapture"])
-        .env("L3I_FINALIZER_CHILD", "1")
-        .output()
-        .unwrap();
-    let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    assert!(output.status.success(), "{stdout}{stderr}");
-    assert!(stdout.contains("1 passed"), "the child ran the scenario: {stdout}");
-    true
-}
-
 #[test]
-fn coroutine_finalizers_are_refused_unless_the_first_runtime_chose_them() {
+fn every_runtime_has_coroutine_finalizers() {
     let runtime = Runtime::new().unwrap();
-    // Whichever runtime this process built first, it built it without finalizers.
-    let error = Runtime::builder().coroutine_finalizers(true).build().err().unwrap().to_string();
-    assert!(error.contains("first runtime of the process"), "{error}");
-    assert!(!l3i::flags::coroutine_finalizers());
-    assert!(runtime.eval::<bool>("return coroutine.finally == nil").unwrap());
-
-    let body = runtime.load_function("return function() coroutine.yield() end").unwrap();
-    let callback = runtime.load_function("return function() end").unwrap();
-    let thread = runtime.new_thread().unwrap();
-    assert!(matches!(thread.start(&runtime.stack(), &body, ()).unwrap(), Resume::Yielded(_)));
-    let error = runtime
-        .stack()
-        .with_frame(|frame| thread.add_finalizer(frame, callback.push_to(frame)?))
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("Coroutine finalizers are off"), "{error}");
-    assert!(!thread.has_finalizers());
-    assert!(thread.finalizer_function(&runtime.stack(), true).is_err());
-}
-
-#[test]
-fn coroutine_finalizers_run_when_asked() {
-    if passed_in_a_child_process("memory::coroutine_finalizers_run_when_asked") {
-        return;
-    }
-    let runtime = Runtime::builder().coroutine_finalizers(true).build().unwrap();
     // A table of the host's: globals are sealed, so finalizers report in it.
     runtime.initialize("state = {}").unwrap();
-    assert!(l3i::flags::coroutine_finalizers());
     assert!(runtime.eval::<bool>("return type(coroutine.finally) == 'function'").unwrap());
     let body =
         runtime.load_function("return function() state.finalized = 'no' coroutine.yield() return 1 end").unwrap();
@@ -577,19 +532,16 @@ fn coroutine_finalizers_run_when_asked() {
     assert_eq!(finalized(), "cancelled");
     assert!(thread.is_reset() && !thread.has_finalizers());
 
-    // Once a process has finalizers, a runtime built without asking has them too.
-    let later = Runtime::new().unwrap();
-    assert!(later.eval::<bool>("return type(coroutine.finally) == 'function'").unwrap());
+    // And from a script, with no host in it.
+    let order = "local out = {} local co = coroutine.create(function() coroutine.finally(coroutine.running(), function(how) table.insert(out, how) end) coroutine.yield() end) assert(coroutine.resume(co)) assert(coroutine.close(co)) return table.concat(out)";
+    assert_eq!(runtime.eval::<String>(order).unwrap(), "cancelled");
 }
 
 #[test]
 fn a_finalizer_registers_from_inside_a_lua_call() {
     use l3i::bind::Call;
     use l3i::value::Function;
-    if passed_in_a_child_process("memory::a_finalizer_registers_from_inside_a_lua_call") {
-        return;
-    }
-    let runtime = Runtime::builder().coroutine_finalizers(true).build().unwrap();
+    let runtime = Runtime::new().unwrap();
     // A table of the host's: globals are sealed, so finalizers report in it.
     runtime.initialize("state = {}").unwrap();
     let thread = Rc::new(runtime.new_thread().unwrap());
@@ -626,10 +578,7 @@ fn a_finalizer_registers_from_inside_a_lua_call() {
 
 #[test]
 fn a_failed_coroutine_hands_its_error_to_its_finalizers() {
-    if passed_in_a_child_process("memory::a_failed_coroutine_hands_its_error_to_its_finalizers") {
-        return;
-    }
-    let runtime = Runtime::builder().coroutine_finalizers(true).build().unwrap();
+    let runtime = Runtime::new().unwrap();
     // A table of the host's: globals are sealed, so finalizers report in it.
     runtime.initialize("state = {}").unwrap();
     let body = runtime.load_function("return function() coroutine.yield() error('boom') end").unwrap();
