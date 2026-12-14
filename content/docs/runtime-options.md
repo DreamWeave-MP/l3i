@@ -224,7 +224,8 @@ everything". Every flag on it is there for a stated reason, in the source next t
   one even with the inliner off: 3 more instructions, 0.8 to 0.9% on the filter benchmarks.
 - Under `jit`, `LuauCodegenUserdataDirect`, so native code reaches a userdata's direct handlers
   through the slot the interpreter caches: a method call takes 9 to 13% fewer instructions and a
-  getter 26% fewer.
+  getter 26% fewer. `LuauCodegenMetatableCache` finds a table's method through a frozen
+  metatable's `__index` with 10% fewer.
 - `LuauDeclarationFixCrashOnBadUnicode`, a parser crash fix, and, under `analysis`,
   `LuauBanGlobalsInTypeFunctions`, which keeps a type function's globals apart from its module's.
 - `LuauExportValueSyntax`, so `export local`, `export const` and `export function` parse: the module

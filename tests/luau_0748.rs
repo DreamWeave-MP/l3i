@@ -156,6 +156,72 @@ mod checker {
     }
 }
 
+/// `LuauCodegenMetatableCache`: a native method call takes `__index` from a frozen metatable's
+/// cache. Every way a method can be found there, and not found, answers as the interpreter does.
+#[cfg(feature = "jit")]
+#[test]
+fn native_code_finds_methods_through_a_frozen_metatable() {
+    use l3i::native_code::{NativeCodeGen, NativeCodeMode, NativeCodeOptions};
+
+    const METHODS: &str = r"
+        local function name(self) return self.label end
+        local Base = table.freeze({ __index = table.freeze({ name = name, base = function() return 'base' end }) })
+        local Derived = table.freeze({ __index = table.freeze(setmetatable({ own = function() return 'own' end }, Base)) })
+        local Computed = table.freeze({ __index = function(_, key) return function() return 'computed ' .. key end end })
+        local Plain = table.freeze({ __len = function() return 7 end })
+        local Open = { __index = { name = name } }
+        local function callName(object) return object:name() end
+        local function callBase(object) return object:base() end
+        local function callOwn(object) return object:own() end
+        local function try(call, object)
+            local ok, value = pcall(call, object)
+            return if ok then value else 'error'
+        end
+        return function()
+            local out = {}
+            for _ = 1, 3 do
+                for _, meta in { Base, Derived, Computed, Plain, Open } do
+                    local object = setmetatable({ label = 'field' }, meta)
+                    local bare = setmetatable({}, meta)
+                    table.insert(out, try(callName, object))
+                    table.insert(out, tostring(try(callName, bare)))
+                    table.insert(out, try(callBase, bare))
+                    table.insert(out, try(callOwn, bare))
+                end
+            end
+            -- The same sites, once the open metatable has changed under them.
+            Open.__index = { name = function() return 'changed' end }
+            table.insert(out, try(callName, setmetatable({}, Open)))
+            return table.concat(out, ', ')
+        end
+    ";
+    let run = |native: bool| -> Option<String> {
+        let mut builder = Runtime::builder();
+        if native {
+            let options = NativeCodeOptions { record_counters: true, ..NativeCodeOptions::default() };
+            builder = builder.native_code(options.mode(NativeCodeMode::Eager));
+        }
+        let runtime = builder.build().unwrap();
+        if native && !runtime.native_code().is_some_and(NativeCodeGen::is_available) {
+            return None;
+        }
+        let stack = runtime.stack();
+        let body: Function =
+            stack.load_source("=methods", METHODS, &calls_options()).unwrap().invoke(&stack, ()).unwrap();
+        let out = body.invoke(&stack, ()).unwrap();
+        if let Some(generator) = runtime.native_code() {
+            assert!(generator.execution_stats(&stack).regular_blocks_executed > 0, "nothing ran natively");
+        }
+        Some(out)
+    };
+    let interpreted = run(false).unwrap();
+    assert!(interpreted.starts_with("field, nil, base, error, field, nil, base, own, "), "{interpreted}");
+    assert!(interpreted.contains("computed base") && interpreted.ends_with("changed"), "{interpreted}");
+    if let Some(native) = run(true) {
+        assert_eq!(native, interpreted);
+    }
+}
+
 /// `IrBuilder::namecall_call` emits the call after a lowered namecall, which is now two words.
 #[cfg(all(feature = "jit", feature = "intern"))]
 #[test]
