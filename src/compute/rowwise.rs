@@ -140,9 +140,9 @@ fn gather_copies_the_rows_its_numbers_name_and_refuses_any_that_names_none() {
     let none = slot(0, 0, 3, &domain).gather(&slot(1, 2, 1, &domain)).unwrap().compile().unwrap();
     refused_every_way(&none, &[(&[], 0, 3), (&[0.0, 1.0], 2, 1)]);
     let unasked = slot(0, 5, 3, &domain).gather(&slot(1, 0, 1, &domain)).unwrap().compile().unwrap();
-    assert_eq!(every_way(&unasked, &[(&table(5, 3), 5, 3), (&[], 0, 1)]), []);
+    assert_eq!(every_way(&unasked, &[(&table(5, 3), 5, 3), (&[], 0, 1)]), [0.0_f32; 0]);
     let narrow = slot(0, 5, 0, &domain).gather(&slot(1, 2, 1, &domain)).unwrap().compile().unwrap();
-    assert_eq!(every_way(&narrow, &[(&[], 5, 0), (&[0.0, 9.0], 2, 1)]), []);
+    assert_eq!(every_way(&narrow, &[(&[], 5, 0), (&[0.0, 9.0], 2, 1)]), [0.0_f32; 0]);
     // No program runs a stage whose result has no elements, so the kernel is asked here: no columns are no rows to copy.
     crate::compute::gather::gather(|_| 0.0, 2, 5, 0, |_, _| unreachable!("no row has an element"), &mut []).unwrap();
     let refusal = crate::compute::gather::gather(|_| 9.0, 2, 5, 0, |_, _| unreachable!(), &mut []).unwrap_err();
@@ -177,9 +177,9 @@ fn scatter_add_sums_each_rows_updates_in_their_own_order_from_positive_zero() {
     let zeros = every_way(&empty, &[(&[], 0, 2), (&[], 0, 1)]);
     assert_eq!(zeros.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), [0; 6]);
     let nowhere = slot(0, 2, 2, &domain).scatter_add(&slot(1, 2, 1, &domain), 0).unwrap().compile().unwrap();
-    assert_eq!(every_way(&nowhere, &[(&[1.0; 4], 2, 2), (&[0.0, 0.0], 2, 1)]), []);
+    assert_eq!(every_way(&nowhere, &[(&[1.0; 4], 2, 2), (&[0.0, 0.0], 2, 1)]), [0.0_f32; 0]);
     let narrow = slot(0, 2, 0, &domain).scatter_add(&slot(1, 2, 1, &domain), 3).unwrap().compile().unwrap();
-    assert_eq!(every_way(&narrow, &[(&[], 2, 0), (&[0.0, 7.0], 2, 1)]), []);
+    assert_eq!(every_way(&narrow, &[(&[], 2, 0), (&[0.0, 7.0], 2, 1)]), [0.0_f32; 0]);
     // It is the gradient of a gather: scattering what was gathered adds each table row once for each time it was named.
     let (rows, cols) = (4, 3);
     let values = table(rows, cols);
