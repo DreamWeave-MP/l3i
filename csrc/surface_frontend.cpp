@@ -232,14 +232,13 @@ private:
         if (source.find("for") == std::string_view::npos)
         {
             scanSlices();
+            if (!document.slices.empty()) keepComments(); // The declarations go after those that lead.
             return;
         }
         // The code tokens, lexed once, are the list every scan reads; comments are kept apart
         // (trivia never interrupts `[ for`) and recorded for the lowering.
         const std::vector<Token>& all = codeTokens();
-        document.comments.reserve(comments.size());
-        for (const Token& comment : comments)
-            document.comments.push_back(comment.range);
+        keepComments();
         bool surfaceSeen = false;
         for (size_t i = 0; i + 1 < all.size(); ++i)
             if (all[i].type == '[' && all[i + 1].type == T::ReservedFor)
@@ -262,6 +261,12 @@ private:
     std::string_view source;
     const std::vector<Rewrite>* given; // The masks, in no order.
     std::vector<std::pair<Range, std::string>> masks; // In order, with what each stands for. Made when first read.
+    void keepComments()
+    {
+        document.comments.reserve(comments.size());
+        for (const Token& comment : comments)
+            document.comments.push_back(comment.range);
+    }
     // The source lexed once into its code tokens (ending with Eof) and, apart, its comments.
     // The pattern, comprehension and slice scans all read these; none lexes again.
     std::vector<Token> tokens, comments;
@@ -389,10 +394,7 @@ private:
             if (start == SIZE_MAX) continue;
             Slice slice;
             slice.source = {all[start].range.begin, all[open - 1].range.end};
-            // A name right after a token that ends an expression can only begin a statement,
-            // and a statement that opens a function's body has none before it to end.
-            slice.statement = all[start].type == T::Name && start > 0 &&
-                isPostfix(all[start - 1], start >= 2 ? all[start - 2] : Token{T::Eof, {0, 0}}) && !opensFunctionBody(start);
+            slice.statement = all[start].type == T::Name && startsStatement(start);
             // The whole source of a `for ... in` header: `in` before, `do` after. Only bindings
             // and their annotations lie between the loop's `for` and the `in`.
             if (start >= 2 && all[start - 1].type == T::ReservedIn && close < count && all[close].type == T::ReservedDo)
@@ -923,12 +925,14 @@ private:
     // (SIZE_MAX when unclosed); blockEnd[i] is just past the `end` of the block that the
     // `function`, `do`, `repeat` or statement `if` at i opens (SIZE_MAX when none closes it).
     std::vector<size_t> strictClose, anyClose, blockEnd;
+    std::vector<size_t> functions; // The `function` tokens, in order.
     void indexPartners()
     {
         const std::vector<Token>& all = codeTokens();
         strictClose.assign(all.size(), SIZE_MAX);
         anyClose.assign(all.size(), SIZE_MAX);
         blockEnd.assign(all.size(), SIZE_MAX);
+        functions.clear();
         std::vector<std::pair<size_t, int>> strict;
         std::vector<size_t> any, blocks;
         for (size_t i = 0; i < all.size(); ++i)
@@ -955,6 +959,7 @@ private:
                     any.pop_back();
                 }
             }
+            if (t == T::ReservedFunction) functions.push_back(i);
             if (t == T::ReservedFunction || t == T::ReservedDo || t == T::ReservedRepeat ||
                 (t == T::ReservedIf && (i == 0 || !expressionExpected(all[i - 1].type))))
                 blocks.push_back(i);
@@ -1251,10 +1256,11 @@ private:
     // The bindings of `c` that always hold numbers: a range's, an enumerate's index and a typed
     // slice's element, each bound once. A function literal anywhere in it could assign one, so then none.
     // Counted, not searched: a comprehension of many clauses lowers in linear time.
-    std::unordered_set<std::string_view> numberBindings(const Comprehension& c, size_t openAt, size_t end) const
+    std::unordered_set<std::string_view> numberBindings(const Comprehension& c, size_t openAt, size_t end)
     {
-        for (size_t i = openAt; i < end; ++i)
-            if (type(i) == T::ReservedFunction) return {};
+        // Looked up, not searched for: each level of nested comprehensions holds the ones inside.
+        const auto function = std::lower_bound(functions.begin(), functions.end(), openAt);
+        if (function != functions.end() && *function < end) return {};
         std::unordered_map<std::string_view, size_t> bound;
         std::vector<std::string_view> candidates;
         std::vector<Range> names;
@@ -1340,6 +1346,13 @@ private:
         return t == T::Name || t == T::Number || t == T::QuotedString || t == T::RawString ||
             t == T::InterpStringSimple || t == T::InterpStringEnd || t == T::ReservedNil ||
             t == T::ReservedTrue || t == T::ReservedFalse || t == ')' || t == ']' || t == '}';
+    }
+    // Whether the name at code token `at` begins a statement that the one before it would call: a
+    // name right after a token that ends an expression can only begin one, and the first of a
+    // function's body has none before it to end.
+    bool startsStatement(size_t at)
+    {
+        return at > 0 && isPostfix(tokens[at - 1], at > 1 ? tokens[at - 2] : Token{T::Eof, {0, 0}}) && !opensFunctionBody(at);
     }
     // The ')' that closes each function's parameter list, in source order, found once.
     std::vector<size_t> headerCloses;
@@ -1792,7 +1805,10 @@ private:
         if (i > 0 && type(i - 1) == '#') c.lengthPrefix = tokens[i - 1].range;
         c.reducerPrefix = point(i);
         if (i > 0 && (c.reducer = reducerOf(tokens[i - 1], i > 1 ? type(i - 2) : T::Eof)) != Reducer::None)
+        {
             c.reducerPrefix = tokens[i - 1].range;
+            c.statement = startsStatement(i - 1);
+        }
         c.sinkPrefix = point(i);
         c.sinkDestination = point(i);
         if (i > 0 && type(i - 1) == ')')
@@ -1810,8 +1826,7 @@ private:
                 source.substr(tokens[open - 1].range.begin, tokens[open - 1].range.end - tokens[open - 1].range.begin) == "into")
             {
                 c.sinkPrefix = {tokens[open - 1].range.begin, tokens[i - 1].range.end};
-                c.sinkStatement = open >= 2 && isPostfix(tokens[open - 2], open >= 3 ? tokens[open - 3] : Token{T::Eof, {0, 0}}) &&
-                    !opensFunctionBody(open - 1);
+                c.statement = startsStatement(open - 1);
                 if (open + 1 < i - 1)
                 {
                     // Top-level commas split `into(destination[, "kind"[, offset]])`.
