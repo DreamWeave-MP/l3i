@@ -1,0 +1,941 @@
+# The overhead bench at 80a5d46 (S16, feat/compute-integer-prepared), five rounds pinned to core 5, each after
+# nothing had compiled for fifteen seconds, at loads under 1. compute-results.md gives the lowest of each row's
+# five. JSL rows include the interpreter's loop. After it, the compute_int8 bench, three runs on the same core.
+# round 1, machine idle before it, load 0.92
+# per call, from Rust, program:run_into
+add_1x4                cycles=77       instructions=312      allocations=0.0
+chain_1x4              cycles=78       instructions=321      allocations=0.0
+sum_rows_1x4           cycles=93       instructions=359      allocations=0.0
+softmax_1x4            cycles=308      instructions=676      allocations=0.0
+matmul_2x2x2           cycles=39       instructions=162      allocations=0.0
+add_1x12               cycles=85       instructions=331      allocations=0.0
+matmul_8x12x1          cycles=101      instructions=328      allocations=0.0
+matmul_1x12x8          cycles=90       instructions=336      allocations=0.0
+matmul_8x12x4          cycles=247      instructions=957      allocations=0.0
+dense_8x12x12          cycles=654      instructions=2046     allocations=0.0
+dense_sigmoid_8x12x12  cycles=1650     instructions=3706     allocations=0.0
+matmul_8x12x1_fast     cycles=93       instructions=316      allocations=0.0
+matmul_1x12x8_fast     cycles=92       instructions=315      allocations=0.0
+matmul_8x12x4_fast     cycles=233      instructions=894      allocations=0.0
+dense_8x12x12_fast     cycles=572      instructions=1689     allocations=0.0
+dense_sigmoid_8x12x12_fast cycles=1554     instructions=3349     allocations=0.0
+sub_1x12               cycles=80       instructions=331      allocations=0.0
+div_1x12               cycles=79       instructions=324      allocations=0.0
+min_1x12               cycles=95       instructions=365      allocations=0.0
+max_1x12               cycles=93       instructions=361      allocations=0.0
+abs_1x12               cycles=66       instructions=271      allocations=0.0
+sqrt_1x12              cycles=67       instructions=262      allocations=0.0
+rsqrt_1x12             cycles=82       instructions=269      allocations=0.0
+clamp_1x12             cycles=98       instructions=351      allocations=0.0
+where_1x12             cycles=97       instructions=392      allocations=0.0
+exp_1x12               cycles=274      instructions=573      allocations=0.0
+log_1x12               cycles=280      instructions=617      allocations=0.0
+sigmoid_1x12           cycles=309      instructions=601      allocations=0.0
+tanh_1x12              cycles=328      instructions=617      allocations=0.0
+silu_1x12              cycles=309      instructions=597      allocations=0.0
+gelu_1x12              cycles=378      instructions=611      allocations=0.0
+max_rows_1x12          cycles=128      instructions=497      allocations=0.0
+min_rows_1x12          cycles=133      instructions=496      allocations=0.0
+mean_rows_1x12         cycles=127      instructions=407      allocations=0.0
+argmax_rows_1x12       cycles=155      instructions=551      allocations=0.0
+argmin_rows_1x12       cycles=157      instructions=558      allocations=0.0
+top3_rows_1x12         cycles=305      instructions=1321     allocations=0.0
+log_sum_exp_1x12       cycles=373      instructions=836      allocations=0.0
+argmax_rows_8x12       cycles=567      instructions=1986     allocations=0.0
+dense_argmax_8x12x12   cycles=1219     instructions=3830     allocations=0.0
+centered_rows_8x8      cycles=440      instructions=1383     allocations=0.0
+gather_8x12            cycles=300      instructions=1069     allocations=0.0
+scatter_add_8x12       cycles=419      instructions=1498     allocations=0.0
+concat_rows_8x12_4x12  cycles=104      instructions=403      allocations=0.0
+slice_rows_4_of_8x12   cycles=74       instructions=289      allocations=0.0
+gather_dense_8x12x12   cycles=945      instructions=2916     allocations=0.0
+matmul_each_8_of_4x4x4 cycles=347      instructions=1337     allocations=0.0
+squared_distances_8x12_4x12 cycles=527      instructions=1880     allocations=0.0
+nearest_of_4x12_to_8x12 cycles=910      instructions=3113     allocations=0.0
+novelty_8x8_of_2000x8  cycles=92883    instructions=283771   allocations=3.0
+dense_and_argmax_8x12x12 cycles=1258     instructions=3951     allocations=0.0
+product_dense_argmax_8x12 cycles=1292     instructions=4051     allocations=0.0
+descent_step_8x12x12   cycles=7347     instructions=18785    allocations=0.0
+adamw_step_8x12x12     cycles=13625    instructions=37068    allocations=0.0
+uniform_96             cycles=2138     instructions=5113     allocations=0.0
+normal_96              cycles=7220     instructions=10851    allocations=0.0
+uniform_4096           cycles=90210    instructions=214113   allocations=0.0
+normal_4096            cycles=311338   instructions=462333   allocations=0.0
+rfft_1024              cycles=9065     instructions=24509    allocations=1.0
+magnitudes_513         cycles=1586     instructions=3497     allocations=0.0
+matvec_int8_8x12       cycles=133      instructions=364      allocations=0.0
+matvec_int4_8x12       cycles=157      instructions=555      allocations=0.0
+prepared_int8_8x12     cycles=48       instructions=175      allocations=0.0
+prepared_int4_8x12     cycles=47       instructions=176      allocations=0.0
+checkpoint_save_layer  cycles=11860    instructions=37694    allocations=2.0
+checkpoint_load_layer  cycles=11857    instructions=37700    allocations=1.0
+# per call, from JSL, including the interpreter's loop
+empty_loop             cycles=155      instructions=290     
+native_noop            cycles=202      instructions=457     
+method 0 args          cycles=253      instructions=593     
+method 1 buffer        cycles=249      instructions=619     
+method 1+call          cycles=251      instructions=619     
+method 4 opts          cycles=260      instructions=663     
+method 4+rest          cycles=267      instructions=690     
+add runInto            cycles=456      instructions=1303    
+chain runInto          cycles=468      instructions=1312    
+sum runInto            cycles=460      instructions=1281    
+softmax runInto        cycles=695      instructions=1600    
+matmul runInto         cycles=419      instructions=1153    
+add run+tensor         cycles=1739     instructions=4153    
+add 1x12 runInto       cycles=470      instructions=1321    
+8x12x1 runInto         cycles=493      instructions=1321    
+1x12x8 runInto         cycles=503      instructions=1329    
+8x12x4 runInto         cycles=658      instructions=1947    
+dense 8x12x12          cycles=1099     instructions=3091    
+dense 8x12x12 lowered  cycles=245610   instructions=925581  
+8x12x1 fast            cycles=495      instructions=1309    
+1x12x8 fast            cycles=494      instructions=1306    
+8x12x4 fast            cycles=659      instructions=1885    
+dense 8x12x12 fast     cycles=1003     instructions=2734    
+sub 1x12 runInto       cycles=477      instructions=1324    
+where 1x12 runInto     cycles=523      instructions=1442    
+sigmoid 1x12 runInto   cycles=696      instructions=1524    
+dense sigmoid 8x12x12  cycles=2105     instructions=4755    
+dense sigmoid lowered  cycles=285973   instructions=1058460 
+softmax 8x12 runInto   cycles=2228     instructions=5153    
+softmax 8x12 lowered   cycles=129148   instructions=360529  
+argmax 1x12 runInto    cycles=554      instructions=1472    
+logSumExp 1x12 runInto cycles=766      instructions=1756    
+top3 1x12 runInto      cycles=697      instructions=2241    
+dense argmax 8x12x12   cycles=1681     instructions=4883    
+gather 8x12 runInto    cycles=718      instructions=2057    
+scatterAdd 8x12 runInto cycles=828      instructions=2480    
+gather dense 8x12x12   cycles=1569     instructions=4315    
+matmul 4x4x4 runInto   cycles=437      instructions=1213    
+matmulEach 8 of 4x4x4  cycles=759      instructions=2329    
+nearest of 4x12 to 8x12 cycles=1351     instructions=4103    
+biased 8x12x12         cycles=1106     instructions=3067    
+dense and argmax 8x12x12 cycles=2054     instructions=5675    
+product dense argmax   cycles=2165     instructions=6000    
+descent step 8x12x12   cycles=8222     instructions=20932   
+uniform 96             cycles=2429     instructions=5858    
+rfft 1024              cycles=8993     instructions=25413   
+magnitudes 513         cycles=2130     instructions=4199    
+matvecInt8 8x12        cycles=450      instructions=1258    
+matvecInt4 8x12        cycles=519      instructions=1511    
+prepared int8 8x12     cycles=363      instructions=1018    
+prepared int4 8x12     cycles=365      instructions=1022    
+save layer             cycles=14378    instructions=42751   
+load layer             cycles=15638    instructions=45866   
+normal 96              cycles=7539     instructions=11594   
+adamw step 8x12x12     cycles=16446    instructions=43489   
+# round 2, machine idle before it, load 0.95
+# per call, from Rust, program:run_into
+add_1x4                cycles=77       instructions=312      allocations=0.0
+chain_1x4              cycles=78       instructions=321      allocations=0.0
+sum_rows_1x4           cycles=93       instructions=359      allocations=0.0
+softmax_1x4            cycles=309      instructions=676      allocations=0.0
+matmul_2x2x2           cycles=39       instructions=162      allocations=0.0
+add_1x12               cycles=80       instructions=331      allocations=0.0
+matmul_8x12x1          cycles=107      instructions=328      allocations=0.0
+matmul_1x12x8          cycles=120      instructions=336      allocations=0.0
+matmul_8x12x4          cycles=247      instructions=957      allocations=0.0
+dense_8x12x12          cycles=639      instructions=2046     allocations=0.0
+dense_sigmoid_8x12x12  cycles=1645     instructions=3706     allocations=0.0
+matmul_8x12x1_fast     cycles=102      instructions=316      allocations=0.0
+matmul_1x12x8_fast     cycles=113      instructions=315      allocations=0.0
+matmul_8x12x4_fast     cycles=234      instructions=894      allocations=0.0
+dense_8x12x12_fast     cycles=558      instructions=1689     allocations=0.0
+dense_sigmoid_8x12x12_fast cycles=1548     instructions=3349     allocations=0.0
+sub_1x12               cycles=95       instructions=331      allocations=0.0
+div_1x12               cycles=102      instructions=324      allocations=0.0
+min_1x12               cycles=111      instructions=365      allocations=0.0
+max_1x12               cycles=113      instructions=361      allocations=0.0
+abs_1x12               cycles=70       instructions=271      allocations=0.0
+sqrt_1x12              cycles=70       instructions=262      allocations=0.0
+rsqrt_1x12             cycles=89       instructions=269      allocations=0.0
+clamp_1x12             cycles=98       instructions=351      allocations=0.0
+where_1x12             cycles=107      instructions=392      allocations=0.0
+exp_1x12               cycles=271      instructions=573      allocations=0.0
+log_1x12               cycles=276      instructions=617      allocations=0.0
+sigmoid_1x12           cycles=324      instructions=601      allocations=0.0
+tanh_1x12              cycles=345      instructions=617      allocations=0.0
+silu_1x12              cycles=314      instructions=597      allocations=0.0
+gelu_1x12              cycles=377      instructions=611      allocations=0.0
+max_rows_1x12          cycles=129      instructions=497      allocations=0.0
+min_rows_1x12          cycles=133      instructions=496      allocations=0.0
+mean_rows_1x12         cycles=128      instructions=407      allocations=0.0
+argmax_rows_1x12       cycles=155      instructions=551      allocations=0.0
+argmin_rows_1x12       cycles=157      instructions=558      allocations=0.0
+top3_rows_1x12         cycles=304      instructions=1321     allocations=0.0
+log_sum_exp_1x12       cycles=372      instructions=836      allocations=0.0
+argmax_rows_8x12       cycles=567      instructions=1986     allocations=0.0
+dense_argmax_8x12x12   cycles=1217     instructions=3830     allocations=0.0
+centered_rows_8x8      cycles=412      instructions=1383     allocations=0.0
+gather_8x12            cycles=301      instructions=1069     allocations=0.0
+scatter_add_8x12       cycles=418      instructions=1498     allocations=0.0
+concat_rows_8x12_4x12  cycles=106      instructions=403      allocations=0.0
+slice_rows_4_of_8x12   cycles=81       instructions=289      allocations=0.0
+gather_dense_8x12x12   cycles=934      instructions=2916     allocations=0.0
+matmul_each_8_of_4x4x4 cycles=337      instructions=1337     allocations=0.0
+squared_distances_8x12_4x12 cycles=558      instructions=1887     allocations=0.0
+nearest_of_4x12_to_8x12 cycles=909      instructions=3113     allocations=0.0
+novelty_8x8_of_2000x8  cycles=96869    instructions=283778   allocations=3.0
+dense_and_argmax_8x12x12 cycles=1258     instructions=3951     allocations=0.0
+product_dense_argmax_8x12 cycles=1291     instructions=4049     allocations=0.0
+descent_step_8x12x12   cycles=7330     instructions=18785    allocations=0.0
+adamw_step_8x12x12     cycles=13591    instructions=37072    allocations=0.0
+uniform_96             cycles=2137     instructions=5113     allocations=0.0
+normal_96              cycles=7221     instructions=10851    allocations=0.0
+uniform_4096           cycles=90211    instructions=214113   allocations=0.0
+normal_4096            cycles=311333   instructions=462333   allocations=0.0
+rfft_1024              cycles=8605     instructions=24509    allocations=1.0
+magnitudes_513         cycles=1582     instructions=3497     allocations=0.0
+matvec_int8_8x12       cycles=132      instructions=364      allocations=0.0
+matvec_int4_8x12       cycles=157      instructions=555      allocations=0.0
+prepared_int8_8x12     cycles=48       instructions=175      allocations=0.0
+prepared_int4_8x12     cycles=47       instructions=176      allocations=0.0
+checkpoint_save_layer  cycles=11904    instructions=37694    allocations=2.0
+checkpoint_load_layer  cycles=11825    instructions=37700    allocations=1.0
+# per call, from JSL, including the interpreter's loop
+empty_loop             cycles=154      instructions=291     
+native_noop            cycles=201      instructions=458     
+method 0 args          cycles=248      instructions=592     
+method 1 buffer        cycles=249      instructions=619     
+method 1+call          cycles=251      instructions=618     
+method 4 opts          cycles=262      instructions=663     
+method 4+rest          cycles=263      instructions=690     
+add runInto            cycles=482      instructions=1303    
+chain runInto          cycles=468      instructions=1312    
+sum runInto            cycles=465      instructions=1281    
+softmax runInto        cycles=696      instructions=1601    
+matmul runInto         cycles=419      instructions=1152    
+add run+tensor         cycles=1735     instructions=4114    
+add 1x12 runInto       cycles=469      instructions=1321    
+8x12x1 runInto         cycles=490      instructions=1321    
+1x12x8 runInto         cycles=497      instructions=1329    
+8x12x4 runInto         cycles=661      instructions=1948    
+dense 8x12x12          cycles=1095     instructions=3091    
+dense 8x12x12 lowered  cycles=250455   instructions=925581  
+8x12x1 fast            cycles=502      instructions=1307    
+1x12x8 fast            cycles=493      instructions=1307    
+8x12x4 fast            cycles=655      instructions=1884    
+dense 8x12x12 fast     cycles=990      instructions=2734    
+sub 1x12 runInto       cycles=476      instructions=1324    
+where 1x12 runInto     cycles=517      instructions=1441    
+sigmoid 1x12 runInto   cycles=705      instructions=1525    
+dense sigmoid 8x12x12  cycles=2102     instructions=4753    
+dense sigmoid lowered  cycles=286313   instructions=1058460 
+softmax 8x12 runInto   cycles=2225     instructions=5154    
+softmax 8x12 lowered   cycles=127041   instructions=360531  
+argmax 1x12 runInto    cycles=533      instructions=1470    
+logSumExp 1x12 runInto cycles=770      instructions=1756    
+top3 1x12 runInto      cycles=702      instructions=2241    
+dense argmax 8x12x12   cycles=1680     instructions=4880    
+gather 8x12 runInto    cycles=721      instructions=2057    
+scatterAdd 8x12 runInto cycles=834      instructions=2480    
+gather dense 8x12x12   cycles=1569     instructions=4315    
+matmul 4x4x4 runInto   cycles=436      instructions=1211    
+matmulEach 8 of 4x4x4  cycles=754      instructions=2330    
+nearest of 4x12 to 8x12 cycles=1352     instructions=4103    
+biased 8x12x12         cycles=1094     instructions=3065    
+dense and argmax 8x12x12 cycles=2035     instructions=5673    
+product dense argmax   cycles=2137     instructions=5998    
+descent step 8x12x12   cycles=8173     instructions=20932   
+uniform 96             cycles=2431     instructions=5859    
+rfft 1024              cycles=9452     instructions=25411   
+magnitudes 513         cycles=2130     instructions=4199    
+matvecInt8 8x12        cycles=448      instructions=1258    
+matvecInt4 8x12        cycles=517      instructions=1512    
+prepared int8 8x12     cycles=366      instructions=1018    
+prepared int4 8x12     cycles=362      instructions=1022    
+save layer             cycles=14373    instructions=42736   
+load layer             cycles=15715    instructions=45676   
+normal 96              cycles=7533     instructions=11595   
+adamw step 8x12x12     cycles=16424    instructions=43227   
+# round 3, machine idle before it, load 0.96
+# per call, from Rust, program:run_into
+add_1x4                cycles=85       instructions=312      allocations=0.0
+chain_1x4              cycles=78       instructions=321      allocations=0.0
+sum_rows_1x4           cycles=93       instructions=359      allocations=0.0
+softmax_1x4            cycles=309      instructions=676      allocations=0.0
+matmul_2x2x2           cycles=39       instructions=162      allocations=0.0
+add_1x12               cycles=80       instructions=331      allocations=0.0
+matmul_8x12x1          cycles=96       instructions=328      allocations=0.0
+matmul_1x12x8          cycles=90       instructions=336      allocations=0.0
+matmul_8x12x4          cycles=247      instructions=957      allocations=0.0
+dense_8x12x12          cycles=640      instructions=2046     allocations=0.0
+dense_sigmoid_8x12x12  cycles=1660     instructions=3706     allocations=0.0
+matmul_8x12x1_fast     cycles=93       instructions=316      allocations=0.0
+matmul_1x12x8_fast     cycles=92       instructions=315      allocations=0.0
+matmul_8x12x4_fast     cycles=233      instructions=894      allocations=0.0
+dense_8x12x12_fast     cycles=539      instructions=1689     allocations=0.0
+dense_sigmoid_8x12x12_fast cycles=1547     instructions=3349     allocations=0.0
+sub_1x12               cycles=85       instructions=331      allocations=0.0
+div_1x12               cycles=79       instructions=324      allocations=0.0
+min_1x12               cycles=95       instructions=365      allocations=0.0
+max_1x12               cycles=93       instructions=361      allocations=0.0
+abs_1x12               cycles=65       instructions=271      allocations=0.0
+sqrt_1x12              cycles=66       instructions=262      allocations=0.0
+rsqrt_1x12             cycles=77       instructions=269      allocations=0.0
+clamp_1x12             cycles=98       instructions=351      allocations=0.0
+where_1x12             cycles=102      instructions=392      allocations=0.0
+exp_1x12               cycles=272      instructions=573      allocations=0.0
+log_1x12               cycles=270      instructions=617      allocations=0.0
+sigmoid_1x12           cycles=311      instructions=601      allocations=0.0
+tanh_1x12              cycles=323      instructions=617      allocations=0.0
+silu_1x12              cycles=307      instructions=597      allocations=0.0
+gelu_1x12              cycles=380      instructions=611      allocations=0.0
+max_rows_1x12          cycles=128      instructions=497      allocations=0.0
+min_rows_1x12          cycles=133      instructions=496      allocations=0.0
+mean_rows_1x12         cycles=128      instructions=407      allocations=0.0
+argmax_rows_1x12       cycles=155      instructions=551      allocations=0.0
+argmin_rows_1x12       cycles=157      instructions=558      allocations=0.0
+top3_rows_1x12         cycles=304      instructions=1321     allocations=0.0
+log_sum_exp_1x12       cycles=380      instructions=836      allocations=0.0
+argmax_rows_8x12       cycles=567      instructions=1986     allocations=0.0
+dense_argmax_8x12x12   cycles=1225     instructions=3830     allocations=0.0
+centered_rows_8x8      cycles=412      instructions=1383     allocations=0.0
+gather_8x12            cycles=300      instructions=1069     allocations=0.0
+scatter_add_8x12       cycles=411      instructions=1498     allocations=0.0
+concat_rows_8x12_4x12  cycles=106      instructions=403      allocations=0.0
+slice_rows_4_of_8x12   cycles=74       instructions=289      allocations=0.0
+gather_dense_8x12x12   cycles=941      instructions=2916     allocations=0.0
+matmul_each_8_of_4x4x4 cycles=335      instructions=1337     allocations=0.0
+squared_distances_8x12_4x12 cycles=537      instructions=1880     allocations=0.0
+nearest_of_4x12_to_8x12 cycles=910      instructions=3113     allocations=0.0
+novelty_8x8_of_2000x8  cycles=92576    instructions=283771   allocations=3.0
+dense_and_argmax_8x12x12 cycles=1262     instructions=3949     allocations=0.0
+product_dense_argmax_8x12 cycles=1296     instructions=4051     allocations=0.0
+descent_step_8x12x12   cycles=7300     instructions=18785    allocations=0.0
+adamw_step_8x12x12     cycles=13679    instructions=37072    allocations=0.0
+uniform_96             cycles=2137     instructions=5113     allocations=0.0
+normal_96              cycles=7168     instructions=10851    allocations=0.0
+uniform_4096           cycles=90205    instructions=214113   allocations=0.0
+normal_4096            cycles=311229   instructions=462333   allocations=0.0
+rfft_1024              cycles=8720     instructions=24509    allocations=1.0
+magnitudes_513         cycles=1582     instructions=3497     allocations=0.0
+matvec_int8_8x12       cycles=132      instructions=364      allocations=0.0
+matvec_int4_8x12       cycles=157      instructions=555      allocations=0.0
+prepared_int8_8x12     cycles=50       instructions=175      allocations=0.0
+prepared_int4_8x12     cycles=49       instructions=176      allocations=0.0
+checkpoint_save_layer  cycles=11854    instructions=37694    allocations=2.0
+checkpoint_load_layer  cycles=11825    instructions=37700    allocations=1.0
+# per call, from JSL, including the interpreter's loop
+empty_loop             cycles=157      instructions=291     
+native_noop            cycles=204      instructions=459     
+method 0 args          cycles=255      instructions=593     
+method 1 buffer        cycles=254      instructions=619     
+method 1+call          cycles=254      instructions=618     
+method 4 opts          cycles=266      instructions=664     
+method 4+rest          cycles=275      instructions=690     
+add runInto            cycles=473      instructions=1304    
+chain runInto          cycles=463      instructions=1312    
+sum runInto            cycles=463      instructions=1282    
+softmax runInto        cycles=699      instructions=1600    
+matmul runInto         cycles=414      instructions=1153    
+add run+tensor         cycles=1717     instructions=4100    
+add 1x12 runInto       cycles=463      instructions=1321    
+8x12x1 runInto         cycles=490      instructions=1321    
+1x12x8 runInto         cycles=502      instructions=1331    
+8x12x4 runInto         cycles=658      instructions=1948    
+dense 8x12x12          cycles=1100     instructions=3091    
+dense 8x12x12 lowered  cycles=245821   instructions=925581  
+8x12x1 fast            cycles=493      instructions=1310    
+1x12x8 fast            cycles=492      instructions=1306    
+8x12x4 fast            cycles=659      instructions=1884    
+dense 8x12x12 fast     cycles=997      instructions=2735    
+sub 1x12 runInto       cycles=469      instructions=1324    
+where 1x12 runInto     cycles=509      instructions=1441    
+sigmoid 1x12 runInto   cycles=689      instructions=1525    
+dense sigmoid 8x12x12  cycles=2111     instructions=4756    
+dense sigmoid lowered  cycles=290964   instructions=1058460 
+softmax 8x12 runInto   cycles=2233     instructions=5152    
+softmax 8x12 lowered   cycles=127116   instructions=360540  
+argmax 1x12 runInto    cycles=560      instructions=1471    
+logSumExp 1x12 runInto cycles=806      instructions=1756    
+top3 1x12 runInto      cycles=709      instructions=2241    
+dense argmax 8x12x12   cycles=1688     instructions=4882    
+gather 8x12 runInto    cycles=746      instructions=2056    
+scatterAdd 8x12 runInto cycles=847      instructions=2481    
+gather dense 8x12x12   cycles=1583     instructions=4316    
+matmul 4x4x4 runInto   cycles=434      instructions=1215    
+matmulEach 8 of 4x4x4  cycles=763      instructions=2327    
+nearest of 4x12 to 8x12 cycles=1353     instructions=4103    
+biased 8x12x12         cycles=1099     instructions=3067    
+dense and argmax 8x12x12 cycles=2044     instructions=5675    
+product dense argmax   cycles=2143     instructions=5999    
+descent step 8x12x12   cycles=8311     instructions=20931   
+uniform 96             cycles=2433     instructions=5858    
+rfft 1024              cycles=8848     instructions=25411   
+magnitudes 513         cycles=2126     instructions=4200    
+matvecInt8 8x12        cycles=456      instructions=1258    
+matvecInt4 8x12        cycles=521      instructions=1513    
+prepared int8 8x12     cycles=371      instructions=1019    
+prepared int4 8x12     cycles=371      instructions=1021    
+save layer             cycles=14390    instructions=42744   
+load layer             cycles=15729    instructions=45946   
+normal 96              cycles=7532     instructions=11595   
+adamw step 8x12x12     cycles=16493    instructions=43271   
+# round 4, machine idle before it, load 0.98
+# per call, from Rust, program:run_into
+add_1x4                cycles=104      instructions=312      allocations=0.0
+chain_1x4              cycles=107      instructions=321      allocations=0.0
+sum_rows_1x4           cycles=93       instructions=359      allocations=0.0
+softmax_1x4            cycles=308      instructions=676      allocations=0.0
+matmul_2x2x2           cycles=45       instructions=162      allocations=0.0
+add_1x12               cycles=109      instructions=331      allocations=0.0
+matmul_8x12x1          cycles=110      instructions=328      allocations=0.0
+matmul_1x12x8          cycles=109      instructions=336      allocations=0.0
+matmul_8x12x4          cycles=248      instructions=957      allocations=0.0
+dense_8x12x12          cycles=639      instructions=2046     allocations=0.0
+dense_sigmoid_8x12x12  cycles=1646     instructions=3706     allocations=0.0
+matmul_8x12x1_fast     cycles=107      instructions=316      allocations=0.0
+matmul_1x12x8_fast     cycles=102      instructions=315      allocations=0.0
+matmul_8x12x4_fast     cycles=244      instructions=894      allocations=0.0
+dense_8x12x12_fast     cycles=557      instructions=1689     allocations=0.0
+dense_sigmoid_8x12x12_fast cycles=1549     instructions=3349     allocations=0.0
+sub_1x12               cycles=109      instructions=331      allocations=0.0
+div_1x12               cycles=107      instructions=324      allocations=0.0
+min_1x12               cycles=119      instructions=365      allocations=0.0
+max_1x12               cycles=119      instructions=361      allocations=0.0
+abs_1x12               cycles=94       instructions=271      allocations=0.0
+sqrt_1x12              cycles=92       instructions=262      allocations=0.0
+rsqrt_1x12             cycles=94       instructions=269      allocations=0.0
+clamp_1x12             cycles=119      instructions=351      allocations=0.0
+where_1x12             cycles=123      instructions=392      allocations=0.0
+exp_1x12               cycles=276      instructions=573      allocations=0.0
+log_1x12               cycles=281      instructions=617      allocations=0.0
+sigmoid_1x12           cycles=314      instructions=601      allocations=0.0
+tanh_1x12              cycles=327      instructions=617      allocations=0.0
+silu_1x12              cycles=311      instructions=597      allocations=0.0
+gelu_1x12              cycles=378      instructions=611      allocations=0.0
+max_rows_1x12          cycles=129      instructions=497      allocations=0.0
+min_rows_1x12          cycles=133      instructions=496      allocations=0.0
+mean_rows_1x12         cycles=126      instructions=407      allocations=0.0
+argmax_rows_1x12       cycles=157      instructions=551      allocations=0.0
+argmin_rows_1x12       cycles=158      instructions=558      allocations=0.0
+top3_rows_1x12         cycles=304      instructions=1321     allocations=0.0
+log_sum_exp_1x12       cycles=374      instructions=836      allocations=0.0
+argmax_rows_8x12       cycles=567      instructions=1986     allocations=0.0
+dense_argmax_8x12x12   cycles=1218     instructions=3830     allocations=0.0
+centered_rows_8x8      cycles=412      instructions=1383     allocations=0.0
+gather_8x12            cycles=300      instructions=1069     allocations=0.0
+scatter_add_8x12       cycles=418      instructions=1498     allocations=0.0
+concat_rows_8x12_4x12  cycles=105      instructions=403      allocations=0.0
+slice_rows_4_of_8x12   cycles=77       instructions=289      allocations=0.0
+gather_dense_8x12x12   cycles=947      instructions=2916     allocations=0.0
+matmul_each_8_of_4x4x4 cycles=339      instructions=1337     allocations=0.0
+squared_distances_8x12_4x12 cycles=563      instructions=1880     allocations=0.0
+nearest_of_4x12_to_8x12 cycles=911      instructions=3113     allocations=0.0
+novelty_8x8_of_2000x8  cycles=92926    instructions=283771   allocations=3.0
+dense_and_argmax_8x12x12 cycles=1259     instructions=3951     allocations=0.0
+product_dense_argmax_8x12 cycles=1292     instructions=4051     allocations=0.0
+descent_step_8x12x12   cycles=7286     instructions=18785    allocations=0.0
+adamw_step_8x12x12     cycles=13600    instructions=37072    allocations=0.0
+uniform_96             cycles=2138     instructions=5113     allocations=0.0
+normal_96              cycles=7218     instructions=10851    allocations=0.0
+uniform_4096           cycles=90206    instructions=214113   allocations=0.0
+normal_4096            cycles=310819   instructions=462333   allocations=0.0
+rfft_1024              cycles=8656     instructions=24509    allocations=1.0
+magnitudes_513         cycles=1597     instructions=3497     allocations=0.0
+matvec_int8_8x12       cycles=133      instructions=364      allocations=0.0
+matvec_int4_8x12       cycles=157      instructions=555      allocations=0.0
+prepared_int8_8x12     cycles=48       instructions=175      allocations=0.0
+prepared_int4_8x12     cycles=47       instructions=176      allocations=0.0
+checkpoint_save_layer  cycles=11869    instructions=37694    allocations=2.0
+checkpoint_load_layer  cycles=11856    instructions=37700    allocations=1.0
+# per call, from JSL, including the interpreter's loop
+empty_loop             cycles=155      instructions=292     
+native_noop            cycles=204      instructions=459     
+method 0 args          cycles=249      instructions=595     
+method 1 buffer        cycles=248      instructions=619     
+method 1+call          cycles=249      instructions=617     
+method 4 opts          cycles=263      instructions=663     
+method 4+rest          cycles=271      instructions=691     
+add runInto            cycles=474      instructions=1303    
+chain runInto          cycles=473      instructions=1313    
+sum runInto            cycles=463      instructions=1282    
+softmax runInto        cycles=695      instructions=1601    
+matmul runInto         cycles=413      instructions=1154    
+add run+tensor         cycles=1797     instructions=4040    
+add 1x12 runInto       cycles=463      instructions=1321    
+8x12x1 runInto         cycles=486      instructions=1321    
+1x12x8 runInto         cycles=494      instructions=1330    
+8x12x4 runInto         cycles=654      instructions=1948    
+dense 8x12x12          cycles=1094     instructions=3091    
+dense 8x12x12 lowered  cycles=249860   instructions=925581  
+8x12x1 fast            cycles=491      instructions=1308    
+1x12x8 fast            cycles=493      instructions=1307    
+8x12x4 fast            cycles=659      instructions=1884    
+dense 8x12x12 fast     cycles=995      instructions=2734    
+sub 1x12 runInto       cycles=478      instructions=1325    
+where 1x12 runInto     cycles=513      instructions=1442    
+sigmoid 1x12 runInto   cycles=713      instructions=1526    
+dense sigmoid 8x12x12  cycles=2111     instructions=4754    
+dense sigmoid lowered  cycles=287216   instructions=1058457 
+softmax 8x12 runInto   cycles=2229     instructions=5153    
+softmax 8x12 lowered   cycles=125941   instructions=360523  
+argmax 1x12 runInto    cycles=540      instructions=1471    
+logSumExp 1x12 runInto cycles=770      instructions=1757    
+top3 1x12 runInto      cycles=709      instructions=2242    
+dense argmax 8x12x12   cycles=1686     instructions=4880    
+gather 8x12 runInto    cycles=726      instructions=2058    
+scatterAdd 8x12 runInto cycles=832      instructions=2481    
+gather dense 8x12x12   cycles=1568     instructions=4316    
+matmul 4x4x4 runInto   cycles=429      instructions=1213    
+matmulEach 8 of 4x4x4  cycles=757      instructions=2330    
+nearest of 4x12 to 8x12 cycles=1353     instructions=4105    
+biased 8x12x12         cycles=1100     instructions=3066    
+dense and argmax 8x12x12 cycles=2028     instructions=5672    
+product dense argmax   cycles=2149     instructions=5997    
+descent step 8x12x12   cycles=8189     instructions=20932   
+uniform 96             cycles=2430     instructions=5858    
+rfft 1024              cycles=8852     instructions=25420   
+magnitudes 513         cycles=1937     instructions=4199    
+matvecInt8 8x12        cycles=454      instructions=1258    
+matvecInt4 8x12        cycles=520      instructions=1512    
+prepared int8 8x12     cycles=365      instructions=1018    
+prepared int4 8x12     cycles=366      instructions=1023    
+save layer             cycles=14380    instructions=42737   
+load layer             cycles=15724    instructions=45640   
+normal 96              cycles=7529     instructions=11595   
+adamw step 8x12x12     cycles=16211    instructions=43165   
+# round 5, machine idle before it, load 0.99
+# per call, from Rust, program:run_into
+add_1x4                cycles=77       instructions=312      allocations=0.0
+chain_1x4              cycles=78       instructions=321      allocations=0.0
+sum_rows_1x4           cycles=93       instructions=359      allocations=0.0
+softmax_1x4            cycles=308      instructions=676      allocations=0.0
+matmul_2x2x2           cycles=42       instructions=162      allocations=0.0
+add_1x12               cycles=95       instructions=331      allocations=0.0
+matmul_8x12x1          cycles=107      instructions=328      allocations=0.0
+matmul_1x12x8          cycles=113      instructions=336      allocations=0.0
+matmul_8x12x4          cycles=247      instructions=957      allocations=0.0
+dense_8x12x12          cycles=641      instructions=2046     allocations=0.0
+dense_sigmoid_8x12x12  cycles=1645     instructions=3706     allocations=0.0
+matmul_8x12x1_fast     cycles=102      instructions=316      allocations=0.0
+matmul_1x12x8_fast     cycles=107      instructions=315      allocations=0.0
+matmul_8x12x4_fast     cycles=233      instructions=894      allocations=0.0
+dense_8x12x12_fast     cycles=560      instructions=1689     allocations=0.0
+dense_sigmoid_8x12x12_fast cycles=1549     instructions=3349     allocations=0.0
+sub_1x12               cycles=94       instructions=331      allocations=0.0
+div_1x12               cycles=103      instructions=324      allocations=0.0
+min_1x12               cycles=110      instructions=365      allocations=0.0
+max_1x12               cycles=110      instructions=361      allocations=0.0
+abs_1x12               cycles=68       instructions=271      allocations=0.0
+sqrt_1x12              cycles=76       instructions=262      allocations=0.0
+rsqrt_1x12             cycles=100      instructions=269      allocations=0.0
+clamp_1x12             cycles=102      instructions=351      allocations=0.0
+where_1x12             cycles=104      instructions=392      allocations=0.0
+exp_1x12               cycles=292      instructions=573      allocations=0.0
+log_1x12               cycles=281      instructions=617      allocations=0.0
+sigmoid_1x12           cycles=326      instructions=601      allocations=0.0
+tanh_1x12              cycles=340      instructions=617      allocations=0.0
+silu_1x12              cycles=325      instructions=597      allocations=0.0
+gelu_1x12              cycles=384      instructions=611      allocations=0.0
+max_rows_1x12          cycles=128      instructions=497      allocations=0.0
+min_rows_1x12          cycles=137      instructions=496      allocations=0.0
+mean_rows_1x12         cycles=128      instructions=407      allocations=0.0
+argmax_rows_1x12       cycles=157      instructions=551      allocations=0.0
+argmin_rows_1x12       cycles=159      instructions=558      allocations=0.0
+top3_rows_1x12         cycles=303      instructions=1321     allocations=0.0
+log_sum_exp_1x12       cycles=371      instructions=836      allocations=0.0
+argmax_rows_8x12       cycles=567      instructions=1986     allocations=0.0
+dense_argmax_8x12x12   cycles=1216     instructions=3830     allocations=0.0
+centered_rows_8x8      cycles=412      instructions=1383     allocations=0.0
+gather_8x12            cycles=301      instructions=1069     allocations=0.0
+scatter_add_8x12       cycles=418      instructions=1498     allocations=0.0
+concat_rows_8x12_4x12  cycles=104      instructions=403      allocations=0.0
+slice_rows_4_of_8x12   cycles=74       instructions=289      allocations=0.0
+gather_dense_8x12x12   cycles=936      instructions=2916     allocations=0.0
+matmul_each_8_of_4x4x4 cycles=336      instructions=1337     allocations=0.0
+squared_distances_8x12_4x12 cycles=546      instructions=1887     allocations=0.0
+nearest_of_4x12_to_8x12 cycles=910      instructions=3113     allocations=0.0
+novelty_8x8_of_2000x8  cycles=96811    instructions=283778   allocations=3.0
+dense_and_argmax_8x12x12 cycles=1259     instructions=3951     allocations=0.0
+product_dense_argmax_8x12 cycles=1290     instructions=4047     allocations=0.0
+descent_step_8x12x12   cycles=7303     instructions=18785    allocations=0.0
+adamw_step_8x12x12     cycles=13837    instructions=37072    allocations=0.0
+uniform_96             cycles=2138     instructions=5113     allocations=0.0
+normal_96              cycles=7222     instructions=10851    allocations=0.0
+uniform_4096           cycles=90274    instructions=214113   allocations=0.0
+normal_4096            cycles=310989   instructions=462333   allocations=0.0
+rfft_1024              cycles=8580     instructions=24509    allocations=1.0
+magnitudes_513         cycles=1586     instructions=3497     allocations=0.0
+matvec_int8_8x12       cycles=132      instructions=364      allocations=0.0
+matvec_int4_8x12       cycles=157      instructions=555      allocations=0.0
+prepared_int8_8x12     cycles=48       instructions=175      allocations=0.0
+prepared_int4_8x12     cycles=47       instructions=176      allocations=0.0
+checkpoint_save_layer  cycles=11858    instructions=37694    allocations=2.0
+checkpoint_load_layer  cycles=11825    instructions=37700    allocations=1.0
+# per call, from JSL, including the interpreter's loop
+empty_loop             cycles=156      instructions=291     
+native_noop            cycles=205      instructions=458     
+method 0 args          cycles=255      instructions=593     
+method 1 buffer        cycles=252      instructions=618     
+method 1+call          cycles=252      instructions=617     
+method 4 opts          cycles=265      instructions=663     
+method 4+rest          cycles=266      instructions=690     
+add runInto            cycles=457      instructions=1303    
+chain runInto          cycles=464      instructions=1313    
+sum runInto            cycles=468      instructions=1281    
+softmax runInto        cycles=695      instructions=1601    
+matmul runInto         cycles=415      instructions=1153    
+add run+tensor         cycles=1708     instructions=4013    
+add 1x12 runInto       cycles=467      instructions=1321    
+8x12x1 runInto         cycles=489      instructions=1321    
+1x12x8 runInto         cycles=493      instructions=1330    
+8x12x4 runInto         cycles=658      instructions=1949    
+dense 8x12x12          cycles=1098     instructions=3092    
+dense 8x12x12 lowered  cycles=252087   instructions=925582  
+8x12x1 fast            cycles=499      instructions=1307    
+1x12x8 fast            cycles=493      instructions=1308    
+8x12x4 fast            cycles=657      instructions=1885    
+dense 8x12x12 fast     cycles=991      instructions=2735    
+sub 1x12 runInto       cycles=469      instructions=1326    
+where 1x12 runInto     cycles=514      instructions=1442    
+sigmoid 1x12 runInto   cycles=699      instructions=1525    
+dense sigmoid 8x12x12  cycles=2108     instructions=4753    
+dense sigmoid lowered  cycles=288193   instructions=1058460 
+softmax 8x12 runInto   cycles=2272     instructions=5155    
+softmax 8x12 lowered   cycles=128234   instructions=360526  
+argmax 1x12 runInto    cycles=544      instructions=1471    
+logSumExp 1x12 runInto cycles=759      instructions=1756    
+top3 1x12 runInto      cycles=700      instructions=2241    
+dense argmax 8x12x12   cycles=1681     instructions=4880    
+gather 8x12 runInto    cycles=719      instructions=2059    
+scatterAdd 8x12 runInto cycles=828      instructions=2480    
+gather dense 8x12x12   cycles=1568     instructions=4316    
+matmul 4x4x4 runInto   cycles=430      instructions=1212    
+matmulEach 8 of 4x4x4  cycles=758      instructions=2331    
+nearest of 4x12 to 8x12 cycles=1352     instructions=4105    
+biased 8x12x12         cycles=1097     instructions=3067    
+dense and argmax 8x12x12 cycles=2105     instructions=5675    
+product dense argmax   cycles=2165     instructions=6000    
+descent step 8x12x12   cycles=8242     instructions=20934   
+uniform 96             cycles=2431     instructions=5859    
+rfft 1024              cycles=9408     instructions=25431   
+magnitudes 513         cycles=2135     instructions=4199    
+matvecInt8 8x12        cycles=450      instructions=1259    
+matvecInt4 8x12        cycles=519      instructions=1512    
+prepared int8 8x12     cycles=364      instructions=1019    
+prepared int4 8x12     cycles=367      instructions=1023    
+save layer             cycles=14374    instructions=42743   
+load layer             cycles=15724    instructions=45652   
+normal 96              cycles=7541     instructions=11594   
+adamw step 8x12x12     cycles=16842    instructions=43496   
+# == compute_int8
+int8 rows=32 columns=32 weight_bytes=1024 f32_weight_bytes=4096
+int8_exact_matvec                              n=1024     median_us=0.120        min_us=0.119        p90_us=0.127        ns_per_element=0.117
+int8_exact_matvec_heap                         allocations_per_run=0.0 bytes_per_run=0
+int8_exact_matvec_baseline                     n=1024     median_us=0.287        min_us=0.286        p90_us=0.289        ns_per_element=0.280
+int8_exact_dot                                 n=32       median_us=0.014        min_us=0.014        p90_us=0.016        ns_per_element=0.438
+int8_exact_dot_baseline                        n=32       median_us=0.011        min_us=0.011        p90_us=0.011        ns_per_element=0.353
+int4_exact_matvec                              n=1024     median_us=0.205        min_us=0.203        p90_us=0.210        ns_per_element=0.201
+int8_prepared_matvec                           n=1024     median_us=0.028        min_us=0.028        p90_us=0.028        ns_per_element=0.027
+int4_prepared_matvec                           n=1024     median_us=0.024        min_us=0.023        p90_us=0.024        ns_per_element=0.023
+f32_strict_matvec_program                      n=1024     median_us=0.116        min_us=0.116        p90_us=0.122        ns_per_element=0.113
+f32_strict_matvec_prepared                     n=1024     median_us=0.109        min_us=0.109        p90_us=0.111        ns_per_element=0.107
+int8 rows=64 columns=64 weight_bytes=4096 f32_weight_bytes=16384
+int8_exact_matvec                              n=4096     median_us=0.309        min_us=0.303        p90_us=0.311        ns_per_element=0.075
+int8_exact_matvec_heap                         allocations_per_run=0.0 bytes_per_run=0
+int8_exact_matvec_baseline                     n=4096     median_us=0.951        min_us=0.949        p90_us=1.011        ns_per_element=0.232
+int8_exact_dot                                 n=64       median_us=0.011        min_us=0.011        p90_us=0.011        ns_per_element=0.174
+int8_exact_dot_baseline                        n=64       median_us=0.016        min_us=0.016        p90_us=0.019        ns_per_element=0.258
+int4_exact_matvec                              n=4096     median_us=0.451        min_us=0.442        p90_us=0.458        ns_per_element=0.110
+int8_prepared_matvec                           n=4096     median_us=0.074        min_us=0.073        p90_us=0.077        ns_per_element=0.018
+int4_prepared_matvec                           n=4096     median_us=0.061        min_us=0.061        p90_us=0.061        ns_per_element=0.015
+f32_strict_matvec_program                      n=4096     median_us=0.423        min_us=0.422        p90_us=0.448        ns_per_element=0.103
+f32_strict_matvec_prepared                     n=4096     median_us=0.252        min_us=0.252        p90_us=0.258        ns_per_element=0.062
+int8 rows=256 columns=256 weight_bytes=65536 f32_weight_bytes=262144
+int8_exact_matvec                              n=65536    median_us=3.012        min_us=3.006        p90_us=3.105        ns_per_element=0.046
+int8_exact_matvec_heap                         allocations_per_run=0.0 bytes_per_run=0
+int8_exact_matvec_baseline                     n=65536    median_us=12.356       min_us=12.345       p90_us=12.456       ns_per_element=0.189
+int8_exact_dot                                 n=256      median_us=0.015        min_us=0.015        p90_us=0.016        ns_per_element=0.060
+int8_exact_dot_baseline                        n=256      median_us=0.050        min_us=0.050        p90_us=0.052        ns_per_element=0.197
+int4_exact_matvec                              n=65536    median_us=2.513        min_us=2.511        p90_us=2.520        ns_per_element=0.038
+int8_prepared_matvec                           n=65536    median_us=1.286        min_us=1.259        p90_us=1.288        ns_per_element=0.020
+int4_prepared_matvec                           n=65536    median_us=0.789        min_us=0.787        p90_us=0.796        ns_per_element=0.012
+f32_strict_matvec_program                      n=65536    median_us=7.269        min_us=7.263        p90_us=7.385        ns_per_element=0.111
+f32_strict_matvec_prepared                     n=65536    median_us=3.683        min_us=3.663        p90_us=3.839        ns_per_element=0.056
+int8 rows=1 columns=1024 weight_bytes=1024 f32_weight_bytes=4096
+int8_exact_matvec                              n=1024     median_us=0.088        min_us=0.087        p90_us=0.089        ns_per_element=0.086
+int8_exact_matvec_heap                         allocations_per_run=0.0 bytes_per_run=0
+int8_exact_matvec_baseline                     n=1024     median_us=0.180        min_us=0.180        p90_us=0.182        ns_per_element=0.176
+int8_exact_dot                                 n=1024     median_us=0.035        min_us=0.035        p90_us=0.035        ns_per_element=0.034
+int8_exact_dot_baseline                        n=1024     median_us=0.174        min_us=0.174        p90_us=0.179        ns_per_element=0.170
+int4_exact_matvec                              n=1024     median_us=0.081        min_us=0.081        p90_us=0.081        ns_per_element=0.079
+int8_prepared_matvec                           n=1024     median_us=0.196        min_us=0.194        p90_us=0.199        ns_per_element=0.191
+int4_prepared_matvec                           n=1024     median_us=0.126        min_us=0.126        p90_us=0.129        ns_per_element=0.123
+f32_strict_matvec_program                      n=1024     median_us=0.890        min_us=0.890        p90_us=0.906        ns_per_element=0.869
+f32_strict_matvec_prepared                     n=1024     median_us=0.946        min_us=0.945        p90_us=0.984        ns_per_element=0.924
+int8 rows=64 columns=1024 weight_bytes=65536 f32_weight_bytes=262144
+int8_exact_matvec                              n=65536    median_us=2.565        min_us=2.510        p90_us=2.616        ns_per_element=0.039
+int8_exact_matvec_heap                         allocations_per_run=0.0 bytes_per_run=0
+int8_exact_matvec_baseline                     n=65536    median_us=11.049       min_us=10.998       p90_us=11.352       ns_per_element=0.169
+int8_exact_dot                                 n=1024     median_us=0.035        min_us=0.035        p90_us=0.035        ns_per_element=0.034
+int8_exact_dot_baseline                        n=1024     median_us=0.174        min_us=0.174        p90_us=0.178        ns_per_element=0.170
+int4_exact_matvec                              n=65536    median_us=1.436        min_us=1.402        p90_us=1.442        ns_per_element=0.022
+int8_prepared_matvec                           n=65536    median_us=1.256        min_us=1.227        p90_us=1.320        ns_per_element=0.019
+int4_prepared_matvec                           n=65536    median_us=0.758        min_us=0.748        p90_us=0.793        ns_per_element=0.012
+f32_strict_matvec_program                      n=65536    median_us=7.235        min_us=7.231        p90_us=7.296        ns_per_element=0.110
+f32_strict_matvec_prepared                     n=65536    median_us=3.823        min_us=3.814        p90_us=3.950        ns_per_element=0.058
+int8 rows=1024 columns=1024 weight_bytes=1048576 f32_weight_bytes=4194304
+int8_exact_matvec                              n=1048576  median_us=43.546       min_us=43.518       p90_us=44.021       ns_per_element=0.042
+int8_exact_matvec_heap                         allocations_per_run=0.0 bytes_per_run=0
+int8_exact_matvec_baseline                     n=1048576  median_us=177.702      min_us=177.621      p90_us=179.078      ns_per_element=0.169
+int8_exact_dot                                 n=1024     median_us=0.035        min_us=0.035        p90_us=0.036        ns_per_element=0.034
+int8_exact_dot_baseline                        n=1024     median_us=0.174        min_us=0.174        p90_us=0.183        ns_per_element=0.170
+int4_exact_matvec                              n=1048576  median_us=23.562       min_us=22.911       p90_us=25.179       ns_per_element=0.022
+int8_prepared_matvec                           n=1048576  median_us=23.318       min_us=23.188       p90_us=23.658       ns_per_element=0.022
+int4_prepared_matvec                           n=1048576  median_us=17.217       min_us=17.159       p90_us=17.604       ns_per_element=0.016
+f32_strict_matvec_program                      n=1048576  median_us=118.705      min_us=118.513      p90_us=120.382      ns_per_element=0.113
+f32_strict_matvec_prepared                     n=1048576  median_us=67.430       min_us=66.684       p90_us=69.239       ns_per_element=0.064
+int8 rows=4096 columns=1024 weight_bytes=4194304 f32_weight_bytes=16777216
+int8_exact_matvec                              n=4194304  median_us=176.156      min_us=176.063      p90_us=178.001      ns_per_element=0.042
+int8_exact_matvec_heap                         allocations_per_run=0.0 bytes_per_run=0
+int8_exact_matvec_baseline                     n=4194304  median_us=712.925      min_us=712.434      p90_us=724.447      ns_per_element=0.170
+int8_exact_dot                                 n=1024     median_us=0.035        min_us=0.035        p90_us=0.036        ns_per_element=0.034
+int8_exact_dot_baseline                        n=1024     median_us=0.174        min_us=0.174        p90_us=0.180        ns_per_element=0.170
+int4_exact_matvec                              n=4194304  median_us=88.963       min_us=88.911       p90_us=89.740       ns_per_element=0.021
+int8_prepared_matvec                           n=4194304  median_us=93.682       min_us=92.511       p90_us=95.175       ns_per_element=0.022
+int4_prepared_matvec                           n=4194304  median_us=68.632       min_us=68.177       p90_us=69.536       ns_per_element=0.016
+f32_strict_matvec_program                      n=4194304  median_us=516.408      min_us=504.300      p90_us=521.553      ns_per_element=0.123
+f32_strict_matvec_prepared                     n=4194304  median_us=426.003      min_us=416.191      p90_us=456.690      ns_per_element=0.102
+int8 rows=32 columns=32 weight_bytes=1024 f32_weight_bytes=4096
+int8_exact_matvec                              n=1024     median_us=0.120        min_us=0.119        p90_us=0.130        ns_per_element=0.117
+int8_exact_matvec_heap                         allocations_per_run=0.0 bytes_per_run=0
+int8_exact_matvec_baseline                     n=1024     median_us=0.286        min_us=0.285        p90_us=0.290        ns_per_element=0.279
+int8_exact_dot                                 n=32       median_us=0.014        min_us=0.014        p90_us=0.014        ns_per_element=0.435
+int8_exact_dot_baseline                        n=32       median_us=0.011        min_us=0.011        p90_us=0.011        ns_per_element=0.341
+int4_exact_matvec                              n=1024     median_us=0.207        min_us=0.203        p90_us=0.212        ns_per_element=0.202
+int8_prepared_matvec                           n=1024     median_us=0.028        min_us=0.027        p90_us=0.028        ns_per_element=0.027
+int4_prepared_matvec                           n=1024     median_us=0.025        min_us=0.024        p90_us=0.025        ns_per_element=0.024
+f32_strict_matvec_program                      n=1024     median_us=0.119        min_us=0.117        p90_us=0.135        ns_per_element=0.116
+f32_strict_matvec_prepared                     n=1024     median_us=0.115        min_us=0.112        p90_us=0.128        ns_per_element=0.112
+int8 rows=64 columns=64 weight_bytes=4096 f32_weight_bytes=16384
+int8_exact_matvec                              n=4096     median_us=0.310        min_us=0.307        p90_us=0.322        ns_per_element=0.076
+int8_exact_matvec_heap                         allocations_per_run=0.0 bytes_per_run=0
+int8_exact_matvec_baseline                     n=4096     median_us=0.948        min_us=0.947        p90_us=0.972        ns_per_element=0.231
+int8_exact_dot                                 n=64       median_us=0.011        min_us=0.011        p90_us=0.011        ns_per_element=0.174
+int8_exact_dot_baseline                        n=64       median_us=0.016        min_us=0.016        p90_us=0.016        ns_per_element=0.246
+int4_exact_matvec                              n=4096     median_us=0.468        min_us=0.464        p90_us=0.492        ns_per_element=0.114
+int8_prepared_matvec                           n=4096     median_us=0.075        min_us=0.074        p90_us=0.076        ns_per_element=0.018
+int4_prepared_matvec                           n=4096     median_us=0.061        min_us=0.061        p90_us=0.061        ns_per_element=0.015
+f32_strict_matvec_program                      n=4096     median_us=0.423        min_us=0.422        p90_us=0.433        ns_per_element=0.103
+f32_strict_matvec_prepared                     n=4096     median_us=0.252        min_us=0.252        p90_us=0.258        ns_per_element=0.062
+int8 rows=256 columns=256 weight_bytes=65536 f32_weight_bytes=262144
+int8_exact_matvec                              n=65536    median_us=3.096        min_us=3.083        p90_us=3.139        ns_per_element=0.047
+int8_exact_matvec_heap                         allocations_per_run=0.0 bytes_per_run=0
+int8_exact_matvec_baseline                     n=65536    median_us=12.373       min_us=12.361       p90_us=13.181       ns_per_element=0.189
+int8_exact_dot                                 n=256      median_us=0.015        min_us=0.015        p90_us=0.016        ns_per_element=0.060
+int8_exact_dot_baseline                        n=256      median_us=0.050        min_us=0.050        p90_us=0.052        ns_per_element=0.197
+int4_exact_matvec                              n=65536    median_us=2.600        min_us=2.599        p90_us=2.658        ns_per_element=0.040
+int8_prepared_matvec                           n=65536    median_us=1.288        min_us=1.260        p90_us=1.292        ns_per_element=0.020
+int4_prepared_matvec                           n=65536    median_us=0.790        min_us=0.779        p90_us=0.803        ns_per_element=0.012
+f32_strict_matvec_program                      n=65536    median_us=7.357        min_us=7.347        p90_us=7.417        ns_per_element=0.112
+f32_strict_matvec_prepared                     n=65536    median_us=3.799        min_us=3.767        p90_us=3.872        ns_per_element=0.058
+int8 rows=1 columns=1024 weight_bytes=1024 f32_weight_bytes=4096
+int8_exact_matvec                              n=1024     median_us=0.088        min_us=0.088        p90_us=0.090        ns_per_element=0.086
+int8_exact_matvec_heap                         allocations_per_run=0.0 bytes_per_run=0
+int8_exact_matvec_baseline                     n=1024     median_us=0.180        min_us=0.180        p90_us=0.182        ns_per_element=0.176
+int8_exact_dot                                 n=1024     median_us=0.035        min_us=0.035        p90_us=0.038        ns_per_element=0.034
+int8_exact_dot_baseline                        n=1024     median_us=0.174        min_us=0.174        p90_us=0.178        ns_per_element=0.170
+int4_exact_matvec                              n=1024     median_us=0.080        min_us=0.080        p90_us=0.081        ns_per_element=0.078
+int8_prepared_matvec                           n=1024     median_us=0.196        min_us=0.194        p90_us=0.198        ns_per_element=0.191
+int4_prepared_matvec                           n=1024     median_us=0.125        min_us=0.125        p90_us=0.127        ns_per_element=0.123
+f32_strict_matvec_program                      n=1024     median_us=0.890        min_us=0.890        p90_us=0.936        ns_per_element=0.870
+f32_strict_matvec_prepared                     n=1024     median_us=0.946        min_us=0.946        p90_us=0.960        ns_per_element=0.924
+int8 rows=64 columns=1024 weight_bytes=65536 f32_weight_bytes=262144
+int8_exact_matvec                              n=65536    median_us=2.609        min_us=2.553        p90_us=2.627        ns_per_element=0.040
+int8_exact_matvec_heap                         allocations_per_run=0.0 bytes_per_run=0
+int8_exact_matvec_baseline                     n=65536    median_us=11.065       min_us=11.057       p90_us=11.245       ns_per_element=0.169
+int8_exact_dot                                 n=1024     median_us=0.035        min_us=0.035        p90_us=0.035        ns_per_element=0.034
+int8_exact_dot_baseline                        n=1024     median_us=0.174        min_us=0.174        p90_us=0.178        ns_per_element=0.170
+int4_exact_matvec                              n=65536    median_us=1.433        min_us=1.431        p90_us=1.474        ns_per_element=0.022
+int8_prepared_matvec                           n=65536    median_us=1.257        min_us=1.232        p90_us=1.280        ns_per_element=0.019
+int4_prepared_matvec                           n=65536    median_us=0.758        min_us=0.747        p90_us=0.776        ns_per_element=0.012
+f32_strict_matvec_program                      n=65536    median_us=7.273        min_us=7.264        p90_us=7.473        ns_per_element=0.111
+f32_strict_matvec_prepared                     n=65536    median_us=3.785        min_us=3.763        p90_us=3.881        ns_per_element=0.058
+int8 rows=1024 columns=1024 weight_bytes=1048576 f32_weight_bytes=4194304
+int8_exact_matvec                              n=1048576  median_us=44.072       min_us=44.029       p90_us=46.315       ns_per_element=0.042
+int8_exact_matvec_heap                         allocations_per_run=0.0 bytes_per_run=0
+int8_exact_matvec_baseline                     n=1048576  median_us=177.683      min_us=177.583      p90_us=180.695      ns_per_element=0.169
+int8_exact_dot                                 n=1024     median_us=0.035        min_us=0.035        p90_us=0.036        ns_per_element=0.034
+int8_exact_dot_baseline                        n=1024     median_us=0.174        min_us=0.174        p90_us=0.179        ns_per_element=0.170
+int4_exact_matvec                              n=1048576  median_us=23.326       min_us=23.316       p90_us=23.607       ns_per_element=0.022
+int8_prepared_matvec                           n=1048576  median_us=23.548       min_us=23.345       p90_us=24.396       ns_per_element=0.022
+int4_prepared_matvec                           n=1048576  median_us=17.264       min_us=17.144       p90_us=17.690       ns_per_element=0.016
+f32_strict_matvec_program                      n=1048576  median_us=118.267      min_us=118.113      p90_us=119.240      ns_per_element=0.113
+f32_strict_matvec_prepared                     n=1048576  median_us=67.446       min_us=66.729       p90_us=68.076       ns_per_element=0.064
+int8 rows=4096 columns=1024 weight_bytes=4194304 f32_weight_bytes=16777216
+int8_exact_matvec                              n=4194304  median_us=174.331      min_us=174.088      p90_us=183.188      ns_per_element=0.042
+int8_exact_matvec_heap                         allocations_per_run=0.0 bytes_per_run=0
+int8_exact_matvec_baseline                     n=4194304  median_us=713.017      min_us=712.798      p90_us=720.063      ns_per_element=0.170
+int8_exact_dot                                 n=1024     median_us=0.035        min_us=0.035        p90_us=0.035        ns_per_element=0.034
+int8_exact_dot_baseline                        n=1024     median_us=0.174        min_us=0.173        p90_us=0.178        ns_per_element=0.170
+int4_exact_matvec                              n=4194304  median_us=88.893       min_us=87.457       p90_us=98.222       ns_per_element=0.021
+int8_prepared_matvec                           n=4194304  median_us=93.092       min_us=92.372       p90_us=95.864       ns_per_element=0.022
+int4_prepared_matvec                           n=4194304  median_us=68.892       min_us=68.401       p90_us=69.892       ns_per_element=0.016
+f32_strict_matvec_program                      n=4194304  median_us=510.367      min_us=502.720      p90_us=517.765      ns_per_element=0.122
+f32_strict_matvec_prepared                     n=4194304  median_us=425.938      min_us=421.249      p90_us=446.543      ns_per_element=0.102
+int8 rows=32 columns=32 weight_bytes=1024 f32_weight_bytes=4096
+int8_exact_matvec                              n=1024     median_us=0.121        min_us=0.119        p90_us=0.127        ns_per_element=0.118
+int8_exact_matvec_heap                         allocations_per_run=0.0 bytes_per_run=0
+int8_exact_matvec_baseline                     n=1024     median_us=0.286        min_us=0.285        p90_us=0.288        ns_per_element=0.279
+int8_exact_dot                                 n=32       median_us=0.014        min_us=0.014        p90_us=0.014        ns_per_element=0.435
+int8_exact_dot_baseline                        n=32       median_us=0.011        min_us=0.011        p90_us=0.011        ns_per_element=0.342
+int4_exact_matvec                              n=1024     median_us=0.207        min_us=0.203        p90_us=0.239        ns_per_element=0.202
+int8_prepared_matvec                           n=1024     median_us=0.028        min_us=0.028        p90_us=0.028        ns_per_element=0.027
+int4_prepared_matvec                           n=1024     median_us=0.023        min_us=0.023        p90_us=0.024        ns_per_element=0.023
+f32_strict_matvec_program                      n=1024     median_us=0.117        min_us=0.117        p90_us=0.119        ns_per_element=0.114
+f32_strict_matvec_prepared                     n=1024     median_us=0.109        min_us=0.108        p90_us=0.109        ns_per_element=0.106
+int8 rows=64 columns=64 weight_bytes=4096 f32_weight_bytes=16384
+int8_exact_matvec                              n=4096     median_us=0.309        min_us=0.304        p90_us=0.331        ns_per_element=0.075
+int8_exact_matvec_heap                         allocations_per_run=0.0 bytes_per_run=0
+int8_exact_matvec_baseline                     n=4096     median_us=0.948        min_us=0.947        p90_us=0.959        ns_per_element=0.231
+int8_exact_dot                                 n=64       median_us=0.011        min_us=0.011        p90_us=0.011        ns_per_element=0.174
+int8_exact_dot_baseline                        n=64       median_us=0.016        min_us=0.016        p90_us=0.017        ns_per_element=0.249
+int4_exact_matvec                              n=4096     median_us=0.450        min_us=0.442        p90_us=0.455        ns_per_element=0.110
+int8_prepared_matvec                           n=4096     median_us=0.074        min_us=0.074        p90_us=0.075        ns_per_element=0.018
+int4_prepared_matvec                           n=4096     median_us=0.061        min_us=0.061        p90_us=0.062        ns_per_element=0.015
+f32_strict_matvec_program                      n=4096     median_us=0.423        min_us=0.422        p90_us=0.430        ns_per_element=0.103
+f32_strict_matvec_prepared                     n=4096     median_us=0.257        min_us=0.256        p90_us=0.257        ns_per_element=0.063
+int8 rows=256 columns=256 weight_bytes=65536 f32_weight_bytes=262144
+int8_exact_matvec                              n=65536    median_us=3.008        min_us=3.004        p90_us=3.046        ns_per_element=0.046
+int8_exact_matvec_heap                         allocations_per_run=0.0 bytes_per_run=0
+int8_exact_matvec_baseline                     n=65536    median_us=12.391       min_us=12.361       p90_us=12.834       ns_per_element=0.189
+int8_exact_dot                                 n=256      median_us=0.015        min_us=0.015        p90_us=0.016        ns_per_element=0.060
+int8_exact_dot_baseline                        n=256      median_us=0.050        min_us=0.050        p90_us=0.051        ns_per_element=0.197
+int4_exact_matvec                              n=65536    median_us=2.520        min_us=2.518        p90_us=2.548        ns_per_element=0.038
+int8_prepared_matvec                           n=65536    median_us=1.282        min_us=1.257        p90_us=1.297        ns_per_element=0.020
+int4_prepared_matvec                           n=65536    median_us=0.791        min_us=0.786        p90_us=0.837        ns_per_element=0.012
+f32_strict_matvec_program                      n=65536    median_us=7.246        min_us=7.237        p90_us=7.411        ns_per_element=0.111
+f32_strict_matvec_prepared                     n=65536    median_us=3.799        min_us=3.791        p90_us=3.890        ns_per_element=0.058
+int8 rows=1 columns=1024 weight_bytes=1024 f32_weight_bytes=4096
+int8_exact_matvec                              n=1024     median_us=0.088        min_us=0.088        p90_us=0.092        ns_per_element=0.086
+int8_exact_matvec_heap                         allocations_per_run=0.0 bytes_per_run=0
+int8_exact_matvec_baseline                     n=1024     median_us=0.180        min_us=0.180        p90_us=0.185        ns_per_element=0.176
+int8_exact_dot                                 n=1024     median_us=0.035        min_us=0.035        p90_us=0.037        ns_per_element=0.034
+int8_exact_dot_baseline                        n=1024     median_us=0.174        min_us=0.174        p90_us=0.176        ns_per_element=0.170
+int4_exact_matvec                              n=1024     median_us=0.080        min_us=0.080        p90_us=0.080        ns_per_element=0.078
+int8_prepared_matvec                           n=1024     median_us=0.198        min_us=0.196        p90_us=0.202        ns_per_element=0.193
+int4_prepared_matvec                           n=1024     median_us=0.125        min_us=0.125        p90_us=0.127        ns_per_element=0.122
+f32_strict_matvec_program                      n=1024     median_us=0.890        min_us=0.890        p90_us=0.925        ns_per_element=0.869
+f32_strict_matvec_prepared                     n=1024     median_us=0.944        min_us=0.944        p90_us=0.955        ns_per_element=0.922
+int8 rows=64 columns=1024 weight_bytes=65536 f32_weight_bytes=262144
+int8_exact_matvec                              n=65536    median_us=2.573        min_us=2.516        p90_us=2.607        ns_per_element=0.039
+int8_exact_matvec_heap                         allocations_per_run=0.0 bytes_per_run=0
+int8_exact_matvec_baseline                     n=65536    median_us=11.036       min_us=10.983       p90_us=11.225       ns_per_element=0.168
+int8_exact_dot                                 n=1024     median_us=0.037        min_us=0.037        p90_us=0.037        ns_per_element=0.036
+int8_exact_dot_baseline                        n=1024     median_us=0.174        min_us=0.173        p90_us=0.179        ns_per_element=0.170
+int4_exact_matvec                              n=65536    median_us=1.432        min_us=1.431        p90_us=1.476        ns_per_element=0.022
+int8_prepared_matvec                           n=65536    median_us=1.254        min_us=1.253        p90_us=1.283        ns_per_element=0.019
+int4_prepared_matvec                           n=65536    median_us=0.755        min_us=0.754        p90_us=0.770        ns_per_element=0.012
+f32_strict_matvec_program                      n=65536    median_us=7.232        min_us=7.228        p90_us=7.420        ns_per_element=0.110
+f32_strict_matvec_prepared                     n=65536    median_us=3.851        min_us=3.821        p90_us=4.117        ns_per_element=0.059
+int8 rows=1024 columns=1024 weight_bytes=1048576 f32_weight_bytes=4194304
+int8_exact_matvec                              n=1048576  median_us=43.945       min_us=43.607       p90_us=44.656       ns_per_element=0.042
+int8_exact_matvec_heap                         allocations_per_run=0.0 bytes_per_run=0
+int8_exact_matvec_baseline                     n=1048576  median_us=177.750      min_us=177.599      p90_us=179.230      ns_per_element=0.170
+int8_exact_dot                                 n=1024     median_us=0.037        min_us=0.037        p90_us=0.037        ns_per_element=0.036
+int8_exact_dot_baseline                        n=1024     median_us=0.174        min_us=0.174        p90_us=0.180        ns_per_element=0.170
+int4_exact_matvec                              n=1048576  median_us=23.574       min_us=23.510       p90_us=24.277       ns_per_element=0.022
+int8_prepared_matvec                           n=1048576  median_us=23.316       min_us=23.243       p90_us=23.684       ns_per_element=0.022
+int4_prepared_matvec                           n=1048576  median_us=17.173       min_us=17.065       p90_us=17.669       ns_per_element=0.016
+f32_strict_matvec_program                      n=1048576  median_us=118.612      min_us=118.438      p90_us=121.346      ns_per_element=0.113
+f32_strict_matvec_prepared                     n=1048576  median_us=67.491       min_us=67.344       p90_us=70.741       ns_per_element=0.064
+int8 rows=4096 columns=1024 weight_bytes=4194304 f32_weight_bytes=16777216
+int8_exact_matvec                              n=4194304  median_us=177.095      min_us=176.902      p90_us=181.404      ns_per_element=0.042
+int8_exact_matvec_heap                         allocations_per_run=0.0 bytes_per_run=0
+int8_exact_matvec_baseline                     n=4194304  median_us=711.910      min_us=711.614      p90_us=722.469      ns_per_element=0.170
+int8_exact_dot                                 n=1024     median_us=0.037        min_us=0.037        p90_us=0.037        ns_per_element=0.036
+int8_exact_dot_baseline                        n=1024     median_us=0.174        min_us=0.174        p90_us=0.178        ns_per_element=0.170
+int4_exact_matvec                              n=4194304  median_us=88.765       min_us=88.704       p90_us=90.529       ns_per_element=0.021
+int8_prepared_matvec                           n=4194304  median_us=93.287       min_us=92.000       p90_us=95.940       ns_per_element=0.022
+int4_prepared_matvec                           n=4194304  median_us=69.114       min_us=68.646       p90_us=69.811       ns_per_element=0.016
+f32_strict_matvec_program                      n=4194304  median_us=518.649      min_us=503.383      p90_us=548.191      ns_per_element=0.124
+f32_strict_matvec_prepared                     n=4194304  median_us=417.750      min_us=409.776      p90_us=436.028      ns_per_element=0.100
+
+# What preparing costs: the same bench with its prepare rows added (the commit after 80a5d46), three rounds.
+# round 1, machine idle before it, load 1.14
+prepare_int8_8x12      cycles=852      instructions=2603     allocations=1.0
+prepare_int4_8x12      cycles=1111     instructions=3464     allocations=1.0
+prepared_int8_8x12     cycles=48       instructions=175      allocations=0.0
+prepared_int4_8x12     cycles=48       instructions=176      allocations=0.0
+prepared int8 8x12     cycles=361      instructions=1019    
+prepared int4 8x12     cycles=364      instructions=1024    
+# round 2, machine idle before it, load 1.09
+prepare_int8_8x12      cycles=851      instructions=2603     allocations=1.0
+prepare_int4_8x12      cycles=1111     instructions=3464     allocations=1.0
+prepared_int8_8x12     cycles=47       instructions=175      allocations=0.0
+prepared_int4_8x12     cycles=47       instructions=176      allocations=0.0
+prepared int8 8x12     cycles=363      instructions=1017    
+prepared int4 8x12     cycles=363      instructions=1021    
+# round 3, machine idle before it, load 1.06
+prepare_int8_8x12      cycles=852      instructions=2603     allocations=1.0
+prepare_int4_8x12      cycles=1112     instructions=3464     allocations=1.0
+prepared_int8_8x12     cycles=47       instructions=175      allocations=0.0
+prepared_int4_8x12     cycles=47       instructions=176      allocations=0.0
+prepared int8 8x12     cycles=370      instructions=1019    
+prepared int4 8x12     cycles=369      instructions=1023    
+int8 rows=32 columns=32 weight_bytes=1024 f32_weight_bytes=4096
+int8_prepare                                   n=1024     median_us=1.249        min_us=1.248        p90_us=1.274        ns_per_element=1.220
+int4_prepare                                   n=1024     median_us=1.750        min_us=1.747        p90_us=1.821        ns_per_element=1.709
+int8 rows=64 columns=64 weight_bytes=4096 f32_weight_bytes=16384
+int8_prepare                                   n=4096     median_us=4.375        min_us=4.366        p90_us=4.508        ns_per_element=1.068
+int4_prepare                                   n=4096     median_us=6.208        min_us=6.206        p90_us=6.470        ns_per_element=1.516
+int8 rows=256 columns=256 weight_bytes=65536 f32_weight_bytes=262144
+int8_prepare                                   n=65536    median_us=60.683       min_us=60.639       p90_us=61.664       ns_per_element=0.926
+int4_prepare                                   n=65536    median_us=94.405       min_us=94.366       p90_us=96.745       ns_per_element=1.441
+int8 rows=1 columns=1024 weight_bytes=1024 f32_weight_bytes=4096
+int8_prepare                                   n=1024     median_us=1.144        min_us=1.143        p90_us=1.177        ns_per_element=1.117
+int4_prepare                                   n=1024     median_us=1.638        min_us=1.637        p90_us=1.650        ns_per_element=1.599
+int8 rows=64 columns=1024 weight_bytes=65536 f32_weight_bytes=262144
+int8_prepare                                   n=65536    median_us=59.519       min_us=59.486       p90_us=60.429       ns_per_element=0.908
+int4_prepare                                   n=65536    median_us=92.650       min_us=92.490       p90_us=96.208       ns_per_element=1.414
+int8 rows=1024 columns=1024 weight_bytes=1048576 f32_weight_bytes=4194304
+int8_prepare                                   n=1048576  median_us=971.820      min_us=965.933      p90_us=986.175      ns_per_element=0.927
+int4_prepare                                   n=1048576  median_us=1496.326     min_us=1491.210     p90_us=1574.066     ns_per_element=1.427
+int8 rows=4096 columns=1024 weight_bytes=4194304 f32_weight_bytes=16777216
+int8_prepare                                   n=4194304  median_us=3854.319     min_us=3848.873     p90_us=3972.710     ns_per_element=0.919
+int4_prepare                                   n=4194304  median_us=5960.376     min_us=5948.951     p90_us=6187.306     ns_per_element=1.421
+int8 rows=32 columns=32 weight_bytes=1024 f32_weight_bytes=4096
+int8_prepare                                   n=1024     median_us=1.249        min_us=1.248        p90_us=1.264        ns_per_element=1.220
+int4_prepare                                   n=1024     median_us=1.739        min_us=1.738        p90_us=1.759        ns_per_element=1.698
+int8 rows=64 columns=64 weight_bytes=4096 f32_weight_bytes=16384
+int8_prepare                                   n=4096     median_us=4.376        min_us=4.371        p90_us=4.612        ns_per_element=1.068
+int4_prepare                                   n=4096     median_us=6.202        min_us=6.196        p90_us=6.391        ns_per_element=1.514
+int8 rows=256 columns=256 weight_bytes=65536 f32_weight_bytes=262144
+int8_prepare                                   n=65536    median_us=60.851       min_us=60.657       p90_us=65.377       ns_per_element=0.929
+int4_prepare                                   n=65536    median_us=94.516       min_us=94.465       p90_us=95.309       ns_per_element=1.442
+int8 rows=1 columns=1024 weight_bytes=1024 f32_weight_bytes=4096
+int8_prepare                                   n=1024     median_us=1.144        min_us=1.143        p90_us=1.157        ns_per_element=1.117
+int4_prepare                                   n=1024     median_us=1.633        min_us=1.633        p90_us=1.660        ns_per_element=1.595
+int8 rows=64 columns=1024 weight_bytes=65536 f32_weight_bytes=262144
+int8_prepare                                   n=65536    median_us=62.153       min_us=59.511       p90_us=62.214       ns_per_element=0.948
+int4_prepare                                   n=65536    median_us=92.545       min_us=92.493       p90_us=94.082       ns_per_element=1.412
+int8 rows=1024 columns=1024 weight_bytes=1048576 f32_weight_bytes=4194304
+int8_prepare                                   n=1048576  median_us=971.812      min_us=965.920      p90_us=986.197      ns_per_element=0.927
+int4_prepare                                   n=1048576  median_us=1496.707     min_us=1491.380     p90_us=1671.264     ns_per_element=1.427
+int8 rows=4096 columns=1024 weight_bytes=4194304 f32_weight_bytes=16777216
+int8_prepare                                   n=4194304  median_us=3852.309     min_us=3837.304     p90_us=3876.256     ns_per_element=0.918
+int4_prepare                                   n=4194304  median_us=5951.641     min_us=5948.723     p90_us=6139.990     ns_per_element=1.419
+int8 rows=32 columns=32 weight_bytes=1024 f32_weight_bytes=4096
+int8_prepare                                   n=1024     median_us=1.253        min_us=1.252        p90_us=1.267        ns_per_element=1.223
+int4_prepare                                   n=1024     median_us=1.738        min_us=1.738        p90_us=1.799        ns_per_element=1.698
+int8 rows=64 columns=64 weight_bytes=4096 f32_weight_bytes=16384
+int8_prepare                                   n=4096     median_us=4.375        min_us=4.368        p90_us=4.623        ns_per_element=1.068
+int4_prepare                                   n=4096     median_us=6.216        min_us=6.201        p90_us=6.256        ns_per_element=1.517
+int8 rows=256 columns=256 weight_bytes=65536 f32_weight_bytes=262144
+int8_prepare                                   n=65536    median_us=60.952       min_us=60.646       p90_us=63.704       ns_per_element=0.930
+int4_prepare                                   n=65536    median_us=94.451       min_us=94.388       p90_us=99.674       ns_per_element=1.441
+int8 rows=1 columns=1024 weight_bytes=1024 f32_weight_bytes=4096
+int8_prepare                                   n=1024     median_us=1.146        min_us=1.145        p90_us=1.173        ns_per_element=1.119
+int4_prepare                                   n=1024     median_us=1.633        min_us=1.633        p90_us=1.674        ns_per_element=1.595
+int8 rows=64 columns=1024 weight_bytes=65536 f32_weight_bytes=262144
+int8_prepare                                   n=65536    median_us=59.588       min_us=59.539       p90_us=60.521       ns_per_element=0.909
+int4_prepare                                   n=65536    median_us=92.603       min_us=92.531       p90_us=95.629       ns_per_element=1.413
+int8 rows=1024 columns=1024 weight_bytes=1048576 f32_weight_bytes=4194304
+int8_prepare                                   n=1048576  median_us=973.065      min_us=968.705      p90_us=1003.248     ns_per_element=0.928
+int4_prepare                                   n=1048576  median_us=1495.864     min_us=1493.267     p90_us=1523.403     ns_per_element=1.427
+int8 rows=4096 columns=1024 weight_bytes=4194304 f32_weight_bytes=16777216
+int8_prepare                                   n=4194304  median_us=3852.688     min_us=3845.265     p90_us=3992.519     ns_per_element=0.919
+int4_prepare                                   n=4194304  median_us=5950.652     min_us=5944.976     p90_us=6020.036     ns_per_element=1.419

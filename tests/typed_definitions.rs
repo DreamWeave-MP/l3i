@@ -40,6 +40,8 @@ fn plan() -> Rc<RuntimePlan> {
     let builder = builder.extension(l3i::audio::AudioExtension);
     #[cfg(feature = "bytes")]
     let builder = builder.extension(l3i::bytes::BytesExtension);
+    #[cfg(feature = "compute")]
+    let builder = builder.extension(l3i::compute::script::ComputeExtension::default());
     #[cfg(feature = "crypto")]
     let builder = builder.extension(l3i::crypto::CryptoExtension::default());
     #[cfg(feature = "data")]
@@ -170,6 +172,55 @@ const AUDIO_SCRIPT: (&str, &str) = (
      local count: number = whole.frames + whole.rate + whole.channels\n\
      local kind: dream_audio_Format = whole.format\n\
      print(format, name, rate, channels, frames, position, read, data, count, kind)\n",
+);
+
+#[cfg(feature = "compute")]
+const COMPUTE_SCRIPT: (&str, &str) = (
+    "compute_script",
+    "--!strict\n\
+     local compute = require('@dream/compute')\n\
+     local x = compute.slot(0, 2, 2)\n\
+     local y = x:add(compute.constant(2)):mul(x):relu():softmax():rmsNorm(1):layerNorm(1)\n\
+     local w = x:sub(y):div(x):min(y):max(x):abs():sqrt():rsqrt():scale(2):clamp(0, 1):where(x, y)\n\
+     w = w:exp():log():sigmoid():tanh():silu():gelu()\n\
+     local z = y:transpose():matmul(w):sumRows()\n\
+     local reduced = z:maxRows():minRows():meanRows():logSumExpRows():argmaxRows():argminRows():topRows(1)\n\
+     local moved = x:gather(reduced):scatterAdd(reduced, 2):concatRows(x):sliceRows(0, 2)\n\
+     local each = moved:matmulEach(moved, 1):squaredDistances(x)\n\
+     local one = z:transpose():sumRows()\n\
+     local gx: typeof(x), gy: typeof(x) = one:gradient(x, y)\n\
+     local seeded: typeof(x) = z:gradientFrom(z, x)\n\
+     local loss: typeof(x) = x:softplus():crossEntropy(x):logisticLoss(one):meanSquaredError(one)\n\
+     local stepped: typeof(x) = x:sgd(gx, one)\n\
+     local rolled: typeof(x), velocity: typeof(x) = x:momentum(gx, x, one, 0.9)\n\
+     local next: typeof(x), mean: typeof(x), square: typeof(x) = x:adamw(gx, x, x, one, one)\n\
+     local set: typeof(x), _, _ = x:adamw(gx, x, x, one, one, 0.01, nil, 0.999, 1e-8)\n\
+     local program = z:compile()\n\
+     local fast = z:compileFast()\n\
+     local both = compute.compile(z, w)\n\
+     local first, second = compute.compileFast(z, w):run(compute.f32(buffer.create(16), 2, 2))\n\
+     local firstBytes: buffer, secondBytes: buffer = first:read(), second:read()\n\
+     both:runInto(buffer.create(8), buffer.create(16), buffer.create(16))\n\
+     local t = compute.f32(buffer.create(16), 2, 2)\n\
+     local result = program:run(t)\n\
+     local bytes: buffer = result:read()\n\
+     local out = buffer.create(8)\n\
+     program:runInto(out, buffer.create(16))\n\
+     fast:runTensorsInto(out, t:prepareLeft():prepareRight():view(2, 2, 0, 8, 4))\n\
+     local used: number = compute.used() + compute.limit()\n\
+     local saved: buffer, hash: string = compute.save({ w = t, b = t })\n\
+     local loaded: { [string]: typeof(t) }, same: string = compute.load(saved)\n\
+     local dots: number = compute.dotInt8(buffer.create(4), buffer.create(4)) + compute.dotInt4(buffer.create(2), buffer.create(4))\n\
+     compute.matvecInt8(buffer.create(8), buffer.create(8), buffer.create(4), buffer.create(16), 0.5)\n\
+     compute.matvecInt4(buffer.create(8), buffer.create(4), buffer.create(4), buffer.create(8), 2, 0.5)\n\
+     local int8 = compute.prepareInt8(buffer.create(8), 4, buffer.create(16))\n\
+     local int4: typeof(int8) = compute.prepareInt4(buffer.create(4), 4, buffer.create(8), 2)\n\
+     int8:matvecInto(buffer.create(8), buffer.create(4), 0.5) int4:matvecInto(buffer.create(8), buffer.create(4), 0.5)\n\
+     compute.rfft(buffer.create(40), buffer.create(32)) compute.rfft(buffer.create(80), buffer.create(64), 8)\n\
+     compute.magnitudes(buffer.create(20), buffer.create(40))\n\
+     local after: number = compute.uniform(buffer.create(16), 1, 0) + compute.uniform(buffer.create(16), 1, 0, -1, 1)\n\
+     local later: number = compute.normal(buffer.create(16), 1, after) + compute.normal(buffer.create(16), 1, 0, 0, 2)\n\
+     return { bytes, used }\n",
 );
 
 #[cfg(feature = "intern")]
@@ -594,6 +645,8 @@ fn the_generated_definitions_type_check_and_typed_scripts_pass_strict_mode() {
     all_scripts.push(BYTES_REGEX_SCRIPT);
     #[cfg(feature = "bytes-codecs")]
     all_scripts.push(BYTES_CODECS_SCRIPT);
+    #[cfg(feature = "compute")]
+    all_scripts.push(COMPUTE_SCRIPT);
     #[cfg(feature = "data")]
     all_scripts.push(DATA_SCRIPT);
     #[cfg(feature = "intern")]

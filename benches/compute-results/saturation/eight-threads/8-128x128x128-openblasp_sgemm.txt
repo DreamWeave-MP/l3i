@@ -1,0 +1,8 @@
+160x160x160 openblasp_sgemm              w0=23.2 (min 20.0)
+128x128x128 openblasp_sgemm              w0=15.0 (min 13.5)
+160x160x160 openblasp_sgemm              w0=21.9 (min 18.0)
+128x128x128 openblasp_sgemm              w0=15.4 (min 15.1)
+160x160x160 openblasp_sgemm              w0=23.1 (min 18.4)
+128x128x128 openblasp_sgemm              w0=15.5 (min 14.8)
+160x160x160 openblasp_sgemm              w0=21.2 (min 19.1)
+128x128x128 openblasp_sgemm              w0=14.1 (min 13.0)

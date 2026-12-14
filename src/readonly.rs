@@ -405,7 +405,7 @@ pub fn make_strict_read_only(runtime: &Runtime, table: &Table) -> Result<()> {
 }
 
 /// Sets `key` on a frozen table (or the backing table of a view), restoring the frozen state
-/// afterwards. For tables the host owns: a table the seal froze ([`crate::seal`]) stays frozen,
+/// afterwards. For tables the host owns: a table the seal froze (`crate::seal`) stays frozen,
 /// and setting a field of it, or of a view backed by it, is an error.
 pub fn set_read_only_field<T: crate::convert::Push + ?Sized>(
     runtime: &Runtime,

@@ -1,0 +1,121 @@
+# Planted bugs for prepared integer matrices and every older one of the integer kernels
+# (scripts/compute_mutate.jsl), labels containing "prepared", "int8", "int4" or "integer:", run in a scratch
+# worktree at e01960f. Of 43 new ones, 42 were caught and one survived: a part of an int4 row, which the test
+# offered with a wrong count of scales too. At 80a5d46 it is caught (the second run below). The crash is the
+# kernel's own assertion, as mutations-integer.txt says. Some labels containing "prepared" are f32's.
+
+1 [control: comment only, must survive] control survived, as it must
+2 [int8: signed values treated as unsigned] asserted: a_prepared_matrix_gives_the_plain_kernels_bits both_ways_of_keeping_int8_weights_agree deterministic_random_products_match_i128_oracle exact_accumulation_covers_blocks_and_signed_extremes rows_that_share_a_pass_match_the_i128_oracle short_rows_scale_each_total_as_one_row_does the_greatest_totals_stay_exact
+3 [int8: row scale ignored] asserted: a_product_that_does_not_fit_writes_nothing both_ways_of_keeping_int8_weights_agree the_greatest_totals_stay_exact a_group_longer_than_the_output_is_one_group deterministic_random_products_match_i128_oracle a_prepared_matrix_gives_the_plain_kernels_bits grouped_scales_apply_to_their_own_rows_and_the_short_last_group results_stay_within_one_place_of_the_exact_dequantized_value rows_that_share_a_pass_match_the_i128_oracle short_rows_scale_each_total_as_one_row_does the_scales_multiply_each_other_first
+4 [int8: scales applied one at a time] asserted: a_product_that_does_not_fit_writes_nothing the_scales_multiply_each_other_first
+5 [int8: final chunk omitted] asserted: a_prepared_matrix_gives_the_plain_kernels_bits both_ways_of_keeping_int8_weights_agree the_greatest_totals_stay_exact deterministic_random_products_match_i128_oracle exact_accumulation_covers_blocks_and_signed_extremes long_chains_of_the_largest_product_stay_exact rows_that_share_a_pass_match_the_i128_oracle short_rows_scale_each_total_as_one_row_does the_scales_multiply_each_other_first
+6 [int8 rows: the tail dropped] asserted: deterministic_random_products_match_i128_oracle results_stay_within_one_place_of_the_exact_dequantized_value rows_that_share_a_pass_match_the_i128_oracle short_rows_scale_each_total_as_one_row_does
+7 [int8 rows: lanes emptied too rarely] asserted: rows_that_share_a_pass_match_the_i128_oracle
+8 [int8 rows: leftover rows skipped] asserted: short_rows_scale_each_total_as_one_row_does rows_that_share_a_pass_match_the_i128_oracle
+9 [int4 rows: the offset left in] asserted: grouped_scales_apply_to_their_own_rows_and_the_short_last_group rows_that_share_a_pass_match_the_i128_oracle
+10 [int4 rows: the offset counts the tail] asserted: rows_that_share_a_pass_match_the_i128_oracle
+11 [int4 rows: words held too long] asserted: rows_that_share_a_pass_match_the_i128_oracle
+12 [int4 rows: even and odd swapped] asserted: grouped_scales_apply_to_their_own_rows_and_the_short_last_group rows_that_share_a_pass_match_the_i128_oracle
+13 [int4 rows: the wrong group's scale] asserted: grouped_scales_apply_to_their_own_rows_and_the_short_last_group rows_that_share_a_pass_match_the_i128_oracle
+14 [int8 avx2: a chain dropped] asserted: long_chains_of_the_largest_product_stay_exact exact_accumulation_covers_blocks_and_signed_extremes
+15 [int8 avx2: unsigned widening] asserted: long_chains_of_the_largest_product_stay_exact exact_accumulation_covers_blocks_and_signed_extremes
+16 [int8 avx2: every chain reads the first block] asserted: exact_accumulation_covers_blocks_and_signed_extremes
+17 [int8 avx2: the tail dropped] asserted: long_chains_of_the_largest_product_stay_exact exact_accumulation_covers_blocks_and_signed_extremes
+18 [int8: a partial long enough to overflow] asserted: exact_accumulation_covers_blocks_and_signed_extremes long_chains_of_the_largest_product_stay_exact rows_that_share_a_pass_match_the_i128_oracle
+19 [int4: the high nibble treated as unsigned] asserted: grouped_scales_apply_to_their_own_rows_and_the_short_last_group packed_int4_weights_mean_what_their_int8_forms_mean rows_that_share_a_pass_match_the_i128_oracle short_rows_scale_each_total_as_one_row_does
+20 [int4 avx2: nibbles swapped] asserted: grouped_scales_apply_to_their_own_rows_and_the_short_last_group packed_int4_weights_mean_what_their_int8_forms_mean rows_that_share_a_pass_match_the_i128_oracle
+21 [int4 avx2: nibbles unsigned] asserted: grouped_scales_apply_to_their_own_rows_and_the_short_last_group packed_int4_weights_mean_what_their_int8_forms_mean rows_that_share_a_pass_match_the_i128_oracle
+22 [int4 nibbles: unsigned] asserted: grouped_scales_apply_to_their_own_rows_and_the_short_last_group rows_that_share_a_pass_match_the_i128_oracle short_rows_scale_each_total_as_one_row_does
+23 [int8 short: end rows meet the activations unmoved] asserted: deterministic_random_products_match_i128_oracle rows_that_share_a_pass_match_the_i128_oracle short_rows_scale_each_total_as_one_row_does
+24 [int8 short: activations moved one too far] asserted: deterministic_random_products_match_i128_oracle rows_that_share_a_pass_match_the_i128_oracle short_rows_scale_each_total_as_one_row_does
+25 [int8 short: a copied row meets moved activations] asserted: deterministic_random_products_match_i128_oracle results_stay_within_one_place_of_the_exact_dequantized_value rows_that_share_a_pass_match_the_i128_oracle scales_and_validation_are_explicit short_rows_scale_each_total_as_one_row_does the_scales_multiply_each_other_first
+26 [int8 short: a whole group reads its first row eight times] asserted: rows_that_share_a_pass_match_the_i128_oracle short_rows_scale_each_total_as_one_row_does
+27 [int8 short: leftover rows take the first scales] asserted: rows_that_share_a_pass_match_the_i128_oracle short_rows_scale_each_total_as_one_row_does
+28 [int4 short: activations moved by the count, not the bytes] asserted: grouped_scales_apply_to_their_own_rows_and_the_short_last_group rows_that_share_a_pass_match_the_i128_oracle short_rows_scale_each_total_as_one_row_does
+29 [int4 nibbles: in the wrong order] asserted: grouped_scales_apply_to_their_own_rows_and_the_short_last_group rows_that_share_a_pass_match_the_i128_oracle short_rows_scale_each_total_as_one_row_does
+30 [int4 nibbles: the high one kept unmasked] asserted: grouped_scales_apply_to_their_own_rows_and_the_short_last_group rows_that_share_a_pass_match_the_i128_oracle short_rows_scale_each_total_as_one_row_does
+31 [int4 short: end rows meet the activations unmoved] asserted: grouped_scales_apply_to_their_own_rows_and_the_short_last_group rows_that_share_a_pass_match_the_i128_oracle short_rows_scale_each_total_as_one_row_does
+32 [int4 short: a whole group reads its first row eight times] asserted: rows_that_share_a_pass_match_the_i128_oracle short_rows_scale_each_total_as_one_row_does
+33 [int4 short: the next group starts a row early] asserted: rows_that_share_a_pass_match_the_i128_oracle
+34 [int4 short: the group count never restarts] asserted: grouped_scales_apply_to_their_own_rows_and_the_short_last_group rows_that_share_a_pass_match_the_i128_oracle short_rows_scale_each_total_as_one_row_does
+35 [int4 avx2: the tail dropped] asserted: packed_int4_weights_mean_what_their_int8_forms_mean rows_that_share_a_pass_match_the_i128_oracle
+36 [int4: an odd last activation dropped] asserted: a_prepared_matrix_gives_the_plain_kernels_bits grouped_scales_apply_to_their_own_rows_and_the_short_last_group packed_int4_weights_mean_what_their_int8_forms_mean rows_that_share_a_pass_match_the_i128_oracle short_rows_scale_each_total_as_one_row_does
+37 [int4: the wrong group's scale] asserted: a_prepared_matrix_gives_the_plain_kernels_bits both_ways_of_keeping_int8_weights_agree the_greatest_totals_stay_exact grouped_scales_apply_to_their_own_rows_and_the_short_last_group rows_that_share_a_pass_match_the_i128_oracle short_rows_scale_each_total_as_one_row_does
+38 [int4: a group's size overflows] asserted: a_group_longer_than_the_output_is_one_group
+39 [int4: no rows at all divide by nothing] asserted: a_group_longer_than_the_output_is_one_group
+40 [int4: groups overwrite the same rows] asserted: a_prepared_matrix_gives_the_plain_kernels_bits both_ways_of_keeping_int8_weights_agree the_greatest_totals_stay_exact grouped_scales_apply_to_their_own_rows_and_the_short_last_group rows_that_share_a_pass_match_the_i128_oracle short_rows_scale_each_total_as_one_row_does
+41 [int4: a short weight matrix accepted] asserted: int4_validation_refuses_before_writing
+42 [tiny: reads prepared operands that are empty] asserted: prepared_weights_change_no_bit_in_any_mode_or_layout products_stay_inside_misaligned_outputs_and_match_the_textbook_at_every_boundary
+43 [parallel: one prepared row takes the path that reads b] asserted: a_product_shared_among_workers_matches_one_thread_to_the_bit
+44 [prepared: panel column misplaced] asserted: prepared_weights_serve_products_they_were_not_packed_for prepared_weights_serve_concurrent_runs every_path_of_a_dot_product_honours_its_bound_against_exact_arithmetic prepared_weights_change_no_bit_in_any_mode_or_layout special_values_mean_the_same_on_every_path_of_a_dot_product products_stay_inside_misaligned_outputs_and_match_the_textbook_at_every_boundary
+45 [prepared: panel tail width] asserted: prepared_weights_serve_products_they_were_not_packed_for prepared_weights_serve_concurrent_runs a_lone_product_takes_its_kept_route_only_for_what_it_was_made_for every_path_of_a_dot_product_honours_its_bound_against_exact_arithmetic prepared_weights_change_no_bit_in_any_mode_or_layout special_values_mean_the_same_on_every_path_of_a_dot_product a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order products_stay_inside_misaligned_outputs_and_match_the_textbook_at_every_boundary a_product_shared_among_workers_matches_one_thread_to_the_bit
+46 [prepared: pass cursor stays put] asserted: prepared_weights_change_no_bit_in_any_mode_or_layout products_stay_inside_misaligned_outputs_and_match_the_textbook_at_every_boundary a_product_shared_among_workers_matches_one_thread_to_the_bit outputs_shared_among_workers_are_the_bits_one_thread_gives a_host_that_skips_a_task_gets_an_error_and_one_that_repeats_gets_the_answer
+47 [prepared: left packing used for a product it doesn't suit] asserted: prepared_weights_serve_products_they_were_not_packed_for a_lone_product_takes_its_kept_route_only_for_what_it_was_made_for a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order products_stay_inside_misaligned_outputs_and_match_the_textbook_at_every_boundary a_product_shared_among_workers_matches_one_thread_to_the_bit
+48 [prepared: right packing used by the wrong side] asserted: prepared_weights_serve_products_they_were_not_packed_for prepared_weights_are_charged_while_they_live_and_refused_past_the_budget a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order
+49 [prepared: derived views keep the packing] asserted: prepared_weights_are_charged_while_they_live_and_refused_past_the_budget
+50 [prepared: a strided tensor packs its storage instead of its elements] asserted: prepared_weights_change_no_bit_in_any_mode_or_layout
+51 [integer: signed bytes of an odd count lose their last] asserted: buffers_reach_the_integer_kernels_as_what_they_hold
+52 [integer: scales of a part of an element are let be] asserted: buffers_reach_the_integer_kernels_as_what_they_hold
+53 [integer: scales copied are read high byte first] asserted: buffers_reach_the_integer_kernels_as_what_they_hold
+54 [integer: scales copied are the first again] asserted: buffers_reach_the_integer_kernels_as_what_they_hold
+55 [integer: an output of a part of an element is let be] asserted: buffers_reach_the_integer_kernels_as_what_they_hold
+56 [integer: the output may be the weights] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+57 [integer: the output may be the input] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+58 [integer: the output may be the scales] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+59 [integer: the weights are given as the input] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+60 [integer: dotInt8 takes buffers of two lengths] CRASHED: error_and_one_that_repeats_gets_the_answer ... ok
+61 [integer: dotInt8 is the left's sum with itself] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+62 [integer: dotInt4 takes a byte of weights for each of input] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+63 [integer: matvecInt8 scales by one] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+64 [integer: matvecInt4 takes a group a row longer] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+65 [integer: matvecInt4 takes groups of one row] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+66 [prepared: the last rows take the first's weights] asserted: a_prepared_matrix_gives_the_plain_kernels_bits both_ways_of_keeping_int8_weights_agree the_greatest_totals_stay_exact
+67 [prepared: int4 nibbles in the wrong order] asserted: a_prepared_matrix_gives_the_plain_kernels_bits both_ways_of_keeping_int8_weights_agree
+68 [prepared: every group takes the first's scale] asserted: a_prepared_matrix_gives_the_plain_kernels_bits both_ways_of_keeping_int8_weights_agree the_greatest_totals_stay_exact
+69 [prepared: the last scale is taken for the greatest] asserted: a_product_that_does_not_fit_writes_nothing
+70 [prepared: what the offset adds is worked short] asserted: a_prepared_matrix_gives_the_plain_kernels_bits the_greatest_totals_stay_exact both_ways_of_keeping_int8_weights_agree
+71 [prepared: a matrix at the limit is not kept as i16] asserted: both_ways_of_keeping_int8_weights_agree
+72 [prepared: rows long enough to overflow] asserted: the_greatest_totals_stay_exact
+73 [prepared: i16 sums held too long] asserted: the_greatest_totals_stay_exact
+74 [prepared: int8 takes more scales than rows] asserted: what_is_not_a_matrix_is_refused
+75 [prepared: int8 takes a part of a row] asserted: what_is_not_a_matrix_is_refused
+76 [prepared: int4 takes a part of a row] SURVIVED
+77 [prepared: int4 takes groups of no rows] asserted: what_is_not_a_matrix_is_refused
+78 [prepared: int4 takes any number of scales that is enough] asserted: what_is_not_a_matrix_is_refused
+79 [prepared: int8 scales are not checked] asserted: what_is_not_a_matrix_is_refused
+80 [prepared: int4 scales are not checked] asserted: what_is_not_a_matrix_is_refused
+81 [prepared: more elements than the budget admits] asserted: its_bytes_are_charged_until_it_is_dropped
+82 [prepared: an input of another length is taken] asserted: a_product_that_does_not_fit_writes_nothing
+83 [prepared: an output of another length is taken] asserted: a_product_that_does_not_fit_writes_nothing
+84 [prepared: the activation scale is not checked] asserted: a_product_that_does_not_fit_writes_nothing
+85 [prepared: an overflowing product of scales is taken] asserted: a_product_that_does_not_fit_writes_nothing
+86 [prepared plain: weights treated as unsigned] asserted: a_prepared_matrix_gives_the_plain_kernels_bits a_product_that_does_not_fit_writes_nothing both_ways_of_keeping_int8_weights_agree the_greatest_totals_stay_exact
+87 [prepared plain: the first total for every row] asserted: a_prepared_matrix_gives_the_plain_kernels_bits both_ways_of_keeping_int8_weights_agree
+88 [prepared avx2: the next two panels start one on] asserted: both_ways_of_keeping_int8_weights_agree the_greatest_totals_stay_exact a_prepared_matrix_gives_the_plain_kernels_bits
+89 [prepared avx2: a long row's panels start one on] asserted: a_prepared_matrix_gives_the_plain_kernels_bits
+90 [prepared avx2: every block reads the first's weights] asserted: a_prepared_matrix_gives_the_plain_kernels_bits
+91 [prepared avx2: two long panels forget the blocks before] asserted: the_greatest_totals_stay_exact a_prepared_matrix_gives_the_plain_kernels_bits
+92 [prepared avx2: one long panel forgets the blocks before] asserted: the_greatest_totals_stay_exact a_prepared_matrix_gives_the_plain_kernels_bits
+93 [prepared avx2: the second panel takes the first's scales] asserted: a_prepared_matrix_gives_the_plain_kernels_bits both_ways_of_keeping_int8_weights_agree the_greatest_totals_stay_exact
+94 [prepared avx2: the offset is added again] asserted: a_prepared_matrix_gives_the_plain_kernels_bits both_ways_of_keeping_int8_weights_agree the_greatest_totals_stay_exact
+95 [prepared avx2: the first four results twice] asserted: a_prepared_matrix_gives_the_plain_kernels_bits both_ways_of_keeping_int8_weights_agree the_greatest_totals_stay_exact
+96 [prepared avx2: the first four results twice in a part] asserted: a_prepared_matrix_gives_the_plain_kernels_bits
+97 [prepared avx2: a tail's last bytes not moved all the way] asserted: a_prepared_matrix_gives_the_plain_kernels_bits
+98 [prepared avx2: a tail of four to seven misplaced] asserted: a_prepared_matrix_gives_the_plain_kernels_bits
+99 [prepared avx2: a tail of three loses one] asserted: a_prepared_matrix_gives_the_plain_kernels_bits a_product_that_does_not_fit_writes_nothing
+100 [prepared avx2: the tail goes first] asserted: a_prepared_matrix_gives_the_plain_kernels_bits
+101 [prepared avx2: activations without their offset] asserted: a_prepared_matrix_gives_the_plain_kernels_bits the_greatest_totals_stay_exact both_ways_of_keeping_int8_weights_agree
+102 [prepared avx2: both panels read the first's int4 weights] asserted: a_prepared_matrix_gives_the_plain_kernels_bits both_ways_of_keeping_int8_weights_agree
+103 [prepared avx2: both panels read the first's int8 weights] asserted: a_prepared_matrix_gives_the_plain_kernels_bits both_ways_of_keeping_int8_weights_agree
+104 [prepared script: the output may be the input] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+105 [prepared script: a product scales by one] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+106 [prepared script: prepareInt4 takes groups of one row] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+107 [prepared script: int8 does not ask again once it has collected] asserted: prepared_matrices_give_their_bytes_back_when_the_budget_needs_them
+108 [prepared script: int4 does not ask again once it has collected] asserted: prepared_matrices_give_their_bytes_back_when_the_budget_needs_them
+of 108: 105 asserted, 0 rejected at compilation, 1 crashed, 1 survived, 1 control
+
+# At 80a5d46:
+1 [control: comment only, must survive] control survived, as it must
+2 [prepared: int8 takes a part of a row] asserted: what_is_not_a_matrix_is_refused
+3 [prepared: int4 takes a part of a row] asserted: what_is_not_a_matrix_is_refused
+of 3: 2 asserted, 0 rejected at compilation, 0 crashed, 0 survived, 1 control
