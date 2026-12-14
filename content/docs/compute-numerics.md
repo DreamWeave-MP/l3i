@@ -93,9 +93,11 @@ An empty sum or product is `+0`. No term is skipped because a factor is zero: `0
 
 Softmax, normalization and `logSumExpRows` add `f64` values in four lanes. `sum4(t)` is:
 
-    lane[0..4] = +0
-    for j in increasing order: lane[j mod 4] = lane[j mod 4] + t[j]
-    ((lane[0] + lane[1]) + lane[2]) + lane[3]
+```text
+lane[0..4] = +0
+for j in increasing order: lane[j mod 4] = lane[j mod 4] + t[j]
+((lane[0] + lane[1]) + lane[2]) + lane[3]
+```
 
 ### Softmax
 
@@ -107,9 +109,11 @@ For each row, in this order:
 3. If every element is `-inf`, every result is `+0`.
 4. Otherwise `m` is the row's largest element, and in `f64`:
 
-       e[j] = exp(x[j] - m)
-       d    = sum4(e)
-       p[j] = e[j] / d, rounded to f32
+```text
+e[j] = exp(x[j] - m)
+d    = sum4(e)
+p[j] = e[j] / d, rounded to f32
+```
 
 `exp` is the function [below](#the-exponential), not the platform's. The division is a division.
 Multiplying by `1 / d` rounds twice where this rounds once, and gives other bits for some inputs.
@@ -118,24 +122,28 @@ Multiplying by `1 / d` rounds twice where this rounds once, and gives other bits
 
 `n` is the row's width, and `e` is a finite `f64` above zero. In `f64`:
 
-    mean = sum4(x) / n         for layerNorm, and +0 for rmsNorm
-    v    = sum4((x[j] - mean) * (x[j] - mean)) / n
-    y[j] = (x[j] - mean) / sqrt(v + e), rounded to f32
+```text
+mean = sum4(x) / n         for layerNorm, and +0 for rmsNorm
+v    = sum4((x[j] - mean) * (x[j] - mean)) / n
+y[j] = (x[j] - mean) / sqrt(v + e), rounded to f32
+```
 
 ### The exponential
 
 For `-708 <= x <= 708`, every step is `f64`, in the order written:
 
-    q = x * 0x1.71547652b82fep+0 + 6755399441055744
-    k = q - 6755399441055744
-    r = (x - k * 0x1.62e42feep-1) - k * 0x1.a39ef35793c76p-33
-    r2 = r * r,  r4 = r2 * r2
-    low    = (1/2!  + r * 1/3!)  + r2 * (1/4!  + r * 1/5!)
-    middle = (1/6!  + r * 1/7!)  + r2 * (1/8!  + r * 1/9!)
-    high   = (1/10! + r * 1/11!) + r2 * (1/12! + r * 1/13!)
-    tail(x)  = r + r2 * (low + r4 * (middle + r4 * high))
-    scale(x) = 2^k
-    exp(x)   = (1 + tail(x)) * scale(x)
+```text
+q = x * 0x1.71547652b82fep+0 + 6755399441055744
+k = q - 6755399441055744
+r = (x - k * 0x1.62e42feep-1) - k * 0x1.a39ef35793c76p-33
+r2 = r * r,  r4 = r2 * r2
+low    = (1/2!  + r * 1/3!)  + r2 * (1/4!  + r * 1/5!)
+middle = (1/6!  + r * 1/7!)  + r2 * (1/8!  + r * 1/9!)
+high   = (1/10! + r * 1/11!) + r2 * (1/12! + r * 1/13!)
+tail(x)  = r + r2 * (low + r4 * (middle + r4 * high))
+scale(x) = 2^k
+exp(x)   = (1 + tail(x)) * scale(x)
+```
 
 Each `1/n!` is that quotient rounded to `f64`, and no step is fused. Softmax takes `exp(x)` as `+0`
 for `x` below `-104`.
@@ -157,12 +165,14 @@ Each is computed in `f64` from the element `x` and rounded to `f32` once, at the
 `log` is `-inf` at either zero, NaN below zero and `+inf` at `+inf`. Otherwise `x = m * 2^e` exactly,
 with `e` an integer and `m` at least `0x1.6a09ep-1` and less than twice that, and:
 
-    s = (m - 1) / (m + 1),  z = s * s,  z2 = z * z,  z4 = z2 * z2
-    low    = (1/3  + z * 1/5)  + z2 * (1/7  + z * 1/9)
-    middle = (1/11 + z * 1/13) + z2 * (1/15 + z * 1/17)
-    high   = 1/19 + z * 1/21
-    p      = 2 * s + (2 * s) * (z * (low + z4 * (middle + z4 * high)))
-    log(x) = e * 0x1.62e42feep-1 + (p + e * 0x1.a39ef35793c76p-33)
+```text
+s = (m - 1) / (m + 1),  z = s * s,  z2 = z * z,  z4 = z2 * z2
+low    = (1/3  + z * 1/5)  + z2 * (1/7  + z * 1/9)
+middle = (1/11 + z * 1/13) + z2 * (1/15 + z * 1/17)
+high   = 1/19 + z * 1/21
+p      = 2 * s + (2 * s) * (z * (low + z4 * (middle + z4 * high)))
+log(x) = e * 0x1.62e42feep-1 + (p + e * 0x1.a39ef35793c76p-33)
+```
 
 `gelu` is the tanh approximation, `0.5 x (1 + tanh(sqrt(2 / pi) (x + 0.044715 x^3)))`, written so that
 nothing cancels below zero.
@@ -171,8 +181,10 @@ nothing cancels below zero.
 
 `m` is what `maxRows` gives. If it is NaN or an infinity, that is the result. Otherwise, in `f64`:
 
-    e[j] = exp(x[j] - m), or +0 where x[j] - m is below -104
-    m + log(sum4(e)), rounded to f32
+```text
+e[j] = exp(x[j] - m), or +0 where x[j] - m is below -104
+m + log(sum4(e)), rounded to f32
+```
 
 `log` is the function above, before its rounding to `f32`.
 
@@ -279,7 +291,9 @@ A sum of products is exact, in whole numbers, whatever its length. Each element 
 `matvecInt4` is then worked in `f64`, and `matvecInto` gives the bits of whichever its matrix was prepared
 for:
 
-    sum * (scale * inputScale), rounded to f32
+```text
+sum * (scale * inputScale), rounded to f32
+```
 
 The two scales are multiplied first. Both are positive and finite, and so is their product unless it
 rounds to zero, or the call is refused. Nothing here is therefore a NaN. An element is an infinity where
@@ -298,14 +312,15 @@ A row of `n` samples `x[0]` to `x[n-1]` is transformed in `f64`, every operation
 
 1. `z[r(t)] = (x[t], +0)`, where `r(t)` is the `log2(n)` bits of `t` in reverse order.
 2. For `h = 1, 2, 4, ... n/2`, for every `s` that is a multiple of `2h` and every `j` from `0` to
-   `h - 1`, with `a = z[s + j]`, `b = z[s + j + h]` and `w = (c(j, 2h), -s(j, 2h))`, each written as its
-   real and imaginary part:
-
-       t            = (b.re * w.re - b.im * w.im, b.re * w.im + b.im * w.re)
-       z[s + j]     = (a.re + t.re, a.im + t.im)
-       z[s + j + h] = (a.re - t.re, a.im - t.im)
-
+   `h - 1`, do the three assignments below, with `a = z[s + j]`, `b = z[s + j + h]` and
+   `w = (c(j, 2h), -s(j, 2h))`, each written as its real and imaginary part.
 3. Bin `k`, from `0` to `n/2`, is `z[k]`, each part rounded to `f32`.
+
+```text
+t            = (b.re * w.re - b.im * w.im, b.re * w.im + b.im * w.re)
+z[s + j]     = (a.re + t.re, a.im + t.im)
+z[s + j + h] = (a.re - t.re, a.im - t.im)
+```
 
 `c(k, n)` and `s(k, n)` are the cosine and sine of `2 pi k / n`. The first of these that fits gives them,
 where `q` is `n/4`:
@@ -349,16 +364,20 @@ converted from `f32`, and the element is the result rounded to `f32` once.
 
 `normal` gives `mean + deviation * z`. With `p = (word + 0.5) * 2^-32` and `q = p - 0.5`:
 
-    z = q * A(r) / B(r)            where |q| <= 0.425, with r = 0.180625 - q * q
-    z = C(r) / D(r), or its negation where q < 0, and otherwise, with r = sqrt(-ln(t)) - 1.6
-                                   and t = p where q < 0, and 1 - p elsewhere
+```text
+z = q * A(r) / B(r)            where |q| <= 0.425, with r = 0.180625 - q * q
+z = C(r) / D(r), or its negation where q < 0, and otherwise, with r = sqrt(-ln(t)) - 1.6
+                               and t = p where q < 0, and 1 - p elsewhere
+```
 
 `A` and `B` are the first pair of polynomials of Wichura's algorithm AS 241, routine PPND16, and `C` and
 `D` the second, with the coefficients as published. Each is worked by Horner's rule from the highest
 power and begins from zero. `ln(x)` writes `x = m * 2^e` with `m` from `1` up to `2`, and where `m`
 exceeds `sqrt(2)`, rounded to `f64`, halves it and raises `e` by one. Then, with `s = (m - 1) / (m + 1)`:
 
-    ln(x) = e * 0x1.62e42fefa39efp-1 + (2 * s) * (1 + 1/3 s^2 + 1/5 s^4 + ... + 1/19 s^18)
+```text
+ln(x) = e * 0x1.62e42fefa39efp-1 + (2 * s) * (1 + 1/3 s^2 + 1/5 s^4 + ... + 1/19 s^18)
+```
 
 where the sum is worked by Horner's rule in `s * s` in the same way. This is not the function `log` uses.
 
@@ -422,7 +441,9 @@ bound against another library's `f64` functions, over random bit patterns and ev
 `A` be the exact sum of `|a[i] * b[i]|` and `g = k * u / (1 - k * u)`. While `k * u < 1` and
 `(1 + g) * (A + k * 2^-150)` is at most the largest finite `f32`, the result is finite, and
 
-    |result - exact| <= g * A + (1 + g) * k * 2^-150
+```text
+|result - exact| <= g * A + (1 + g) * k * 2^-150
+```
 
 in **both** modes: strict order is one of the orders this covers. `sumRows` over `k` columns has the
 same bound with `A` the sum of `|x[j]|`, and needs no second term, because adding two `f32` values
