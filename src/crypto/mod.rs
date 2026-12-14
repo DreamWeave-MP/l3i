@@ -21,9 +21,10 @@ mod signature;
 #[cfg(test)]
 mod vectors;
 
-use std::cell::Cell;
+use std::cell::{Cell, Ref, RefCell};
 use std::ffi::c_int;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use zeroize::Zeroizing;
 
@@ -102,7 +103,7 @@ impl Extension for CryptoExtension {
     }
 
     fn install(&self, cx: &mut InstallContext<'_>) -> Result<()> {
-        let keys = Keys { alive: Rc::new(Cell::new(0)), max: self.max_keys };
+        let keys = Keys::new(self.max_keys);
         let module = cx.module(MODULE)?;
         aead::install(module, &keys)?;
         signature::install(module, &keys)?;
@@ -113,46 +114,91 @@ impl Extension for CryptoExtension {
     }
 }
 
+/// How long a collection that freed no handle keeps the next one away. A peer that makes a server
+/// ask for keys past its maximum then costs it an error each time, not a collection.
+const COLLECT_AGAIN_AFTER: Duration = Duration::from_millis(100);
+
 /// A runtime's count of live key handles.
 #[derive(Clone)]
-struct Keys {
-    alive: Rc<Cell<u32>>,
+struct Keys(Rc<Count>);
+
+struct Count {
+    alive: Cell<u32>,
     max: u32,
+    /// When a collection last left the count at its maximum.
+    full: Cell<Option<Instant>>,
 }
 
 impl Keys {
-    /// A place for one more handle. Handles have no `close`, so one a script dropped waits for the
-    /// collector: at the maximum a full collection runs first.
+    fn new(max: u32) -> Keys {
+        Keys(Rc::new(Count { alive: Cell::new(0), max, full: Cell::new(None) }))
+    }
+
+    /// A place for one more handle. One a script dropped without `destroy` waits for the
+    /// collector, so at the maximum a full collection runs first.
     fn place(&self, call: &Call<'_>, what: &str) -> Result<Place> {
-        if self.alive.get() >= self.max {
-            call.collect_garbage();
+        self.place_after(what, || call.collect_garbage())
+    }
+
+    fn place_after(&self, what: &str, collect: impl FnOnce()) -> Result<Place> {
+        let Count { alive, max, full } = &*self.0;
+        if alive.get() >= *max && full.get().is_none_or(|at| at.elapsed() >= COLLECT_AGAIN_AFTER) {
+            collect();
+            full.set((alive.get() >= *max).then(Instant::now));
         }
-        if self.alive.get() >= self.max {
+        if alive.get() >= *max {
             return Err(Error::runtime(format!(
-                "{what}: {} keys are alive in this runtime, its maximum; reuse one",
-                self.max
+                "{what}: {max} keys are alive in this runtime, its maximum; reuse one, or destroy() those that are done"
             )));
         }
-        self.alive.set(self.alive.get() + 1);
+        alive.set(alive.get() + 1);
         Ok(Place(self.clone()))
     }
 }
 
-/// One place in [`Keys`], given back when its handle is collected.
+/// One place in [`Keys`], given back when its handle is destroyed or collected.
 struct Place(Keys);
-
-impl Place {
-    /// The count this place is in, for a handle that makes another.
-    fn keys(&self) -> &Keys {
-        &self.0
-    }
-}
 
 impl Drop for Place {
     fn drop(&mut self) {
-        self.0.alive.set(self.0.alive.get() - 1);
+        let Count { alive, full, .. } = &*self.0.0;
+        alive.set(alive.get() - 1);
+        // More may be garbage now than when the last collection found nothing.
+        full.set(None);
     }
 }
+
+/// What a handle holds, and its place, until `destroy` or the collector drops both.
+struct Held<T>(RefCell<Option<(T, Place)>>);
+
+impl<T> Held<T> {
+    fn new(value: T, place: Place) -> Held<T> {
+        Held(RefCell::new(Some((value, place))))
+    }
+
+    /// The value, or an error naming `what` once it is destroyed.
+    fn get(&self, what: &str) -> Result<Ref<'_, T>> {
+        Ref::filter_map(self.0.borrow(), |held| held.as_ref().map(|(value, _)| value)).map_err(|_| destroyed(what))
+    }
+
+    /// A place for a handle made from this one.
+    fn place(&self, call: &Call<'_>, what: &str) -> Result<Place> {
+        let keys = self.0.borrow().as_ref().map(|(_, place)| place.0.clone()).ok_or_else(|| destroyed(what))?;
+        keys.place(call, what)
+    }
+
+    /// Drops the value now. Every secret in it is wiped as it drops.
+    fn destroy(&self) {
+        self.0.take();
+    }
+}
+
+fn destroyed(what: &str) -> Error {
+    Error::runtime(format!("{what}: this key was destroyed"))
+}
+
+/// The documentation every handle's `destroy` has.
+const DESTROY: &str = "Wipes the key now instead of when the handle is collected, and frees its place among the runtime's live keys. Using the handle afterwards raises. Destroying it twice does nothing.";
 
 /// Secret bytes for a script: a new `buffer`, and this copy wiped. The buffer is the script's to
 /// overwrite.
@@ -209,4 +255,26 @@ fn check_key_length(what: &str, length: usize) -> Result<()> {
         return Err(Error::runtime(format!("{what}: a key of {length} bytes is more than {MAX_KEY_BYTES}")));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_full_runtime_does_not_collect_for_every_refusal() {
+        let keys = Keys::new(1);
+        let collections = Cell::new(0);
+        let place = || keys.place_after("test", || collections.set(collections.get() + 1));
+        let held = place().unwrap();
+        assert!((0..1000).all(|_| place().is_err()));
+        // One at first, and then one each time the wait is over.
+        let first = collections.get();
+        assert!((1..1000).contains(&first), "{first}");
+        std::thread::sleep(COLLECT_AGAIN_AFTER);
+        assert!(place().is_err());
+        assert!(collections.get() > first);
+        drop(held);
+        assert!(place().is_ok(), "a free place needs no collection");
+    }
 }

@@ -2669,14 +2669,17 @@ assert(crypto.importVerifyingKey('ml-dsa-87', published):verify(archive, signatu
 
 - **A key is a handle, tied to one algorithm.** `tostring`, errors and properties never show its
   bytes. They leave through `exportSecret` only, and the handle's copy is wiped when it is
-  collected. Luau can't wipe a string, so read a stored key into a `buffer` and `buffer.fill` it
+  collected, or at once by `handle:destroy()`. Using a destroyed handle raises. Luau can't wipe a string, so read a stored key into a `buffer` and `buffer.fill` it
   after the import.
 - **Failure gives no reason.** `open` returns `nil` and `verify` returns `false`, whatever was
   wrong. Telling a caller which part failed has broken real protocols.
 - **A mistake raises.** An unknown algorithm, a key of the wrong kind or size and a nonce of the
   wrong length are bugs in the script, not answers.
 - **Handles are bounded.** A runtime holds at most 4096 live ones, or what the host sets with
-  `CryptoExtension::max_keys`, since their memory is outside the VM's limit.
+  `CryptoExtension::max_keys`, since their memory is outside the VM's limit. Every key, public key and
+  shared secret counts. A server that agrees on a key with each client uses about five handles per
+  client until it destroys those it is done with, so raise the maximum to fit, and `destroy` them
+  instead of waiting for the collector.
 
 ### Which algorithms, and why
 
@@ -2707,6 +2710,7 @@ Choose `ml-dsa-87` when both sides are yours and a signature may be 4627 bytes. 
 | `key:sealWithNonce(nonce, plaintext, associatedData?)` | The ciphertext and tag, for a protocol that fixes the nonce |
 | `key:openWithNonce(nonce, sealed, associatedData?)` | The plaintext, or `nil` |
 | `key:exportSecret()` | The 32 bytes, for the host to store |
+| `key:destroy()` | Wipes the key now. Every handle in this module has it |
 
 `associatedData` is checked but not encrypted or included. Put in it whatever the message must stay
 attached to, such as a slot, a user or a sequence number. Encryption alone doesn't stop someone from
@@ -2733,7 +2737,12 @@ anyone forge more.
 
 `ecdsa-p384` and `ecdsa-p256` signatures are `r` then `s` at a fixed width, as JSON Web Tokens have
 them. The `-der` names read the ASN.1 form OpenSSL and X.509 use. New RSA signatures are PSS with
-SHA-384; for a token that requires RS256, use `bytes.rsaSign`.
+SHA-384.
+
+[`@dream/bytes`](#dream-bytes) is the exception to the policy above, on purpose: `rsaSign` takes RSA
+keys of 2048 bits, `ecdsaSign` takes P-256 and `hmac` offers SHA-1, because services already require
+them (RS256 and ES256 tokens, older webhooks). They also take the private key as bytes on every call,
+with no handle to wipe. Use them only where the other side leaves no choice.
 
 The algorithm comes from the script and never from the message. A token that names its own algorithm
 must be checked against the one you expect.
@@ -2774,7 +2783,7 @@ local fromClient = shared:deriveKey('aes-256-gcm', 'chat v1 client to server')
 | `importAgreementPublicKey(algorithm, publicKey)` | The peer's public half. Raises when it is unusable |
 | `encapsulate(public)` | A new 1665-byte message for the key's holder, and the shared secret |
 | `mine:decapsulate(message)` | The shared secret, or `nil` when the message is malformed |
-| `secret:deriveKey(algorithm, info)` | The key for the purpose `info` names. Use one per purpose and per direction |
+| `secret:deriveKey(algorithm, info)` | The key for the purpose `info` names. Use one per purpose and per direction. It also depends on the algorithm, the public key and the message |
 | `mine:exportSecret()` | The private key's 3216 bytes, for the host to store |
 | `importAgreementKey(algorithm, secret)` | The private key from those bytes |
 
@@ -2798,13 +2807,20 @@ name here, and this one keeps its meaning. The draft stores a private key as a 3
 AWS-LC's Rust interface can't read, so `exportSecret` gives the two private keys one after the other:
 ML-KEM's 3168 bytes, then P-384's 48. Public keys, messages and secrets are the draft's.
 
+The draft allows that form only for keys that are never exported, because keys put together by hand
+can share a secret under different public keys. `deriveKey` closes that: the bytes it gives are HKDF
+with SHA-384, no salt, and as `info` the algorithm's name, a zero byte, SHA-384 of the public key
+followed by the message, then your `info`. Another program needs the same to derive the same keys.
+
 ### Deriving keys
 
 `hkdf(secret, { algorithm, info, salt?, hash? })` derives a key from a secret you already have
 (RFC 5869).
 `info` says what the key is for. The same secret gives an unrelated key for every `info`, so use one
 per purpose and per direction. `hash` is `sha384` unless you choose `sha256` or `sha512` to match
-another system. The secret must already be hard to guess: for a password, use `passwordKey`.
+another system. The secret must already be hard to guess, and at least 16 bytes: for a password, use
+`passwordKey`. This is plain HKDF, so the algorithm doesn't change the bytes. If one secret makes keys
+for both ciphers, name the cipher in `info`.
 
 ```lua
 local toServer = crypto.hkdf(secret, { algorithm = 'aes-256-gcm', info = 'chat v1 client to server', salt = salt })
@@ -2817,6 +2833,9 @@ local toClient = crypto.hkdf(secret, { algorithm = 'aes-256-gcm', info = 'chat v
 -- Keep the string, never the password.
 local stored = crypto.hashPassword(password)
 if crypto.verifyPassword(attempt, stored) then
+    if crypto.needsRehash(stored) then
+        stored = crypto.hashPassword(attempt)
+    end
     signIn()
 end
 
@@ -2830,6 +2849,7 @@ local sealed = key:seal(save)
 |---|---|
 | `hashPassword(password, options?)` | A `$argon2id$...` string holding a random salt, the cost and the hash |
 | `verifyPassword(password, hash)` | `true` or `false`. It reads any Argon2id version 19 hash, and raises for anything else |
+| `needsRehash(hash, options?)` | Whether `hash` is cheaper to guess than a new one made with `options` would be |
 | `passwordKey(password, salt, options)` | The key for `options.algorithm`. The same password, salt and cost always give the same key |
 
 Each is Argon2id (RFC 9106), which is slow and takes a lot of memory so that guessing passwords is
@@ -2843,11 +2863,19 @@ too. The options set that cost:
 
 Store `passwordKey`'s options next to the salt, since a later version may change the defaults.
 
+What a password key seals starts with 32 more bytes, a commitment to that key. `open` checks them
+first, so a file opens under one password and no other, whoever made the file. A password key
+therefore has no `sealWithNonce`, `openWithNonce` or `exportSecret`: derive it again when you need it.
+
+`verifyPassword` accepts hashes of any cost, so old ones keep working. `needsRehash` finds the cheap
+ones while you still have the password.
+
 A call blocks its thread, and the runtime's execution time limit can't interrupt it. Where a pause
 matters, hash in a runtime on another thread. The memory is native, outside the VM's limit, so the host bounds it: `CryptoExtension::max_password_memory`
 (default 256 MiB), or the runtime's memory limit when that is smaller. One call may fill that much
 memory 16 times. A stored hash names its own cost and may be hostile, so the same limits apply to it,
-before anything is allocated. A runtime limited to less than 64 MiB has to pass a smaller
+before anything is allocated. The limits are per call: a host running several runtimes at once
+should expect that much memory and time for each. A runtime limited to less than 64 MiB has to pass a smaller
 `memoryKiB`.
 
 ### Cost

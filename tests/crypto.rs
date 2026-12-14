@@ -262,19 +262,21 @@ fn hkdf_gives_one_key_per_purpose() {
             local function derive(secret, options)
                 return buffer.tostring(crypto.hkdf(secret, options):exportSecret())
             end
-            local key = crypto.hkdf('shared secret', { algorithm = 'aes-256-gcm', info = 'save v1', salt = 'salt' })
+            local key = crypto.hkdf('shared secret 01', { algorithm = 'aes-256-gcm', info = 'save v1', salt = 'salt' })
             assert(key.algorithm == 'aes-256-gcm')
-            local base = derive('shared secret', { algorithm = 'aes-256-gcm', info = 'save v1', salt = 'salt' })
+            local base = derive('shared secret 01', { algorithm = 'aes-256-gcm', info = 'save v1', salt = 'salt' })
             assert(buffer.tostring(key:exportSecret()) == base and #base == 32)
             for name, other in {
-                secret = derive('Shared secret', { algorithm = 'aes-256-gcm', info = 'save v1', salt = 'salt' }),
-                info = derive('shared secret', { algorithm = 'aes-256-gcm', info = 'save v2', salt = 'salt' }),
-                salt = derive('shared secret', { algorithm = 'aes-256-gcm', info = 'save v1' }),
-                hash = derive('shared secret', { algorithm = 'aes-256-gcm', info = 'save v1', salt = 'salt', hash = 'sha512' }),
+                secret = derive('Shared secret 01', { algorithm = 'aes-256-gcm', info = 'save v1', salt = 'salt' }),
+                info = derive('shared secret 01', { algorithm = 'aes-256-gcm', info = 'save v2', salt = 'salt' }),
+                salt = derive('shared secret 01', { algorithm = 'aes-256-gcm', info = 'save v1' }),
+                hash = derive('shared secret 01', { algorithm = 'aes-256-gcm', info = 'save v1', salt = 'salt', hash = 'sha512' }),
             } do
                 assert(other ~= base, name)
             end
-            assert(base == derive('shared secret', { algorithm = 'aes-256-gcm', info = 'save v1', salt = 'salt', hash = 'sha384' }))
+            assert(base == derive('shared secret 01', { algorithm = 'aes-256-gcm', info = 'save v1', salt = 'salt', hash = 'sha384' }))
+            assert(refused(crypto.hkdf, 'fifteen bytes..', { algorithm = 'aes-256-gcm', info = '' }):find('at least 16 bytes, got 15'))
+            assert(refused(crypto.hkdf, '', { algorithm = 'aes-256-gcm', info = '' }):find('got 0'))
             assert(refused(crypto.hkdf, 's', { algorithm = 'aes-256-gcm' }):find([[missing required option 'info']]))
             assert(refused(crypto.hkdf, 's', { algorithm = 'rot13', info = '' }):find('is not one of'))
             assert(refused(crypto.hkdf, 's', { algorithm = 'aes-256-gcm', info = '', hash = 'md5' }):find('sha256, sha384, sha512'))
@@ -285,15 +287,15 @@ fn hkdf_gives_one_key_per_purpose() {
 }
 
 /// RFC 5869 has no SHA-384 vector, so OpenSSL is the second opinion on the default:
-/// `openssl kdf -keylen 32 -kdfopt digest:SHA384 -kdfopt key:secret -kdfopt salt:salt
+/// `openssl kdf -keylen 32 -kdfopt digest:SHA384 -kdfopt 'key:shared secret 01' -kdfopt salt:salt
 /// -kdfopt info:info HKDF`.
 #[test]
 fn hkdf_agrees_with_openssl() {
-    let expected = "29c042775183ec5dbc2c085eb49502b15d9e8abe4a4c1ef98e8e0fb95ad5f6a9";
+    let expected = "92abff3768ed0e10354535b4d7573dd97f0a4573a3303f349d5dff36a73522fa";
     runtime()
         .exec(&format!(
             r"
-            local key = crypto.hkdf('secret', {{ algorithm = 'aes-256-gcm', salt = 'salt', info = 'info' }})
+            local key = crypto.hkdf('shared secret 01', {{ algorithm = 'aes-256-gcm', salt = 'salt', info = 'info' }})
             local hex = string.gsub(buffer.tostring(key:exportSecret()), '.', function(byte)
                 return string.format('%02x', string.byte(byte))
             end)
@@ -303,7 +305,6 @@ fn hkdf_agrees_with_openssl() {
         .unwrap();
 }
 
-/// Live handles are bounded, and a collected one gives its place back.
 /// The cheapest parameters a new hash may have.
 const CHEAP: &str = "{ memoryKiB = 19456, passes = 2, lanes = 1 }";
 
@@ -327,7 +328,7 @@ fn a_stored_hash_verifies_its_own_password_only() {
 }
 
 #[test]
-fn passwords_agree_with_the_reference_implementation_and_openssl() {
+fn passwords_agree_with_the_reference_implementation() {
     runtime()
         .exec(
             r"
@@ -335,18 +336,27 @@ fn passwords_agree_with_the_reference_implementation_and_openssl() {
             local stored = '$argon2id$v=19$m=65536,t=2,p=1$c29tZXNhbHQ$CTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc'
             assert(crypto.verifyPassword('password', stored))
             assert(not crypto.verifyPassword('passwore', stored))
-            -- openssl kdf -keylen 32 -kdfopt pass:hunter2 -kdfopt salt:0123456789abcdef -kdfopt iter:3
-            --   -kdfopt memcost:65536 -kdfopt lanes:4 ARGON2ID
-            local key = crypto.passwordKey('hunter2', '0123456789abcdef', { algorithm = 'aes-256-gcm' })
-            local secret = key:exportSecret()
-            local hex = {}
-            for at = 0, buffer.len(secret) - 1 do
-                hex[at + 1] = string.format('%02x', buffer.readu8(secret, at))
-            end
-            assert(table.concat(hex) == '32c308c1b133bc9be1a13cc2764ad45ee0f8f64efa001c46aa8607cddd33a010')
-            assert(key.algorithm == 'aes-256-gcm')
             ",
         )
+        .unwrap();
+}
+
+#[test]
+fn a_hash_that_is_cheaper_than_a_new_one_needs_rehashing() {
+    runtime()
+        .exec(&format!(
+            r"
+            local stored = crypto.hashPassword('hunter2', {CHEAP})
+            assert(crypto.needsRehash(stored) == true, 'below the defaults')
+            assert(crypto.needsRehash(stored, {CHEAP}) == false)
+            assert(crypto.needsRehash(stored, {{ memoryKiB = 19457, passes = 2 }}) == true)
+            assert(crypto.needsRehash(stored, {{ memoryKiB = 19456, passes = 3 }}) == true)
+            -- The same cost over an 11-byte salt, which is shorter than a new one.
+            local short = '$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQ$CTFhFdXPJO1aFaMaO6Mm5c8y7cJHAph8ArZWb2GRPPc'
+            assert(crypto.needsRehash(short) == true)
+            assert(refused(crypto.needsRehash, 'hunter2'):find('not an Argon2id'))
+            "
+        ))
         .unwrap();
 }
 
@@ -365,6 +375,14 @@ fn a_password_key_needs_the_same_salt_and_cost() {
             assert(key('hunter3', salt, 2):open(sealed) == nil)
             assert(key('hunter2', string.rep('t', 16), 2):open(sealed) == nil)
             assert(key('hunter2', salt, 3):open(sealed) == nil)
+            -- The message carries its key's commitment, and the key does nothing without one.
+            local made = key('hunter2', salt, 2)
+            assert(made.algorithm == 'chacha20-poly1305' and buffer.len(sealed) == 32 + 12 + 4 + 16)
+            assert(made:open(flipped(sealed, 0)) == nil and made:open(flipped(sealed, 63)) == nil)
+            local nonce = string.rep('n', 12)
+            assert(refused(made.sealWithNonce, made, nonce, 'save'):find('a password key only seals and opens'))
+            assert(refused(made.openWithNonce, made, nonce, sealed):find('a password key only seals and opens'))
+            assert(refused(made.exportSecret, made):find('a password key only seals and opens'))
             local short = refused(key, 'hunter2', string.rep('s', 15), 2)
             assert(string.find(short, 'a salt is at least 16 random bytes, got 15', 1, true), short)
             assert(string.find(refused(crypto.passwordKey, 'hunter2', salt, {}), 'algorithm', 1, true))
@@ -541,6 +559,55 @@ fn an_agreement_key_survives_storage_and_shows_nothing() {
 }
 
 #[test]
+fn a_destroyed_key_does_nothing_and_gives_its_place_back() {
+    runtime_with(CryptoExtension::new().max_keys(6))
+        .exec(
+            r"
+            local key = crypto.generateKey('aes-256-gcm')
+            local sealed = key:seal('text')
+            local signing = crypto.generateSigningKey('ecdsa-p384')
+            local verifying = signing:publicKey()
+            local signature = signing:sign('text')
+            local mine = crypto.generateAgreementKey('mlkem1024-p384')
+            local public = mine:publicKey()
+            local message, secret = crypto.encapsulate(public)
+            assert(refused(crypto.generateKey, 'aes-256-gcm'):find('its maximum'))
+            for _, handle in { key, signing, verifying, mine, public, secret } :: { any } do
+                handle:destroy()
+                handle:destroy()
+            end
+            local nonce = string.rep('n', 12)
+            for name, call in {
+                seal = function() key:seal('text') end,
+                open = function() key:open(sealed) end,
+                sealWithNonce = function() key:sealWithNonce(nonce, 'text') end,
+                openWithNonce = function() key:openWithNonce(nonce, sealed) end,
+                exportKey = function() key:exportSecret() end,
+                sign = function() signing:sign('text') end,
+                signingPublic = function() signing:publicKey() end,
+                exportSigning = function() signing:exportSecret() end,
+                verify = function() verifying:verify('text', signature) end,
+                exportVerifying = function() verifying:export() end,
+                agreementPublic = function() mine:publicKey() end,
+                decapsulate = function() mine:decapsulate(message) end,
+                exportAgreement = function() mine:exportSecret() end,
+                exportPublic = function() public:export() end,
+                encapsulate = function() crypto.encapsulate(public) end,
+                deriveKey = function() secret:deriveKey('aes-256-gcm', 'v1') end,
+            } do
+                assert(refused(call):find('this key was destroyed'), name)
+            end
+            -- What a key is stays known, and its place is free at once.
+            assert(key.algorithm == 'aes-256-gcm' and signing.algorithm == 'ecdsa-p384')
+            local kept = {}
+            for i = 1, 6 do kept[i] = crypto.generateKey('aes-256-gcm') end
+            ",
+        )
+        .unwrap();
+}
+
+/// Live handles are bounded, and a collected one gives its place back.
+#[test]
 fn a_runtime_holds_only_so_many_keys() {
     runtime_with(CryptoExtension::new().max_keys(4))
         .exec(
@@ -549,10 +616,11 @@ fn a_runtime_holds_only_so_many_keys() {
             for i = 1, 4 do kept[i] = crypto.generateKey('aes-256-gcm') end
             assert(refused(crypto.generateKey, 'aes-256-gcm'):find('4 keys are alive in this runtime, its maximum'))
             assert(refused(crypto.generateSigningKey, 'ecdsa-p384'):find('its maximum'))
-            table.clear(kept)
-            -- Far more than the maximum, one at a time.
+            for _, key in kept do key:destroy() end
+            -- Far more than the maximum, one at a time: the collector frees what was dropped.
             for _ = 1, 50 do crypto.generateKey('aes-256-gcm') end
             -- A public key counts as well.
+            table.clear(kept)
             kept[1] = crypto.generateSigningKey('ecdsa-p384')
             for i = 2, 4 do kept[i] = kept[1]:publicKey() end
             assert(refused(kept[1].publicKey, kept[1]):find('its maximum'))

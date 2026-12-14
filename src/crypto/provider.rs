@@ -6,6 +6,7 @@
 
 use aws_lc_rs::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::constant_time::verify_slices_are_equal;
+use aws_lc_rs::digest;
 use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der, PublicKeyX509Der};
 use aws_lc_rs::hkdf;
 use aws_lc_rs::rand::SystemRandom;
@@ -80,13 +81,14 @@ impl CipherKey {
         prefix: &[u8],
     ) -> Option<Vec<u8>> {
         // Reserved whole, so growing never leaves a copy of the plaintext behind.
-        let mut out = Vec::with_capacity(prefix.len() + plaintext.len() + TAG_BYTES);
+        // Wiped if sealing fails, while it still holds the plaintext.
+        let mut out = Zeroizing::new(Vec::with_capacity(prefix.len() + plaintext.len() + TAG_BYTES));
         out.extend_from_slice(prefix);
         out.extend_from_slice(plaintext);
         let nonce = Nonce::assume_unique_for_key(nonce);
         let tag = self.0.seal_in_place_separate_tag(nonce, Aad::from(associated), &mut out[prefix.len()..]).ok()?;
         out.extend_from_slice(tag.as_ref());
-        Some(out)
+        Some(std::mem::take(&mut *out))
     }
 
     /// The plaintext of `sealed` (ciphertext, then tag), or `None` if it doesn't authenticate.
@@ -102,6 +104,15 @@ impl CipherKey {
         out.truncate(length);
         Some(out)
     }
+}
+
+/// SHA-384 of `parts`, one after the other.
+pub(super) fn sha384(parts: &[&[u8]]) -> [u8; 48] {
+    let mut context = digest::Context::new(&digest::SHA384);
+    for part in parts {
+        context.update(part);
+    }
+    context.finish().as_ref().try_into().expect("SHA-384 gives 48 bytes")
 }
 
 /// The digest HKDF runs over.
