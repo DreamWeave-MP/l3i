@@ -105,8 +105,10 @@ pub const LUAU_FLAGS: &[&str] = &[
 /// `LuauCodegenScopedSpillKeepLazy`, `LuauCodegenNoZeroScale` and
 /// `LuauCodegenLimitVersionsExtra`; 0.747 graduated `LuauCodegenPropagateFallbackTags` and removed
 /// the integer type with its three flags here (`LuauCodegenInteger3`, `LuauCodegenIntegerCompare`,
-/// `LuauCodegenBufferInteger`). 0.747's runtime recompilation (`LuauCodegenRuntimeFeedback`)
-/// is a feature and stays off until it is measured on its own, and multi-lane dot products
+/// `LuauCodegenBufferInteger`). Runtime recompilation
+/// (`LuauRuntimeFeedback`, `LuauCodegenRuntimeFeedback`) stays off: Luau builds every function that
+/// became hot in one step of the garbage collector, with no limit, and 100 small ones took 29 ms on
+/// 0.750. Multi-lane dot products
 /// (`LuauCodegenMultiLaneDot`) apply to nothing l3i lowers. 0.748 graduated
 /// `LuauCodegenA64ForgLoopArray`, `LuauCodegenA64BitlrotateSelf`, `LuauCodegenUpdateSafeEnvList`,
 /// `LuauCodegenImprovedExitSync` and `LuauCodegenDseTrackTagInvalidation`; 0.750
