@@ -258,7 +258,7 @@ The hook sets in the crate:
 | `raster::lowering::ColorMath` | `dream_raster_Math`'s color arithmetic in both widths |
 | `bytes::lowering::ByteMath` | `dream_bytes_Math`'s 16-, 24-, 32- and 64-bit integer reads and writes (the 64-bit ones as `Bits64`): a tag check, Luau's own bounds check, one load or store, and a byte swap for the big-endian forms |
 | `intern::lowering::InternLowering` | An annotated `dream_intern_Pool`'s `intern` and `find` on a string or buffer span: the policy's hash eight bytes at a time, the probe and a word compare against the arena; an insert or a bad argument runs the bound method through `namecall_call` |
-| `soft_render::lowering::VertexWriter` | `dream_soft_render_Vertices:write`: one bounds check and six buffer stores |
+| `soft_render::lowering::VertexWriter` | `dream_soft_render_Vertices:write`: one bounds check, a store for each of the two vectors and two for the color |
 
 ## Which call sites lower
 
