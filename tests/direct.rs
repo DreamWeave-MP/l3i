@@ -175,6 +175,18 @@ fn install_foo(runtime: &Runtime) {
     frame.set_global("ud").unwrap();
 }
 
+/// Registers Bar the same way, for `__index` only.
+fn install_bar(runtime: &Runtime) {
+    runtime.initialize("BarIndex = function(v, k) return 'bar-closure' end").unwrap();
+    let index = runtime.global("BarIndex").unwrap();
+    tagged::register::<Bar>(runtime, BAR_TAG, |ty| {
+        ty.metamethod_value("__index", &index)?;
+        ty.direct_dispatch::<Bar>(DirectMetamethods::INDEX)
+    })
+    .unwrap();
+    direct::register::<Bar>(runtime, DirectMetamethods::INDEX).unwrap();
+}
+
 #[test]
 fn atom_catalogues_are_per_vm_and_resolve_every_spelling() {
     let runtime = runtime_with_atoms();
@@ -283,14 +295,7 @@ fn direct_callbacks_dispatch_and_shadow_metamethods() {
 fn cache_rejects_cross_tag_poisoning_at_a_shared_site() {
     let runtime = runtime_with_atoms();
     install_foo(&runtime);
-    runtime.initialize("BarIndex = function(v, k) return 'bar-closure' end").unwrap();
-    let index = runtime.global("BarIndex").unwrap();
-    tagged::register::<Bar>(&runtime, BAR_TAG, |ty| {
-        ty.metamethod_value("__index", &index)?;
-        ty.direct_dispatch::<Bar>(DirectMetamethods::INDEX)
-    })
-    .unwrap();
-    direct::register::<Bar>(&runtime, DirectMetamethods::INDEX).unwrap();
+    install_bar(&runtime);
     {
         let stack = runtime.stack();
         let frame = stack.frame();
@@ -530,14 +535,7 @@ fn native_code_takes_the_interpreters_direct_paths() {
         }
         let runtime = builder.build().unwrap();
         install_foo(&runtime);
-        runtime.initialize("BarIndex = function(v, k) return 'bar-closure' end").unwrap();
-        let index = runtime.global("BarIndex").unwrap();
-        tagged::register::<Bar>(&runtime, BAR_TAG, |ty| {
-            ty.metamethod_value("__index", &index)?;
-            ty.direct_dispatch::<Bar>(DirectMetamethods::INDEX)
-        })
-        .unwrap();
-        direct::register::<Bar>(&runtime, DirectMetamethods::INDEX).unwrap();
+        install_bar(&runtime);
         let foo = runtime.global("ud").unwrap();
         let stack = runtime.stack();
         let bar = stack.with_frame(|frame| l3i::value::Value::store(tagged::push(frame, Bar)?)).unwrap();
@@ -575,7 +573,7 @@ fn a_lowering_hook_sees_the_slot_cached_at_its_access() {
     use l3i::native_code::ir::IrBuilder;
     use l3i::native_code::{AssemblyOptions, NativeCodeGen, NativeCodeMode, NativeCodeOptions};
     use l3i::source::{CompileOptions, LoadScope};
-    use l3i::value::Function;
+    use l3i::value::{Function, Value};
 
     static SEEN: Mutex<Vec<(String, Option<u16>)>> = Mutex::new(Vec::new());
 
@@ -601,11 +599,13 @@ fn a_lowering_hook_sees_the_slot_cached_at_its_access() {
         return;
     };
     install_foo(&runtime);
+    install_bar(&runtime);
     let stack = runtime.stack();
+    let bar = stack.with_frame(|frame| Value::store(tagged::push(frame, Bar)?)).unwrap();
     let options =
         CompileOptions { userdata_types: vec![c"Foo".to_owned()], type_info_level: 1, ..CompileOptions::default() };
-    let source = "local function read(foo: Foo) return foo.name, foo.unknown end return read, ud";
-    let (read, foo): (Function, l3i::value::Value) =
+    let source = "local function read(foo: Foo) return foo.name, foo.unknown end return read, ud, {}";
+    let (read, foo, table): (Function, Value, Value) =
         stack.load_source("=read", source, &options).unwrap().invoke(&stack, ()).unwrap();
     let slots = || {
         SEEN.lock().unwrap().clear();
@@ -620,5 +620,11 @@ fn a_lowering_hook_sees_the_slot_cached_at_its_access() {
     let unknown = ("unknown".to_owned(), None);
     assert_eq!(slots(), [("name".to_owned(), Some(0)), unknown.clone()], "not run yet");
     let _: (f64, String) = read.invoke(&stack, (&foo,)).unwrap();
-    assert_eq!(slots(), [("name".to_owned(), Some(1026)), unknown]);
+    assert_eq!(slots(), [("name".to_owned(), Some(1026)), unknown.clone()]);
+    // Every type that passes through shares the slot, so a hook for `Foo` can see `Bar`'s.
+    let _: (String, String) = read.invoke(&stack, (&bar,)).unwrap();
+    assert_eq!(slots(), [("name".to_owned(), Some(1027)), unknown.clone()]);
+    // A table makes the instruction an ordinary access for good.
+    let _: (Option<f64>, Option<f64>) = read.invoke(&stack, (&table,)).unwrap();
+    assert_eq!(slots(), [("name".to_owned(), None), unknown]);
 }

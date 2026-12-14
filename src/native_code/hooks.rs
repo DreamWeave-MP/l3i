@@ -35,9 +35,13 @@ pub struct AccessSite {
     pub result_reg: c_int,
     pub source_reg: c_int,
     pub pcpos: c_int,
-    /// The slot [`DirectAccess::direct_index`](crate::direct::DirectAccess::direct_index) last left
-    /// at this access, 0 if it has not run here. `None` where the VM does not try direct access: the
-    /// member has no atom, or the value is a vector.
+    /// The instruction's direct access slot when this code was compiled, which the interpreter can
+    /// change afterwards. Every userdata type that passes through the access shares it, so it may be
+    /// what another type's [`direct_index`](crate::direct::DirectAccess::direct_index) left: check it
+    /// against this type and member, as a handler does, before using it. It is 0 until a handler
+    /// writes one. `None` when the instruction is not a direct access, which includes a vector's
+    /// member, a member without an atom, and an access a value other than a userdata has passed
+    /// through.
     pub direct_slot: Option<u16>,
 }
 

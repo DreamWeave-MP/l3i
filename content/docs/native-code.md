@@ -100,9 +100,13 @@ generator, with no Lua API and no panics (a panic aborts the process).
 `NamecallSite` carries `arg_res_reg` (the function slot; the receiver copy is at `+1`, the
 arguments start at `+2`, and the results land from `arg_res_reg`), `source_reg` (the receiver),
 `params` (the argument count including the receiver), `results` (or `LUA_MULTRET`, -1) and
-`pcpos`. `AccessSite` carries `result_reg`, `source_reg`, `pcpos` and `direct_slot`: the slot the
-type's `direct_index` last left at this access, 0 if it has not run there, or `None` where the VM
-does not try direct access, as for a member without an atom or a vector.
+`pcpos`. `AccessSite` carries `result_reg`, `source_reg`, `pcpos` and `direct_slot`.
+
+`direct_slot` is the instruction's direct access slot when the code was compiled. Every userdata type
+that passes through the access shares it, so it may be what another type's `direct_index` left:
+check it against this type and member, as a handler does with `Registry::cached_slot_matches`,
+before using it. It is 0 until a handler writes one, and `None` when the instruction is not a direct
+access, as for a vector, a member without an atom, or an access a table has passed through.
 
 ### The IR builder
 
