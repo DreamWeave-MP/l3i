@@ -39,6 +39,7 @@ binder's own C additions are `csrc/extra.cpp`; the shims over the C++-only APIs 
 | `-fno-math-errno` | Release only | Lets the compiler lower `sqrt` to one instruction |
 | `-std=c++17`, Cargo's optimisation level | `-O3` in release, no `-march` | The binary stays portable |
 | `-fexceptions -fwasm-exceptions` | emscripten | `cc` adds `-fno-exceptions` for wasm32; Luau needs exceptions in the ABI Rust uses |
+| `-O2` in unoptimised profiles | emscripten | Unoptimised wasm frames take up to ten times the engine's stack, which a page cannot raise |
 | `/EHs` | MSVC targets | Luau raises errors as C++ exceptions out of its `extern "C"` API too |
 | `-flto=thin` | The verified toolchain, except Apple | Bitcode objects, so the linker's LTO sees Luau and the Rust thunks as one module |
 
@@ -90,10 +91,22 @@ Node, goldens included, with every feature emscripten can back (all but `jit`, `
 child processes, threads, and the filesystem semantics its Node filesystem lacks (advisory locks,
 permission bits, FIFOs, links and identity, direct writes) (`.github/workflows/carriers.yml`).
 `.cargo/config.toml` hands that target to emscripten's `em++`, `emcc` and `emar`; a test build
-there links with `-sNODERAWFS=1` to read the checkout. A host linking l3i for emscripten sets
-`-sSTACK_SIZE` well above emscripten's 64 KiB default (CI uses 8 MB): Luau's parser recurses up
-to its limit of 1000 levels on deeply nested source, and a stack too small for that ends the
-module with an out-of-bounds access instead of a Lua error.
+there links with `-sNODERAWFS=1` to read the checkout.
+
+A host linking l3i for a browser passes these to `emcc`:
+
+| Flag | Why |
+|---|---|
+| `-sSTACK_SIZE=1MB` | Luau recurses up to 1000 levels on deeply nested source. Emscripten's 64 KiB default overflows long before that |
+| `-sALLOW_MEMORY_GROWTH=1` | Scripts allocate from the module's one memory |
+| `-sSTACK_OVERFLOW_CHECK=2` | In development: without it, an overflow of that stack silently overwrites other data |
+
+The engine's own stack needs nothing: with 1 MiB, every nesting limit ends in an ordinary error
+on V8's default stack, in debug and release, and CI checks each one, with 120 KB of that stack
+taken away. The host's own frames come out of those, so one that calls into l3i from deep recursion
+needs more.
+[`benches/wasm-stack.md`](https://github.com/DreamWeave-MP/l3i/blob/main/benches/wasm-stack.md)
+has the measurements.
 
 ## Features
 
