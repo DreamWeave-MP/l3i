@@ -89,6 +89,7 @@ pub mod direct;
 #[cfg(feature = "dns")]
 pub mod dns;
 pub mod error;
+pub mod exports;
 pub mod extension;
 pub mod flags;
 #[cfg(feature = "fs")]
@@ -118,6 +119,7 @@ pub mod readonly;
 pub mod require;
 pub mod runtime;
 pub mod sandbox;
+mod seal;
 pub mod sequence;
 #[cfg(feature = "soft-render")]
 pub mod soft_render;

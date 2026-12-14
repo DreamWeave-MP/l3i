@@ -18,32 +18,44 @@ fn libraries_open_one_at_a_time() {
     runtime.open_library(Library::Base).unwrap();
     runtime.open_library(Library::Math).unwrap();
     runtime.exec("assert(math.sqrt(16) == 4) assert(string == nil) assert(type(pcall) == 'function')").unwrap();
-    runtime.open_library(Library::String).unwrap();
-    runtime.exec("assert(string.rep('a', 3) == 'aaa')").unwrap();
+    // The first chunk sealed the globals: a library opened after it has nowhere to go.
+    assert!(runtime.open_library(Library::String).is_err());
+    let later = Runtime::builder().standard_libraries(false).build().unwrap();
+    later.open_library(Library::Base).unwrap();
+    later.open_library(Library::String).unwrap();
+    later.exec("assert(string.rep('a', 3) == 'aaa')").unwrap();
     assert_eq!(Library::STANDARD.len(), 11);
     assert_eq!(Library::Vector.global_name(), "vector");
 }
 
 #[test]
-fn luau_sandbox_freezes_globals_and_threads_get_writable_proxies() {
+fn luau_sandbox_freezes_globals_and_threads_get_sealed_proxies() {
     let runtime = Runtime::new().unwrap();
-    runtime.exec("shared = 1").unwrap();
+    runtime.initialize("shared = 1").unwrap();
     runtime.sandbox_luau().unwrap();
     let error = runtime.exec("shared = 2").unwrap_err().to_string();
     assert!(error.contains("readonly") || error.contains("read-only"), "{error}");
     assert!(runtime.exec("math.sqrt = nil").is_err());
     let thread = runtime.new_thread().unwrap();
     thread.sandbox(&runtime.stack()).unwrap();
-    let chunk: Function = thread
-        .with_stack(&runtime.stack(), |stack| {
-            stack.with_frame(|frame| {
-                let chunk = runtime.load(frame, "=t", "shared = 5 return shared", &CompileOptions::default())?;
-                Function::from_value(Value::store(chunk)?)
+    let load = |thread: &l3i::thread::Thread, source: &str| -> Function {
+        thread
+            .with_stack(&runtime.stack(), |stack| {
+                stack.with_frame(|frame| {
+                    let chunk = runtime.load(frame, "=t", source, &CompileOptions::default())?;
+                    Function::from_value(Value::store(chunk)?)
+                })
             })
-        })
-        .unwrap();
-    let Resume::Finished(values) = thread.start(&runtime.stack(), &chunk, ()).unwrap() else { panic!() };
-    assert_eq!(values[0].with_value(&runtime.stack(), |_, v| v.read::<i32>()).unwrap(), 5);
+            .unwrap()
+    };
+    let reader = load(&thread, "return shared");
+    let Resume::Finished(values) = thread.start(&runtime.stack(), &reader, ()).unwrap() else { panic!() };
+    assert_eq!(values[0].with_value(&runtime.stack(), |_, v| v.read::<i32>()).unwrap(), 1);
+    let thread = runtime.new_thread().unwrap();
+    thread.sandbox(&runtime.stack()).unwrap();
+    let writer = load(&thread, "shared = 5");
+    let error = thread.start(&runtime.stack(), &writer, ()).unwrap_err().to_string();
+    assert!(error.contains("readonly"), "{error}");
     runtime.exec("assert(shared == 1)").unwrap();
 }
 
@@ -66,16 +78,19 @@ fn c_libraries_register_and_dotted_tables_are_found_or_created() {
     let runtime = Runtime::new().unwrap();
     let table = runtime.register_library("mathx", &[("twice", twice), ("thrice", thrice)]).unwrap();
     assert!(table.get::<Value>(&runtime.stack(), "twice").unwrap().is_function());
-    runtime.exec("assert(mathx.twice(4) == 8 and mathx.thrice(2) == 6)").unwrap();
     // Registering again reuses the table; a non-table name is a conflict.
     runtime.register_library("mathx", &[]).unwrap();
-    runtime.exec("conflict = 1").unwrap();
+    runtime.initialize("conflict = 1").unwrap();
     let error = runtime.register_library("conflict", &[("twice", twice)]).unwrap_err().to_string();
     assert!(error.contains("name conflict"), "{error}");
     assert!(runtime.register_library("", &[]).is_err());
     let nested = runtime.find_table("a.b.c").unwrap();
     nested.set(&runtime.stack(), "leaf", &7i32).unwrap();
+    runtime.exec("assert(mathx.twice(4) == 8 and mathx.thrice(2) == 6)").unwrap();
     runtime.exec("assert(a.b.c.leaf == 7)").unwrap();
+    // The globals are sealed now: no new library, no new dotted table.
+    assert!(runtime.register_library("late", &[("twice", twice)]).is_err());
+    assert!(runtime.find_table("late.x").is_err());
     let again = runtime.find_table("a.b").unwrap();
     assert!(again.get::<Value>(&runtime.stack(), "c").unwrap().is_table());
     let error = runtime.find_table("conflict.x").unwrap_err().to_string();
@@ -86,7 +101,7 @@ fn c_libraries_register_and_dotted_tables_are_found_or_created() {
 fn tables_clone_and_clear_and_values_compare_and_concatenate_through_metamethods() {
     let runtime = Runtime::new().unwrap();
     runtime
-        .exec("source = setmetatable({ 1, 2, x = 3 }, { __eq = function() return true end, __lt = function(a, b) return a.x < b.x end, __concat = function(a, b) return 'cat' end })\n\
+        .initialize("source = setmetatable({ 1, 2, x = 3 }, { __eq = function() return true end, __lt = function(a, b) return a.x < b.x end, __concat = function(a, b) return 'cat' end })\n\
                other = setmetatable({ x = 9 }, getmetatable(source))")
         .unwrap();
     let source = Table::from_value(runtime.global("source").unwrap()).unwrap();
@@ -118,8 +133,7 @@ fn tables_clone_and_clear_and_values_compare_and_concatenate_through_metamethods
         })
         .unwrap();
     drop(stack);
-    runtime.exec("frozen = table.freeze({})").unwrap();
-    let frozen = Table::from_value(runtime.global("frozen").unwrap()).unwrap();
+    let frozen = runtime.eval::<Table>("return table.freeze({})").unwrap();
     let error = runtime.stack().with_frame(|frame| frozen.push_to(frame)?.clear(frame)).unwrap_err().to_string();
     assert!(error.contains("readonly") || error.contains("read-only"), "{error}");
 }
@@ -146,22 +160,19 @@ fn chunks_load_into_a_given_environment() {
     let runtime = Runtime::new().unwrap();
     let env = Table::new(&runtime.stack(), 0, 2).unwrap();
     env.set(&runtime.stack(), "seed", &10i32).unwrap();
-    let result: i32 = runtime
-        .stack()
-        .with_frame(|frame| {
-            let chunk = runtime.load_with_env(
-                frame,
-                "=env",
-                "answer = seed + 1 return answer",
-                &CompileOptions::default(),
-                &env,
-            )?;
+    let run = |source: &str| -> l3i::Result<i32> {
+        runtime.stack().with_frame(|frame| {
+            let chunk = runtime.load_with_env(frame, "=env", source, &CompileOptions::default(), &env)?;
             chunk.as_function()?.invoke::<i32, ()>(frame, ())
         })
-        .unwrap();
-    assert_eq!(result, 11);
-    assert_eq!(env.get::<i32>(&runtime.stack(), "answer").unwrap(), 11);
-    assert!(runtime.global("answer").unwrap().is_nil(), "writes went to the environment");
+    };
+    assert_eq!(run("return seed + 1").unwrap(), 11);
+    // The environment is sealed by the load, like the globals.
+    let error = run("answer = seed + 1 return answer").unwrap_err().to_string();
+    assert!(error.contains("attempt to modify a readonly table"), "{error}");
+    assert!(env.get::<Value>(&runtime.stack(), "answer").unwrap().is_nil());
+    assert!(env.set(&runtime.stack(), "late", &1i32).is_err(), "the host cannot write it either");
+    assert!(runtime.global("answer").unwrap().is_nil());
 }
 
 struct Limits;
