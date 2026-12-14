@@ -290,4 +290,16 @@ print(fits, wrong)
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].0 == 1 && found[0].1.contains("incompatible types"), "{found:?}");
     }
+
+    /// `LuauRefactorAutocompleteAncestry`: nothing was offered in the name of a function being
+    /// declared.
+    #[test]
+    fn the_name_of_a_function_being_declared_completes() {
+        let analysis =
+            Analysis::new(Script("local lib = {}\nfunction lib.something() end\n"), AnalysisOptions::default())
+                .unwrap();
+        let _ = analysis.check("script", true);
+        let found = analysis.autocomplete("script", 1, 22).unwrap();
+        assert!(found.entries.iter().any(|entry| entry.name == "something"), "{found:?}");
+    }
 }

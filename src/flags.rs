@@ -189,6 +189,8 @@ pub const LUAU_ANALYSIS_FLAGS: &[&str] = &[
     // Luau 0.750: a value assigned to an element of `{ string } | { number }` has to fit both, where
     // it was not checked.
     "LuauAssignIndexHandlesUnions",
+    // The name of a function being declared completes, where nothing was offered.
+    "LuauRefactorAutocompleteAncestry",
 ];
 
 static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
