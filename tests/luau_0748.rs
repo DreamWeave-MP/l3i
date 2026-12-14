@@ -441,3 +441,44 @@ fn a_lowered_method_calls_the_binder_through_the_counting_call() {
     assert_eq!(chunk.invoke::<f64, _>(&stack, ()).unwrap(), 1_010_202.0);
     assert!(binder_calls() - calls >= 2, "each new string went through the call");
 }
+
+/// The same call carries the argument and result counts its site has. Running it cannot show a
+/// wrong one, since the helper it calls reads both from the bytecode; they tell the optimizer
+/// which registers the call reads and writes.
+#[cfg(all(feature = "jit", feature = "intern"))]
+#[test]
+fn a_lowered_method_gives_the_optimizer_its_argument_and_result_counts() {
+    use l3i::extension::{NativeCodePolicy, RuntimePlan, RuntimePolicy};
+    use l3i::intern::InternExtension;
+    use l3i::native_code::{AssemblyOptions, NativeCodeMode};
+
+    let policy = RuntimePolicy::new()
+        .compat_global("@dream/intern", "intern")
+        .native_code(NativeCodePolicy { mode: NativeCodeMode::Eager, ..NativeCodePolicy::default() });
+    let plan = RuntimePlan::builder().policy(policy).extension(InternExtension).finalize().unwrap();
+    let runtime = Runtime::from_plan(&plan).unwrap();
+    let generator = runtime.native_code().expect("built with native code");
+    if !generator.is_available() {
+        return;
+    }
+    let stack = runtime.stack();
+    for (call, counts) in [
+        ("local a = ids:intern(s) return a", "2i, 1i"),
+        ("ids:intern(s) return 0", "2i, 0i"),
+        ("local a = ids:intern(s, 1, 2) return a", "4i, 1i"),
+    ] {
+        let source = format!("return function(ids: dream_intern_Pool, s: string): number {call} end");
+        let body: Function =
+            stack.load_source("=counts", &source, &runtime.compile_options()).unwrap().invoke(&stack, ()).unwrap();
+        let ir = stack
+            .with_frame(|frame| {
+                let view = body.push_to(frame)?;
+                let options = AssemblyOptions { include_ir: true, ..AssemblyOptions::default() };
+                generator.assembly(frame, view.index(), options)
+            })
+            .unwrap();
+        let calls: Vec<&str> = ir.lines().filter(|line| line.contains("INVOKE_NAMECALL")).collect();
+        assert!(!calls.is_empty(), "{call}: no call in {ir}");
+        assert!(calls.iter().all(|line| line.contains(counts)), "{call}: {calls:?}");
+    }
+}
