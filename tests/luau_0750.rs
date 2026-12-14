@@ -143,3 +143,24 @@ fn native_code_tracks_a_value_whose_register_is_overwritten() {
     let failed: String = stack.load_source("=negations", source, &optimized()).unwrap().invoke(&stack, ()).unwrap();
     assert_eq!(failed, "false");
 }
+
+/// `LuauCodegenIterativeKill`: discarding a long chain of values nothing reads took a native stack
+/// frame for each, and a long enough one overflowed the stack.
+#[cfg(feature = "jit")]
+#[test]
+fn native_code_discards_a_long_chain_of_values_on_a_small_stack() {
+    use l3i::native_code::{NativeCodeMode, NativeCodeOptions};
+
+    let source = format!(
+        "local function total(a: number) local b = a * 2 {} b = 0 return b end return total(1)",
+        "b = b * a + 1 ".repeat(4000)
+    );
+    let compile = move || {
+        let options = NativeCodeOptions::default().mode(NativeCodeMode::Eager);
+        let runtime = Runtime::builder().native_code(options).build().unwrap();
+        let stack = runtime.stack();
+        stack.load_source("=chain", &source, &optimized()).unwrap().invoke::<f64, _>(&stack, ()).unwrap()
+    };
+    let small = std::thread::Builder::new().stack_size(512 * 1024).spawn(compile).unwrap();
+    assert_eq!(small.join().unwrap(), 0.0);
+}

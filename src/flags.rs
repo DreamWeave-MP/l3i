@@ -120,6 +120,9 @@ pub const LUAU_CODEGEN_FLAGS: &[&str] = &[
     // Luau 0.750: storing one value can settle where another is kept to be restored from; the
     // generator looks that up again, where it went on with the place from before.
     "LuauCodegenMaterializingInvalidation",
+    // Luau 0.750: discarding a long chain of values nothing reads is a loop, where it was a recursion
+    // that could overflow the native stack.
+    "LuauCodegenIterativeKill",
 ];
 
 /// The flags defined in Luau's Analysis component, which only the `analysis` feature compiles.
