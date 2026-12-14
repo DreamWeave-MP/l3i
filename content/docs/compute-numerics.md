@@ -40,8 +40,8 @@ engine may compute anything in any way that gives those bits.
 
 Which it does depends on the CPU, the shapes, the layout, whether weights were prepared and how the
 work was shared. The same call with the same inputs, layouts and workers on the same CPU gives the
-same bits again. Row operations (`sumRows`, `softmax`, `rmsNorm`, `layerNorm`) and everything said
-here about NaN are the same in both modes.
+same bits again. Row operations (the row reductions, `softmax`, `rmsNorm` and `layerNorm`) and
+everything said here about NaN are the same in both modes.
 
 ## Operations
 
@@ -66,6 +66,11 @@ elements were stored. It changes no value.
 | `x:exp()`, `x:log()`, `x:sigmoid()`, `x:tanh()`, `x:silu()`, `x:gelu()` | [below](#the-approximated-operations) |
 | `a:matmul(b)` | `s = +0`, then `s = s + a[i, k] * b[k, j]` for `k` in increasing order: the product rounded, then the sum |
 | `x:sumRows()` | `s = +0`, then `s = s + x[i, j]` for `j` in increasing order, in `f32` |
+| `x:meanRows()` | `x:sumRows()` divided by the number of columns, in `f32`: one more rounding |
+| `x:maxRows()`, `x:minRows()` | NaN if the row has one, otherwise the greatest or the least, with `-0` less than `+0` |
+| `x:argmaxRows()`, `x:argminRows()` | the column, from 0, of the first NaN, or with none of the first greatest or least element, with the two zeros equal |
+| `x:topRows(n)` | the `n` foremost of the row: NaN first, then from the greatest down, with equal elements, the two zeros among them, in column order |
+| `x:logSumExpRows()` | [below](#the-logarithm-of-a-sum-of-exponentials) |
 | `x:softmax()` | [below](#softmax) |
 | `x:rmsNorm(e)`, `x:layerNorm(e)` | [below](#normalization) |
 | `x:transpose()` | the bits of `x[j, i]` |
@@ -74,7 +79,7 @@ An empty sum or product is `+0`. No term is skipped because a factor is zero: `0
 
 ### Four-lane sums
 
-Softmax and normalization add `f64` values in four lanes. `sum4(t)` is:
+Softmax, normalization and `logSumExpRows` add `f64` values in four lanes. `sum4(t)` is:
 
     lane[0..4] = +0
     for j in increasing order: lane[j mod 4] = lane[j mod 4] + t[j]
@@ -150,6 +155,15 @@ with `e` an integer and `m` at least `0x1.6a09ep-1` and less than twice that, an
 `gelu` is the tanh approximation, `0.5 x (1 + tanh(sqrt(2 / pi) (x + 0.044715 x^3)))`, written so that
 nothing cancels below zero.
 
+### The logarithm of a sum of exponentials
+
+`m` is what `maxRows` gives. If it is NaN or an infinity, that is the result. Otherwise, in `f64`:
+
+    e[j] = exp(x[j] - m), or +0 where x[j] - m is below -104
+    m + log(sum4(e)), rounded to f32
+
+`log` is the function above, before its rounding to `f32`.
+
 ## Special values
 
 ### NaN
@@ -160,8 +174,8 @@ in memory its bytes are `00 00 c0 7f`.
 **An operation that computes gives that NaN and no other**, whether the NaN came from an input or
 from the arithmetic, and whatever the sign, payload or signaling bit of the one that came in. That is
 every operation except the next group, in both modes. `constant` is one that computes, and so is
-every elementwise operation: `abs`, `min`, `max`, `clamp` and `where` give the one NaN even where what
-they chose was another.
+every operation that looks at a value to choose one: `abs`, `min`, `max`, `clamp`, `where`, `maxRows`,
+`minRows` and `topRows` give the one NaN even where what they chose was another.
 
 **An operation that moves elements keeps their bits**, signaling NaNs included: `transpose`, a view,
 a program that returns a slot, importing a tensor, `prepareLeft`, `prepareRight` and `read`.
@@ -211,7 +225,10 @@ in **both** modes: strict order is one of the orders this covers. `sumRows` over
 same bound with `A` the sum of `|x[j]|`, and needs no second term, because adding two `f32` values
 never loses a bit below the smallest subnormal.
 
-This is an absolute bound. When terms cancel, the exact sum can be far smaller than `A`, and the
+**A mean.** `meanRows` over `k` columns is within `((1 + g) * (1 + u) - 1) * A / k + 2^-150` of the
+exact mean, with `A` and the condition of `sumRows`. The sum can overflow where the mean would not.
+
+These are absolute bounds. When terms cancel, the exact sum can be far smaller than `A`, and the
 relative error can then be anything. The second term is underflow: the smallest subnormal times `0.5`
 is exactly `2^-150` and rounds to zero, which no multiple of `A` allows for.
 
@@ -226,6 +243,12 @@ the tests check widths up to 257.
 **Normalization.** For finite rows and `e` in the normal `f64` range, each result is within one `f32`
 ulp of the exact one, or within `1e-9` of it where the row's mean cancels almost all of `x[j]`. The
 tests check this for widths up to 257.
+
+**The logarithm of a sum of exponentials.** For a row of finite elements of magnitude at most `M`, the
+result is within `0.500001` ulp plus `2^-49 * (M + 1)` of the exact one. The second part only matters
+where the greatest element and the logarithm nearly cancel. The tests check widths up to 65.
+
+`maxRows`, `minRows`, `argmaxRows`, `argminRows` and `topRows` are exact.
 
 **The exponential.** On `[-104, 0]` it is within one `f64` ulp of `e^x`.
 

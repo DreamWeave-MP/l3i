@@ -282,6 +282,12 @@ fn computing(shape: (usize, usize), domain: &std::sync::Arc<Domain>) -> Vec<(&'s
         ("mul then add", x.mul(&y).unwrap().add(&constant(2.0)).unwrap()),
         ("add then relu", y.add(&x).unwrap().relu().unwrap()),
         ("sumRows", x.sum_rows().unwrap()),
+        ("maxRows", x.reduce(Reduce::Max).unwrap()),
+        ("minRows", x.reduce(Reduce::Min).unwrap()),
+        ("meanRows", x.reduce(Reduce::Mean).unwrap()),
+        ("logSumExpRows", x.reduce(Reduce::LogSumExp).unwrap()),
+        ("topRows", x.reduce(Reduce::Top(cols.min(3))).unwrap()),
+        ("transposed topRows", x.reduce(Reduce::Top(cols)).unwrap().transpose().unwrap()),
         ("softmax", x.softmax().unwrap()),
         ("rmsNorm", x.normalize(1e-5, false).unwrap()),
         ("layerNorm", x.normalize(1e-5, true).unwrap()),
@@ -367,6 +373,8 @@ fn nans_that_arithmetic_makes_are_the_one_nan() {
             opposed[cols / 2] = negative_inf;
             let total = slot(0, shape, &domain).sum_rows().unwrap();
             conforms_in_both_modes(&total, &[(&opposed, shape)], &[NAN], "a sum of both infinities");
+            let mean = slot(0, shape, &domain).reduce(Reduce::Mean).unwrap();
+            conforms_in_both_modes(&mean, &[(&opposed, shape)], &[NAN], "a mean of both infinities");
         }
     }
 }
@@ -871,4 +879,95 @@ fn only_a_constant_taken_from_a_product_may_fuse() {
     conforms_in_both_modes(&varying, &[(&inputs, shape), (&other, shape)], &[twice; 9], "a product less a slot");
     let reversed = taken.pair(Pair::Sub, &square).unwrap();
     conforms_in_both_modes(&reversed, &[(&inputs, shape)], &[twice; 9], "a constant less a product");
+}
+
+/// Bits from a program written in another language from the page alone. In all but three of these the
+/// greatest element and the logarithm nearly cancel, so the result is made of their last f64 bits and a
+/// step taken any other way shows.
+#[test]
+fn the_log_of_a_sum_of_exponentials_has_the_pages_bits() {
+    const ROWS: [(&[u32], u32); 7] = [
+        (&[0xbf31_7218; 2], 0xb102_e308),
+        (&[0xbf8c_9f54; 3], 0xb2aa_5f9f),
+        (&[0xc000_0000, 0xbf80_0000, 0xbfc0_0000, 0xbf00_0000, 0xc040_0000], 0x3ea5_e4c7),
+        (&[0x447a_0000, 0x447a_0000, 0xff80_0000], 0x447a_2c5d),
+        (
+            &[
+                0x3f80_0000,
+                0x4000_0000,
+                0x4040_0000,
+                0x4080_0000,
+                0x40a0_0000,
+                0x40c0_0000,
+                0x40e0_0000,
+                0x4100_0000,
+                0x4110_0000,
+            ],
+            0x4117_563a,
+        ),
+        (&[0xbf8c_9f54, 0xbf8c_9f53, 0xbf8c_9f55], 0xb2aa_5f9c),
+        (&[0xc005_1592; 8], 0xb1c4_548d),
+    ];
+    let domain = domain();
+    for (row, expected) in ROWS {
+        for rows in [1, 3] {
+            let expr = slot(0, (rows, row.len()), &domain).reduce(Reduce::LogSumExp).unwrap();
+            let input = row.repeat(rows);
+            conforms_in_both_modes(&expr, &[(&input, (rows, row.len()))], &vec![expected; rows], "logSumExpRows");
+        }
+    }
+}
+
+/// A row past one block of exponentials, where the greatest element and the logarithm cancel until the
+/// last places of the `f64` total show. Lanes added in pairs, one running sum, and lanes that start
+/// again in a later block each give `0x3110_ba8a`.
+#[test]
+fn the_log_of_a_wide_rows_sum_keeps_its_lanes() {
+    const COLUMNS: u16 = 40;
+    let base = f32::from_bits(0xc035_ecbb);
+    let row: Vec<u32> = (0..COLUMNS).map(|col| (base + -f32::from(col * 34 % 41) / 20.0).to_bits()).collect();
+    let domain = domain();
+    for rows in [1, 3] {
+        let shape = (rows, row.len());
+        let expr = slot(0, shape, &domain).reduce(Reduce::LogSumExp).unwrap();
+        conforms_in_both_modes(&expr, &[(&row.repeat(rows), shape)], &vec![0x3110_ba88; rows], "a wide logSumExpRows");
+    }
+}
+
+/// What a reduction chooses, and the two roundings and the order of a mean.
+#[test]
+fn row_reductions_choose_and_round_as_the_page_says() {
+    const MINUS: u32 = 1 << 31;
+    const LESS_INF: u32 = 0xff80_0000;
+    // 2^24 + 1 + 1 - 2^24 is 0 from the left. (1 + 2^-24) / 2 loses the last term before it is halved.
+    let cases: &[(Reduce, &[u32], &[u32])] = &[
+        (Reduce::Mean, &[0x4b80_0000, ONE, ONE, 0xcb80_0000], &[0]),
+        (Reduce::Mean, &[ONE, 0x3380_0000], &[0x3f00_0000]),
+        (Reduce::Mean, &[ONE, ONE, 0], &[0x3f2a_aaab]),
+        (Reduce::Mean, &[0x7f7f_ffff, 0x7f7f_ffff], &[INF]),
+        (Reduce::Mean, &[MINUS, MINUS], &[0]),
+        (Reduce::Mean, &[1, 0], &[0]),
+        (Reduce::Max, &[MINUS, 0, MINUS], &[0]),
+        (Reduce::Min, &[0, MINUS, 0], &[MINUS]),
+        (Reduce::Max, &[LESS_INF, 0x8000_0001], &[0x8000_0001]),
+        (Reduce::Min, &[INF, 1, 2], &[1]),
+        (Reduce::ArgMax, &[MINUS, 0, ONE, ONE], &[0x4000_0000]),
+        (Reduce::ArgMax, &[MINUS, 0], &[0]),
+        (Reduce::ArgMin, &[0, MINUS], &[0]),
+        (Reduce::ArgMax, &[INF, 0xffc1_2345, 0x7f80_0001], &[ONE]),
+        (Reduce::ArgMin, &[LESS_INF, 0xffc1_2345, 0x7f80_0001], &[ONE]),
+        (Reduce::Top(4), &[MINUS, 0xff80_0001, 0, INF, 0x7fc0_0001], &[NAN, NAN, INF, MINUS]),
+        (Reduce::Top(2), &[0, MINUS, LESS_INF], &[0, MINUS]),
+        (Reduce::LogSumExp, &[LESS_INF, LESS_INF], &[LESS_INF]),
+        (Reduce::LogSumExp, &[LESS_INF, INF], &[INF]),
+        (Reduce::LogSumExp, &[MINUS], &[0]),
+    ];
+    let domain = domain();
+    for (operation, row, expected) in cases {
+        for rows in [1, 2, 5] {
+            let expr = slot(0, (rows, row.len()), &domain).reduce(*operation).unwrap();
+            let label = format!("{operation:?} of {:?}", hex(row));
+            conforms_in_both_modes(&expr, &[(&row.repeat(rows), (rows, row.len()))], &expected.repeat(rows), &label);
+        }
+    }
 }

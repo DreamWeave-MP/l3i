@@ -9,7 +9,9 @@
 //! loops vectorize without reassociation, and it loses no accuracy to a single ordered sum.
 // `inline(always)` is how a body gets compiled under each instantiation's target features.
 #![allow(clippy::inline_always, clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+use crate::compute::graph::Reduce;
 use crate::compute::kernels::{ARITHMETIC_NAN, Element, Isa, settle_each, settled};
+use crate::compute::math;
 
 /// Independent f64 accumulators per row.
 pub(crate) const LANES: usize = 4;
@@ -296,7 +298,7 @@ fn sum_rows_baseline(rows: &[Element], stride: usize, cols: usize, out: &mut [El
 }
 #[cfg(target_arch = "x86_64")]
 mod x86 {
-    use super::{Element, LANES, Rows, divided, normalize_body, softmax_body, sum_rows_body};
+    use super::{Element, LANES, Reduce, Rows, divided, normalize_body, reduce_rows_body, softmax_body, sum_rows_body};
     use std::arch::x86_64::{
         __m128, __m128i, __m256d, _CMP_LT_OQ, _mm_blendv_ps, _mm_castps_pd, _mm_castsi128_ps, _mm_cmpneq_ps,
         _mm_cmpunord_ps, _mm_cvtss_f32, _mm_loadu_ps, _mm_loadu_si128, _mm_maskload_ps, _mm_max_ps, _mm_movehl_ps,
@@ -461,6 +463,22 @@ mod x86 {
         }
         0
     }
+    #[target_feature(enable = "avx2")]
+    pub(super) fn reduce_rows(operation: Reduce, rows: &[Element], stride: usize, cols: usize, out: &mut [Element]) {
+        reduce_rows_body(operation, rows, stride, cols, out);
+    }
+    /// # Safety
+    ///
+    /// [`super::RowsFn`]'s.
+    #[target_feature(enable = "avx2")]
+    pub(super) unsafe fn reductions(out: *mut Element, source: *const Element, _: *mut f64, rows: &Rows) -> u32 {
+        // SAFETY: the caller's.
+        unsafe {
+            super::reductions_body(out, source, rows, |operation, rows, cols, out| {
+                reduce_rows(operation, rows, cols, cols, out);
+            })
+        }
+    }
     /// # Safety
     ///
     /// [`super::RowsFn`]'s.
@@ -506,6 +524,208 @@ pub(crate) fn sum_rows(rows: &[Element], stride: usize, cols: usize, out: &mut [
     }
 }
 
+/// The columns of a row whose exponentials are taken at once, in a block on the stack: whole vectors
+/// of f64, so a column's lane is its number modulo [`LANES`] in every block.
+const GATHER: usize = 32;
+
+/// Where an element stands among all f32 values, as an integer: greater for a greater element, with
+/// `-0` just under `+0`, a NaN with its sign bit clear above `+inf` and one with it set under `-inf`.
+/// It is its own inverse. Integers are what every instantiation takes the greatest of in one
+/// instruction a lane and without a thought for a zero's sign.
+#[inline(always)]
+fn key(bits: u32) -> i32 {
+    let bits = bits.cast_signed();
+    bits ^ ((bits >> 31) & i32::MAX)
+}
+/// Whether these are the bits of a NaN.
+#[inline(always)]
+fn nan(bits: u32) -> bool {
+    bits << 1 > 0xff00_0000
+}
+/// Where an element stands from the greatest down, or from the least up, as an integer that is
+/// greater for one that stands ahead: a NaN ahead of any number, and the two zeros level, as equal
+/// elements are.
+#[inline(always)]
+fn rank(value: f32, greatest: bool) -> i32 {
+    let bits = value.to_bits();
+    // The two zeros as one. No number has the key that a NaN is given here, nor that key turned
+    // over: both are the keys of NaNs.
+    let among = key(if bits == 0x8000_0000 { 0 } else { bits });
+    if nan(bits) {
+        i32::MAX
+    } else if greatest {
+        among
+    } else {
+        !among
+    }
+}
+/// A row's greatest element, or its least: NaN if it has one, and of the two zeros the positive, or
+/// the negative. Keys are integers, so the order they are compared in changes nothing, and a long
+/// row is compared many at once.
+#[inline(always)]
+fn extreme(cols: usize, at: impl Fn(usize) -> f32, greatest: bool) -> f32 {
+    let (mut any, mut held) = (false, key(at(0).to_bits()));
+    for col in 0..cols {
+        let bits = at(col).to_bits();
+        any |= nan(bits);
+        held = if greatest { held.max(key(bits)) } else { held.min(key(bits)) };
+    }
+    if any { f32::NAN } else { f32::from_bits(key(held.cast_unsigned()).cast_unsigned()) }
+}
+/// The column of the first of a row's elements that none stands ahead of, as [`rank`] has them stand.
+#[inline(always)]
+fn foremost(cols: usize, at: impl Fn(usize) -> f32, greatest: bool) -> usize {
+    let (mut first, mut held) = (0, rank(at(0), greatest));
+    for col in 1..cols {
+        let next = rank(at(col), greatest);
+        // Only one that stands ahead: of equals the first stays.
+        (first, held) = if next > held { (col, next) } else { (first, held) };
+    }
+    first
+}
+/// The logarithm of the sum of e to each of a row's `cols` elements, as `max + ln(sum of e^(x - max))`,
+/// which neither overflows nor loses the small terms a sum of exponentials itself would. A NaN gives
+/// NaN, `+inf` gives itself, and a row of nothing but `-inf` gives that. The row is read through `at`,
+/// wherever its elements lie.
+///
+/// The exponentials are [`exp_nonpositive`] of differences in f64, added in f64 into [`LANES`] totals
+/// by column modulo `LANES`, and those in lane order, as a softmax adds its own. The total is at least
+/// one, its logarithm is [`math::log_wide`], and the sum with the maximum is rounded to f32 once. So
+/// the result is the f32 nearest the exact value to within a few f64 ulps of the larger of `max` and
+/// the logarithm: where those two nearly cancel, that is more than half an ulp of the small result.
+#[inline(always)]
+fn log_sum_exp(cols: usize, at: impl Fn(usize) -> f32) -> f32 {
+    let most = extreme(cols, &at, true);
+    if !most.is_finite() {
+        return most;
+    }
+    let most = f64::from(most);
+    let mut totals = [0.0f64; LANES];
+    for col in 0..cols {
+        totals[col % LANES] += exp_nonpositive(f64::from(at(col)) - most);
+    }
+    (most + math::log_wide(totals[0] + totals[1] + totals[2] + totals[3])) as f32
+}
+/// [`log_sum_exp`] of a row lying whole, with the same operations on the same values in the same
+/// order, a vector of exponentials at once.
+#[inline(always)]
+fn log_sum_exp_whole<L: Lane>(values: &[L]) -> f32 {
+    let most = extreme(values.len(), |col| values[col].get(), true);
+    if !most.is_finite() {
+        return most;
+    }
+    let most = f64::from(most);
+    let mut totals = [0.0f64; LANES];
+    for values in values.chunks(GATHER) {
+        // Past the row's last column `-inf`, whose exponential is `+0` and adds nothing to a total,
+        // which is never `-0`.
+        let mut terms = [f64::NEG_INFINITY; GATHER];
+        let (blocks, rest) = values.as_chunks::<LANES>();
+        for (terms, block) in terms.as_chunks_mut::<LANES>().0.iter_mut().zip(blocks) {
+            for lane in 0..LANES {
+                terms[lane] = f64::from(block[lane].get()) - most;
+            }
+        }
+        for (term, value) in terms[blocks.len() * LANES..].iter_mut().zip(rest) {
+            *term = f64::from(value.get()) - most;
+        }
+        // Plain loops over whole vectors, as in `softmax_body`. `GATHER` is whole vectors, so a
+        // column's lane is its number modulo `LANES` in every block.
+        let terms = &mut terms[..values.len().next_multiple_of(LANES)];
+        for term in terms.iter_mut() {
+            *term = exp_nonpositive(*term);
+        }
+        for block in terms.as_chunks::<LANES>().0 {
+            for lane in 0..LANES {
+                totals[lane] += block[lane];
+            }
+        }
+    }
+    (most + math::log_wide(totals[0] + totals[1] + totals[2] + totals[3])) as f32
+}
+
+/// A row's `count` elements that stand foremost from the greatest down, in that order, into `out`.
+#[inline(always)]
+fn top<L: Lane>(count: usize, cols: usize, at: impl Fn(usize) -> f32, out: &mut [L]) {
+    // The foremost so far, in order, at the start of `out`. Each element goes in ahead of those it
+    // stands ahead of, which move down one, and the last falls off once `count` are held.
+    for col in 0..cols {
+        let value = at(col);
+        let standing = rank(value, true);
+        let ahead = |held: L| standing > rank(held.get(), true);
+        let mut place = if col < count {
+            col
+        } else if ahead(out[count - 1]) {
+            count - 1
+        } else {
+            continue;
+        };
+        while place > 0 && ahead(out[place - 1]) {
+            out[place] = out[place - 1];
+            place -= 1;
+        }
+        out[place] = L::put(value);
+    }
+}
+
+/// One row reduced: its `cols` elements, at least one, read through `at` wherever they lie, and `out`
+/// as wide as the reduction. See [`Reduce`] for what each gives.
+#[inline(always)]
+pub(crate) fn reduce_row<L: Lane>(operation: Reduce, cols: usize, at: impl Fn(usize) -> f32, out: &mut [L]) {
+    match operation {
+        Reduce::Max => out[0] = L::put(extreme(cols, at, true)),
+        Reduce::Min => out[0] = L::put(extreme(cols, at, false)),
+        // The count is exact: the graph takes no more columns than f32 counts.
+        Reduce::Mean => out[0] = L::put((0..cols).fold(0.0f32, |sum, col| sum + at(col)) / cols as f32),
+        Reduce::LogSumExp => out[0] = L::put(log_sum_exp(cols, at)),
+        Reduce::ArgMax => out[0] = L::put(foremost(cols, at, true) as f32),
+        Reduce::ArgMin => out[0] = L::put(foremost(cols, at, false) as f32),
+        Reduce::Top(count) => top(count, cols, at, out),
+    }
+}
+
+/// Each `cols`-wide row of `rows` reduced into `out`, rows `stride` elements apart: what [`reduce_row`]
+/// gives for each, to the bit.
+#[inline(always)]
+fn reduce_rows_body(operation: Reduce, rows: &[Element], stride: usize, cols: usize, out: &mut [Element]) {
+    if operation == Reduce::Mean {
+        // The ordered sums, several rows at once as `sum_rows_body` adds them, and each divided.
+        sum_rows_body(rows, stride, cols, out);
+        for slot in out {
+            *slot = (f32::from_le_bytes(*slot) / cols as f32).to_le_bytes();
+        }
+        return;
+    }
+    for (index, out) in out.chunks_exact_mut(operation.width()).enumerate() {
+        let row = &rows[index * stride..][..cols];
+        if operation == Reduce::LogSumExp {
+            out[0] = log_sum_exp_whole(row).to_le_bytes();
+        } else {
+            reduce_row(operation, cols, |col| f32::from_le_bytes(row[col]), out);
+        }
+    }
+}
+#[inline(never)]
+fn reduce_rows_baseline(operation: Reduce, rows: &[Element], stride: usize, cols: usize, out: &mut [Element]) {
+    reduce_rows_body(operation, rows, stride, cols, out);
+}
+/// Reductions of evenly spaced contiguous rows on `isa`, each of at least one column. See [`softmax_row`].
+pub(crate) fn reduce_rows(
+    operation: Reduce,
+    rows: &[Element],
+    stride: usize,
+    cols: usize,
+    out: &mut [Element],
+    isa: Isa,
+) {
+    assert!(isa.available(), "{isa:?} is not available on this host");
+    match isa {
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: as for `softmax_row`.
+        Isa::Avx2 | Isa::Fma => unsafe { x86::reduce_rows(operation, rows, stride, cols, out) },
+        _ => reduce_rows_baseline(operation, rows, stride, cols, out),
+    }
+}
 /// Writes what a whole matrix's rows give to the first argument, from the second, and says whether that
 /// holds a NaN that isn't the one NaN.
 ///
@@ -525,6 +745,8 @@ pub(crate) struct Rows {
     /// Of a normalization.
     epsilon: f64,
     center: bool,
+    /// Of a reduction.
+    reduce: Option<Reduce>,
     /// Bytes of scratch a run is charged for, and of those its kernel uses.
     scratch: usize,
     room: usize,
@@ -541,7 +763,18 @@ impl Rows {
             _ if rows < SUM_ROWS => few_sums,
             _ => sums,
         };
-        Self { kernel, rows, cols, epsilon: 0.0, center: false, scratch: 0, room: 0, results: rows }
+        Self { kernel, rows, cols, epsilon: 0.0, center: false, reduce: None, scratch: 0, room: 0, results: rows }
+    }
+    /// Each row, of at least one column, reduced. See [`reduce_rows`].
+    pub(crate) fn reduced(operation: Reduce, rows: usize, cols: usize, isa: Isa) -> Self {
+        assert!(isa.available(), "{isa:?} is not available on this host");
+        let kernel: RowsFn = match isa {
+            #[cfg(target_arch = "x86_64")]
+            Isa::Avx2 | Isa::Fma => x86::reductions,
+            _ => reductions,
+        };
+        let results = rows * operation.width();
+        Self { kernel, rows, cols, epsilon: 0.0, center: false, reduce: Some(operation), scratch: 0, room: 0, results }
     }
     /// Each row's softmax. See [`softmax_row`].
     pub(crate) fn softmax(rows: usize, cols: usize, isa: Isa) -> Self {
@@ -554,7 +787,7 @@ impl Rows {
             Isa::Avx2 | Isa::Fma => (x86::softmaxes, scratch),
             _ => (softmaxes, scratch),
         };
-        Self { kernel, rows, cols, epsilon: 0.0, center: false, scratch, room, results: rows * cols }
+        Self { kernel, rows, cols, epsilon: 0.0, center: false, reduce: None, scratch, room, results: rows * cols }
     }
     /// Each row normalized, with `epsilon` already validated. See [`normalize_row`].
     pub(crate) fn normalized(rows: usize, cols: usize, (epsilon, center): (f64, bool), isa: Isa) -> Self {
@@ -564,7 +797,7 @@ impl Rows {
             Isa::Avx2 | Isa::Fma => x86::normalizations,
             _ => normalizations,
         };
-        Self { kernel, rows, cols, epsilon, center, scratch: 0, room: 0, results: rows * cols }
+        Self { kernel, rows, cols, epsilon, center, reduce: None, scratch: 0, room: 0, results: rows * cols }
     }
     /// Bytes of scratch a run is charged for: what a row by itself takes, whatever this kernel does.
     pub(crate) fn scratch(&self) -> usize {
@@ -704,6 +937,37 @@ unsafe fn normalizations_body(
     // SAFETY: the caller's.
     unsafe { each_row(out, source, rows, |values, out| row(values, out, rows.epsilon, rows.center)) };
     0
+}
+/// `reduce` of a reduction's whole matrix, its columns and its results.
+///
+/// # Safety
+///
+/// [`RowsFn`]'s.
+#[inline(always)]
+unsafe fn reductions_body(
+    out: *mut Element,
+    source: *const Element,
+    rows: &Rows,
+    reduce: impl Fn(Reduce, &[Element], usize, &mut [Element]),
+) -> u32 {
+    let operation = rows.reduce.expect("made by `Rows::reduced`");
+    // SAFETY: the caller's: the matrix's elements, and the result's, which nothing else refers to.
+    let (values, results) = unsafe {
+        (std::slice::from_raw_parts(source, rows.rows * rows.cols), std::slice::from_raw_parts_mut(out, rows.results))
+    };
+    reduce(operation, values, rows.cols, results);
+    results.iter().fold(0, |found, value| found | u32::from(f32::from_le_bytes(*value).is_nan()))
+}
+/// # Safety
+///
+/// [`RowsFn`]'s.
+unsafe fn reductions(out: *mut Element, source: *const Element, _: *mut f64, rows: &Rows) -> u32 {
+    // SAFETY: the caller's.
+    unsafe {
+        reductions_body(out, source, rows, |operation, rows, cols, out| {
+            reduce_rows_baseline(operation, rows, cols, cols, out);
+        })
+    }
 }
 /// # Safety
 ///

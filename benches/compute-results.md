@@ -218,6 +218,39 @@ an assertion as written. One showed a case no test ran, an operation that is a l
 of two products, and is caught by the test added for it. One changed nothing a caller can see, which NaN
 `min` gives, and was left out of the list.
 
+### What the row reductions cost
+
+One row of twelve columns a call from Rust, on the branch that adds them: cycles, the lowest of five pinned
+rounds, and instructions (`compute-results/row-reduction-calls.txt`). Each row's result is checked against
+the same reduction in f64 before it is timed. `sumRows` of four columns is 90 cycles and 345 instructions in
+the same run, and none of these allocates.
+
+| Reduction | Cycles | Instructions |
+|---|---:|---:|
+| `maxRows`, `minRows` | 124, 125 | 484, 483 |
+| `meanRows` | 124 | 394 |
+| `argmaxRows`, `argminRows` | 149, 149 | 538, 545 |
+| `topRows(3)` | 292 | 1,308 |
+| `logSumExpRows` | 365 | 823 |
+| `argmaxRows` of 8x12 | 563 | 1,973 |
+| a layer 8x12x12 with its bias, then `argmaxRows` | 1,193 | 3,806 |
+
+From JSL, with the loop's 86: `argmaxRows:runInto` 453, `logSumExpRows:runInto` 674, `topRows(3):runInto`
+611, and the layer with its argmax 1,587.
+
+A row of twelve is under the 32 columns at which the compiler makes vector loops of these, so each runs a
+column at a time: about 5 cycles a column for the greatest, 7 for where it is, and 25 for an exponential and
+its share of the logarithm. `argmaxRows` of eight rows is eight of those and not one pass over all eight, as
+`sumRows` is. Two shapes of explicit lanes were tried for the greatest and where it is, a block gathered on
+the stack and eight lanes across the row; both were slower at twelve columns (589 and 529 instructions where
+the plain loop took 477) and are not in the branch. Taking a row's exponentials a vector at a time is: it took `logSumExpRows`
+from 1,209 instructions to 823.
+
+Planted bugs for the reductions (`compute-results/mutations-rows.txt`): of 79, 77 were caught by an
+assertion as written. Two changed nothing a caller can see and were left out of the list: each let
+`logSumExpRows` go on to its arithmetic with an infinite greatest element, and the arithmetic gives that
+infinity back.
+
 ### What applications spend
 
 JessQL's own bench suite under `jess run --profile`, at JessQL 0.1.6: the hottest lines are row-table
