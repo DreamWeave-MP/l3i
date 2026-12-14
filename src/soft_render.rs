@@ -566,8 +566,8 @@ impl Extension for SoftRenderExtension {
     }
 }
 
-/// Native lowering of `Vertices:write` (`jit`): one buffer bounds check, four f32 stores from
-/// the two vectors, and the color's four bytes as two 16-bit stores (the IR has no 64-to-32-bit
+/// Native lowering of `Vertices:write` (`jit`): one buffer bounds check, one store from
+/// each of the two vectors, and the color's four bytes as two 16-bit stores (the IR has no 64-to-32-bit
 /// integer narrowing, and a 32-bit store through a double would lose bit 31). A wrong tag, a
 /// color of another packed kind, or an offset outside the buffer exits to the interpreter,
 /// whose bound method reports the error.
@@ -596,13 +596,10 @@ pub mod lowering {
 
     fn write_f32_pair(build: &mut IrBuilder<'_>, buffer: IrOp, offset: IrOp, at: i32, reg: IrOp, tag: IrOp) {
         let vector = build.inst(IrCmd::LOAD_TVALUE, &[reg]);
-        for lane in 0..2i32 {
-            let index = build.const_int(lane);
-            let value = build.inst(IrCmd::EXTRACT_VEC, &[vector, index]);
-            let step = build.const_int(at + lane * 4);
-            let destination = build.inst(IrCmd::ADD_INT, &[offset, step]);
-            build.inst(IrCmd::BUFFER_WRITEF32, &[buffer, destination, value, tag]);
-        }
+        let step = build.const_int(at);
+        let destination = build.inst(IrCmd::ADD_INT, &[offset, step]);
+        let components = build.const_int(2);
+        build.inst(IrCmd::BUFFER_WRITEVECTOR, &[buffer, destination, vector, tag, components]);
     }
 
     impl NativeCodeHooks for VertexWriter {

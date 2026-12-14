@@ -1,7 +1,7 @@
 //! Native lowering of `vector:writef32x3(buffer, offset)` (the codegen half of OpenMW's
 //! `nativevectorbuffer.cpp`), written against the Rust [`IrBuilder`].
 //!
-//! A statement call `v:writef32x3(buffer, offset)` becomes three native f32 buffer stores. Any
+//! A statement call `v:writef32x3(buffer, offset)` becomes one native vector store. Any
 //! other shape (results wanted, wrong arity, a non-buffer or non-number argument, an offset that
 //! is not an in-range integer) exits to the interpreter, whose writer
 //! ([`crate::Runtime::install_vector_buffer_writer`]) applies the exact library semantics.
@@ -45,22 +45,13 @@ impl NativeCodeHooks for VectorBufferWriter {
         let size = build.const_int(VECTOR_BYTES);
         build.inst(IrCmd::CHECK_BUFFER_LEN, &[buffer, offset, zero, size, offset_number, exit]);
 
-        // EXTRACT_VEC reads a loaded TValue, not a VM register; the caller has already checked
-        // the vector tag of the receiver.
+        // The store reads a loaded TValue, not a VM register; the caller has already checked the
+        // vector tag of the receiver.
         let source = build.vm_reg(site.source_reg);
         let vector = build.inst(IrCmd::LOAD_TVALUE, &[source]);
         let buffer_tag = build.const_tag(LUA_TBUFFER as u8);
-        for component in 0..3i32 {
-            let index = build.const_int(component);
-            let value = build.inst(IrCmd::EXTRACT_VEC, &[vector, index]);
-            let destination = if component == 0 {
-                offset
-            } else {
-                let step = build.const_int(component * size_of::<f32>() as i32);
-                build.inst(IrCmd::ADD_INT, &[offset, step])
-            };
-            build.inst(IrCmd::BUFFER_WRITEF32, &[buffer, destination, value, buffer_tag]);
-        }
+        let components = build.const_int(3);
+        build.inst(IrCmd::BUFFER_WRITEVECTOR, &[buffer, offset, vector, buffer_tag, components]);
         true
     }
 }
