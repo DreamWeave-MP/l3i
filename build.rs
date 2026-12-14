@@ -67,6 +67,8 @@ const LUAU_VERSION: &str = "0.748";
 struct Luau {
     root: PathBuf,
     base: cc::Build,
+    /// Every library of this build and its name, in the order it is linked.
+    libraries: Vec<(&'static str, cc::Build)>,
 }
 
 impl Luau {
@@ -74,9 +76,9 @@ impl Luau {
         self.root.join(component).join(part)
     }
 
-    /// One Luau component library: its own include and source directories plus `extra`
+    /// Adds one Luau component library: its own include and source directories plus `extra`
     /// include directories, compiled with the shared base configuration.
-    fn library(&self, name: &str, component: &str, extra_includes: &[PathBuf], defines: &[(&str, &str)]) {
+    fn library(&mut self, name: &'static str, component: &str, extra_includes: &[PathBuf], defines: &[(&str, &str)]) {
         let mut build = self.base.clone();
         build.include(self.dir(component, "include"));
         for include in extra_includes {
@@ -97,7 +99,29 @@ impl Luau {
         for source in sources(&self.dir(component, "src")) {
             build.file(source);
         }
-        build.compile(name);
+        self.libraries.push((name, build));
+    }
+
+    /// Compiles every library at once, then archives them one by one, which is when cc prints each one's
+    /// link line. One library after another left most cores idle at the end of each. cc takes its jobs from
+    /// Cargo's jobserver, so this runs no more compilers than Cargo allows.
+    fn compile(&self) {
+        let objects: Vec<Vec<PathBuf>> = std::thread::scope(|scope| {
+            let compiling: Vec<_> =
+                self.libraries.iter().map(|(_, build)| scope.spawn(|| build.compile_intermediates())).collect();
+            compiling
+                .into_iter()
+                .map(|library| library.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+                .collect()
+        });
+        for ((name, _), objects) in self.libraries.iter().zip(&objects) {
+            let mut archive = self.base.clone();
+            archive.objects(objects).compile(name);
+            // The archive has a copy, and cc never reuses an object.
+            for object in objects {
+                let _ = std::fs::remove_file(object);
+            }
+        }
     }
 }
 
@@ -194,7 +218,7 @@ fn main() {
     }
     base.include(root.join("Common/include"));
 
-    let luau = Luau { root: root.clone(), base };
+    let mut luau = Luau { root: root.clone(), base, libraries: Vec::new() };
     let vm_include = luau.dir("VM", "include");
     let vm_src = luau.dir("VM", "src");
     let ast_include = luau.dir("Ast", "include");
@@ -238,8 +262,8 @@ fn main() {
         .file("csrc/extra.cpp")
         .file("csrc/bytecode.cpp")
         .file("csrc/export_inlining.cpp")
-        .file("csrc/source_locations.cpp")
-        .compile("l3iextra");
+        .file("csrc/source_locations.cpp");
+    luau.libraries.push(("l3iextra", extra));
 
     if jit {
         assert!(!target.ends_with("emscripten"), "native code generation (jit) is not supported on emscripten");
@@ -251,7 +275,7 @@ fn main() {
         );
         let mut shim = luau.base.clone();
         shim.include(&codegen_include).include(&vm_include).include(&vm_src).file("csrc/codegen.cpp");
-        shim.compile("l3icodegen");
+        luau.libraries.push(("l3icodegen", shim));
         generate_ir_enums(&codegen_include);
     }
 
@@ -260,7 +284,7 @@ fn main() {
         // its tree with the VM's API.
         let mut shim = luau.base.clone();
         shim.include(&ast_include).include(&vm_include).include(&vm_src).file("csrc/syntax.cpp");
-        shim.compile("l3isyntax");
+        luau.libraries.push(("l3isyntax", shim));
     }
 
     if analysis {
@@ -286,7 +310,7 @@ fn main() {
             .include(&bytecode_include)
             .include(&vm_include)
             .file("csrc/analysis.cpp");
-        shim.compile("l3ianalysis");
+        luau.libraries.push(("l3ianalysis", shim));
     }
 
     // L3i-owned surface syntax is deliberately separate from Luau and from the other shims.
@@ -297,8 +321,9 @@ fn main() {
         .file("csrc/surface_constructs.cpp")
         .file("csrc/surface_frontend.cpp")
         .file("csrc/surface_syntax.cpp")
-        .file("csrc/source_map.cpp")
-        .compile("l3isurface");
+        .file("csrc/source_map.cpp");
+    luau.libraries.push(("l3isurface", surface));
+    luau.compile();
 }
 
 /// libopus for `@dream/audio`, from the `opus` submodule: the reference decoder in its float
