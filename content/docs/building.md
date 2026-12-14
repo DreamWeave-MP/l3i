@@ -38,6 +38,7 @@ binder's own C additions are `csrc/extra.cpp`; the shims over the C++-only APIs 
 | `LUAU_ENABLE_ASSERT` | Set when Rust's debug assertions are on | Luau's internal `api_check` assertions in debug builds; a release build with debuginfo keeps the release VM |
 | `-fno-math-errno` | Release only | Lets the compiler lower `sqrt` to one instruction |
 | `-std=c++17`, Cargo's optimisation level | `-O3` in release, no `-march` | The binary stays portable |
+| `-O1` | Debug builds, `-O2` on emscripten | Tests spend much of their time in Luau, and run in two thirds of the time |
 | `-fexceptions -fwasm-exceptions` | emscripten | `cc` adds `-fno-exceptions` for wasm32; Luau needs exceptions in the ABI Rust uses |
 | `-O2` in unoptimised profiles | emscripten | Unoptimised wasm frames take up to ten times the engine's stack, which a page cannot raise |
 | `/EHs` | MSVC targets | Luau raises errors as C++ exceptions out of its `extern "C"` API too |
@@ -247,20 +248,38 @@ cross-language LTO, so one file's tests run with `cargo test <file>::`. The clea
 Two things keep that loop short. On Linux, `build.rs` gives the link a ThinLTO cache under the
 profile's target directory, capped at 2 GB, so a link only recompiles the modules an edit changed:
 a one-file change to a test relinks in about 4 seconds instead of about 24. `scripts/quick.sh`
-goes further, dropping LTO altogether in its own `target/quick`, at about a second:
+goes further, dropping LTO altogether in its own `target/quick`:
 
 ```sh
 scripts/quick.sh test --all-features --test integration data::
 ```
 
-That build is not the verified toolchain. Use it to iterate; run the plain commands before a
-commit, and add `--release` where a change touches what LLVM optimizes, since a debug run never
-exercises it. `dream.data`'s loops are the clearest case: their tests only mean something optimized.
+Install [ccache](https://ccache.dev) and `quick.sh` compiles C++ through it: a change to one file of
+`csrc/` compiles that file instead of all of Luau, and a second worktree or a cleaned target compiles
+almost none of it.
+
+That build is not the verified toolchain. Use it to iterate, and add `--release` where a change
+touches what LLVM optimizes, since a debug run never exercises it. `dream.data`'s loops are the
+clearest case: their tests only mean something optimized.
+
+`scripts/gate.sh` runs every check a commit needs: formatting, both Clippy runs, the minimum Rust
+version, the documentation and the tests. It stops at the first failure and keeps each step's log in
+`target/gate`. Its tests run without LTO. After a change to `build.rs`, the toolchain or the FFI,
+`scripts/gate.sh --verified` runs them as CI does.
+
+{% callout(kind="note", title="Limit the jobs of a plain test build") %}
+A plain `cargo test --all-features` links several binaries at once, each a whole ThinLTO run. Together
+they can take more than 7 GB of memory. `-j 4` keeps it in bounds, and `quick.sh` avoids it.
+{% end %}
 
 {% callout(kind="note", title="Clippy runs the build script") %}
 `cargo clippy` compiles Luau, so it needs the same clang and lld as a build; CI's daily quality
-job sets them up before running it.
+job sets them up before running it. `L3I_CHECK_ONLY=1` skips all of the C++ for Clippy, `cargo check`
+and `cargo doc`, which never link. A build made with it cannot be linked.
 {% end %}
+
+Debug builds carry file and line tables and no other debug information, so a backtrace names its
+lines and a debugger shows no variables. `CARGO_PROFILE_DEV_DEBUG=full` brings them back.
 
 ### The C++ suites
 
