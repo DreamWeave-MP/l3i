@@ -120,6 +120,28 @@ fn a_checkpoint_is_loaded_within_the_budget_or_not_at_all() {
         .unwrap();
 }
 
+/// What a save takes is the buffer it gives: many names for one tensor cost no hidden copy of it each.
+#[test]
+fn a_checkpoint_past_what_a_buffer_holds_is_refused_before_it_is_made() {
+    let runtime = Runtime::from_plan(&limited(1 << 16, 64, 8)).unwrap();
+    runtime
+        .exec(
+            "local one = compute.f32(buffer.create(4), 1, 1)
+             -- 4 MiB of elements in four bytes, under 257 names.
+             local wide = one:view(1024, 1024, 0, 0, 0)
+             local named = {}
+             for index = 1, 257 do named['t' .. index] = wide end
+             local ok, message = pcall(compute.save, named)
+             assert(not ok and string.find(message, 'larger than a buffer', 1, true), message)
+             -- The same tensor twice is two entries, each whole, and the domain holds no more for them.
+             local used = compute.used()
+             local pair = compute.save({ a = one:view(8, 8, 0, 0, 0), b = one })
+             assert(buffer.len(pair) == 12 + (2 + 1 + 8 + 256) + (2 + 1 + 8 + 4) + 32)
+             assert(compute.used() == used)",
+        )
+        .unwrap();
+}
+
 #[test]
 fn graph_limits_are_the_hosts_and_come_back_when_collected() {
     let (budget, domain) = (Budget::new(1024), Domain::new(4, 1));
@@ -534,6 +556,18 @@ fn a_host_can_lend_workers_to_what_scripts_run() {
         24,
         "three products, each packed and multiplied in four shares"
     );
+    // Programs that keep how they run on one thread still go to the workers when they are large.
+    for script in [
+        "local x = compute.slot(0, 512, 512)
+         local bytes = buffer.create(512 * 512 * 4)
+         x:add(compute.slot(1, 512, 512)):compile():runInto(buffer.create(512 * 512 * 4), bytes, bytes)",
+        "local x = compute.slot(0, 1024, 1024):matmul(compute.slot(1, 1024, 1)):compile()
+         x:runInto(buffer.create(4096), buffer.create(1024 * 1024 * 4), buffer.create(4096))",
+    ] {
+        let before = counting.0.load(std::sync::atomic::Ordering::Relaxed);
+        lent.exec(script).unwrap();
+        assert!(counting.0.load(std::sync::atomic::Ordering::Relaxed) > before, "ran on one thread: {script}");
+    }
 }
 
 /// A host's storage is its own business, even bytes it shares with a buffer: this checks them anyway.
