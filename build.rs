@@ -174,6 +174,16 @@ fn main() {
     let analysis = env::var_os("CARGO_FEATURE_ANALYSIS").is_some();
     let syntax = env::var_os("CARGO_FEATURE_SYNTAX").is_some();
     carrier(jit);
+    // For a check, Clippy or rustdoc, which never link: everything the Rust side reads, and no C++.
+    println!("cargo:rerun-if-env-changed=L3I_CHECK_ONLY");
+    if env::var("L3I_CHECK_ONLY").is_ok_and(|value| value == "1") {
+        println!("cargo:rustc-check-cfg=cfg(l3i_verified_toolchain)");
+        println!("cargo:warning=L3I_CHECK_ONLY is set: l3i is built without Luau, and nothing can link it");
+        if jit {
+            generate_ir_enums(&root.join("CodeGen/include"));
+        }
+        return;
+    }
     if env::var_os("CARGO_FEATURE_AUDIO").is_some() {
         build_opus(&target, debug);
     }
