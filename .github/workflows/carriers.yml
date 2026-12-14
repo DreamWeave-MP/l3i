@@ -70,16 +70,14 @@ jobs:
           version: 4.0.9
       - name: Build the library
         run: cargo build --target wasm32-unknown-emscripten --lib
-      # The whole default-feature suite, but what emscripten cannot do: UDP sockets (udp::), child
-      # processes (the coroutine finalizer tests rerun themselves in one) and threads (the hostile
-      # source cases run on a thread with a larger stack). One thread: there are no others.
+      # The whole default-feature suite, but what emscripten cannot do: UDP sockets (udp::) and
+      # threads (the hostile source cases run on a thread with a larger stack). One thread: there are
+      # no others.
       - name: Test the default-feature suite
         timeout-minutes: 20
         run: >
           cargo test --target wasm32-unknown-emscripten --test integration -- --test-threads=1
-          --skip udp:: --skip memory::a_failed_coroutine_hands_its_error_to_its_finalizers
-          --skip memory::a_finalizer_registers_from_inside_a_lua_call --skip memory::coroutine_finalizers_run_when_asked
-          --skip source::hostile_source_is_scanned_in_linear_time
+          --skip udp:: --skip source::hostile_source_is_scanned_in_linear_time
       - name: Record the boxed carrier's cost per bound call
         run: >
           cargo test --release --target wasm32-unknown-emscripten --test integration --
@@ -93,9 +91,7 @@ jobs:
         run: >
           cargo test --target wasm32-unknown-emscripten --test integration
           --features analysis,soft-render,bytes,bytes-codecs,bytes-digests,bytes-crypto,crypto,bytes-text,bytes-regex,data,syntax,fs,fs-authenticated,intern,intl,audio
-          -- --test-threads=1 --skip udp:: --skip memory::a_failed_coroutine_hands_its_error_to_its_finalizers
-          --skip memory::a_finalizer_registers_from_inside_a_lua_call --skip memory::coroutine_finalizers_run_when_asked
-          --skip source::hostile_source_is_scanned_in_linear_time
+          -- --test-threads=1 --skip udp:: --skip source::hostile_source_is_scanned_in_linear_time
           --skip fs::a_mode_is_exactly_the_bits_of_what_a_call_creates
           --skip fs::a_mode_leaves_a_file_that_exists_alone_and_chmod_changes_it
           --skip fs::fifos_and_devices_are_refused_instead_of_blocking_or_never_ending
