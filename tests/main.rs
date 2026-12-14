@@ -91,6 +91,7 @@ mod analysis;
 #[cfg(feature = "audio")]
 mod audio;
 mod bits64;
+mod boundaries;
 #[cfg(feature = "bytes")]
 mod bytes;
 mod call;
@@ -106,6 +107,7 @@ mod dialect;
 mod direct;
 #[cfg(feature = "dns")]
 mod dns;
+mod excellence;
 #[cfg(all(feature = "jit", feature = "syntax"))]
 mod export_inlining;
 mod exports;
@@ -135,6 +137,7 @@ mod metatable;
 mod module;
 #[cfg(feature = "jit")]
 mod native_code;
+mod nesting;
 mod nil_guard;
 mod packed_carrier;
 mod patterns;
@@ -150,6 +153,7 @@ mod seal;
 #[cfg(feature = "soft-render")]
 mod soft_render;
 mod source;
+mod stack_limits;
 #[cfg(feature = "syntax")]
 mod syntax;
 mod tagged;
