@@ -243,4 +243,14 @@ print(fits, wrong)
         let source = "local function same<T>(value: T): T return value end\nlocal function apply<T, U>(f: (T) -> U, value: T): U return f(value) end\nlocal anything: any = 1\nlocal applied: any = apply(same, anything)\nprint(applied)\n";
         assert_eq!(errors(source), []);
     }
+
+    /// `LuauSaturateMissingPackWithSharedEmptyPack`: the checker expanded the type until it gave up.
+    #[test]
+    fn a_recursive_type_can_leave_out_its_type_pack() {
+        let found = errors(
+            "type Chain<A, E...> = { m: () -> Chain<A>, n: () -> Chain<A> }\nlocal x: Chain<number> = (nil :: any)\nlocal y: string = x.m().n()\nprint(y)\n",
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].0 == 2 && found[0].1.contains("Chain<number>"), "{found:?}");
+    }
 }

@@ -176,6 +176,8 @@ pub const LUAU_ANALYSIS_FLAGS: &[&str] = &[
     "LuauReworkSubtypingSubstitutions2",
     // Luau 0.750: `any` passes through a generic function given another, where that was an error.
     "LuauErrorSuppressionIncludedInGenerics",
+    // Luau 0.750: a recursive type can leave out its type pack, where the checker gave up on it.
+    "LuauSaturateMissingPackWithSharedEmptyPack",
 ];
 
 static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
