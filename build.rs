@@ -505,7 +505,12 @@ fn toolchain_policy(base: &mut cc::Build) {
 /// and is capped, since every changed build adds to it.
 fn thinlto_cache() {
     if env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "linux")
-        && let Some(profile) = env::var_os("OUT_DIR").as_deref().map(Path::new).and_then(|out| out.ancestors().nth(3))
+        // `OUT_DIR` is under the profile's `build/`, at a depth that depends on Cargo's version.
+        && let Some(profile) = env::var_os("OUT_DIR")
+            .as_deref()
+            .map(Path::new)
+            .and_then(|out| out.ancestors().find(|directory| directory.ends_with("build")))
+            .and_then(Path::parent)
     {
         println!("cargo:rustc-link-arg=-Wl,--thinlto-cache-dir={}", profile.join("thinlto-cache").display());
         println!("cargo:rustc-link-arg=-Wl,--thinlto-cache-policy=cache_size_bytes=2g");
