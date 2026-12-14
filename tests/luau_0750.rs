@@ -235,4 +235,12 @@ print(fits, wrong)
         let lines: Vec<u32> = errors(source).iter().map(|(line, _)| *line).collect();
         assert_eq!(lines, [6], "{:?}", errors(source));
     }
+
+    /// `LuauErrorSuppressionIncludedInGenerics`: `any` given to a generic function that is given
+    /// another was an error.
+    #[test]
+    fn any_passes_through_two_generic_functions() {
+        let source = "local function same<T>(value: T): T return value end\nlocal function apply<T, U>(f: (T) -> U, value: T): U return f(value) end\nlocal anything: any = 1\nlocal applied: any = apply(same, anything)\nprint(applied)\n";
+        assert_eq!(errors(source), []);
+    }
 }

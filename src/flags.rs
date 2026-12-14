@@ -174,6 +174,8 @@ pub const LUAU_ANALYSIS_FLAGS: &[&str] = &[
     // Luau 0.750: what a generic is matched with in one member of a union that does not fit is dropped
     // before the next. `pcall(pcall)` is an error for its missing argument.
     "LuauReworkSubtypingSubstitutions2",
+    // Luau 0.750: `any` passes through a generic function given another, where that was an error.
+    "LuauErrorSuppressionIncludedInGenerics",
 ];
 
 static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
