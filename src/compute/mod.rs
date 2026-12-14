@@ -18,6 +18,7 @@
 pub mod forward;
 pub mod graph;
 pub mod kernels;
+mod lanes;
 #[cfg(feature = "compute-testing")]
 pub mod lowering;
 pub mod program;
@@ -31,6 +32,8 @@ mod adversarial;
 mod audit;
 #[cfg(all(test, feature = "compute-testing"))]
 mod conformance;
+#[cfg(all(test, feature = "compute-testing", unix))]
+mod edges;
 #[cfg(all(test, feature = "compute-testing"))]
 mod parallel;
 #[cfg(all(test, feature = "compute-testing"))]

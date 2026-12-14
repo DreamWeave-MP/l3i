@@ -562,6 +562,12 @@ const LONE: [((usize, usize, usize), Kept, Kept); 33] = [
     ((13, 2, 33), Some("in place"), Some("planned")),
     ((4, 200, 40), Some("in place"), Some("planned")),
 ];
+/// Whether a view is what a kept route is for: its elements in row-major order with nothing between them, and
+/// nothing packed ahead for them. A dimension of one takes no step, whatever its stride says.
+fn lies_whole(view: &View<'_>) -> bool {
+    let (rows, cols) = view.shape.dims();
+    (rows == 1 || view.strides[0] == cols * 4) && (cols == 1 || view.strides[1] == 4) && view.prepared.is_none()
+}
 /// A program that is one product keeps its route, and takes it only for operands lying whole and in
 /// order: the general path's bits either way, its refusals unchanged, nothing written outside the output
 /// and nothing written at all when a run is refused.
@@ -622,8 +628,10 @@ fn a_lone_product_takes_its_kept_route_only_for_what_it_was_made_for() {
                 out.assert_guards(&label);
                 assert_eq!(bits(out.out()), general(&views), "{label} with other operands");
                 let mut untouched = vec![0xa5u8; m * n * 4];
-                assert!(!program.runs_by_its_route(&views, &mut untouched), "{label} with other operands");
-                assert!(untouched.iter().all(|byte| *byte == 0xa5), "{label}: a route not taken wrote");
+                let ran = program.runs_by_its_route(&views, &mut untouched);
+                assert_eq!(ran, kept && views.iter().all(lies_whole), "{label} with other operands");
+                assert!(!ran || bits(&untouched) == general(&views), "{label} with other operands by its route");
+                assert!(ran || untouched.iter().all(|byte| *byte == 0xa5), "{label}: a route not taken wrote");
             }
             // What every run refuses, without a byte written.
             let taller = shifted(&values((m + 1) * k, 2), m + 1, k, 0);
@@ -725,6 +733,7 @@ const PLANNED: [((usize, usize, usize), bool); 48] = [
 /// its refusals unchanged, nothing written outside the output and nothing written at all when a run is
 /// refused.
 #[test]
+#[allow(clippy::too_many_lines)] // One program after another, each checked the same way.
 fn a_lone_loop_takes_its_kept_route_only_for_inputs_lying_whole_and_in_order() {
     let budget = Budget::new(1 << 24);
     let values = |count: usize, seed: usize| -> Vec<f32> {
@@ -806,8 +815,10 @@ fn a_lone_loop_takes_its_kept_route_only_for_inputs_lying_whole_and_in_order() {
                         out.assert_guards(&label);
                         assert_eq!(bits(out.out()), want, "{label} with input {other} laid out otherwise");
                         let mut untouched = vec![0xa5u8; size];
-                        assert!(!program.runs_by_its_route(&views, &mut untouched), "{label} with input {other}");
-                        assert!(untouched.iter().all(|byte| *byte == 0xa5), "{label}: a route not taken wrote");
+                        let ran = program.runs_by_its_route(&views, &mut untouched);
+                        assert_eq!(ran, kept && views.iter().all(lies_whole), "{label} with input {other}");
+                        assert!(!ran || bits(&untouched) == want, "{label} with input {other} by its route");
+                        assert!(ran || untouched.iter().all(|byte| *byte == 0xa5), "{label}: a route not taken wrote");
                     }
                 }
                 // What every run refuses, without a byte written.
@@ -1026,7 +1037,8 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
             let made = program.run(&inputs.iter().collect::<Vec<_>>(), &budget).unwrap();
             let made = made.borrow();
             assert!(same(&made.bytes[made.offset..made.offset + size], &want), "{label} into a new tensor");
-            // Each input in turn spread apart: only one element lies whole wherever it is.
+            let routed = kept.is_some() || program.keeps_its_loop();
+            // Each input in turn spread apart, which one row or one column may be and still lie whole.
             for other in 0..inputs.len() {
                 let Shape::Matrix(rows, cols) = slots[other] else { continue };
                 let spread = laid_out(&filled(other, slots[other]), rows, cols, 2, false);
@@ -1038,7 +1050,8 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
                 assert!(same(out.out(), &general(&views, &roomy).unwrap()), "{label} with input {other} spread");
                 let mut refused = vec![0xa5u8; size];
                 let ran = program.runs_by_its_route(&views, &mut refused);
-                assert_eq!(ran, kept.is_some() && rows * cols == 1, "{label} with input {other} spread");
+                assert_eq!(ran, routed && views.iter().all(lies_whole), "{label} with input {other} spread");
+                assert!(!ran || same(&refused, &general(&views, &roomy).unwrap()), "{label}: spread, by its route");
                 assert!(ran || untouched(&refused), "{label}: stages not taken wrote");
                 // Packed ahead of time, for the kernels that read it packed.
                 let packed = [inputs[other].prepare_left(&roomy), inputs[other].prepare_right(&roomy)];
@@ -1050,10 +1063,8 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
                     out.assert_guards(&label);
                     assert!(same(out.out(), &general(&views, &roomy).unwrap()), "{label} with input {other} packed");
                     let mut refused = vec![0xa5u8; size];
-                    // A lone loop reads the elements themselves, however else they are also held.
-                    let ran = program.runs_by_its_route(&views, &mut refused);
-                    assert_eq!(ran, program.keeps_its_loop(), "{label} with input {other} packed");
-                    assert!(ran || untouched(&refused), "{label}: stages not taken wrote");
+                    assert!(!program.runs_by_its_route(&views, &mut refused), "{label} with input {other} packed");
+                    assert!(untouched(&refused), "{label}: stages not taken wrote");
                 }
             }
             // What every run refuses, without a byte written.
