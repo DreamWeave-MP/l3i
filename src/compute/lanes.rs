@@ -38,6 +38,27 @@ pub(super) trait Lanes: Copy {
     fn or(self, other: Self) -> Self;
     /// Not zero if any lane is marked.
     fn any(self) -> u32;
+    /// `of` each lane's value, `x` and `y`: an operation by its definition on one `f32`. A loop compiled
+    /// with this type's instructions does the lanes together where they can do what `of` does.
+    #[inline(always)]
+    fn each(self, x: Self, y: Self, of: impl Fn(f32, f32, f32) -> f32) -> Self {
+        const MOST: usize = 8;
+        const { assert!(Self::COUNT <= MOST) };
+        let (mut values, mut xs, mut ys) = ([[0; 4]; MOST], [[0; 4]; MOST], [[0; 4]; MOST]);
+        // SAFETY: each array is at least `COUNT` elements, and a value exists, so the host has the
+        // instructions.
+        unsafe {
+            self.store(values.as_mut_ptr());
+            x.store(xs.as_mut_ptr());
+            y.store(ys.as_mut_ptr());
+        }
+        for lane in 0..Self::COUNT {
+            let [value, x, y] = [values[lane], xs[lane], ys[lane]].map(f32::from_le_bytes);
+            values[lane] = of(value, x, y).to_le_bytes();
+        }
+        // SAFETY: as above.
+        unsafe { Self::load(values.as_ptr()) }
+    }
 }
 
 /// One lane, for the last of an odd length.

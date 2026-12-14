@@ -301,6 +301,19 @@ fn computing(shape: (usize, usize), domain: &std::sync::Arc<Domain>) -> Vec<(&'s
     }
     graphs.push(("polynomial", polynomial));
     graphs.push(("sum of products", y.mul(&y).unwrap().add(&x.mul(&y).unwrap()).unwrap()));
+    // Every elementwise operation computes, the ones that only choose or clear a sign among them.
+    for operation in Pair::ALL {
+        graphs.push((operation.name(), x.pair(operation, &y).unwrap()));
+        graphs.push((operation.name(), y.pair(operation, &x).unwrap()));
+    }
+    for operation in Map::ALL {
+        graphs.push((operation.name(), x.map(operation).unwrap()));
+    }
+    graphs.push(("clamp", x.clamp(-1.0, 1.0).unwrap()));
+    graphs.push(("scale", x.scale(3.0).unwrap()));
+    graphs.push(("where, chosen", x.keep(&y, &constant(1.0)).unwrap()));
+    graphs.push(("where, by a NaN", y.keep(&x, &x).unwrap()));
+    graphs.push(("where, then moved", x.keep(&y, &y).unwrap().transpose().unwrap()));
     // A constant and a row broadcast.
     graphs.push(("broadcast constant", x.add(&constant(1.0)).unwrap()));
     assert!(rows > 0 && cols > 0);
@@ -416,6 +429,23 @@ fn constants_and_what_folds_to_one_give_the_one_nan() {
         conforms_in_both_modes(&x.transpose().unwrap(), &[], &[NAN], "a transposed constant");
         conforms_in_both_modes(&x.add(&constant(ONE)).unwrap(), &[], &[NAN], "a folded sum");
         conforms_in_both_modes(&x.relu().unwrap(), &[], &[NAN], "a folded relu");
+        for operation in Pair::ALL {
+            conforms_in_both_modes(&x.pair(operation, &constant(ONE)).unwrap(), &[], &[NAN], operation.name());
+            conforms_in_both_modes(&constant(ONE).pair(operation, &x).unwrap(), &[], &[NAN], operation.name());
+        }
+        for operation in Map::ALL {
+            conforms_in_both_modes(&x.map(operation).unwrap(), &[], &[NAN], operation.name());
+        }
+        conforms_in_both_modes(&x.keep(&constant(ONE), &constant(ONE)).unwrap(), &[], &[NAN], "a folded where");
+        let bound = constant(ONE).clamp(f32::from_bits(bits), 1.0).unwrap();
+        conforms_in_both_modes(&bound, &[], &[NAN], "a folded clamp");
+        // Bounds that are NaN, and a value that is not.
+        let shape = (1, 11);
+        let ones = [ONE; 11];
+        for (least, most) in [(f32::from_bits(bits), 1.0), (-1.0, f32::from_bits(bits))] {
+            let clamped = slot(0, shape, &domain).clamp(least, most).unwrap();
+            conforms_in_both_modes(&clamped, &[(&ones, shape)], &[NAN; 11], "a clamp to NaN");
+        }
     }
     let opposed = constant(INF).add(&constant(0xff80_0000)).unwrap();
     conforms_in_both_modes(&opposed, &[], &[NAN], "folded inf - inf");
@@ -553,4 +583,292 @@ fn fast_sums_past_their_bound_give_what_the_page_allows() {
             conforms_in_both_modes(&dot, &inputs, &[infinity], "one infinity");
         }
     }
+}
+
+/// The approximated operations as the page words them, one step at a time, before the rounding to f32.
+mod page {
+    use crate::compute::Map;
+
+    const LN2_HIGH: f64 = f64::from_bits(0x3fe6_2e42_fee0_0000);
+    const LN2_LOW: f64 = f64::from_bits(0x3dea_39ef_3579_3c76);
+
+    fn factorial(n: u32) -> f64 {
+        (2..=n).map(f64::from).product()
+    }
+    /// `tail(x)` and `scale(x)`.
+    fn parts(x: f64) -> (f64, f64) {
+        let one_over = |n: u32| 1.0 / factorial(n);
+        let q = x * f64::from_bits(0x3ff7_1547_652b_82fe) + 6_755_399_441_055_744.0;
+        let k = q - 6_755_399_441_055_744.0;
+        let r = (x - k * LN2_HIGH) - k * LN2_LOW;
+        let (r2, r4) = (r * r, (r * r) * (r * r));
+        let low = (one_over(2) + r * one_over(3)) + r2 * (one_over(4) + r * one_over(5));
+        let middle = (one_over(6) + r * one_over(7)) + r2 * (one_over(8) + r * one_over(9));
+        let high = (one_over(10) + r * one_over(11)) + r2 * (one_over(12) + r * one_over(13));
+        #[allow(clippy::cast_possible_truncation)]
+        (r + r2 * (low + r4 * (middle + r4 * high)), 2f64.powi(k as i32))
+    }
+    fn exp(x: f64) -> f64 {
+        let (tail, scale) = parts(x);
+        (1.0 + tail) * scale
+    }
+    fn hold(x: f64, limit: f64) -> f64 {
+        if x > limit {
+            limit
+        } else if x < -limit {
+            -limit
+        } else {
+            x
+        }
+    }
+    /// The logarithm of a finite `x` above zero.
+    fn log(x: f64) -> f64 {
+        let least = f64::from_bits(0x3fe6_a09e_0000_0000);
+        let (mut m, mut e) = (x, 0.0);
+        while m >= 2.0 * least {
+            (m, e) = (m / 2.0, e + 1.0);
+        }
+        while m < least {
+            (m, e) = (m * 2.0, e - 1.0);
+        }
+        let s = (m - 1.0) / (m + 1.0);
+        let z = s * s;
+        let (z2, z4) = (z * z, (z * z) * (z * z));
+        let low = (1.0 / 3.0 + z * (1.0 / 5.0)) + z2 * (1.0 / 7.0 + z * (1.0 / 9.0));
+        let middle = (1.0 / 11.0 + z * (1.0 / 13.0)) + z2 * (1.0 / 15.0 + z * (1.0 / 17.0));
+        let high = 1.0 / 19.0 + z * (1.0 / 21.0);
+        let p = 2.0 * s + (2.0 * s) * (z * (low + z4 * (middle + z4 * high)));
+        e * LN2_HIGH + (p + e * LN2_LOW)
+    }
+    pub(super) fn of(operation: Map, x: f32) -> f64 {
+        let x = f64::from(x);
+        match operation {
+            Map::Exp => exp(hold(x, 104.0)),
+            Map::Log => log(x),
+            Map::Sigmoid => 1.0 / (1.0 + exp(hold(-x, 104.0))),
+            Map::Tanh if x == 0.0 => x,
+            Map::Tanh => {
+                let (tail, scale) = parts(2.0 * hold(x, 20.0));
+                let t = scale * tail + (scale - 1.0);
+                t / (t + 2.0)
+            }
+            Map::Silu if x < -120.0 => -0.0,
+            Map::Silu => x / (1.0 + exp(hold(-x, 120.0))),
+            Map::Gelu => {
+                let cubed = f64::from_bits(0x3fa6_e4e2_6d48_01f7) * ((x * x) * x);
+                let w = f64::from_bits(0xbff9_8845_33d4_3651) * (x + cubed);
+                if w > 120.0 { -0.0 } else { x / (1.0 + exp(hold(w, 120.0))) }
+            }
+            exact => unreachable!("{exact:?} is not approximated"),
+        }
+    }
+}
+
+/// Every f64 step shows here: rounded to f32, nearly any change to one would not.
+#[test]
+fn approximated_operations_take_the_pages_steps_before_they_round() {
+    type Wide = fn(f32) -> f64;
+    let operations: [(Map, Wide); 6] = [
+        (Map::Exp, math::exp_wide),
+        (Map::Log, |x| math::log_wide(f64::from(x))),
+        (Map::Sigmoid, math::sigmoid_wide),
+        (Map::Tanh, math::tanh_wide),
+        (Map::Silu, math::silu_wide),
+        (Map::Gelu, math::gelu_wide),
+    ];
+    let mut random = super::tests::Random(0x2545_f491_4f6c_dd1d);
+    let mut samples = values(&[0, 1 << 31, 1, 0x8000_0001, 0x007f_ffff, 0x0080_0000, 0x7f7f_ffff, 0xff7f_ffff]);
+    // The edges where an operation holds its argument or gives a zero outright.
+    samples.extend([20.0f32, 104.0, 120.0, 10.8].iter().flat_map(|edge| {
+        (-40i32..40).flat_map(move |step| {
+            let near = f32::from_bits(edge.to_bits().wrapping_add_signed(step));
+            [near, -near]
+        })
+    }));
+    for _ in 0..40_000 {
+        #[allow(clippy::cast_possible_truncation)]
+        let bits = random.next() as u32;
+        samples.push(f32::from_bits(bits));
+        // Any sign and mantissa, from 2^-12 to 2^8, where the functions do their work.
+        samples.push(f32::from_bits(bits & 0x807f_ffff | (115 + (bits >> 23) % 20) << 23));
+    }
+    for (operation, wide) in operations {
+        for &x in samples.iter().filter(|x| x.is_finite() && (operation != Map::Log || **x > 0.0)) {
+            let (given, page) = (wide(x), page::of(operation, x));
+            assert_eq!(given.to_bits(), page.to_bits(), "{operation:?} of {x:e} ({:#010x})", x.to_bits());
+            #[allow(clippy::cast_possible_truncation)]
+            let rounded = page as f32;
+            assert_eq!(operation.of(x).to_bits(), rounded.to_bits(), "{operation:?} of {x:e}, rounded");
+        }
+    }
+}
+
+/// Bits from a program written in another language from the page alone.
+#[test]
+#[allow(clippy::too_many_lines)] // Most of them are the fixtures.
+fn approximated_operations_have_the_pages_bits() {
+    const INPUTS: [u32; 13] = [
+        ONE,
+        0xbf80_0000,
+        0x3f00_0000,
+        0xc020_0000,
+        0x40e0_0000,
+        0xc110_0000,
+        0x3a83_126f,
+        0xc2c8_0000,
+        0x42b0_0000,
+        0x3f31_7218,
+        0xbeaa_aaab,
+        0x0000_0007,
+        0x4188_0000,
+    ];
+    const RESULTS: [(Map, [u32; 13]); 5] = [
+        (
+            Map::Exp,
+            [
+                0x402d_f854,
+                0x3ebc_5ab2,
+                0x3fd3_094c,
+                0x3da8_1c2e,
+                0x4489_1443,
+                0x3901_6791,
+                0x3f80_20c9,
+                0x0000_001b,
+                0x7ef8_82b7,
+                0x4000_0000,
+                0x3f37_6e98,
+                ONE,
+                0x4bb8_49a4,
+            ],
+        ),
+        (
+            Map::Sigmoid,
+            [
+                0x3f3b_26a8,
+                0x3e89_b2b1,
+                0x3f1f_597f,
+                0x3d9b_5b89,
+                0x3f7f_c44b,
+                0x3901_637b,
+                0x3f00_1062,
+                0x0000_001b,
+                ONE,
+                0x3f2a_aaab,
+                0x3ed5_b95c,
+                0x3f00_0000,
+                0x3f7f_ffff,
+            ],
+        ),
+        (
+            Map::Tanh,
+            [
+                0x3f42_f7d6,
+                0xbf42_f7d6,
+                0x3eec_9a9f,
+                0xbf7c_92c1,
+                0x3f7f_ffe4,
+                0xbf7f_ffff,
+                0x3a83_126c,
+                0xbf80_0000,
+                ONE,
+                0x3f19_999a,
+                0xbea4_9d52,
+                0x0000_0007,
+                ONE,
+            ],
+        ),
+        (
+            Map::Silu,
+            [
+                0x3f3b_26a8,
+                0xbe89_b2b1,
+                0x3e9f_597f,
+                0xbe42_326b,
+                0x40df_cbc2,
+                0xba91_8fea,
+                0x3a03_2336,
+                0x8000_0a5f,
+                0x42b0_0000,
+                0x3eec_9820,
+                0xbe0e_7b93,
+                0x0000_0004,
+                0x4188_0000,
+            ],
+        ),
+        (
+            Map::Gelu,
+            [
+                0x3f57_585c,
+                0xbe22_9e91,
+                0x3eb1_016d,
+                0xbc77_23ff,
+                0x40e0_0000,
+                0x9129_6a98,
+                0x3a03_2d35,
+                0x8000_0000,
+                0x42b0_0000,
+                0x3f06_1daf,
+                0xbdfc_3687,
+                0x0000_0004,
+                0x4188_0000,
+            ],
+        ),
+    ];
+    const POSITIVE: [u32; 12] = [
+        0x0000_0001,
+        0x007f_ffff,
+        0x3f80_0001,
+        0x3f7f_ffff,
+        0x3f35_04f3,
+        0x3f35_04f4,
+        0x3fb5_04f3,
+        0x3fb5_04f4,
+        0x4000_0000,
+        0x4120_0000,
+        0x7f7f_ffff,
+        0x3dcc_cccd,
+    ];
+    const LOGARITHMS: [u32; 12] = [
+        0xc2ce_8ed0,
+        0xc2ae_ac50,
+        0x33ff_ffff,
+        0xb380_0000,
+        0xbeb1_7219,
+        0xbeb1_7216,
+        0x3eb1_7217,
+        0x3eb1_721a,
+        0x3f31_7218,
+        0x4013_5d8e,
+        0x42b1_7218,
+        0xc013_5d8e,
+    ];
+    let domain = domain();
+    for (operation, expected) in RESULTS {
+        let expr = slot(0, (1, 13), &domain).map(operation).unwrap();
+        conforms_in_both_modes(&expr, &[(&INPUTS, (1, 13))], &expected, operation.name());
+    }
+    let logarithm = slot(0, (1, 12), &domain).map(Map::Log).unwrap();
+    conforms_in_both_modes(&logarithm, &[(&POSITIVE, (1, 12))], &LOGARITHMS, "log");
+}
+
+/// Where taking a constant from a product may round once, and where no subtraction may.
+#[test]
+fn only_a_constant_taken_from_a_product_may_fuse() {
+    let domain = domain();
+    // (1 + 2^-12)^2 is 1 + 2^-11 + 2^-24, whose last term the product's rounding loses.
+    let (inputs, shape) = ([0x3f80_0800u32; 9], (1, 9));
+    let x = slot(0, shape, &domain);
+    let square = x.mul(&x).unwrap();
+    let (twice, once) = (0x0000_0000u32, 0x3380_0000u32);
+    let taken = Expr::constant(f32::from_bits(0x3f80_1000), domain.clone()).unwrap();
+    let constant = square.pair(Pair::Sub, &taken).unwrap();
+    conforms(&constant, &[(&inputs, shape)], &[twice; 9], "a product less a constant");
+    for (way, actual) in every_way(&constant, &[(&inputs, shape)], Numeric::Fast) {
+        assert!(actual.iter().all(|bits| [twice, once].contains(bits)), "{way}: {:?}", hex(&actual));
+    }
+    let other = [0x3f80_1000u32; 9];
+    let varying = square.pair(Pair::Sub, &slot(1, shape, &domain)).unwrap();
+    conforms_in_both_modes(&varying, &[(&inputs, shape), (&other, shape)], &[twice; 9], "a product less a slot");
+    let reversed = taken.pair(Pair::Sub, &square).unwrap();
+    conforms_in_both_modes(&reversed, &[(&inputs, shape)], &[twice; 9], "a constant less a product");
 }

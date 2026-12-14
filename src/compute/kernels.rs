@@ -21,7 +21,7 @@
 #![allow(clippy::inline_always, clippy::many_single_char_names, clippy::items_after_statements)]
 use crate::compute::lanes::{self, Lanes, One};
 use crate::compute::program::{Dst, Elementwise, MOST_DEGREE, Op, Operand, TILE_SOURCES, TILE_STEPS, Tile, TileStep};
-use crate::compute::{Shape, View};
+use crate::compute::{Map, Pair, Shape, View, math};
 
 /// Elements per dispatch. `benches/compute-results` holds the sweep behind this value.
 pub const CHUNK: usize = 1024;
@@ -430,6 +430,31 @@ step!(AddV, false, false, |acc, x, y| acc.add(x));
 step!(MulS, true, false, |acc, x, y| acc.mul(x));
 step!(MulV, false, false, |acc, x, y| acc.mul(x));
 step!(Relu, false, false, |acc, x, y| acc.relu());
+// Operations that are a tile by themselves: the running value is the tile's start, and no other step
+// follows. Compiling these into every combination of three steps would multiply the loops by each.
+step!(SubS, true, false, |acc, x, y| acc.each(x, y, |a, x, _| a - x));
+step!(SubV, false, false, |acc, x, y| acc.each(x, y, |a, x, _| a - x));
+step!(DivS, true, false, |acc, x, y| acc.each(x, y, |a, x, _| a / x));
+step!(DivV, false, false, |acc, x, y| acc.each(x, y, |a, x, _| a / x));
+step!(MinS, true, false, |acc, x, y| acc.each(x, y, |a, x, _| math::min(a, x)));
+step!(MinV, false, false, |acc, x, y| acc.each(x, y, |a, x, _| math::min(a, x)));
+step!(MaxS, true, false, |acc, x, y| acc.each(x, y, |a, x, _| math::max(a, x)));
+step!(MaxV, false, false, |acc, x, y| acc.each(x, y, |a, x, _| math::max(a, x)));
+step!(Abs, false, false, |acc, x, y| acc.each(x, y, |a, _, _| math::abs(a)));
+step!(Sqrt, false, false, |acc, x, y| acc.each(x, y, |a, _, _| a.sqrt()));
+step!(Rsqrt, false, false, |acc, x, y| acc.each(x, y, |a, _, _| math::rsqrt(a)));
+step!(Exp, false, false, |acc, x, y| acc.each(x, y, |a, _, _| math::exp(a)));
+step!(Log, false, false, |acc, x, y| acc.each(x, y, |a, _, _| math::log(a)));
+step!(Sigmoid, false, false, |acc, x, y| acc.each(x, y, |a, _, _| math::sigmoid(a)));
+step!(Tanh, false, false, |acc, x, y| acc.each(x, y, |a, _, _| math::tanh(a)));
+step!(Silu, false, false, |acc, x, y| acc.each(x, y, |a, _, _| math::silu(a)));
+step!(Gelu, false, false, |acc, x, y| acc.each(x, y, |a, _, _| math::gelu(a)));
+step!(Clamp, false, false, |acc, x, y| acc.each(x, y, math::clamp));
+// The value where `x` is greater than zero, and `y` elsewhere.
+step!(KeepSS, true, true, |acc, x, y| acc.each(x, y, math::keep));
+step!(KeepSV, true, false, |acc, x, y| acc.each(x, y, math::keep));
+step!(KeepVS, false, true, |acc, x, y| acc.each(x, y, math::keep));
+step!(KeepVV, false, false, |acc, x, y| acc.each(x, y, math::keep));
 // `Numeric::Fast` only: a fused multiply-add, under an instantiation that has the instruction.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 step!(MaSS, true, true, |acc, x, y| acc.mul_add(x, y));
@@ -849,7 +874,6 @@ arch!(Fma, lanes::x86::EightFused, lanes::x86::FourFused, lanes::x86::TwoFused, 
 struct Form {
     op: Op,
     x: bool,
-    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
     y: bool,
 }
 
@@ -882,6 +906,7 @@ macro_rules! with_step {
                 $body
             }
             (Op::MulAdd | Op::AddMul | Op::Horner, _) => unreachable!("not a step of a strict tile's loop"),
+            (Op::Pair(_) | Op::Map(_) | Op::Clamp | Op::Keep, _) => unreachable!("a tile by itself"),
         }
     };
     ($form:expr, $T:ident => $body:expr, fused) => {
@@ -926,9 +951,44 @@ macro_rules! with_step {
                 type $T = MaVV;
                 $body
             }
-            (Op::AddMul | Op::Horner, _, _) => unreachable!("chosen before any step is"),
+            (Op::AddMul | Op::Horner | Op::Pair(_) | Op::Map(_) | Op::Clamp | Op::Keep, _, _) => {
+                unreachable!("chosen before any step is")
+            }
         }
     };
+}
+
+/// The compiled loop for a tile whose one step is an operation that is a tile by itself, and `None` for
+/// any other tile. `Numeric::Fast` tiles use it too: none of these has a multiplication to fuse.
+fn select_alone<R: Arch>(start: bool, form: Form) -> Option<KernelFn> {
+    fn of<R: Arch, T: Step>(start: bool) -> KernelFn {
+        if start { R::run::<FromSlice, T, Nop, Nop> } else { R::run::<FromValue, T, Nop, Nop> }
+    }
+    Some(match (form.op, form.x, form.y) {
+        (Op::Pair(Pair::Sub), true, _) => of::<R, SubS>(start),
+        (Op::Pair(Pair::Sub), false, _) => of::<R, SubV>(start),
+        (Op::Pair(Pair::Div), true, _) => of::<R, DivS>(start),
+        (Op::Pair(Pair::Div), false, _) => of::<R, DivV>(start),
+        (Op::Pair(Pair::Min), true, _) => of::<R, MinS>(start),
+        (Op::Pair(Pair::Min), false, _) => of::<R, MinV>(start),
+        (Op::Pair(Pair::Max), true, _) => of::<R, MaxS>(start),
+        (Op::Pair(Pair::Max), false, _) => of::<R, MaxV>(start),
+        (Op::Map(Map::Abs), ..) => of::<R, Abs>(start),
+        (Op::Map(Map::Sqrt), ..) => of::<R, Sqrt>(start),
+        (Op::Map(Map::Rsqrt), ..) => of::<R, Rsqrt>(start),
+        (Op::Map(Map::Exp), ..) => of::<R, Exp>(start),
+        (Op::Map(Map::Log), ..) => of::<R, Log>(start),
+        (Op::Map(Map::Sigmoid), ..) => of::<R, Sigmoid>(start),
+        (Op::Map(Map::Tanh), ..) => of::<R, Tanh>(start),
+        (Op::Map(Map::Silu), ..) => of::<R, Silu>(start),
+        (Op::Map(Map::Gelu), ..) => of::<R, Gelu>(start),
+        (Op::Clamp, ..) => of::<R, Clamp>(start),
+        (Op::Keep, true, true) => of::<R, KeepSS>(start),
+        (Op::Keep, true, false) => of::<R, KeepSV>(start),
+        (Op::Keep, false, true) => of::<R, KeepVS>(start),
+        (Op::Keep, false, false) => of::<R, KeepVV>(start),
+        (Op::None | Op::Add | Op::Mul | Op::Relu | Op::MulAdd | Op::AddMul | Op::Horner, ..) => return None,
+    })
 }
 
 /// Chooses the compiled loop for a Horner tile.
@@ -1102,12 +1162,7 @@ fn bind_products<'a>(tile: &Tile, bound: impl Fn(Operand) -> Bound<'a>, select: 
     let unused = Bound::Value(0.0);
     let tx = if third.op == Op::None { unused } else { bound(third.x) };
     let ty = if third.op == Op::MulAdd { bound(third.y) } else { unused };
-    let form = Form {
-        op: third.op,
-        x: is_slice(tx),
-        #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-        y: is_slice(ty),
-    };
+    let form = Form { op: third.op, x: is_slice(tx), y: is_slice(ty) };
     let kernel = select((is_slice(start), is_slice(x)), (is_slice(c), is_slice(d)), form, tile.rectified);
     Ready::new(kernel, tile.dst == Dst::Output, start, [x, c, tx], [unused, d, ty], tile.coefficients)
 }
@@ -1123,15 +1178,9 @@ fn bind_tile<'a, R: Arch, const FUSED: bool>(
     // Most tiles leave steps unused, and most steps leave `y` unused: those bind nothing at all.
     let step = |step: TileStep| {
         let unused = Bound::Value(0.0);
-        let x = if matches!(step.op, Op::None | Op::Relu) { unused } else { bound(step.x) };
-        let y = if step.op == Op::MulAdd { bound(step.y) } else { unused };
-        let form = Form {
-            op: step.op,
-            x: is_slice(x),
-            #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-            y: is_slice(y),
-        };
-        (form, x, y)
+        let x = if matches!(step.op, Op::None | Op::Relu | Op::Map(_)) { unused } else { bound(step.x) };
+        let y = if matches!(step.op, Op::MulAdd | Op::Clamp | Op::Keep) { bound(step.y) } else { unused };
+        (Form { op: step.op, x: is_slice(x), y: is_slice(y) }, x, y)
     };
     let (a, b, c) = (step(tile.steps[0]), step(tile.steps[1]), step(tile.steps[2]));
     let (mut start, mut x, y) = (bound(tile.start), [a.1, b.1, c.1], [a.2, b.2, c.2]);
@@ -1143,6 +1192,8 @@ fn bind_tile<'a, R: Arch, const FUSED: bool>(
         select_led::<R, FUSED>(forms, a.0.x, tile.degree)
     } else if tile.degree > 0 {
         select_horner::<R, FUSED>(is_slice(start), a.0.x, tile.degree)
+    } else if let Some(alone) = select_alone::<R>(is_slice(start), a.0) {
+        alone
     } else {
         select(is_slice(start), [a.0, b.0, c.0])
     };

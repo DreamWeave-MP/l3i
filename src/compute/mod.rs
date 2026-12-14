@@ -9,6 +9,7 @@
 //! - [`graph`]: expression nodes (structure and shapes, no data).
 //! - [`program`]: validated DAG, stage plan and execution entry points.
 //! - [`kernels`]: the monomorphic bulk loops that do the arithmetic.
+//! - [`math`]: what each elementwise operation computes for one element.
 //! - [`storage`]: immutable owners, checked views, the payload budget.
 //! - `reference`: the per-element interpreter, kept as an oracle and a baseline.
 //! - `lowering`: the same validated plan as generated Luau and as a Jess shader program.
@@ -21,6 +22,7 @@ pub mod kernels;
 mod lanes;
 #[cfg(feature = "compute-testing")]
 pub mod lowering;
+pub mod math;
 #[cfg(target_arch = "x86_64")]
 mod narrow;
 pub mod program;
@@ -37,11 +39,13 @@ mod conformance;
 #[cfg(all(test, feature = "compute-testing", unix))]
 mod edges;
 #[cfg(all(test, feature = "compute-testing"))]
+mod elementwise;
+#[cfg(all(test, feature = "compute-testing"))]
 mod parallel;
 #[cfg(all(test, feature = "compute-testing"))]
 mod tests;
 
-pub use graph::{Domain, Expr, Instruction, Step};
+pub use graph::{Domain, Expr, Instruction, Map, Pair, Step};
 pub use kernels::{CHUNK, Isa};
 pub use program::{Numeric, Program};
 pub use storage::{Budget, Shape, Storage, Tensor, View};
