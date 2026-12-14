@@ -10,9 +10,11 @@
 #include "ltable.h"
 
 #include "Luau/Bytecode.h"
+#include "Luau/BytecodeUtils.h"
 #include "Luau/Common.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 namespace {
@@ -33,6 +35,15 @@ struct InstallAssertionHandler
         Luau::assertHandler() = reportAssertion;
     }
 } installAssertionHandler;
+
+// Pushes a prototype constant, as lapi.cpp's own pushes do (its api_incr_top is private to it).
+void pushConstant(lua_State* L, const TValue* value)
+{
+    luaC_threadbarrier(L);
+    setobj2s(L, L->top, value);
+    api_check(L, L->top < L->ci->top);
+    L->top++;
+}
 
 } // namespace
 
@@ -320,4 +331,358 @@ int l3i_weakref_unmarked(lua_State* L, int ref)
     return iscollectable(slot) && iswhite(gcvalue(slot));
 }
 
+// Pushes a table listing the imports `luau_load` resolved for the Luau closure at `idx`, in its
+// prototype and every one nested in it: an array of `{value, name1[, name2[, name3]]}`, one per
+// GETIMPORT. The VM reads a non-nil value in place of the path for as long as the closure's
+// environment is safe, and looks a nil one up at run time, so both kinds are listed: a chunk
+// loaded where the path now resolves would cache it. The prototypes are walked with a Lua table
+// for a work stack, not recursion. Every prototype must be built: a closure `luau_load` made, not
+// `luau_loadlazy`. Raises only on out of memory.
+void l3i_push_resolved_imports(lua_State* L, int idx)
+{
+    const TValue* o = luaA_toobject(L, idx);
+    api_check(L, ttisfunction(o) && !clvalue(o)->isC);
+    Proto* root = clvalue(o)->l.p;
+    lua_createtable(L, 0, 0);
+    int list = lua_gettop(L);
+    lua_createtable(L, 4, 0);
+    int work = lua_gettop(L);
+    int pending = 0;
+    int listed = 0;
+    lua_pushlightuserdata(L, root);
+    lua_rawseti(L, work, ++pending);
+    while (pending > 0)
+    {
+        lua_rawgeti(L, work, pending);
+        Proto* p = static_cast<Proto*>(lua_touserdata(L, -1));
+        lua_pop(L, 1);
+        lua_pushnil(L);
+        lua_rawseti(L, work, pending--);
+        for (int child = 0; child < p->sizep; ++child)
+        {
+            lua_pushlightuserdata(L, p->p[child]);
+            lua_rawseti(L, work, ++pending);
+        }
+        for (int pc = 0; pc < p->sizecode;)
+        {
+            Instruction insn = p->code[pc];
+            LuauOpcode op = LuauOpcode(LUAU_INSN_OP(insn));
+            if (op == LOP_GETIMPORT && pc + 1 < p->sizecode)
+            {
+                const TValue* kv = &p->k[LUAU_INSN_D(insn)];
+                uint32_t aux = p->code[pc + 1];
+                int count = int(aux >> 30);
+                if (count >= 1 && count <= 3)
+                {
+                    lua_createtable(L, count + 1, 0);
+                    pushConstant(L, kv);
+                    lua_rawseti(L, -2, 1);
+                    int ids[3] = {int(aux >> 20) & 1023, int(aux >> 10) & 1023, int(aux) & 1023};
+                    for (int part = 0; part < count; ++part)
+                    {
+                        pushConstant(L, &p->k[ids[part]]);
+                        lua_rawseti(L, -2, part + 2);
+                    }
+                    lua_rawseti(L, list, ++listed);
+                }
+            }
+            pc += Luau::getOpLength(op);
+        }
+    }
+    lua_pop(L, 1);
+}
+
+// What the seal recorded for the value at `idx`, in the weak set the registry holds under the light
+// userdata `key` (src/seal.rs): 0 nothing (or not a table), 1 prepared, 2 committed. Reads raw,
+// uses no stack and allocates nothing, so it is safe anywhere, protected or not.
+int l3i_seal_state(lua_State* L, int idx, void* key)
+{
+    const TValue* o = luaA_toobject(L, idx);
+    if (!ttistable(o))
+        return 0;
+    TValue k;
+    setpvalue(&k, key, 0);
+    const TValue* set = luaH_get(hvalue(registry(L)), &k);
+    if (!ttistable(set))
+        return 0;
+    const TValue* recorded = luaH_get(hvalue(set), o);
+    if (ttisnil(recorded))
+        return 0;
+    return ttisboolean(recorded) && bvalue(recorded) ? 2 : 1;
+}
+
+} // extern "C"
+
+// Export inlining (src/exports.rs): what identifies a compiled function, and the prototypes of a
+// chunk compiled to be summarized.
+namespace
+{
+struct Fnv
+{
+    uint64_t hash = 14695981039346656037ull;
+    void bytes(const void* data, size_t size)
+    {
+        const unsigned char* at = static_cast<const unsigned char*>(data);
+        for (size_t i = 0; i < size; ++i)
+        {
+            hash ^= at[i];
+            hash *= 1099511628211ull;
+        }
+    }
+    void word(uint64_t value)
+    {
+        unsigned char little[8];
+        for (int i = 0; i < 8; ++i)
+            little[i] = (unsigned char)(value >> (8 * i));
+        bytes(little, sizeof(little));
+    }
+};
+
+// A function's code, its constants' values and its shape. An import is hashed as a kind: the
+// value a load resolved it to depends on the environment, and its path is in the code. False
+// where a constant is of a kind this does not identify by value.
+bool fingerprint(const Proto* p, uint64_t* out)
+{
+    Fnv f;
+    f.word(p->numparams);
+    f.word(p->nups);
+    f.word(p->is_vararg);
+    f.word(p->maxstacksize);
+    f.word(p->sizecode);
+    f.word(p->sizek);
+    f.word(p->sizep);
+    bool* imports = p->sizek ? static_cast<bool*>(calloc(size_t(p->sizek), sizeof(bool))) : nullptr;
+    if (p->sizek && !imports)
+        return false;
+    for (int pc = 0; pc < p->sizecode;)
+    {
+        const Instruction insn = p->code[pc];
+        const LuauOpcode op = LuauOpcode(LUAU_INSN_OP(insn));
+        if (op == LOP_GETIMPORT && LUAU_INSN_D(insn) >= 0 && LUAU_INSN_D(insn) < p->sizek)
+            imports[LUAU_INSN_D(insn)] = true;
+        pc += Luau::getOpLength(op);
+    }
+    // The interpreter patches instructions as it runs them (`VM_PATCH_*` in lvmexecute.cpp): the
+    // cache slot in a table or global access's C, a userdata access's opcode and the slot in its
+    // AUX, a call's feedback slot, a coverage counter. Those parts are left out, and a userdata
+    // access counts as the table access it falls back to, so a function hashes the same however
+    // much it ran.
+    for (int pc = 0; pc < p->sizecode;)
+    {
+        Instruction insn = p->code[pc];
+        LuauOpcode op = LuauOpcode(LUAU_INSN_OP(insn));
+        const int length = Luau::getOpLength(op);
+        uint32_t aux = length > 1 && pc + 1 < p->sizecode ? p->code[pc + 1] : 0;
+        switch (op)
+        {
+        case LOP_GETUDATAKS:
+            op = LOP_GETTABLEKS;
+            break;
+        case LOP_SETUDATAKS:
+            op = LOP_SETTABLEKS;
+            break;
+        case LOP_NAMECALLUDATA:
+            op = LOP_NAMECALL;
+            break;
+        default:
+            break;
+        }
+        switch (op)
+        {
+        case LOP_GETGLOBAL:
+        case LOP_SETGLOBAL:
+            insn &= 0x00ffffffu;
+            break;
+        case LOP_GETTABLEKS:
+        case LOP_SETTABLEKS:
+        case LOP_NAMECALL:
+            insn &= 0x00ffffffu;
+            aux &= 0xffffu;
+            break;
+        case LOP_CALLFB:
+            aux = 0;
+            break;
+        case LOP_COVERAGE:
+            insn &= 0xffu;
+            break;
+        default:
+            break;
+        }
+        insn = (insn & ~0xffu) | uint8_t(op);
+        f.word(insn);
+        if (length > 1)
+            f.word(aux);
+        pc += length;
+    }
+    bool known = true;
+    for (int i = 0; i < p->sizek && known; ++i)
+    {
+        const TValue* k = &p->k[i];
+        if (imports[i])
+        {
+            f.word(4);
+            continue;
+        }
+        switch (ttype(k))
+        {
+        case LUA_TNIL:
+            f.word(0);
+            break;
+        case LUA_TBOOLEAN:
+            f.word(1);
+            f.word(bvalue(k) ? 1 : 0);
+            break;
+        case LUA_TNUMBER:
+        {
+            const double number = nvalue(k);
+            uint64_t bits;
+            memcpy(&bits, &number, sizeof(bits));
+            f.word(2);
+            f.word(bits);
+            break;
+        }
+        case LUA_TSTRING:
+            f.word(3);
+            f.word(tsvalue(k)->len);
+            f.bytes(getstr(tsvalue(k)), tsvalue(k)->len);
+            break;
+        case LUA_TVECTOR:
+        {
+            const float* v = vvalue(k);
+            f.word(7);
+            f.bytes(v, 3 * sizeof(float));
+            break;
+        }
+        default:
+            known = false;
+        }
+    }
+    free(imports);
+    *out = f.hash;
+    return known;
+}
+
+void* exportsAlloc(void*, void* ptr, size_t, size_t size)
+{
+    if (size == 0)
+    {
+        free(ptr);
+        return nullptr;
+    }
+    return realloc(ptr, size);
+}
+
+// A growable malloc'd buffer that stops growing once an allocation fails.
+struct Out
+{
+    char* data = nullptr;
+    size_t size = 0, capacity = 0;
+    bool failed = false;
+    void put(const char* text, size_t length)
+    {
+        if (failed)
+            return;
+        if (size + length > capacity)
+        {
+            size_t grown = capacity ? capacity * 2 : 256;
+            while (grown < size + length)
+                grown *= 2;
+            char* moved = static_cast<char*>(realloc(data, grown));
+            if (!moved)
+            {
+                failed = true;
+                return;
+            }
+            data = moved;
+            capacity = grown;
+        }
+        memcpy(data + size, text, length);
+        size += length;
+    }
+    void hex(const char* text, size_t length)
+    {
+        static const char digits[] = "0123456789abcdef";
+        if (length == 0)
+            put("-", 1);
+        for (size_t i = 0; i < length; ++i)
+        {
+            const char pair[2] = {digits[(unsigned char)text[i] >> 4], digits[(unsigned char)text[i] & 15]};
+            put(pair, 2);
+        }
+    }
+};
+} // namespace
+
+extern "C" {
+// 1 and `*out`, the function's fingerprint, where the value at `idx` is a Luau function whose
+// constants the fingerprint identifies; 0 otherwise. Reads only: safe anywhere.
+int l3i_function_fingerprint(lua_State* L, int idx, uint64_t* out)
+{
+    const TValue* o = luaA_toobject(L, idx);
+    if (!ttisfunction(o) || clvalue(o)->isC)
+        return 0;
+    return fingerprint(clvalue(o)->l.p, out) ? 1 : 0;
+}
+
+// Every prototype of `bytecode`, loaded into a state of its own, one line each:
+// `<debugname> <linedefined> <fingerprint or -> <nups> <numparams> <is_vararg>` and then each
+// upvalue's name, names in hex. Malloc'd, `*outsize` bytes; a leading NUL and the message where
+// the chunk does not load; null when memory runs out.
+char* l3i_export_protos(const char* bytecode, size_t size, size_t* outsize)
+{
+    *outsize = 0;
+    lua_State* L = lua_newstate(exportsAlloc, nullptr);
+    if (!L)
+        return nullptr;
+    Out out;
+    if (luau_load(L, "=summary", bytecode, size, 0) != 0)
+    {
+        size_t length = 0;
+        const char* message = lua_tolstring(L, -1, &length);
+        out.put("", 1);
+        out.put(message, length);
+    }
+    else
+    {
+        // A chunk's prototypes form a tree; walk it with a work list.
+        Out work;
+        Proto* root = clvalue(luaA_toobject(L, -1))->l.p;
+        work.put(reinterpret_cast<const char*>(&root), sizeof(root));
+        while (work.size > 0 && !work.failed && !out.failed)
+        {
+            Proto* p;
+            work.size -= sizeof(p);
+            memcpy(&p, work.data + work.size, sizeof(p));
+            for (int child = 0; child < p->sizep; ++child)
+                work.put(reinterpret_cast<const char*>(&p->p[child]), sizeof(Proto*));
+            const char* name = p->debugname ? getstr(p->debugname) : "";
+            out.hex(name, strlen(name));
+            char line[96];
+            uint64_t hash = 0;
+            const int length = fingerprint(p, &hash)
+                                   ? snprintf(line, sizeof(line), " %d %016llx %d %d %d", p->linedefined, (unsigned long long)hash,
+                                         int(p->nups), int(p->numparams), int(p->is_vararg))
+                                   : snprintf(line, sizeof(line), " %d - %d %d %d", p->linedefined, int(p->nups), int(p->numparams),
+                                         int(p->is_vararg));
+            out.put(line, size_t(length));
+            for (int i = 0; i < p->sizeupvalues; ++i)
+            {
+                const char* upvalue = p->upvalues[i] ? getstr(p->upvalues[i]) : "";
+                out.put(" ", 1);
+                out.hex(upvalue, strlen(upvalue));
+            }
+            out.put("\n", 1);
+        }
+        out.failed |= work.failed;
+        free(work.data);
+    }
+    lua_close(L);
+    if (out.failed)
+    {
+        free(out.data);
+        return nullptr;
+    }
+    *outsize = out.size;
+    return out.data ? out.data : static_cast<char*>(malloc(1));
+}
 } // extern "C"

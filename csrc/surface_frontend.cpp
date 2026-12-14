@@ -25,8 +25,9 @@ public:
     // source: it stops only nested candidates that parse the same text over and over, never a
     // large module. Every candidate is a distinct bracket or clause, so the call budget the
     // size of the source does not bind on such a module either.
-    explicit Frontend(std::string_view source)
+    Frontend(std::string_view source, const std::vector<Rewrite>* given)
         : source(source)
+        , given(given)
         , names(namesAllocator)
         , maxPrefixBytes(8388608 + 8 * source.size())
         , maxPrefixCalls(4096 + source.size())
@@ -39,14 +40,23 @@ public:
         if (mayHavePatterns(source))
             scanPatterns();
         scan();
-        // A `for {` that no comprehension claimed as a clause is a statement loop.
-        for (const Range loop : loopPatterns)
+        limitNesting();
+        // A `for {` that no comprehension claimed as a clause is a statement loop. The patterns
+        // were recorded in source order, so each clause finds its own by binary search and marks
+        // it claimed by emptying its range in place: no set is built, and a source without
+        // patterns walks no clause.
+        if (!loopPatterns.empty())
         {
-            const bool clause = std::any_of(document.comprehensions.begin(), document.comprehensions.end(), [&](const Comprehension& c) {
-                return std::any_of(c.clauses.begin(), c.clauses.end(), [&](const Clause& k) { return k.keyword.begin == loop.begin; });
-            });
-            if (!clause)
-                error(loop, "record patterns are not supported in generic for loops; destructure the loop variable in the body");
+            for (const Comprehension& c : document.comprehensions)
+                for (const Clause& k : c.clauses)
+                {
+                    const auto at = std::lower_bound(loopPatterns.begin(), loopPatterns.end(), k.keyword.begin,
+                        [](const Range& loop, size_t begin) { return loop.begin < begin; });
+                    if (at != loopPatterns.end() && at->begin == k.keyword.begin) at->end = at->begin;
+                }
+            for (const Range loop : loopPatterns)
+                if (!loop.empty())
+                    error(loop, "record patterns are not supported in generic for loops; destructure the loop variable in the body");
         }
         // Each lowers to a function call, which must forward the varargs it uses.
         if (source.find("...") != std::string_view::npos)
@@ -64,6 +74,63 @@ public:
         return std::move(document);
     }
 private:
+    // The lowering lowers each comprehension or slice inside another inside its own, so it goes
+    // as deep as they nest by range. Brackets limit how deeply they nest inside one another's
+    // brackets, but not a chain: in `t[1:2][3:4]` the second slice's source holds the first,
+    // and a chain is as deep as it is long. What is nested deeper than the limit is reported
+    // once and taken out, so that a recovering lowering does not go that deep either.
+    void limitNesting()
+    {
+        struct Span
+        {
+            Range range;
+            bool slice;
+            size_t index;
+        };
+        std::vector<Span> spans;
+        spans.reserve(document.comprehensions.size() + document.slices.size());
+        for (size_t k = 0; k < document.comprehensions.size(); ++k)
+        {
+            const Comprehension& c = document.comprehensions[k];
+            size_t begin = c.range.begin;
+            for (const Range prefix : {c.lengthPrefix, c.reducerPrefix, c.sinkPrefix})
+                if (!prefix.empty()) begin = std::min(begin, prefix.begin);
+            spans.push_back({{begin, c.range.end}, false, k});
+        }
+        for (size_t k = 0; k < document.slices.size(); ++k) spans.push_back({document.slices[k].range, true, k});
+        std::sort(spans.begin(), spans.end(), [](const Span& a, const Span& b) {
+            return a.range.begin != b.range.begin ? a.range.begin < b.range.begin : a.range.end > b.range.end;
+        });
+        std::vector<size_t> open; // Ends of the spans around the current one.
+        std::vector<bool> deepComprehensions(document.comprehensions.size()), deepSlices(document.slices.size());
+        bool deep = false;
+        for (const Span& span : spans)
+        {
+            while (!open.empty() && open.back() <= span.range.begin) open.pop_back();
+            if (open.size() >= maxDepth)
+            {
+                if (!deep) error({span.range.begin, span.range.begin}, "surface nesting limit exceeded (128)");
+                deep = stopped = true;
+                (span.slice ? deepSlices : deepComprehensions)[span.index] = true;
+            }
+            open.push_back(span.range.end);
+        }
+        if (!deep) return;
+        const auto keep = [](auto& items, const std::vector<bool>& drop) {
+            size_t kept = 0;
+            for (size_t k = 0; k < items.size(); ++k)
+                if (!drop[k])
+                {
+                    // Not onto itself: a vector moved onto itself is left empty.
+                    if (kept != k) items[kept] = std::move(items[k]);
+                    ++kept;
+                }
+            items.erase(items.begin() + kept, items.end());
+        };
+        keep(document.comprehensions, deepComprehensions);
+        keep(document.slices, deepSlices);
+    }
+
     // Negative-only shortcut, like the substring checks before lexing: false only when no
     // record pattern can begin anywhere in the text, read conservatively as plain characters.
     // A pattern needs `local {`, `for {`, or a function parameter list holding a '{' that
@@ -193,6 +260,8 @@ private:
         scanSlices();
     }
     std::string_view source;
+    const std::vector<Rewrite>* given; // The masks, in no order.
+    std::vector<std::pair<Range, std::string>> masks; // In order, with what each stands for. Made when first read.
     // The source lexed once into its code tokens (ending with Eof) and, apart, its comments.
     // The pattern, comprehension and slice scans all read these; none lexes again.
     std::vector<Token> tokens, comments;
@@ -458,20 +527,43 @@ private:
 
     // A record pattern at `list[i] == '{'`, consumed through its `}`. Recovery stops at the
     // first token that cannot continue the pattern and leaves it to the enclosing construct.
+    // Nested records are read without recursion: one frame per record still open.
     Pattern recordPattern(const std::vector<Token>& list, size_t& i, size_t depth)
     {
-        Pattern pattern;
-        pattern.record = true;
-        pattern.open = pattern.range = list[i].range;
-        pattern.close = pointIn(list, ++i);
-        const size_t errorsBefore = document.errors.size();
-        if (depth >= maxDepth)
+        struct Frame
         {
-            // Fatal, like the comprehension nesting limit: one diagnostic, nothing further.
-            error(pattern.open, "record pattern nesting limit exceeded (128)");
-            stopped = true;
-            return pattern;
-        }
+            Pattern pattern;
+            PatternField field; // The field being read; while a nested record is, the one it is the target of.
+            size_t errorsBefore = 0;
+        };
+        enum class Step
+        {
+            Next,    // On to the frame's next field.
+            Descend, // The field's target is a record at `list[i]`.
+            Close,   // The frame's record is done.
+            Resume,  // `done` is the target of the top frame's field.
+        };
+        std::vector<Frame> open;
+        Pattern done;
+        // Opens the record at `list[i]`; at the nesting limit, `done` is what stands for it.
+        const auto begin = [&]() {
+            Frame frame;
+            Pattern& pattern = frame.pattern;
+            pattern.record = true;
+            pattern.open = pattern.range = list[i].range;
+            pattern.close = pointIn(list, ++i);
+            frame.errorsBefore = document.errors.size();
+            if (depth + open.size() >= maxDepth)
+            {
+                // Fatal, like the comprehension nesting limit: one diagnostic, nothing further.
+                error(pattern.open, "record pattern nesting limit exceeded (128)");
+                stopped = true;
+                done = std::move(pattern);
+                return false;
+            }
+            open.push_back(std::move(frame));
+            return true;
+        };
         // Past an unsupported form to the next ',' or '}' of this record, so one mistake is one
         // diagnostic; a statement keyword means the record was never closed.
         const auto resync = [&]() {
@@ -485,71 +577,10 @@ private:
                 else if ((t == ')' || t == ']' || t == '}') && nested > 0) --nested;
             }
         };
-        for (;;)
-        {
-            const int t = typeIn(list, i);
-            if (t == '}')
-            {
-                pattern.close = list[i++].range;
-                pattern.range.end = pattern.close.end;
-                break;
-            }
-            if (t != T::Name)
-            {
-                pattern.close = pointIn(list, i);
-                if (t == T::Dot3 || t == '[')
-                {
-                    error(list[i].range, t == T::Dot3 ? "rest patterns are not supported; a record pattern names every field it binds"
-                                                      : "computed keys are not supported in record patterns; fields are named, e.g. {name: binding}");
-                    if (!resync()) break;
-                    if (typeIn(list, i) == ',') pattern.range.end = list[i++].range.end;
-                    continue;
-                }
-                if (t == ',')
-                    error(list[i].range, "expected field name in record pattern");
-                else
-                    error(pattern.close, "expected '}' to close record pattern");
-                break;
-            }
-            PatternField field;
-            field.key = list[i++].range;
-            if (typeIn(list, i) == ':')
-            {
-                field.colon = list[i++].range;
-                const int target = typeIn(list, i);
-                if (target == T::Name)
-                    field.target.range = list[i++].range;
-                else if (target == '{')
-                {
-                    field.target = recordPattern(list, i, depth + 1);
-                    if (stopped)
-                    {
-                        pattern.fields.push_back(std::move(field));
-                        return pattern;
-                    }
-                }
-                else if (target == '[')
-                {
-                    field.target.range = pointIn(list, i);
-                    error(list[i].range, "indexed patterns are not supported; a field binds a name or a record pattern");
-                    field.range = {field.key.begin, field.colon.end};
-                    pattern.fields.push_back(std::move(field));
-                    if (!resync())
-                    {
-                        pattern.close = pointIn(list, i);
-                        break;
-                    }
-                    if (typeIn(list, i) == ',') pattern.range.end = list[i++].range.end;
-                    continue;
-                }
-                else
-                {
-                    field.target.range = pointIn(list, i);
-                    error(field.target.range, "expected binding name or record pattern after ':'");
-                }
-            }
-            else
-                field.target.range = field.key;
+        // The field read, with its target: what follows it.
+        const auto finishField = [&](Frame& frame) {
+            Pattern& pattern = frame.pattern;
+            PatternField& field = frame.field;
             field.range = {field.key.begin, field.target.range.empty() ? field.colon.end : field.target.range.end};
             pattern.range.end = field.range.end;
             pattern.fields.push_back(std::move(field));
@@ -560,38 +591,138 @@ private:
                 if (!resync())
                 {
                     pattern.close = pointIn(list, i);
-                    break;
+                    return Step::Close;
                 }
                 if (typeIn(list, i) == ',') pattern.range.end = list[i++].range.end;
-                continue;
+                return Step::Next;
             }
             if (next == ',')
             {
                 pattern.range.end = list[i++].range.end;
-                continue;
+                return Step::Next;
             }
             if (next != '}')
             {
                 pattern.close = pointIn(list, i);
                 error(pattern.close, next == T::Name || next == '{' ? "expected ',' or '}' in record pattern"
                                                                     : "expected '}' to close record pattern");
-                break;
+                return Step::Close;
+            }
+            return Step::Next;
+        };
+        // The frame's next field, or its `}`.
+        const auto readField = [&](Frame& frame) {
+            Pattern& pattern = frame.pattern;
+            const int t = typeIn(list, i);
+            if (t == '}')
+            {
+                pattern.close = list[i++].range;
+                pattern.range.end = pattern.close.end;
+                return Step::Close;
+            }
+            if (t != T::Name)
+            {
+                pattern.close = pointIn(list, i);
+                if (t == T::Dot3 || t == '[')
+                {
+                    error(list[i].range, t == T::Dot3 ? "rest patterns are not supported; a record pattern names every field it binds"
+                                                      : "computed keys are not supported in record patterns; fields are named, e.g. {name: binding}");
+                    if (!resync()) return Step::Close;
+                    if (typeIn(list, i) == ',') pattern.range.end = list[i++].range.end;
+                    return Step::Next;
+                }
+                if (t == ',')
+                    error(list[i].range, "expected field name in record pattern");
+                else
+                    error(pattern.close, "expected '}' to close record pattern");
+                return Step::Close;
+            }
+            PatternField& field = frame.field;
+            field = PatternField{};
+            field.key = list[i++].range;
+            if (typeIn(list, i) == ':')
+            {
+                field.colon = list[i++].range;
+                const int target = typeIn(list, i);
+                if (target == T::Name)
+                    field.target.range = list[i++].range;
+                else if (target == '{')
+                    return Step::Descend;
+                else if (target == '[')
+                {
+                    field.target.range = pointIn(list, i);
+                    error(list[i].range, "indexed patterns are not supported; a field binds a name or a record pattern");
+                    field.range = {field.key.begin, field.colon.end};
+                    pattern.fields.push_back(std::move(field));
+                    if (!resync())
+                    {
+                        pattern.close = pointIn(list, i);
+                        return Step::Close;
+                    }
+                    if (typeIn(list, i) == ',') pattern.range.end = list[i++].range.end;
+                    return Step::Next;
+                }
+                else
+                {
+                    field.target.range = pointIn(list, i);
+                    error(field.target.range, "expected binding name or record pattern after ':'");
+                }
+            }
+            else
+                field.target.range = field.key;
+            return finishField(frame);
+        };
+
+        if (!begin()) return done;
+        Step step = Step::Next;
+        for (;;)
+        {
+            if (step == Step::Next) step = readField(open.back());
+            if (step == Step::Descend) step = begin() ? Step::Next : Step::Resume;
+            if (step == Step::Close)
+            {
+                Frame& frame = open.back();
+                frame.pattern.complete = !frame.pattern.close.empty() && document.errors.size() == frame.errorsBefore;
+                done = std::move(frame.pattern);
+                open.pop_back();
+                if (open.empty()) return done;
+                step = Step::Resume;
+            }
+            if (step == Step::Resume)
+            {
+                Frame& frame = open.back();
+                frame.field.target = std::move(done);
+                if (!stopped)
+                {
+                    step = finishField(frame);
+                    continue;
+                }
+                // Past the limit nothing further is read: every open record ends as it stands.
+                frame.pattern.fields.push_back(std::move(frame.field));
+                done = std::move(frame.pattern);
+                open.pop_back();
+                if (open.empty()) return done;
             }
         }
-        pattern.complete = !pattern.close.empty() && document.errors.size() == errorsBefore;
-        return pattern;
     }
 
     // Every name one binding list introduces, in source order: plain names and record targets.
-    static void patternNames(const Pattern& pattern, std::vector<Range>& names)
+    // Walked without recursion.
+    static void patternNames(const Pattern& root, std::vector<Range>& names)
     {
-        if (!pattern.record)
+        std::vector<const Pattern*> pending{&root};
+        while (!pending.empty())
         {
-            if (!pattern.range.empty()) names.push_back(pattern.range);
-            return;
+            const Pattern* pattern = pending.back();
+            pending.pop_back();
+            if (!pattern->record)
+            {
+                if (!pattern->range.empty()) names.push_back(pattern->range);
+                continue;
+            }
+            for (auto field = pattern->fields.rbegin(); field != pattern->fields.rend(); ++field)
+                pending.push_back(&field->target);
         }
-        for (const PatternField& field : pattern.fields)
-            patternNames(field.target, names);
     }
 
     // One binding list may not introduce a name twice, through aliases and nesting included:
@@ -1012,6 +1143,136 @@ private:
         return keyword < blockEnd.size() && blockEnd[keyword] != SIZE_MAX && blockEnd[keyword] > i ? blockEnd[keyword] : SIZE_MAX;
     }
 
+    // Whether the expression in tokens [i, end) cannot be nil whatever metamethods exist. `numbers`
+    // are names known to hold numbers. False when in doubt: the projection then keeps its guard.
+    bool neverNil(size_t i, size_t end, const std::unordered_set<std::string_view>& numbers, size_t depth) const
+    {
+        if (depth > maxSkipDepth || i >= end) return false;
+        if (comprehensionSpan(i, end)) return true;
+        size_t at = i, operand = i, lastOr = SIZE_MAX, lastAnd = SIZE_MAX;
+        bool comparison = false, other = false;
+        for (;;)
+        {
+            while (type(at) == T::ReservedNot || type(at) == '-' || type(at) == '#') ++at;
+            // A comprehension operand has no simple expression to skip: it ends at its bracket.
+            size_t next = type(at) == '[' && type(at + 1) == T::ReservedFor ? skipBalanced(tokens, at) : skipSimple(tokens, at, depth);
+            if (next != SIZE_MAX && type(next) == T::DoubleColon) next = skipType(tokens, next + 1, depth + 1);
+            if (next == SIZE_MAX || next > end) return false;
+            at = next;
+            if (at == end) break;
+            const int op = type(at);
+            if (!binaryOperator(op)) return false;
+            if (op == T::ReservedOr) lastOr = at;
+            else if (op == T::ReservedAnd) lastAnd = at;
+            else if (op == T::Equal || op == T::NotEqual || op == '<' || op == T::LessEqual || op == '>' || op == T::GreaterEqual) comparison = true;
+            else other = true;
+            ++at;
+        }
+        if (lastOr != SIZE_MAX) return neverNil(lastOr + 1, end, numbers, depth + 1);
+        if (lastAnd != SIZE_MAX) // Either side can be the value.
+            return neverNil(lastAnd + 1, end, numbers, depth + 1) && neverNil(i, lastAnd, numbers, depth + 1);
+        if (comparison) return true; // Comparisons bind looser than everything left.
+        if (other) return numeric(i, end, numbers, depth + 1);
+        // One operand: its prefixes, then a simple expression and perhaps a cast.
+        if (type(operand) == T::ReservedNot || type(operand) == '#') return true;
+        switch (int(type(operand)))
+        {
+        case T::Number: case T::QuotedString: case T::RawString: case T::InterpStringSimple: case T::InterpStringBegin:
+        case T::ReservedTrue: case T::ReservedFalse: case '{': case T::ReservedFunction:
+            return true;
+        case '(':
+        {
+            const size_t close = skipBalanced(tokens, operand);
+            return (close == end || type(close) == T::DoubleColon) && neverNil(operand + 1, close - 1, numbers, depth + 1);
+        }
+        case T::ReservedIf:
+        {
+            // `if c then A {elseif c then B} else C`: every branch. The last one reaches the end.
+            for (;;)
+            {
+                at = skipExpression(tokens, operand + 1, depth + 1);
+                if (at == SIZE_MAX || at >= end || type(at) != T::ReservedThen) return false;
+                const size_t branch = at + 1;
+                at = skipExpression(tokens, branch, depth + 1);
+                if (at == SIZE_MAX || at >= end || !neverNil(branch, at, numbers, depth + 1)) return false;
+                if (type(at) == T::ReservedElse) return neverNil(at + 1, end, numbers, depth + 1);
+                if (type(at) != T::ReservedElseif) return false;
+                operand = at;
+            }
+        }
+        default:
+            return numeric(i, end, numbers, depth + 1);
+        }
+    }
+
+    // Tokens [i, end) are one whole comprehension, reduction or sink whose value cannot be nil.
+    // `sum` is not one: it adds, and an `__add` may return nil.
+    bool comprehensionSpan(size_t i, size_t end) const
+    {
+        if (type(i) == T::Name)
+        {
+            const std::string_view name = text(tokens[i].range);
+            if (name == "into" && type(i + 1) == '(')
+                i = skipBalanced(tokens, i + 1);
+            else if (name == "min" || name == "max" || name == "any" || name == "all" || name == "first" || name == "keyed")
+                ++i;
+            else
+                return false;
+            if (i == SIZE_MAX) return false;
+        }
+        return type(i) == '[' && type(i + 1) == T::ReservedFor && skipBalanced(tokens, i) == end;
+    }
+
+    // Arithmetic over number literals and `numbers` alone, which no metamethod can see.
+    bool numeric(size_t i, size_t end, const std::unordered_set<std::string_view>& numbers, size_t depth) const
+    {
+        if (depth > maxSkipDepth) return false;
+        for (;;)
+        {
+            while (type(i) == '-') ++i;
+            if (i >= end) return false;
+            if (type(i) == '(')
+            {
+                const size_t close = skipBalanced(tokens, i);
+                if (close == SIZE_MAX || close > end || !numeric(i + 1, close - 1, numbers, depth + 1)) return false;
+                i = close;
+            }
+            else if (type(i) == T::Number || (type(i) == T::Name && numbers.count(text(tokens[i].range))))
+                ++i;
+            else
+                return false;
+            if (i == end) return true;
+            const int op = type(i);
+            if (op != '+' && op != '-' && op != '*' && op != '/' && op != T::FloorDiv && op != '%' && op != '^') return false;
+            ++i;
+        }
+    }
+
+    // The bindings of `c` that always hold numbers: a range's, an enumerate's index and a typed
+    // slice's element, each bound once. A function literal anywhere in it could assign one, so then none.
+    // Counted, not searched: a comprehension of many clauses lowers in linear time.
+    std::unordered_set<std::string_view> numberBindings(const Comprehension& c, size_t openAt, size_t end) const
+    {
+        for (size_t i = openAt; i < end; ++i)
+            if (type(i) == T::ReservedFunction) return {};
+        std::unordered_map<std::string_view, size_t> bound;
+        std::vector<std::string_view> candidates;
+        std::vector<Range> names;
+        for (const Clause& clause : c.clauses)
+        {
+            names.clear();
+            for (const Pattern& pattern : clause.patterns) patternNames(pattern, names);
+            for (const Range name : names) ++bound[text(name)];
+            if (!clause.patterns.empty() && !clause.patterns.front().record &&
+                (!clause.rangeArguments.empty() || !clause.enumerateArgument.empty() || !clause.sliceKind.empty()))
+                candidates.push_back(text(clause.binding));
+        }
+        std::unordered_set<std::string_view> numbers;
+        for (const std::string_view name : candidates)
+            if (bound[name] == 1) numbers.insert(name);
+        return numbers;
+    }
+
     // Whether the token before an `if` leaves an expression to come, making it an if-expression.
     static bool expressionExpected(int previous)
     {
@@ -1030,6 +1291,8 @@ private:
         if (name == "max") return Reducer::Max;
         if (name == "any") return Reducer::Any;
         if (name == "all") return Reducer::All;
+        if (name == "first") return Reducer::First;
+        if (name == "keyed") return Reducer::Keyed;
         return Reducer::None;
     }
     // The content of a quoted string token names an element kind, optionally `@stride`.
@@ -1220,8 +1483,15 @@ private:
                 if (text[j] != '\n' && text[j] != '\r') text[j] = ' ';
             text[pattern.begin - r.begin] = '_';
         };
-        for (const LocalPattern& local : document.locals) mask(local.pattern.range);
-        for (const ParameterPattern& parameter : document.parameters) mask(parameter.pattern.range);
+        // Both lists are in source order (scanPatterns fills them in one forward pass), so only
+        // those starting inside the prefix are looked at.
+        const auto maskWithin = [&](const auto& list) {
+            auto at = std::lower_bound(list.begin(), list.end(), r.begin,
+                [](const auto& item, size_t offset) { return item.pattern.range.begin < offset; });
+            for (; at != list.end() && at->pattern.range.begin < r.end; ++at) mask(at->pattern.range);
+        };
+        maskWithin(document.locals);
+        maskWithin(document.parameters);
         // Opaque placeholders ONLY for stock validation, never returned source.
         auto it = std::lower_bound(document.comprehensions.begin(), document.comprehensions.end(), r.begin,
             [](const Comprehension& c, size_t offset) { return c.open.begin < offset; });
@@ -1240,6 +1510,37 @@ private:
                 if (text[j] != '\n' && text[j] != '\r') text[j] = ' ';
             text.replace(begin, 3, "nil");
             covered = it->range.end;
+        }
+        // What a construct is masked by holds its place; what that stands for is what Luau reads.
+        if (given)
+        {
+            for (const Rewrite& mask : *given)
+            {
+                std::string stands;
+                for (const Part& part : mask.parts) stands += part.kind == Part::Stem ? "_" + part.text : part.text;
+                masks.emplace_back(mask.range, std::move(stands));
+            }
+            std::sort(masks.begin(), masks.end(), [](const auto& a, const auto& b) { return a.first.begin < b.first.begin; });
+            given = nullptr;
+        }
+        auto found = std::lower_bound(masks.begin(), masks.end(), r.begin, [](const auto& mask, size_t at) { return mask.first.begin < at; });
+        if (found != masks.end() && found->first.begin < r.end)
+        {
+            std::string read;
+            read.reserve(text.size() + text.size() / 4);
+            size_t from = r.begin;
+            for (; found != masks.end() && found->first.begin < r.end; ++found)
+            {
+                const Range range = found->first;
+                if (range.empty() || range.begin < from || range.end > r.end ||
+                    source.compare(range.begin, range.end - range.begin, text, range.begin - r.begin, range.end - range.begin))
+                    continue;
+                read.append(text, from - r.begin, range.begin - from);
+                read += found->second;
+                from = range.end;
+            }
+            read.append(text, from - r.begin, std::string::npos);
+            text = std::move(read);
         }
         while (!text.empty() && Luau::isSpace(text.back())) text.pop_back();
         Luau::Allocator allocator;
@@ -1262,6 +1563,7 @@ private:
         suffix.clear();
         size_t end = point(i).begin;
         std::vector<int> closers;
+        size_t braces = 0; // The `}` on `closers`: a `;` is a table's separator only inside one.
         bool functionSeen = false;
         size_t functionStart = i;
         while (!stopped && type(i) != T::Eof)
@@ -1281,7 +1583,7 @@ private:
             // expression. Only function bodies (and table-field semicolons)
             // own these tokens; an unmatched '(' must not swallow the file.
             if (!functionSeen && (t == T::ReservedLocal || t == T::ReservedReturn ||
-                (t == ';' && std::find(closers.begin(), closers.end(), '}') == closers.end()))) break;
+                (t == ';' && braces == 0))) break;
             const bool separator = !projection && (t == T::ReservedFor || t == T::ReservedIf);
             const bool sync = t == T::ReservedLocal || t == T::ReservedReturn || t == ';' || t == ',';
             if (closers.empty())
@@ -1314,11 +1616,15 @@ private:
             // Delimiters inside a clause are tracked on this vector, not the C stack, so only
             // comprehension nesting counts toward the limit; Luau's own parser bounds the rest.
             if (close)
+            {
                 closers.push_back(close);
+                braces += close == '}';
+            }
             else if (t == ')' || t == ']' || t == '}' || t == T::InterpStringEnd)
             {
                 if (closers.empty() || closers.back() != t) break;
                 closers.pop_back();
+                braces -= t == '}';
             }
             end = tokens[i++].range.end;
             // Validate the literal itself, not the whole surrounding prefix:
@@ -1628,8 +1934,28 @@ private:
         {
             c.arrow = {tokens[i].range.begin, tokens[i + 1].range.end};
             i += 2;
-            c.projection = expression(i, depth, true, c.projectionSuffix);
-            if (c.projection.empty()) error(c.projection, "expected projection expression after '=>'");
+            const size_t keyAt = i;
+            size_t keyEnd = i;
+            if (c.reducer == Reducer::Keyed)
+            {
+                c.key = expression(i, depth, true, c.keySuffix);
+                keyEnd = i;
+                if (c.key.empty()) error(c.key, "expected key expression after '=>'");
+                else if (type(i) == ',') ++i;
+                else if (!stopped) error(point(i), "expected ',' and a value after the keyed reducer's key");
+            }
+            const size_t projectionAt = i;
+            c.projection = c.reducer == Reducer::Keyed && type(i - 1) != ',' ? point(i) : expression(i, depth, true, c.projectionSuffix);
+            if (!c.projection.empty() && c.projectionSuffix.empty())
+            {
+                if (strictClose.empty()) indexPartners();
+                const auto numbers = numberBindings(c, openAt, i);
+                c.neverNil = neverNil(projectionAt, i, numbers, 0);
+                c.keyNeverNil = !c.key.empty() && c.keySuffix.empty() && neverNil(keyAt, keyEnd, numbers, 0);
+            }
+            if (c.projection.empty() && (c.reducer != Reducer::Keyed || type(projectionAt - 1) == ','))
+                error(c.projection, c.reducer == Reducer::Keyed ? "expected value expression after the keyed reducer's key"
+                                                               : "expected projection expression after '=>'");
         }
         else if (!stopped) error(c.arrow, "expected '=>' and projection expression");
         c.close = point(i);
@@ -1677,5 +2003,5 @@ private:
     }
 };
 }
-Document parseSurface(std::string_view source) { return Frontend(source).run(); }
+Document parseSurface(std::string_view source, const std::vector<Rewrite>* masks) { return Frontend(source, masks).run(); }
 }

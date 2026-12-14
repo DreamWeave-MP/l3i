@@ -3,7 +3,7 @@
 //!
 //! A statement call `v:writef32x3(buffer, offset)` becomes three native f32 buffer stores. Any
 //! other shape (results wanted, wrong arity, a non-buffer or non-number argument, an offset that
-//! is not an in-range integer) exits to the interpreter, whose `__namecall` shim
+//! is not an in-range integer) exits to the interpreter, whose writer
 //! ([`crate::Runtime::install_vector_buffer_writer`]) applies the exact library semantics.
 
 use super::hooks::{NamecallSite, NativeCodeHooks, NativeContext};

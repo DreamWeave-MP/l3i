@@ -286,6 +286,8 @@ namespace
         };
         if (!node.projection.empty() && copiedExpression(inner->projection))
             return false;
+        if (!node.key.empty() && copiedExpression(inner->key))
+            return false;
         if (!node.sinkDestination.empty() && copiedExpression(inner->sink))
             return false;
         if (!node.sinkOffset.empty() && copiedExpression(inner->sinkOffset))
@@ -439,6 +441,11 @@ namespace
             }
             Luau::SourceCode::Type kind = type == 2 ? Luau::SourceCode::Script : Luau::SourceCode::Module;
             auto lowered = L3i::Surface::lower(source, true, true, bufferGenerators[name], false, {}, !locatedBoundaries.count(name));
+            // Before anything is checked: a module that needs them would be checked twice, and
+            // so would everything that requires it.
+            if (!L3i::Surface::scanConstructs(source).empty() && L3i::Surface::constructsNeeded(lowered, source))
+                if (auto other = L3i::Surface::lower(source, true, true, bufferGenerators[name], false, {}, false, true); other.constructs)
+                    lowered = std::move(other);
             // Luau owns one shared SourceModule cache for both solvers/check modes.
             // Retain the exact original/lowered pair until that AST is reread.
             auto it = snapshots.insert_or_assign(name, SourceSnapshot{std::move(source), std::move(lowered)}).first;
@@ -598,9 +605,9 @@ namespace
         for (const auto& module : modules)
         {
             const auto* snapshot = files.snapshot(module);
+            const Luau::SourceModule* source = frontend.getSourceModule(module);
             if (!snapshot || !snapshot->lowered.estimated)
                 continue;
-            const Luau::SourceModule* source = frontend.getSourceModule(module);
             if (source && L3i::Surface::boundariesHold(snapshot->lowered, source->root))
                 continue;
             files.locatedBoundaries.insert(module);
@@ -638,6 +645,9 @@ namespace
         // This is validation, not recognition. Nested surface expressions use the
         // same seam; stock Luau decides whether the resulting expression is complete.
         auto lowered = L3i::Surface::lower(text, true);
+        if (snapshot.lowered.constructs)
+            if (auto other = L3i::Surface::lower(text, true, true, {}, false, {}, false, true); other.constructs)
+                lowered = std::move(other);
         if (!lowered.document.errors.empty())
             return false;
         Luau::Allocator allocator;
@@ -746,8 +756,11 @@ namespace
         }
         // Without an arrow, the cursor can still belong to a copied source or
         // filter (notably 'record.'). Do not move it to the projection hole.
-        if (!expressionHole && !node.arrow.empty() && node.projection.empty() && at <= node.projection.begin &&
-            trivia(snapshot, node.arrow.end, at))
+        const bool keyed = node.reducer == L3i::Surface::Reducer::Keyed;
+        if (!expressionHole && keyed && !node.arrow.empty() && node.key.empty() && trivia(snapshot, node.arrow.end, at))
+            result.generated = lowered.map.generatedPoint(inner->key.begin);
+        else if (!expressionHole && !node.arrow.empty() && node.projection.empty() && at <= node.projection.begin &&
+            (keyed ? at > node.key.end && !trivia(snapshot, node.key.end, at) : trivia(snapshot, node.arrow.end, at)))
             result.generated = lowered.map.generatedPoint(inner->projection.begin);
         if (!result.keyword && node.arrow.empty() && !node.clauses.empty())
         {
@@ -757,11 +770,11 @@ namespace
                 result.keyword = "=>";
                 // Whitespace after a complete expression is a separator slot,
                 // while the token end itself retains stock expression completion.
-                if (at > last.expression.end && node.projection.empty())
-                    result.generated = lowered.map.generatedPoint(inner->projection.begin);
+                if (at > last.expression.end && node.projection.empty() && node.key.empty())
+                    result.generated = lowered.map.generatedPoint(keyed ? inner->key.begin : inner->projection.begin);
             }
         }
-        if (!result.keyword && node.close.empty() && !node.arrow.empty() &&
+        if (!result.keyword && node.close.empty() && !node.arrow.empty() && !(keyed && node.projection.empty()) &&
             at <= node.close.begin && trivia(snapshot, node.projection.end, at) && completeExpression(snapshot, node.projection))
             result.keyword = "]";
         return result;
@@ -883,14 +896,22 @@ int db_analysis_check(db_analysis* analysis, const char* name, size_t name_lengt
         const auto indexOf = [&](const SourceSnapshot& snapshot) -> const SiteIndex& {
             return indexes.try_emplace(&snapshot, snapshot).first->second;
         };
+        std::unordered_set<std::string> reported; // By place: a lowering may name one thing twice.
         for (const Luau::TypeError& error : result.errors)
         {
             const auto* snapshot = analysis->files.snapshot(error.moduleName);
             if (snapshot && (recoveryNoise(indexOf(*snapshot), error.location) || probe(indexOf(*snapshot), error.location) ||
                 (Luau::get_if<Luau::UnknownSymbol>(&error.data) && synthetic(indexOf(*snapshot), error.location))))
                 continue;
-            ++errors;
             std::string text;
+            if (snapshot && snapshot->lowered.constructs && !Luau::get_if<Luau::SyntaxError>(&error.data))
+            {
+                const Luau::Location place = analysis->files.originalLocation(error.moduleName, error.location);
+                const std::string key = error.moduleName + '\n' + Luau::toString(place) + '\n' +
+                    Luau::toString(error, Luau::TypeErrorToStringOptions{analysis->frontend->fileResolver});
+                if (!reported.insert(key).second) continue;
+            }
+            ++errors;
             if (const Luau::SyntaxError* syntax = Luau::get_if<Luau::SyntaxError>(&error.data))
             {
                 text = analysis->files.parseMessage(error.moduleName, *syntax, error.location);
@@ -1019,6 +1040,12 @@ int db_parse(const char* source, size_t length, db_diagnostic_fn diagnostic, voi
             lowered = L3i::Surface::lower(std::string_view(source, length), true);
             result = Luau::Parser::parse(lowered.source.data(), lowered.source.size(), names, allocator, options);
         }
+        if ((!result.errors.empty() || !lowered.document.errors.empty()) && L3i::Surface::mayHaveConstructs(snapshot.original))
+            if (auto other = L3i::Surface::lower(snapshot.original, true, true, {}, false, {}, false, true); other.constructs)
+            {
+                lowered = std::move(other);
+                result = Luau::Parser::parse(lowered.source.data(), lowered.source.size(), names, allocator, options);
+            }
         int errors = emitStructural(snapshot, std::string(), diagnostic, ctx);
         const SiteIndex index(snapshot);
         for (const Luau::ParseError& error : result.errors)
