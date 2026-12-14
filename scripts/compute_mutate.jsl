@@ -2486,6 +2486,8 @@ local mutations: { Mutation } = {
 	  old = "{ Ok(g.clone()) } else { g.transpose() })?;", new = "{ Ok(g.clone()) } else { Ok(g.clone()) })?;" },
 	{ label = "gradient: normalize forgets the mean of the adjoint", file = "graph/gradient.rs",
 	  old = "if *center {\n                    inner = inner.pair(Pair::Sub, &g.reduce(Reduce::Mean)?)?;", new = "if false {\n                    inner = inner.pair(Pair::Sub, &g.reduce(Reduce::Mean)?)?;" },
+	{ label = "gradient: normalize takes the mean of the adjoint repeated", file = "graph/gradient.rs",
+	  old = "inner = inner.pair(Pair::Sub, &g.reduce(Reduce::Mean)?)?;", new = "inner = inner.pair(Pair::Sub, &spread(g, y)?.reduce(Reduce::Mean)?)?;" },
 	{ label = "gradient: normalize takes the mean of the adjoint when it is not centered", file = "graph/gradient.rs",
 	  old = "if *center {\n                    inner = inner.pair(Pair::Sub, &g.reduce(Reduce::Mean)?)?;", new = "if true {\n                    inner = inner.pair(Pair::Sub, &g.reduce(Reduce::Mean)?)?;" },
 	{ label = "gradient: normalize scales by the root mean square when it is centered", file = "graph/gradient.rs",
