@@ -234,7 +234,7 @@ everything". Every flag on it is there for a stated reason, in the source next t
   returns its exports as a frozen table, and cannot also `return` a value. `LuauOptimizeExportTable`
   builds constant exports into that table, and, under `analysis`, `LuauExportValueTypecheck` types
   them in the modules that `require` it, and `LuauExportAnnotationBinding` goes by the type written
-  on the export.
+  on the export. `LuauExportTypecheckTypepacks` types an export initialized by a call.
 - `LuauCoroutineFinally` is the one flag not on the list: the builder's `coroutine_finalizers`
   raises it, once per process, before the first VM.
 

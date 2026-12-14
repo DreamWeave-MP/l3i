@@ -161,6 +161,8 @@ pub const LUAU_ANALYSIS_FLAGS: &[&str] = &[
     // An export has the type written on it in the modules that require it, where it used to have
     // its initializer's.
     "LuauExportAnnotationBinding",
+    // An export initialized by a call has the type the call returns, where it used to have none.
+    "LuauExportTypecheckTypepacks",
 ];
 
 static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();

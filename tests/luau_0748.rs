@@ -227,6 +227,16 @@ mod checker {
         assert!(found.iter().any(|(line, text)| *line == 1 && text.contains("string")), "{found:?}");
     }
 
+    /// `LuauExportTypecheckTypepacks`: an export initialized by a call had no type.
+    #[test]
+    fn an_export_of_a_calls_result_has_its_type() {
+        let found = errors(&[
+            ("values", "local function make(): (number, string) return 1, 'unused' end\nexport const value = make()"),
+            ("main", "local values = require('./values')\nlocal s: string = values.value\nprint(s)\n"),
+        ]);
+        assert!(found.iter().any(|(line, text)| *line == 1 && text.contains("number")), "{found:?}");
+    }
+
     /// `LuauDeclarationFixCrashOnBadUnicode`: the parser compared names it did not have.
     #[test]
     fn bad_unicode_in_a_declaration_is_an_error() {
