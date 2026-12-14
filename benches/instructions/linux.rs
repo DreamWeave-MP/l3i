@@ -80,19 +80,75 @@ unsafe impl Userdata for Vec3d {
     const NAME: &'static str = "dream.bench.Vec3d";
 }
 
-/// Lowers `a + b` on `Vec3d`. `a - b` is left to the binder, to compare with.
+/// Four columns of four floats.
 #[cfg(feature = "jit")]
-struct Vec3dLowering;
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Mat4([[f32; 4]; 4]);
 
 #[cfg(feature = "jit")]
-mod vec3d_lowering {
+unsafe impl Userdata for Mat4 {
+    const NAME: &'static str = "dream.bench.Mat4";
+}
+
+#[cfg(feature = "jit")]
+impl Mat4 {
+    fn times(&self, right: &Mat4) -> Mat4 {
+        Mat4(right.0.map(|column| {
+            std::array::from_fn(|row| {
+                let part = |k: usize| self.0[k][row] * column[k];
+                part(0) + part(1) + part(2) + part(3)
+            })
+        }))
+    }
+}
+
+/// Lowers `a + b` on `Vec3d` and `a * b` on `Mat4`. `a - b` and `a % b`, the same product, are left
+/// to the binder, to compare with.
+#[cfg(feature = "jit")]
+struct CreatingHooks;
+
+#[cfg(feature = "jit")]
+mod creating_hooks {
     use l3i::ffi::LUA_TUSERDATA;
     use l3i::native_code::hooks::{MetamethodSite, NativeCodeHooks, NativeContext};
-    use l3i::native_code::ir::{FieldStore, HostMetamethod, IrBuilder, IrCmd, bytecode_type};
+    use l3i::native_code::ir::{FieldStore, HostMetamethod, IrBuilder, IrCmd, IrOp, bytecode_type};
 
-    use super::{Vec3d, Vec3dLowering};
+    use super::{CreatingHooks, Mat4, Vec3d};
 
-    impl NativeCodeHooks for Vec3dLowering {
+    fn objects(build: &mut IrBuilder<'_>, site: &MetamethodSite, tag: i32) -> [IrOp; 2] {
+        let exit = build.vm_exit(site.pcpos);
+        [site.lhs, site.rhs].map(|operand| {
+            build.load_and_check_tag(operand, LUA_TUSERDATA as u8, exit);
+            let object = build.inst(IrCmd::LOAD_POINTER, &[operand]);
+            let tag = build.const_int(tag);
+            build.inst(IrCmd::CHECK_USERDATA_TAG, &[object, tag, exit]);
+            object
+        })
+    }
+
+    fn product(context: &NativeContext<'_>, build: &mut IrBuilder<'_>, site: &MetamethodSite) -> bool {
+        let Some(tag) = context.tag_of::<Mat4>() else { return false };
+        let kind = build.const_tag(LUA_TUSERDATA as u8);
+        let [a, b] = objects(build, site, i32::from(tag));
+        let left = [0, 16, 32, 48].map(|offset| {
+            let at = build.const_int(offset);
+            build.inst(IrCmd::BUFFER_READF32X4, &[a, at, kind])
+        });
+        let columns = [(0, 0), (16, 16), (32, 32), (48, 48)].map(|(offset, field)| {
+            let parts = [(0, left[0]), (4, left[1]), (8, left[2]), (12, left[3])].map(|(lane, column)| {
+                let at = build.const_int(offset + lane);
+                let factor = build.inst(IrCmd::BUFFER_READF32, &[b, at, kind]);
+                let spread = build.inst(IrCmd::FLOAT_TO_VEC, &[factor]);
+                build.inst(IrCmd::MUL_VEC, &[column, spread])
+            });
+            let sum = parts.into_iter().reduce(|sum, part| build.inst(IrCmd::ADD_VEC, &[sum, part])).unwrap();
+            (field, FieldStore::F32x4(sum))
+        });
+        build.new_userdata::<Mat4>(context, site.pcpos, site.result_reg, &columns)
+    }
+
+    impl NativeCodeHooks for CreatingHooks {
         fn userdata_metamethod_type(
             &self,
             context: &NativeContext<'_>,
@@ -100,10 +156,12 @@ mod vec3d_lowering {
             rhs: u8,
             method: HostMetamethod,
         ) -> u8 {
-            match context.userdata_type_of::<Vec3d>() {
-                Some(own) if lhs == own && rhs == own && method == HostMetamethod::Add => own,
-                _ => bytecode_type::ANY,
-            }
+            let own = match method {
+                HostMetamethod::Add => context.userdata_type_of::<Vec3d>(),
+                HostMetamethod::Mul => context.userdata_type_of::<Mat4>(),
+                _ => None,
+            };
+            own.filter(|own| lhs == *own && rhs == *own).unwrap_or(bytecode_type::ANY)
         }
 
         fn userdata_metamethod(
@@ -112,20 +170,16 @@ mod vec3d_lowering {
             build: &mut IrBuilder<'_>,
             site: MetamethodSite,
         ) -> bool {
-            let own = context.userdata_type_of::<Vec3d>();
-            if own != Some(site.lhs_type) || own != Some(site.rhs_type) || site.method != HostMetamethod::Add {
+            let own = self.userdata_metamethod_type(context, site.lhs_type, site.rhs_type, site.method);
+            if own == bytecode_type::ANY {
                 return false;
+            }
+            if site.method == HostMetamethod::Mul {
+                return product(context, build, &site);
             }
             let Some(tag) = context.tag_of::<Vec3d>() else { return false };
             let kind = build.const_tag(LUA_TUSERDATA as u8);
-            let exit = build.vm_exit(site.pcpos);
-            let [a, b] = [site.lhs, site.rhs].map(|operand| {
-                build.load_and_check_tag(operand, LUA_TUSERDATA as u8, exit);
-                let object = build.inst(IrCmd::LOAD_POINTER, &[operand]);
-                let tag = build.const_int(i32::from(tag));
-                build.inst(IrCmd::CHECK_USERDATA_TAG, &[object, tag, exit]);
-                object
-            });
+            let [a, b] = objects(build, &site, i32::from(tag));
             let sums = [(0, 0), (8, 8), (16, 16)].map(|(offset, field)| {
                 let at = build.const_int(offset);
                 let left = build.inst(IrCmd::BUFFER_READF64, &[a, at, kind]);
@@ -157,7 +211,13 @@ impl Extension for PlannedExtension {
             vec3d.tag(TagPolicy::Required);
             vec3d.metamethod("__add", |a: &Vec3d, b: &Vec3d| Owned(Vec3d(std::array::from_fn(|i| a.0[i] + b.0[i]))));
             vec3d.metamethod("__sub", |a: &Vec3d, b: &Vec3d| Owned(Vec3d(std::array::from_fn(|i| a.0[i] - b.0[i]))));
-            d.native_hooks(Vec3dLowering);
+            let mut mat4 = d.userdata::<Mat4>("dream.bench.Mat4");
+            mat4.tag(TagPolicy::Required);
+            mat4.metamethod("__mul", |a: &Mat4, b: &Mat4| Owned(a.times(b)));
+            mat4.metamethod("__mod", |a: &Mat4, b: &Mat4| Owned(a.times(b)));
+            d.native_hooks(CreatingHooks);
+            let mat4 = |x: f64| Owned(Mat4([[x as f32, 0.5, 0.25, 0.0]; 4]));
+            d.module("@dream/bench").function("mat4", mat4).untyped();
             d.module("@dream/bench").function("vec3d", |x: f64, y: f64, z: f64| Owned(Vec3d([x, y, z]))).untyped();
         }
         d.sequence::<Nums>("dream.bench.Nums").tag(TagPolicy::Preferred).item_type("number");
@@ -445,6 +505,10 @@ const NATIVE: &[(&str, &str)] = &[
     ("vec3d: lowered a + b", "s = near + far"),
     ("vec3d: binder a - b - a - b", "s = near - far - near - far"),
     ("vec3d: lowered a + b + a + b", "s = near + far + near + far"),
+    ("mat4: binder product", "s = turn % move"),
+    ("mat4: lowered product", "s = turn * move"),
+    ("mat4: binder product of three", "s = turn % move % turn"),
+    ("mat4: lowered product of three", "s = turn * move * turn"),
 ];
 
 /// Packed rotations and colors in natively compiled code: the lowered receivers against the
@@ -496,7 +560,7 @@ fn native(counters: &[Option<Counter>], rounds: usize, only: Option<&str>) {
                     &format!(
                         "--!native\nlocal Q: dream_quat_Math = quat.math()\nlocal C: dream_raster_Math = raster.math()\n\
                          local r = quat.axisAngle(vector.create(0, 0, 1), 0.3)\nlocal p = vector.create(1, 2, 3)\nlocal sink\n\
-                         local planned = bench.new(7)\n{VERTICES}local bytes = buffer.create(64)\nlocal tint = raster.rgb8(1, 2, 3)\nlocal near: dream_bench_Vec3d, far: dream_bench_Vec3d = bench.vec3d(1, 2, 3), bench.vec3d(4, 5, 6)\nlocal Object = table.freeze({{ __index = table.freeze({{ get = function(self) return self.value end }}) }})\n\
+                         local planned = bench.new(7)\n{VERTICES}local bytes = buffer.create(64)\nlocal tint = raster.rgb8(1, 2, 3)\nlocal turn: dream_bench_Mat4, move: dream_bench_Mat4 = bench.mat4(0.1), bench.mat4(0.2)\nlocal near: dream_bench_Vec3d, far: dream_bench_Vec3d = bench.vec3d(1, 2, 3), bench.vec3d(4, 5, 6)\nlocal Object = table.freeze({{ __index = table.freeze({{ get = function(self) return self.value end }}) }})\n\
                          local object = setmetatable({{ value = 7 }}, Object)\n\
                          return function() local s, t, u, v = 0, 0, 0, 0 local acc = r for i = 1, {CALLS} do local x = 0.1 + (i % 64) * 0.01 {body} end sink = {{ s, t, u, v, acc }} return 0 end"
                     ),
