@@ -48,7 +48,7 @@ crate and compiled with clang, so a build of l3i compiles that C too (l3i needs 
 - The transport clock is the plan's: `update()` reads a monotonic clock started with the bridge, or the clock the host gave `RuntimePlanBuilder::network_clock`, so a script cannot spoof time and a simulation can drive it.
 - The server private key never reaches Luau. A host may still hand scripts a `udp::Server` handle, or Luau may create one with `udp.server{}`; both `udp.server{}` and `udp.client{}` require the `network.transport` capability (`udp::TRANSPORT_CAPABILITY`). A Luau-created server keeps its generated key in native userdata and mints client tokens with `server:connectToken(clientId, expiresInSeconds?, timeoutSeconds?)`.
 - A connect token admits one session and one connection attempt: once a session is established with it, the server refuses it again, from any address, even after the session ends. Mint a fresh token for every attempt. A refused token is never answered, so the client reports `connectFailed` with the reason `"timeout"`. A Luau-created server's key is generated with it and never outlives it, so it accepts a token in the second it started: dream-net's restart floor, which guards servers whose key survives a restart, is set to its one-second minimum there. A host-created server keeps whatever floor the host built it with.
-- The protocol is NETCODE 1.03 (dream-net 2.1): peers on dream-net 2.0 or 1.x speak NETCODE 1.02 and never connect to it. Upgrade servers and clients together.
+- The protocol is NETCODE 1.03 (dream-net 2.1 and later): peers on dream-net 2.0 or 1.x speak NETCODE 1.02 and never connect to it. Upgrade servers and clients together.
 - Nothing calls into Luau from inside dream-net; the host drives one network phase per frame.
 
 ### The module
@@ -57,7 +57,7 @@ crate and compiled with clang, so a build of l3i compiles that C too (l3i needs 
 |---|---|
 | `schema(options)` | `(options: { version: number, maxMessagesPerPacket: number?, channels: { { [string]: any } }, events: { { [string]: any } } }) -> dream_udp_Schema` |
 | `client(options)` | `(options: { schema: dream_udp_Schema, bind: string? }) -> dream_udp_Client`, bound at install because it depends on the capability |
-| `server(options)` | `(options: { schema: dream_udp_Schema, address: string, protocolId: Bits64, maxClients: number? }) -> dream_udp_Server`, bound at install because it depends on the capability |
+| `server(options)` | `(options: { schema: dream_udp_Schema, address: string, bind: string?, protocolId: Bits64, maxClients: number? }) -> dream_udp_Server`, bound at install because it depends on the capability |
 | `CONNECT_TOKEN_BYTES`, `MAX_EVENT_PAYLOAD`, `MAX_CHANNELS` | Folded numbers: 2048, dream-net's payload limit, 64 |
 
 `udp.schema{}` is a strict option table. A channel is `{ name, delivery, capacity?, overflow?,
@@ -95,18 +95,24 @@ and forge that player's traffic, or connect in their place. Send each token only
 made for, over an encrypted and authenticated connection such as [`dream.tls`](#dream-tls). Never log,
 store or broadcast one. A token is for connecting at once: it lives 60 seconds unless
 `connectToken` is told otherwise, and 300 at most. Limit how often an account can ask for one too. The
-server remembers each token until it expires, and refuses new ones once 2048 are remembered.
+server remembers each token until it expires, and refuses new ones while it remembers 2048. Only a
+token whose attempt ran out without connecting makes room sooner.
 
 ```luau
 local bits64 = require("@dream/bits64")
 local server = udp.server{
     schema = schema,
-    address = "127.0.0.1:0", -- the bound and advertised address
+    address = "127.0.0.1:0", -- what clients connect to; 0 takes a free port
     protocolId = bits64.fromHex("0000000012345678"),
     maxClients = 4,
 }
 local token = server:connectToken(bits64.fromNumber(1)) -- buffer; expires after 60 seconds by default
 ```
+
+The server listens on `address` and nowhere else, so the one above is reachable from this machine
+alone. Set `bind` when clients come through an address the machine doesn't have, such as a
+router's or a cloud provider's public IP: `address` is then the public one and `bind` the
+machine's own. `bind = "0.0.0.0:7777"` listens on every interface. Both must be IPv4 or both IPv6.
 
 `dream_udp_Schema` is untagged: getters `version`, `fingerprint` (32 hex digits), `eventCount`,
 `channelCount`; methods `eventId(name)`, `channelId(name)` (`number?`), `eventName(id)`,
@@ -2903,10 +2909,10 @@ Measured from Luau on an i7-10870H, one thread:
 
 | `mlkem1024-p384` | Time |
 |---|---:|
-| `generateAgreementKey` | 81 µs |
-| `encapsulate` | 233 µs |
-| `decapsulate` | 311 µs |
-| `deriveKey` | 2.7 µs |
+| `generateAgreementKey` | 79 µs |
+| `encapsulate` | 236 µs |
+| `decapsulate` | 177 µs |
+| `deriveKey` | 2.6 µs |
 
 | One password | Time |
 |---|---:|

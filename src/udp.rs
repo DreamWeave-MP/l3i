@@ -641,7 +641,7 @@ impl Extension for UdpExtension {
             .doc("A transport client; needs the network.transport capability at call time.");
         d.module(MODULE)
             .installed("server")
-            .signature("(options: { schema: dream_udp_Schema, address: string, protocolId: Bits64, maxClients: number? }) -> dream_udp_Server")
+            .signature("(options: { schema: dream_udp_Schema, address: string, bind: string?, protocolId: Bits64, maxClients: number? }) -> dream_udp_Server")
             .doc("A transport server; needs network.transport. Its private key stays native; use connectToken() to mint client tokens.");
         d.optional_capability(TRANSPORT_CAPABILITY);
         d.memory_category("dream.udp");
@@ -680,8 +680,9 @@ impl Extension for UdpExtension {
             if !transport_allowed {
                 return Err(Error::denied("dream.udp.server", TRANSPORT_CAPABILITY));
             }
-            let (address, protocol_id, max_clients, schema) = Options::read(call, options, "udp.server", |o| {
+            let (address, bind, protocol_id, max_clients, schema) = Options::read(call, options, "udp.server", |o| {
                 let address: String = o.required("address")?;
+                let bind: Option<String> = o.optional("bind")?;
                 let protocol_id = o.required::<Bits64>("protocolId")?.0;
                 let max_clients = o.optional::<Exact<i64>>("maxClients")?.map_or(Ok(4_usize), |n| {
                     usize::try_from(n.0).map_err(|_| Error::runtime("udp.server.maxClients: out of range"))
@@ -696,13 +697,17 @@ impl Extension for UdpExtension {
                         .map(|s| s.0.clone())
                         .map_err(|_| Error::runtime("udp.server.schema: expected a dream.udp.Schema"))
                 })?;
-                Ok((address, protocol_id, max_clients, schema))
+                Ok((address, bind, protocol_id, max_clients, schema))
             })?;
             let address = address.parse().map_err(|e| Error::runtime(format!("udp.server.address: {e}")))?;
+            let bind_address = bind
+                .map(|bind| bind.parse().map_err(|e| Error::runtime(format!("udp.server.bind: {e}"))))
+                .transpose()?;
             let place = sockets.place(call, "dream.udp.server")?;
             let key = dream_net::generate_key();
             let config = ServerConfig {
                 public_address: address,
+                bind_address,
                 protocol_id,
                 max_clients,
                 transport: TransportConfig::default(),

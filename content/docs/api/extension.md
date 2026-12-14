@@ -633,7 +633,7 @@ key never reaches Luau; nothing calls into Luau from inside dream-net.
 |---|---|
 | `EXTENSION_ID: &str` | `dream.udp` |
 | `MODULE: &str` | `@dream/udp` |
-| `TRANSPORT_CAPABILITY: &str` | `network.transport`: lets scripts create transport objects with `udp.client` |
+| `TRANSPORT_CAPABILITY: &str` | `network.transport`: lets scripts create transport objects with `udp.client` and `udp.server` |
 
 {{ api_signature(value="type Clock = Rc<dyn Fn() -> f64>") }}
 
@@ -648,7 +648,8 @@ The extension, added by the planner. `fn new() -> Self` (a monotonic clock start
 with_clock(clock: Clock) -> Self`, `Default`. The module declares `schema(options)` (a strict
 option table: `version`, `maxMessagesPerPacket?`, `channels`, `events`), the constants
 `CONNECT_TOKEN_BYTES`, `MAX_EVENT_PAYLOAD`, `MAX_CHANNELS`, and the installed `client{ schema,
-bind? }`, which raises `Error::Permission` unless the policy grants `network.transport`.
+bind? }` and `server{ schema, address, bind?, protocolId, maxClients? }`, which raise
+`Error::Permission` unless the policy grants `network.transport`.
 
 {{ api_signature(value="struct UdpSchema(pub Schema)") }}
 
@@ -657,8 +658,8 @@ methods `eventId(name)`, `channelId(name)`, `eventName(id)`, `channelName(id)`.
 
 {{ api_signature(value="struct Server") }}
 
-`dream.udp.Server`: a dream-net server as scripts see it. Created by the host in Rust, which
-keeps the private key. Scripts get `update()`, `pollInto(buffer)` returning `kind, peer, a, b,
+`dream.udp.Server`: a dream-net server as scripts see it. Created by the host in Rust or by
+`server{}`; either way the private key stays in Rust. Scripts get `update()`, `pollInto(buffer)` returning `kind, peer, a, b,
 c` with one payload copy and no allocation, `sendEvent(peer, eventId, bytes, offset?, length?)`,
 `flush()`, and the per-peer statistics methods.
 

@@ -280,3 +280,26 @@ fn a_runtime_opens_only_so_many_transports_and_close_gives_the_place_back() {
         )
         .unwrap();
 }
+
+/// `bind` is where the server listens and `address` what its tokens name.
+#[test]
+fn a_server_binds_its_address_or_the_one_it_is_told() {
+    let runtime = Runtime::from_plan(&plan(true)).unwrap();
+    runtime.initialize(SCHEMA).unwrap();
+    runtime
+        .exec(
+            r"
+            local function server(address, bind)
+                return udp.server{ schema = schema, address = address, bind = bind, protocolId = bits64.fromNumber(1) }
+            end
+            assert(server('127.0.0.1:0').address:match('^127%.0%.0%.1:%d+$'))
+            assert(server('192.0.2.1:40000', '127.0.0.1:0').address == '192.0.2.1:40000')
+            -- An address this machine does not have, another family, and no address at all.
+            assert(not pcall(server, '192.0.2.1:40000'))
+            assert(not pcall(server, '127.0.0.1:0', '[::1]:0'))
+            local ok, err = pcall(server, '127.0.0.1:0', 'here')
+            assert(not ok and tostring(err):find('udp.server.bind', 1, true), err)
+            ",
+        )
+        .unwrap();
+}
