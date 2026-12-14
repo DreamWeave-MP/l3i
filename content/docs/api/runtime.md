@@ -32,12 +32,10 @@ initialization category 0, no atom catalogue, no buffer cage, no native code.
 | `fn initialization_category(self, category: MemoryCategory) -> Self` | The category charged while sandboxes and templates are set up. Default 0 |
 | `fn atom_catalogue(self, catalogue: AtomCatalogue) -> Self` | This VM's [atom catalogue](@/docs/api/direct.md), installed before the standard libraries open |
 | `fn buffer_cage(self, cage: impl BufferCage) -> Self` | Routes every `buffer` allocation through `cage` (`lua_setmemorycage`), installed before any buffer exists |
-| `fn coroutine_finalizers(self, enabled: bool) -> Self` | Luau's coroutine finalizers: `coroutine.finally` for scripts, `Thread::add_finalizer` and `Thread::finalizer_function` for the host. Off by default. Luau's flag is process-wide, so the first runtime built decides: asking after a runtime was built without them fails `build`, and once one runtime has them every later one does. `flags::coroutine_finalizers()` reports the decision |
 | `fn native_code(self, options: NativeCodeOptions) -> Self` | Feature `jit`: enables native code generation with `options`. Off by default |
 | `fn build(self) -> Result<Runtime>` | Creates the VM in the C++ binder's order: flag policy, `lua_newstate` with the counting allocator, pointer key, buffer cage, per-VM state and callbacks, native code, atom catalogue, standard libraries, the value-layout self test, l3i's packed kinds |
 
-Errors from `build`: the flag policy names a flag this Luau build lacks (`Error::Logic`),
-coroutine finalizers are asked for after a runtime was built without them (`Error::Logic`), the
+Errors from `build`: the flag policy names a flag this Luau build lacks (`Error::Logic`), the
 state cannot be allocated (`Error::Runtime`), the atom catalogue does not resolve, or the value
 layout mirror disagrees with the API.
 
@@ -579,17 +577,12 @@ l3i's flag policy: the flags in the Ast, Bytecode, Compiler and VM components, w
 linked, including `LuauExperimentalIfLocalSyntax` and the two that gate APIs the binder exposes
 (`LuauGcTraceUdata`, `LuauBufferCage`); the CodeGen flags, applied only with the `jit`
 feature; and the Analysis flags, applied only with the `analysis` feature. Each name carries its reason in the source. The X64 and A64 flags exist only on their
-own architecture, and `LuauCoroutineFinally` is raised separately by the builder.
+own architecture.
 
 {{ api_signature(value="fn initialize() -> Result<()>") }}
 
 Freezes the policy. Idempotent and thread-safe. A flag name the linked Luau lacks is
-`Error::Logic` (`Luau 0.748 has no fast flag named ...`) rather than a silent no-op.
-
-{{ api_signature(value="fn coroutine_finalizers() -> bool") }}
-
-Whether this process runs with coroutine finalizers, which the first runtime built decides
-(`RuntimeBuilder::coroutine_finalizers`). False until a runtime exists.
+`Error::Logic` (`Luau 0.750 has no fast flag named ...`) rather than a silent no-op.
 
 {{ api_signature(value="fn luau_assertions() -> bool") }}
 

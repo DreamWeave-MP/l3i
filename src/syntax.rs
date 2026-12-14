@@ -165,7 +165,7 @@ pub const TYPES: &[(&str, &str)] = &[
     ("dream_luau_TypeList", "{ types: { dream_luau_Type }, tailType: dream_luau_TypePack? }"),
     (
         "dream_luau_Attr",
-        "{ kind: \"Attr\", line: number, column: number, endLine: number, endColumn: number, type: \"checked\" | \"native\" | \"deprecated\" | \"debugnoinline\" | \"unknown\", name: string?, args: { dream_luau_Expr } }",
+        "{ kind: \"Attr\", line: number, column: number, endLine: number, endColumn: number, type: \"checked\" | \"native\" | \"deprecated\" | \"noinline\" | \"unknown\", name: string?, args: { dream_luau_Expr } }",
     ),
     (
         "dream_luau_GenericType",
