@@ -8,4 +8,4 @@ manifest_version = 1
 members = []
 
 [dev-dependencies]
-"org.dreamweave.mod-template" = "0.4"
+"org.dreamweave.mod-template" = "0.4.4"
