@@ -116,6 +116,7 @@ Each row is a page of the guide.
 | `dream.bits64` | `@dream/bits64` | In every plan: opaque 64-bit values (digests, client and protocol ids) to and from exact numbers, halves, hex and buffer bytes. |
 | `dream.bytes` (`bytes`) | `@dream/bytes` | For parsing foreign file formats in script: searching, C strings, varints, big-endian and half-float reads lowered natively, plus codecs, digests and text codepages behind `bytes-codecs`, `bytes-digests`, `bytes-text`. |
 | `dream.compute` (`compute`) | `@dream/compute` | Typed f32 matrix computations compiled once and run on precompiled native kernels, with no runtime code generation. |
+| `dream.crypto` (`crypto`) | `@dream/crypto` | Authenticated encryption, signatures (post-quantum ML-DSA among them) and key derivation, with keys as handles: `seal` makes its own nonce, and a failed `open` or `verify` never says why ([dream.crypto](https://DreamWeave-MP.github.io/l3i/docs/builtin-extensions/#dream-crypto)). |
 | `dream.data` (`data`) | `@dream/data` | The generic bulk-data plane: typed spans of buffers reduced, compared into selections, gathered, scattered, filled, combined, stably argsorted and partitioned natively with no per-element callbacks; reductions also lower to native loops under `jit`, and the dialect's recognized pipelines over buffer slices use it automatically ([dream.data](https://DreamWeave-MP.github.io/l3i/docs/builtin-extensions/#dream-data)). |
 | `dream.intern` (`intern`) | `@dream/intern` | Textual identity as dense numbers: pools that intern strings or buffer spans exactly, ASCII case-insensitively, or by their normal form under byte rules (case, replaced bytes, collapsed runs, trimmed ends), folding inside the hash, with no Luau string made for a duplicate. |
 | `dream.intl` (`intl`) | `@dream/intl` | BCP 47 locale identity, CLDR cardinal and ordinal plural categories that see visible fraction digits, and locale-aware decimal formatting (digits, separators, grouping, half-even fraction digits), from ICU4X and its compiled CLDR data; no catalog, no current locale. |
@@ -141,6 +142,7 @@ Each row is a page of the guide.
 | `bytes-text` | Every WHATWG text encoding | `encoding_rs` |
 | `bytes-regex` | Regular expressions over bytes, many ranges in one call | `regex` |
 | `compute` | The `@dream/compute` extension | none |
+| `crypto` | The `@dream/crypto` extension (turns on `bytes-crypto`) | `aws-lc-rs`, `zeroize` |
 | `data` | The `@dream/data` extension | none |
 | `intern` | The `@dream/intern` extension | none |
 | `intl` | The `@dream/intl` extension | ICU4X (`icu_locale_core`, `icu_plurals`, `icu_decimal`, Unicode-3.0), `fixed_decimal`, `writeable` |
@@ -157,7 +159,7 @@ Each row is a page of the guide.
 The default feature set is empty. The game transport is not a feature: `dream-net` is a
 dependency, and it compiles Más Bandwidth's C netcode and reliable with clang.
 Everything optional is Rust, except the C and assembly compiled with clang for BLAKE3's
-kernels (`bytes-digests`), AWS-LC (`tls`, `bytes-crypto`) and libopus (`audio`).
+kernels (`bytes-digests`), AWS-LC (`tls`, `bytes-crypto`, `crypto`) and libopus (`audio`).
 
 ## The rules
 

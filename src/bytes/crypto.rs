@@ -82,8 +82,9 @@ pub fn verify(data: &[u8], key: &[u8], name: &str, tag: &[u8]) -> Result<bool> {
 }
 
 /// The DER bytes of `key`: as given, or the base64 body of a PEM block labelled one of `labels`.
-/// `what` names the caller and `kind` the key it wants in errors, which never quote the key.
-fn private_key_der(key: &[u8], what: &str, kind: &str, labels: &[&str]) -> Result<Zeroizing<Vec<u8>>> {
+/// `what` names the caller and `kind` the key it wants ("an unencrypted RSA private key") in
+/// errors, which never quote the key.
+pub(crate) fn key_der(key: &[u8], what: &str, kind: &str, labels: &[&str]) -> Result<Zeroizing<Vec<u8>>> {
     let trimmed = key.trim_ascii_start();
     if !trimmed.starts_with(b"-----BEGIN ") {
         return Ok(Zeroizing::new(key.to_vec()));
@@ -97,7 +98,7 @@ fn private_key_der(key: &[u8], what: &str, kind: &str, labels: &[&str]) -> Resul
     let found = &text["-----BEGIN ".len().."-----BEGIN ".len() + label_end];
     let Some(label) = labels.iter().copied().find(|label| *label == found) else {
         return Err(Error::runtime(format!(
-            "{what}: a PEM '{found}' block is not an unencrypted {kind} private key; expected {}",
+            "{what}: a PEM '{found}' block is not {kind}; expected {}",
             labels.join(" or ")
         )));
     };
@@ -127,7 +128,7 @@ pub fn sign_rsa(data: &[u8], key: &[u8], name: &str) -> Result<Vec<u8>> {
         "sha512" => &signature::RSA_PKCS1_SHA512,
         other => return Err(Error::runtime(format!("bytes.rsaSign: '{other}' is not one of sha256, sha384, sha512"))),
     };
-    let der = private_key_der(key, "bytes.rsaSign", "RSA", &["PRIVATE KEY", "RSA PRIVATE KEY"])?;
+    let der = key_der(key, "bytes.rsaSign", "an unencrypted RSA private key", &["PRIVATE KEY", "RSA PRIVATE KEY"])?;
     let pair = RsaKeyPair::from_pkcs8(&der).or_else(|_| RsaKeyPair::from_der(&der)).map_err(|rejected| {
         Error::runtime(format!(
             "bytes.rsaSign: the key is not an RSA private key of 2048 to 8192 bits as PKCS#8 or PKCS#1 ({rejected})"
@@ -155,7 +156,7 @@ pub fn sign_ecdsa(data: &[u8], key: &[u8], name: &str) -> Result<Vec<u8>> {
         "sha384" => (&signature::ECDSA_P384_SHA384_FIXED_SIGNING, "P-384"),
         other => return Err(Error::runtime(format!("{WHAT}: '{other}' is not one of sha256, sha384"))),
     };
-    let der = private_key_der(key, WHAT, "EC", &["PRIVATE KEY", "EC PRIVATE KEY"])?;
+    let der = key_der(key, WHAT, "an unencrypted EC private key", &["PRIVATE KEY", "EC PRIVATE KEY"])?;
     // Reads PKCS#8, then SEC1, and checks the curve either way.
     let pair = EcdsaKeyPair::from_private_key_der(algorithm, &der).map_err(|rejected| {
         Error::runtime(format!("{WHAT}: the key is not a {curve} private key as PKCS#8 or SEC1 ({rejected})"))

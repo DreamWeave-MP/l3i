@@ -102,6 +102,8 @@ mod carrier_equivalence;
 mod comprehension;
 #[cfg(feature = "compute")]
 mod compute;
+#[cfg(feature = "crypto")]
+mod crypto;
 #[cfg(feature = "data")]
 mod data;
 mod debug;
