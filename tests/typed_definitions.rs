@@ -172,7 +172,6 @@ const AUDIO_SCRIPT: (&str, &str) = (
      print(format, name, rate, channels, frames, position, read, data, count, kind)\n",
 );
 
-#[cfg(feature = "intern")]
 #[cfg(feature = "compute")]
 const COMPUTE_SCRIPT: (&str, &str) = (
     "compute_script",
@@ -195,6 +194,7 @@ const COMPUTE_SCRIPT: (&str, &str) = (
      return { bytes, used }\n",
 );
 
+#[cfg(feature = "intern")]
 const INTERN_SCRIPT: (&str, &str) = (
     "intern_script",
     "--!strict\n\

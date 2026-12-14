@@ -104,6 +104,7 @@ pub struct ScriptExpression {
 pub struct ScriptProgram {
     program: Program,
     budget: Arc<Budget>,
+    /// The host's workers, if it lent any and this program has work to share among them.
     executor: Option<Arc<dyn Executor>>,
     /// Each input's shape and its bytes, which every `runInto` would otherwise work out again.
     slots: Box<[(Shape, usize)]>,
@@ -152,7 +153,8 @@ impl ScriptExpression {
         let program = retrying(call, || self.domain.denials(), || self.expression.compile_with(numeric))?;
         let sized = |shape: &Shape| Ok((*shape, shape.elements()? * 4));
         let slots = program.signature().iter().map(sized).collect::<Result<_>>()?;
-        Ok(Owned(ScriptProgram { program, budget: self.budget.clone(), executor: self.executor.clone(), slots }))
+        let executor = self.executor.clone().filter(|_| program.shares());
+        Ok(Owned(ScriptProgram { program, budget: self.budget.clone(), executor, slots }))
     }
 }
 impl ScriptProgram {
@@ -164,7 +166,7 @@ impl ScriptProgram {
     pub fn budget(&self) -> &Arc<Budget> {
         &self.budget
     }
-    /// Into `out`, on the host's workers if it lent any.
+    /// Into `out`, on the host's workers if it lent any and they help.
     fn run_into(&self, inputs: &[View<'_>], out: &mut [u8]) -> Result<()> {
         match &self.executor {
             Some(executor) => self.program.run_into_parallel(inputs, out, &self.budget, executor.as_ref()),
@@ -486,7 +488,9 @@ fn describe_program(d: &mut ExtensionDescriptor) {
              rest: VarArgs<BufferView<'_>>| {
                 let given = [first.as_ref(), second.as_ref(), third.as_ref()];
                 collecting(call, &p.budget, || {
-                    let ran = if rest.values.is_empty() { run_buffers_at_once(p, &mut out, given) } else { None };
+                    // What a program keeps runs on this thread, so one with work for workers goes to them.
+                    let alone = rest.values.is_empty() && p.executor.is_none();
+                    let ran = if alone { run_buffers_at_once(p, &mut out, given) } else { None };
                     ran.unwrap_or_else(|| run_buffers_into(p, &mut out, given, &rest.values))
                 })
             },
