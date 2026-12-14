@@ -1655,7 +1655,7 @@ raises at once, since collecting cannot help. `compute.used()` and `compute.limi
 stages, with the same result to the bit and no threads of the engine's own. An executor that skips a
 task gets an error, and is the one case where `runInto` can raise with its output partly written.
 
-Scratch, temporaries and results all count. Memory returns when its tensor is collected or its
+A program's scratch, temporaries and results all count; the scratch of `compute.rfft` does not. Memory returns when its tensor is collected or its
 runtime closes.
 
 ### What it costs
