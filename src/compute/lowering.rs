@@ -1,4 +1,4 @@
-//! Lower a validated program into existing JSL/Luau and Jess shader frontends.
+//! Lowers a validated program to Luau source and to shader source.
 //! These strings are compiler artifacts, not a new user-authored expression language.
 use crate::Result;
 use crate::compute::{Instruction, Map, Pair, Program, Reduce, Shape, error};
@@ -659,7 +659,7 @@ impl Program {
             writeln!(s, "local g{slot}=device:buffer({bytes},'storage')").unwrap();
         }
         writeln!(s, "local output=device:buffer({bytes},'storage')\nlocal pass=pipeline:bind('pass',{{").unwrap();
-        // Jess pass binding order follows sorted declaration keys, not source insertion order:
+        // The shader frontend binds a pass in the order of its sorted keys, not source order:
         // 'out' precedes 's0', 's1', ... . Construct keys in the same lexical order.
         writeln!(s, "[0]=output,").unwrap();
         let mut slots: Vec<usize> = (0..self.slots.len()).collect();
