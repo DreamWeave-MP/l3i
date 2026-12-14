@@ -306,9 +306,15 @@ fn native(counters: &[Option<Counter>], rounds: usize, only: Option<&str>) {
     let policy = RuntimePolicy::new()
         .compat_global("@dream/quat", "quat")
         .compat_global("@dream/raster", "raster")
+        .compat_global("@dream/bench", "bench")
         .native_code(NativeCodePolicy { mode: NativeCodeMode::Eager, ..NativeCodePolicy::default() });
-    let plan =
-        RuntimePlan::builder().policy(policy).extension(QuatExtension).extension(RasterExtension).finalize().unwrap();
+    let plan = RuntimePlan::builder()
+        .policy(policy)
+        .extension(QuatExtension)
+        .extension(RasterExtension)
+        .extension(PlannedExtension)
+        .finalize()
+        .unwrap();
     let runtime = Runtime::from_plan(&plan).unwrap();
     if !runtime.native_code().is_some_and(l3i::native_code::NativeCodeGen::is_available) {
         eprintln!("no Luau code generator on this platform; the native table is skipped");
@@ -342,6 +348,12 @@ fn native(counters: &[Option<Counter>], rounds: usize, only: Option<&str>) {
         ("color: binder raster.rgba8", "s = raster.rgba8(i % 256, 40, 40, 255)"),
         ("color: lowered C:rgba8", "s = C:rgba8(i % 256, 40, 40, 255)"),
         ("color: lowered C:rgba8 into a fresh local, C:red", "local c = C:rgba8(i % 256, 40, 40, 255) s = C:red(c)"),
+        // What no hook lowers: Luau's own native path to a userdata's direct handlers.
+        ("userdata: method () -> f64", "s = planned:get()"),
+        ("userdata: method (f64, f64) -> f64", "s = planned:addTwo(x, 1)"),
+        ("userdata: getter", "s = planned.value"),
+        ("userdata: direct field", "s = planned.field"),
+        ("table: method with a metatable __index", "s = object:get()"),
     ];
     let functions: Vec<(&str, Function)> = scenarios
         .iter()
@@ -354,6 +366,8 @@ fn native(counters: &[Option<Counter>], rounds: usize, only: Option<&str>) {
                     &format!(
                         "--!native\nlocal Q: dream_quat_Math = quat.math()\nlocal C: dream_raster_Math = raster.math()\n\
                          local r = quat.axisAngle(vector.create(0, 0, 1), 0.3)\nlocal p = vector.create(1, 2, 3)\nlocal sink\n\
+                         local planned = bench.new(7)\nlocal Object = table.freeze({{ __index = table.freeze({{ get = function(self) return self.value end }}) }})\n\
+                         local object = setmetatable({{ value = 7 }}, Object)\n\
                          return function() local s, t, u, v = 0, 0, 0, 0 local acc = r for i = 1, {CALLS} do local x = 0.1 + (i % 64) * 0.01 {body} end sink = {{ s, t, u, v, acc }} return 0 end"
                     ),
                 )
