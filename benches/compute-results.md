@@ -565,18 +565,36 @@ the two that did not compile were rewritten, and with a test that tells the one 
 source, none survives.
 ### What a spectrum costs
 
-A row of 1,024 samples and the magnitudes of its 513 bins (`compute-results/spectral-calls.txt`, the
-lowest of five pinned rounds on a quiet machine):
+A row of 1,024 samples and the magnitudes of its 513 bins (`compute-results/spectral-fast-calls.txt`, the
+lowest of five pinned rounds for each branch, at loads of 2.8 to 3.3):
 
-| Call | From Rust: cycles | instructions | allocations | From JSL, less the loop |
-|---|---:|---:|---:|---:|
-| `rfft`, 1,024 samples | 107,433 | 318,558 | 1 | 107,891 |
-| `magnitudes`, 513 bins | 1,569 | 3,497 | 0 | 1,789 |
+| Call | From Rust: cycles | instructions | allocations | From JSL, less the loop | Before: Rust | JSL |
+|---|---:|---:|---:|---:|---:|---:|
+| `rfft`, 1,024 samples | 8,650 | 24,511 | 1 | 8,811 | 107,345 | 107,593 |
+| `magnitudes`, 513 bins | 1,583 | 3,497 | 0 | 1,760 | 1,587 | 1,773 |
 
-The transform is a plain radix-2 FFT in f64, one butterfly at a time with its indices checked: 5,120
-butterflies at about 21 cycles each. Its twiddles are worked once a call, which is the one allocation.
-Nothing was done to make it fast: vectors, a real-input half-length transform, or twiddles kept between
-calls would each take a share. The clock was not recorded, so no time in seconds is given.
+The first transform was a plain radix-2 FFT in f64, one butterfly at a time, and this page said its cycles
+were the butterflies'. They were not: timed apart, more than half went to working the twiddles on every
+call, each a polynomial of 21 terms. What changed, every bit staying the same:
+
+- **The twiddles of rows up to 4,096 samples are a table**, 32 KiB, worked at compile time by the function
+  that works a longer row's when it runs. That alone took the call to about 50,000 cycles.
+- **Half the butterflies are left out.** The samples are real, so bin `half - j` of every transform on the way
+  is the conjugate of bin `j`. The sines and cosines reach their symmetries exactly, so in floating point
+  that is exact too: working both gives the same bits twice. A half-length complex transform, the usual way
+  to use real samples, rounds differently and would have changed them.
+- **No sample is put in bit-reversed order.** Each stage reads one set of values and writes another with its
+  transforms side by side, so one twiddle serves a run of lanes.
+- **Four lanes at a time**, in AVX2 by hand and as the compiler makes them elsewhere, with no fused operation
+  in either.
+
+`half_the_butterflies_give_the_textbook_s_bits` holds the old transform as its reference and compares every
+bit, the signs of zeros among them, for every length to 2^14, 18 rows of each, on each build; a hash taken
+from the old code holds three rows of 16,384. Both hold on ARM under QEMU, where no time was measured. The
+call still allocates its scratch once.
+
+Planted bugs for the faster transform (`compute-results/mutations-spectral-fast.txt`): all 54 were caught by
+an assertion. The record of the first one's follows.
 
 Planted bugs for spectra (`compute-results/mutations-spectral.txt`): of 32, 28 were caught by an
 assertion and three survived, the other being the control. Each survivor was a test missing (an output a
