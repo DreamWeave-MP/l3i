@@ -75,6 +75,9 @@ pub const LUAU_FLAGS: &[&str] = &[
     // encoding key, so a script cannot choose strings that all land in one bucket. Inert in a
     // runtime with pointer encoding off.
     "LuauSaltedInterningTable",
+    // Luau 0.750: a value that was a constant in one copy of inlined or unrolled code and a table in
+    // the next is the table there, where it stayed the constant.
+    "LuauCompileConstantRecordFix",
 ];
 
 /// The rest of the policy, defined in Luau's CodeGen component. CodeGen is compiled only
