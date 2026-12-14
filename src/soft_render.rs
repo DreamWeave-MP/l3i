@@ -40,7 +40,7 @@ use std::rc::Rc;
 use dream_soft_render::{SoftwareRenderer, TextureId};
 
 use crate::convert::{BufferView, BytesView, Exact, Vector3};
-use crate::direct::field::{DirectField, FieldValue};
+use crate::direct::field::{FieldRead, TypedField};
 use crate::error::{Error, Result};
 use crate::extension::{Extension, ExtensionDescriptor, TagPolicy};
 use crate::packed::Packed;
@@ -426,10 +426,8 @@ pub fn write_vertex(
 macro_rules! size_field {
     ($name:ident, $ty:ty, $get:expr) => {
         struct $name;
-        impl DirectField<$ty> for $name {
-            fn get(value: &$ty) -> FieldValue {
-                FieldValue::Number($get(value) as f64)
-            }
+        impl TypedField<$ty> for $name {
+            const READ: FieldRead<$ty> = FieldRead::Number(|value| $get(value) as f64);
         }
     };
 }

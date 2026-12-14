@@ -36,7 +36,7 @@ use dream_net::{
 
 use crate::bind::{Call, Return};
 use crate::convert::{Bits64, BufferView, BytesView, Exact, NewBuffer, Push};
-use crate::direct::field::{DirectField, FieldValue};
+use crate::direct::field::{DirectField, FieldRead, FieldValue, TypedField};
 use crate::error::{Error, Result};
 use crate::extension::{Extension, ExtensionDescriptor, InstallContext, TagPolicy};
 use crate::options::Options;
@@ -497,10 +497,9 @@ client_stat_field!(ReceivedKbpsField, received_kbps);
 client_stat_field!(AckedKbpsField, acked_kbps);
 
 struct ConnectedField;
-impl DirectField<UdpClient> for ConnectedField {
-    fn get(client: &UdpClient) -> FieldValue {
-        FieldValue::Boolean(client.inner.borrow().status() == ClientStatus::Connected)
-    }
+impl TypedField<UdpClient> for ConnectedField {
+    const READ: FieldRead<UdpClient> =
+        FieldRead::Boolean(|client| client.inner.borrow().status() == ClientStatus::Connected);
 }
 
 // ---------------------------------------------------------------------------------------------
