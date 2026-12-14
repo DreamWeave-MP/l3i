@@ -13,38 +13,38 @@ dependencies = []
 
 [[package]]
 id = "org.dreamweave.magick"
-version = "0.1.3"
-digest = "08ef69240ae2a041651d94b67240149357733070f327f3085b944f6c814ddb6f"
+version = "0.5.0"
+digest = "3693ab3e11661137ddf318d675a9f17648780f42ad093178cd83e4d32180fa35"
 source = "publisher"
 manifest = "https://dreamweave-mp.github.io/magick/dreamweave/projects/4aefcc8f-913f-48f5-8980-2326173a7288.json"
-artifact_sha256 = "bac4b460ebaaed78ff164c8f04866057bd01a235f857dc23d2a480dd7b22a358"
+artifact_sha256 = "a2e67acc0e3cca1e557bf628a0969b9575d898635cc76112abd48287832c5f7c"
 dependencies = []
 
 [[package]]
 id = "org.dreamweave.mod-template"
-version = "0.4.1"
-digest = "877655399c457f38789136d2e2654853431de86ca14e8f242ce311a9d664162f"
+version = "0.4.4"
+digest = "bc273ac853ed007e054c04c226ba9127231421cdf194f956fb1d0b13ced239a3"
 source = "publisher"
 manifest = "https://dreamweave-mp.github.io/DreamWeave-Mod-Template/dreamweave/projects/74143198-50bf-434b-938e-816699a5d0a4.json"
-artifact_sha256 = "6ccfa573ef36677928d8bef635a0fe85280152da240b6e32827142b525ccdfc3"
+artifact_sha256 = "09ceb8ba18c8d06a612b58c716f467a3dd8812777f1c4d65f24efae5fff7bf47"
 dependencies = ["org.dreamweave.magick", "org.dreamweave.site", "org.dreamweave.theme", "org.dreamweave.vfs"]
 
 [[package]]
 id = "org.dreamweave.site"
-version = "0.1.1"
-digest = "d2d4af2903e741bf046ead35361609644c4272c588668988327937a5cdd1d071"
+version = "0.1.2"
+digest = "b1fe01983c91e9e160c307f55daa138bf103f1e639184ec615b6c1d2a39b7ab6"
 source = "publisher"
 manifest = "https://dreamweave-mp.github.io/dreamweave-site/dreamweave/projects/0d00eb81-e2ac-4e51-a4ae-718241adc828.json"
-artifact_sha256 = "b922b403f8ed33384f861df12a52d7a8a4afdd4b1d6494ce0992bce97f5da412"
+artifact_sha256 = "3f9903c5336266e8ab578487c62af3f88ac93261c50ffe063eee85fcfbcddea9"
 dependencies = []
 
 [[package]]
 id = "org.dreamweave.theme"
-version = "0.2.0"
-digest = "764dae524a028a2734220399dc7cbc8e8593f86ba06b34ecc5fc576c5073480c"
+version = "0.2.1"
+digest = "6e49b9b075b262f7e33dadc4d2310f9e271ebb7015b5fc5db4b835c930f5a5d2"
 source = "publisher"
 manifest = "https://dreamweave-mp.github.io/dreamweave-theme/dreamweave/projects/817cd62f-bacb-4786-815c-fb47ab2fe80a.json"
-artifact_sha256 = "4de27968cf2245937cf40a1eadb7b0eccdfb2de9cb04d97757ccb921b06e7da4"
+artifact_sha256 = "393837a33e726e2183e4a704f1ccf99a0bc77f1fa5cea85b58e707686d0645da"
 dependencies = []
 
 [[package]]
