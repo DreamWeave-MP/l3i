@@ -35,7 +35,7 @@ several has the bits its expression's own program gives.
 `compileFast` (`Numeric::Fast`) may do two more things, and no others:
 
 1. **Fuse.** `a * b + c`, between elements or inside a matrix product, may round once, as
-   `fma(a, b, c)`. `a:mul(b):sub(constant(c))` may too, as `fma(a, b, -c)`. No other subtraction may.
+   `fma(a, b, c)`. `a:mul(b):sub(constant(c))` may too, as `fma(a, b, -c)`, for a constant or an operand that folds to one. No other subtraction may.
 2. **Reorder a long dot product.** An element of a matrix product whose inner dimension is at least
    64 may add its terms in another fixed order.
 
