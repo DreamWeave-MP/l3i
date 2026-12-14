@@ -222,6 +222,8 @@ everything". Every flag on it is there for a stated reason, in the source next t
   binder exposes; both are inert until a host installs the callback.
 - `LuauPromoteProto`, so functions the inliner rebuilt run as rebuilt. Every script call checks for
   one even with the inliner off: 3 more instructions, 0.8 to 0.9% on the filter benchmarks.
+  `LuauSkipDebugLocked` puts a breakpoint in the rebuilt version, so the next call stops at it. A
+  call that was already running the old version when it was replaced does not.
 - Under `jit`, `LuauCodegenUserdataDirect`, so native code reaches a userdata's direct handlers
   through the slot the interpreter caches: a method call takes 9 to 13% fewer instructions and a
   getter 26% fewer. `LuauCodegenMetatableCache` finds a table's method through a frozen

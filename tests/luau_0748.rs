@@ -1,8 +1,15 @@
 //! What moving to Luau 0.748 changed: calls inside functions compile to `CALLFB`, which counts
 //! the functions a call reaches and lets the inliner work, and 0.748's fixes.
 
+use std::cell::Cell;
+use std::rc::Rc;
+
 use l3i::Runtime;
+use l3i::debug::{DebugAction, DebugInfo, DebugScope, HookSet, RuntimeHooks};
 use l3i::source::{CompileOptions, LoadScope, compile, disassemble};
+use l3i::stack::Stack;
+use l3i::thread::Resume;
+use l3i::value::Function;
 
 const CALLS: &str = "local function add(a, b) return a + b end\nlocal function total(n)\n    local sum = 0\n    for i = 1, n do sum = add(sum, i) end\n    return sum\nend\nreturn total(...)";
 
@@ -83,6 +90,43 @@ fn an_inlined_comparison_keeps_both_answers() {
     };
     assert_eq!(answers(false), "less, not less");
     assert_eq!(answers(true), "ask, not ask");
+}
+
+struct Stops(Rc<Cell<i32>>);
+
+impl RuntimeHooks for Stops {
+    fn debug_break(&self, _: &Stack<'_>, info: &DebugInfo) -> DebugAction {
+        if self.0.replace(info.current_line) == 0 { DebugAction::Break } else { DebugAction::Continue }
+    }
+}
+
+/// `LuauSkipDebugLocked`: a breakpoint set through the enclosing function went into the code the
+/// inliner had replaced, and never stopped anything.
+#[test]
+fn a_breakpoint_lands_in_the_code_the_inliner_built() {
+    const SOURCE: &str = "local function inner(a)\n    local r = a + 1\n    return r\nend\nlocal function outer(a)\n    local r = inner(a)\n    local s = r * 2\n    return s\nend\nreturn function(n)\n    local s = 0\n    for i = 1, n do s = outer(i) end\n    return s\nend";
+    for inliner in [false, true] {
+        let runtime = Runtime::new().unwrap();
+        runtime.sandbox_luau().unwrap();
+        runtime.set_jit_inliner(inliner);
+        let stopped = Rc::new(Cell::new(0));
+        runtime.set_hooks(Stops(stopped.clone()), HookSet::DEBUGGER);
+        let thread = runtime.new_thread().unwrap();
+        let stack = runtime.stack();
+        let chunk = stack.load_source("=bp", SOURCE, &calls_options()).unwrap();
+        let body: Function = chunk.invoke(&stack, ()).unwrap();
+        assert_eq!(body.invoke::<f64, _>(&stack, (500.0,)).unwrap(), 1002.0);
+        let line = stack
+            .with_frame(|frame| {
+                let view = chunk.push_to(frame)?;
+                frame.set_breakpoint(view, 7, true)
+            })
+            .unwrap();
+        assert_eq!(line, 7);
+        let resumed = thread.start(&stack, &body, (1.0,)).unwrap();
+        assert!(matches!(resumed, Resume::Break), "inliner {inliner}");
+        assert_eq!(stopped.get(), 7);
+    }
 }
 
 /// `LuauCompileCapturedCallTarget`: the call went straight into `f`'s own register, which `f`

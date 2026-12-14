@@ -71,6 +71,10 @@ pub const LUAU_FLAGS: &[&str] = &[
     // the filter benchmarks. It is not raised by `set_jit_inliner`: the flag is process-wide, and
     // other threads may be running VMs that read it.
     "LuauPromoteProto",
+    // Luau 0.748: a breakpoint lands in the code the inliner built, so the next call stops at it,
+    // where it used to go into the code that had been replaced; and the inliner leaves a function
+    // that has one alone. A call already running the replaced code goes on without stopping.
+    "LuauSkipDebugLocked",
     // These two gate APIs the binder exposes (embedder GC integration with userdata marks and
     // weak references; the memory cage). Both are inert until a host installs the corresponding
     // callback.
