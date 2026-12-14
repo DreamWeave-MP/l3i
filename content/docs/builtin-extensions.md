@@ -699,7 +699,7 @@ the state intact, so a running digest can be read at any point.
 
 ### Randomness, HMAC and signatures (`bytes-crypto`)
 
-`random(count)` returns `count` bytes (at most 65536 a call) from the operating system's CSPRNG,
+`random(count)` returns `count` bytes (at most 65536 a call) from a CSPRNG the operating system seeds,
 for keys, nonces and WebSocket masks; `math.random` is none of those. `hmac(data, key, algorithm)`
 returns the raw HMAC of `data` under `key` with `sha1`, `sha256`, `sha384` or `sha512`, and
 `hmacVerify(data, key, algorithm, tag)` says whether `tag` is that HMAC, comparing in constant
@@ -722,16 +722,15 @@ local signature = bytes.rsaSign(header .. '.' .. claims, privateKeyPem, 'sha256'
 each fixed-width and big-endian, which is the form JSON Web Tokens put in a token: `sha256` signs
 under a P-256 key (ES256, 64 bytes) and `sha384` under a P-384 key (ES384, 96 bytes). The key is
 PKCS#8 (`BEGIN PRIVATE KEY`) or SEC1 (`BEGIN EC PRIVATE KEY`, the form OpenSSL writes and most
-API consoles hand out), as PEM text or DER bytes, and must carry its public point, as both forms
-do when a tool generates them. ECDSA is randomized: every call makes a different signature, and
-every one of them verifies, so compare signatures by verifying them, never by their bytes. A key
+API consoles hand out), as PEM text or DER bytes. ECDSA is randomized: every call makes a
+different signature, and every one of them verifies, so compare signatures by verifying them, never by their bytes. A key
 on the other curve, an RSA key, or anything else is refused the way `rsaSign` refuses one.
 
 ```lua
 local signature = bytes.ecdsaSign(header .. '.' .. claims, ecPrivateKeyPem, 'sha256')
 ```
 
-All of it is ring, the provider `tls` already builds. There are no ciphers, no key generation
+All of it is AWS-LC, the library `tls` already builds. There are no ciphers, no key generation
 and no key storage here, on purpose: a key arrives as bytes the caller already holds, and leaves
 with the call.
 
@@ -2639,13 +2638,24 @@ DNS-over-HTTPS and no public resolver is ever substituted.
 
 Feature `tls` (which turns on `tcp`); module `@dream/tls`, `l3i::tls::TlsExtension`, which
 requires `dream.tcp` in the plan. Verified TLS 1.3 and 1.2 sessions over `@dream/tcp`
-streams, client and server, driven by nonblocking calls; rustls 0.23 with the ring provider.
+streams, client and server, driven by nonblocking calls; rustls 0.23 with the aws-lc-rs provider.
 TLS authenticates and encrypts; HTTP and every other protocol stay in Luau.
 
-Key exchange is P-384 only, client and server, in TLS 1.3 and 1.2. X25519 and P-256 are left
-out since the December 2026 advisories on classical cryptanalysis, so a peer without P-384 cannot
-connect: a client sees `"tlsAlert"`, a server `"tlsIncompatible"`. ring has no post-quantum key
-exchange; moving to one is the next step.
+Key exchange is post-quantum wherever the peer allows it. Client and server offer three groups,
+most preferred first:
+
+| Group | Where |
+|---|---|
+| X25519 with ML-KEM-768 (`X25519MLKEM768`) | TLS 1.3; the hybrid browsers and common servers offer |
+| P-384 with ML-KEM-1024 (`SecP384r1MLKEM1024`) | TLS 1.3 |
+| P-384 | TLS 1.3 with a peer that has neither hybrid, and TLS 1.2, which has no hybrids |
+
+A hybrid stays secure while either of its halves does, so a recorded session is safe from a later
+quantum computer. Plain X25519 and P-256 are left out since the December 2026 advisories on
+classical cryptanalysis. A peer with none of the three cannot connect: a client sees `"tlsAlert"`,
+a server `"tlsIncompatible"`. A client sends its key share for the first group only, so a TLS 1.3
+server without it costs one more round trip. Certificates are still classical: no public authority
+issues post-quantum ones yet.
 
 ```luau
 local tls = require("@dream/tls")
@@ -2782,7 +2792,7 @@ script's. Treat the process's memory as holding the key. No message ever contain
 
 Client certificates (mutual TLS) are deferred: servers do not request them and clients do not
 offer them. Also not here: OCSP stapling, certificate pinning, session ticket configuration,
-key logging (deliberately), QUIC, and HTTP. Only the ring provider is built. The platform
+key logging (deliberately), QUIC, and HTTP. Only the aws-lc-rs provider is built. The platform
 verifier's behaviour has been exercised on Linux only.
 
 ### An HTTPS client and server in Luau

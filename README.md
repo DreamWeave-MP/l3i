@@ -136,7 +136,7 @@ Each row is a page of the guide.
 | `bytes` | The `@dream/bytes` extension | `memchr` |
 | `bytes-codecs` | DEFLATE, LZ4, zstd and LZMA/XZ | `miniz_oxide`, `lz4_flex`, `ruzstd`, `lzma-rs` |
 | `bytes-digests` | CRC-32 to BLAKE3, one-shot and incremental | `crc32fast`, `xxhash-rust`, RustCrypto, `blake3` |
-| `bytes-crypto` | Secure random bytes, HMAC with constant-time verification, RSA and ECDSA signing (RS256, ES256) | `ring` |
+| `bytes-crypto` | Secure random bytes, HMAC with constant-time verification, RSA and ECDSA signing (RS256, ES256) | `aws-lc-rs`, `zeroize` |
 | `bytes-text` | Every WHATWG text encoding | `encoding_rs` |
 | `bytes-regex` | Regular expressions over bytes, many ranges in one call | `regex` |
 | `data` | The `@dream/data` extension | none |
@@ -148,14 +148,14 @@ Each row is a page of the guide.
 | `process` | The `@dream/process` extension | none |
 | `tcp` | The `@dream/tcp` extension | `mio`, `socket2` |
 | `dns` | The `@dream/dns` extension | `idna` (ICU4X's normalizer, Unicode-3.0), `libc` on Unix |
-| `tls` | The `@dream/tls` extension (turns on `tcp`) | `rustls` with ring, `rustls-platform-verifier`, `zeroize`, `idna` |
+| `tls` | The `@dream/tls` extension (turns on `tcp`) | `rustls` with `aws-lc-rs`, `rustls-platform-verifier`, `zeroize`, `idna` |
 | `audio` | The `@dream/audio` extension | `nanomp3` (with `wide`), `lewton`; libopus from the `opus` submodule, built by cc with clang |
 | `soft-render` | The `dream.soft_render` extension | `dream-soft-render` |
 
 The default feature set is empty. The game transport is not a feature: `dream-net` is a
 dependency, and it compiles Más Bandwidth's C netcode and reliable with clang.
 Everything optional is Rust, except the C and assembly compiled with clang for BLAKE3's
-kernels (`bytes-digests`) and ring (`tls`, `bytes-crypto`), and libopus (`audio`).
+kernels (`bytes-digests`), AWS-LC (`tls`, `bytes-crypto`) and libopus (`audio`).
 
 ## The rules
 

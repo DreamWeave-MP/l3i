@@ -557,7 +557,7 @@ fn random_bytes_are_fresh_and_hmac_matches_the_rfc_vectors() {
 }
 
 /// OpenSSL's signatures of `header.payload` under `tests/fixtures/rsa`'s key: PKCS#1 v1.5 is
-/// deterministic, so ring's must be the same bytes.
+/// deterministic, so AWS-LC's must be the same bytes.
 #[cfg(feature = "bytes-crypto")]
 const RS256: &str = "682ccdcda9080b5eb3733fe1ebb4684f94926e441645e691843f549440bd14a7c0708458486a4fa47d75d5a15f9392bce626e6e6d7056dbf888c5004440209c903db38b095fa9c00c67a44c8ae05ea1a62dfac2ed8e86cc1d28597286d4fce29a940d0673235b3baf870da57c4a871d1ec387fd26078004858d1318d4de89e876bbde40f681f71e635e8bb33aedc864429392ab7e1ad71aa153c9bf480890de8e3c6f675b086dd7a7b7e93a557014377a748e54372981a7d9afebcd22acc15eea5e2d79f3175d2080a65250922624b99897b4200dbddc9b9e923ba3956db1692b46c37a1622b24d06c9220c107fd349e1751aff166dc7a127afb15b372be5bec";
 #[cfg(feature = "bytes-crypto")]
@@ -612,7 +612,7 @@ fn from_hex(hex: &str) -> Vec<u8> {
 #[cfg(feature = "bytes-crypto")]
 #[test]
 fn ecdsa_signatures_verify_for_every_form_of_the_key() {
-    use ring::signature::{ECDSA_P256_SHA256_FIXED, ECDSA_P384_SHA384_FIXED, UnparsedPublicKey};
+    use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, ECDSA_P384_SHA384_FIXED, UnparsedPublicKey};
     use std::fmt::Write as _;
 
     let sec1 = include_str!("fixtures/ecdsa/p256-sec1.pem");
