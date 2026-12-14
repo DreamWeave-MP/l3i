@@ -3009,7 +3009,7 @@ local mutations: { Mutation } = {
 	  old = "held.push((name.to_owned(), tensor.tensor.clone()));", new = "held.push((\"t\".to_owned(), tensor.tensor.clone()));" },
 	{ label = "checkpoint: save by script turns each shape", file = "script.rs", integration = true,
 	  old = "let (rows, cols) = tensor.shape().dims();\n        let size", new = "let (cols, rows) = tensor.shape().dims();\n        let size" },
-	{ label = "checkpoint: save by script makes a buffer of any size", file = "script.rs",
+	{ label = "checkpoint: save by script makes a buffer of any size", file = "script.rs", integration = true,
 	  old = "if size > LARGEST_BUFFER {", new = "if size == usize::MAX {" },
 	{ label = "checkpoint: save by script gives no hash", file = "script.rs", integration = true,
 	  old = "frame.push(checkpoint::hex(&hash).as_str())?;", new = "frame.push(checkpoint::hex(&[0; checkpoint::HASH_BYTES]).as_str())?;" },
