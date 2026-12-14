@@ -1,5 +1,6 @@
 //! `@dream/crypto` from Luau: sealing and opening a small message and a mebibyte with each cipher,
-//! and generating keys, signing and verifying with each signing algorithm.
+//! and generating keys, signing and verifying with each signing algorithm. Then one password, at
+//! the cheapest parameters allowed, the defaults, and the most work the default limits allow.
 
 #![allow(clippy::semicolon_if_nothing_returned, clippy::missing_panics_doc)]
 
@@ -76,4 +77,22 @@ fn configure() -> Criterion {
     Criterion::default().warm_up_time(Duration::from_secs(1)).measurement_time(Duration::from_secs(3))
 }
 
-criterion_group! { name = benches; config = configure(); targets = ciphers, signatures }
+fn passwords(c: &mut Criterion) {
+    let runtime = runtime();
+    let mut group = c.benchmark_group("crypto_password");
+    group.sample_size(10);
+    for (name, options) in [
+        ("least", "{ memoryKiB = 19456, passes = 2, lanes = 1 }"),
+        ("default", "{}"),
+        ("most", "{ memoryKiB = 262144, passes = 16 }"),
+    ] {
+        let function = runtime
+            .load_function(&format!("return function() return #crypto.hashPassword('hunter2', {options}) end"))
+            .unwrap();
+        let stack = runtime.stack();
+        group.bench_function(name, |b| b.iter(|| function.invoke::<f64, _>(&stack, ()).unwrap()));
+    }
+    group.finish();
+}
+
+criterion_group! { name = benches; config = configure(); targets = ciphers, signatures, passwords }
