@@ -129,7 +129,7 @@ What changed it:
 
 - **Debug wasm builds optimize the C++** (`build.rs`). That took the worst engine stack from 5462 KB
   to 653, and the worst shadow stack from 2191 KiB to 662. Assertions stay on.
-- **The surface emitter writes a rope** instead of recursing: two levels in place, and a hole for
+- **The surface emitter writes a rope** instead of recursing: four levels in place, and a hole for
   what is deeper. Nested comprehensions took 431 KiB of
   release shadow stack and take 207; slices took 411 and take 207. What is left is the frontend's
   own descent, at most 128 levels, and Luau compiling the result.
@@ -187,22 +187,33 @@ to within 0.1%, or 1% for the tooling column of nested comprehensions.
 
 | Source | Compile, main | Now | Change | Tooling, main | Now | Change |
 |---|---:|---:|---:|---:|---:|---:|
-| ordinary, no constructs | 3,366 | 3,366 | 0.0% | 3,366 | 3,366 | 0.0% |
-| one comprehension in it | 4,669 | 4,669 | 0.0% | 9,782 | 9,767 | -0.2% |
-| comprehensions nested 2 | 375 | 376 | +0.1% | 840 | 837 | -0.3% |
-| nested 32 | 1,384 | 1,250 | -9.6% | 3,750 | 3,533 | -5.8% |
-| nested 128 | 7,567 | 4,808 | -36.5% | 17,726 | 12,866 | -27.4% |
-| 400 side by side | 15,146 | 14,967 | -1.2% | 15,196 | 15,014 | -1.2% |
-| 400 slices side by side | 14,825 | 14,595 | -1.6% | 15,232 | 15,008 | -1.5% |
-| 200 of three levels | 24,609 | 24,147 | -1.9% | 24,876 | 24,397 | -1.9% |
-| 400 in one projection | 11,012 | 10,820 | -1.7% | 35,154 | 34,852 | -0.9% |
-| slices chained 32 | 9,851 | 9,777 | -0.8% | 10,111 | 10,147 | +0.4% |
-| slices chained 128 | 12,384 | 11,127 | -10.1% | 12,643 | 11,497 | -9.1% |
-| slice generators nested 3 | 14,581 | 14,417 | -1.1% | 5,933 | 5,845 | -1.5% |
-| patterns of 100 fields | 12,804 | 12,895 | +0.7% | 12,804 | 12,895 | +0.7% |
-| a slice, 60 filters, 30 generators | 16,767 | 16,609 | -0.9% | 16,996 | 16,805 | -1.1% |
-| a slice, 4,000 and 4,000 | 75,200 | 74,283 | -1.2% | 75,508 | 74,567 | -1.2% |
-| a comment in every gap | 6,299 | 6,282 | -0.3% | 6,622 | 6,601 | -0.3% |
+| ordinary, no constructs | 3,442 | 3,453 | +0.3% | 3,442 | 3,453 | +0.3% |
+| one comprehension in it | 4,745 | 4,755 | +0.2% | 9,936 | 9,948 | +0.1% |
+| comprehensions nested 2 | 380 | 382 | +0.4% | 848 | 851 | +0.3% |
+| nested 32 | 1,387 | 1,262 | -9.0% | 3,781 | 3,563 | -5.8% |
+| nested 128 | 7,579 | 4,864 | -35.8% | 17,805 | 13,008 | -26.9% |
+| many nests of 4 | 10,516 | 10,392 | -1.2% | 10,533 | 10,407 | -1.2% |
+| many nests of 5 | 13,254 | 13,077 | -1.3% | 13,259 | 13,090 | -1.3% |
+| many nests of 6 | 16,109 | 16,909 | +5.0% | 16,129 | 16,959 | +5.1% |
+| many nests of 8 | 21,904 | 22,437 | +2.4% | 21,937 | 22,498 | +2.6% |
+| 400 side by side | 15,253 | 15,075 | -1.2% | 15,302 | 15,124 | -1.2% |
+| 400 slices side by side | 14,835 | 14,714 | -0.8% | 15,243 | 15,126 | -0.8% |
+| 200 of three levels | 24,721 | 24,306 | -1.7% | 24,983 | 24,561 | -1.7% |
+| 400 in one projection | 11,060 | 10,883 | -1.6% | 35,481 | 35,175 | -0.9% |
+| slices chained 32 | 10,001 | 9,726 | -2.8% | 10,261 | 10,007 | -2.5% |
+| slices chained 128 | 12,424 | 11,101 | -10.7% | 12,684 | 11,382 | -10.3% |
+| slice generators nested 3 | 14,591 | 14,449 | -1.0% | 5,955 | 5,863 | -1.5% |
+| slice generators nested 5 | 17,856 | 17,656 | -1.1% | 7,910 | 7,785 | -1.6% |
+| patterns of 100 fields | 12,800 | 12,846 | +0.4% | 12,800 | 12,846 | +0.4% |
+| 300 defaults | 11,290 | 11,360 | +0.6% | 9,981 | 10,018 | +0.4% |
+| 300 defaults as arguments | 19,521 | 19,622 | +0.5% | 16,894 | 16,937 | +0.3% |
+| a slice, 60 filters, 30 generators | 16,561 | 16,608 | +0.3% | 16,761 | 16,810 | +0.3% |
+| a slice, 4,000 and 4,000 | 75,015 | 74,463 | -0.7% | 75,329 | 74,791 | -0.7% |
+| a comment in every gap | 6,338 | 6,323 | -0.2% | 6,651 | 6,637 | -0.2% |
+
+Splicing costs about 5% where little is nested past the four levels written in place. It also holds
+the jobs and the text at once: the most memory a lowering holds is main's up to five levels, 13 to
+30% more from there on, and at most 2.9 MB in these.
 
 A pattern pays for one test each time text is appended. Whether a slice dispatches is asked once for
 its pipeline: asked at each generator, 4,000 and 4,000 clauses took 158,403.
@@ -241,8 +252,24 @@ four deep or more have one. The most it can cost is where the outermost loop rej
 | table | 1.25 ms | 1.69 ms | 1.32 ms |
 | buffer | 2.80 ms | 3.58 ms | 3.30 ms |
 
-Those isolate the loop in one build. Between whole builds, over 20 pairs natively and 16 on wasm,
-that buffer case is 9% slower than main on both, and the table case 4% and 6%, with a spread about
-as wide. Programs of 1 to 6 levels that do work inside, over tables and buffers, long outside or
-long inside, and through `any`, `all` and `first`, stay within 4% of main either way, which is
-within the spread of their pairs.
+Those isolate the loop in one build. Between whole builds, interpreted, over 20 pairs natively and 16
+on wasm, that buffer case is 12% slower than main and 9% on wasm, and the table case 6% on both.
+Programs of 1 to 6 levels that do work inside, over tables and buffers, long outside or long inside,
+and through `any`, `all` and `first`, stay within 4% of main either way, which is within the spread
+of their pairs.
+
+As native code a buffer pays more. The element of a shared loop comes from a table or from the
+buffer, so it is no longer known to be a number, and what is computed from it checks. Medians of 20
+pairs, with their quartiles; tables of the same shapes stay within 4%:
+
+| Slices of a buffer, native | Main | Now | Change | Quartiles |
+|---|---:|---:|---:|---:|
+| 3 deep, long inside | 0.353 ms | 0.351 ms | -0.2% | -5.0 to +2.3 |
+| 4 deep, long outside | 1.329 ms | 1.391 ms | +6.1% | +2.0 to +7.5 |
+| 4 deep, long inside | 0.433 ms | 0.518 ms | +19.5% | +15.4 to +25.9 |
+| 5 deep, long inside | 0.523 ms | 0.595 ms | +14.9% | +8.3 to +20.8 |
+| 6 deep, long inside | 0.634 ms | 0.740 ms | +16.3% | +6.8 to +21.5 |
+| 4 deep, outermost rejects all | 0.302 ms | 0.364 ms | +20.8% | +14.2 to +26.2 |
+
+A typed slice, `b[1:n, "u8"]`, is only ever of a buffer. It has one loop at any depth, and runs four
+deep, long inside, in 83,485 instructions where the untyped one takes 103,323, and took 84,115.

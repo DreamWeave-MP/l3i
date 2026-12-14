@@ -603,14 +603,16 @@ Consumer = Materialize | Count | Sum | Min | Max | Any | All | First | Keyed | S
 One emitter walks the plan: each generator evaluates its source once and opens a loop, each filter
 opens an `if`, the consumer's step runs per accepted projection, and the closers unwind. It takes
 no stack for depth. What is left to write of a pipeline is a work list, and a comprehension or
-slice more than two levels inside another leaves a hole that a later job fills; the jobs are
+slice more than four levels inside another leaves a hole that a later job fills; the jobs are
 spliced into one text at the end. A stage may emit the rest of the pipeline more than once: a
 leading slice whose representation is only known at run time emits one specialized loop for
 buffers and one for tables under a single dispatch, instead of testing the representation per
 element (which was measured at 30 percent more instructions and fixed). Two loops at every level would double the
 text at every level, so whatever is nested in whatever, at most three bodies written twice are
 around any text, the innermost ones, and nothing is written more than eight times. A slice around
-three of those shares one loop between its representations, which tests at each element. Only a
+three of those shares one loop between its representations, which tests at each element, and whose
+element native code no longer knows to be a number: hold a hot outer slice of a buffer in a typed
+one (`b[1:n, "u8"]`), which has one loop at any depth. Only a
 body counts: a slice in another's source or bounds is written once. The plan knows three facts
 once: whether a lone leading generator is `sized`, so materialization can `table.create(n)`;
 whether it can store at its loop index with no cursor; and otherwise that it needs one. Adding a
