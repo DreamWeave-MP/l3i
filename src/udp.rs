@@ -863,14 +863,14 @@ fn describe_server(d: &mut ExtensionDescriptor) {
         .signature(
             "(self, peer: number, eventId: number, payload: buffer | string, offset: number?, length: number?): number",
         );
-    server.method("flush", |server: &Server| server.socket.with(|server| server.flush())).signature("(self)");
+    server.method("flush", |server: &Server| server.socket.with(dream_net::Server::flush)).signature("(self)");
     server
         .method("disconnect", |server: &Server, peer: Exact<u64>| {
             server.socket.with(|server| server.disconnect(peer_from_int(peer)))
         })
         .signature("(self, peer: number)");
     server
-        .method("disconnectAll", |server: &Server| server.socket.with(|server| server.disconnect_all()))
+        .method("disconnectAll", |server: &Server| server.socket.with(dream_net::Server::disconnect_all))
         .signature("(self)");
     server
         .method("close", |server: &Server| server.socket.close())
@@ -964,9 +964,7 @@ fn describe_client(d: &mut ExtensionDescriptor) {
             client.socket.with(|client| client.connect(&token))?.map_err(config_error)
         })
         .signature("(self, token: buffer | string)");
-    client
-        .method("disconnect", |client: &UdpClient| client.socket.with(|client| client.disconnect()))
-        .signature("(self)");
+    client.method("disconnect", |client: &UdpClient| client.socket.with(Client::disconnect)).signature("(self)");
     client
         .method("close", |client: &UdpClient| client.socket.close())
         .signature("(self)")
@@ -996,7 +994,7 @@ fn describe_client(d: &mut ExtensionDescriptor) {
             },
         )
         .signature("(self, eventId: number, payload: buffer | string, offset: number?, length: number?)");
-    client.method("flush", |client: &UdpClient| client.socket.with(|client| client.flush())).signature("(self)");
+    client.method("flush", |client: &UdpClient| client.socket.with(Client::flush)).signature("(self)");
     client
         .method("counters", |client: &UdpClient, call: &Call| -> Result<Option<Table>> {
             match client.socket.with(|client| client.counters())? {
