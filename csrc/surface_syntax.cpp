@@ -654,7 +654,7 @@ private:
     std::vector<Job> jobs;
     size_t depth = 0; // Of the construct being written.
     size_t level = 0; // As `depth`, from where its job began.
-    static constexpr size_t levelsInPlace = 2;
+    static constexpr size_t levelsInPlace = 4; // Splicing costs about 5%, and few nest deeper.
     std::optional<size_t> deepest;
 
     // Keeps generated text apart from a word right before it: `local{x}` has no space. Only a
@@ -728,9 +728,14 @@ private:
         out.localSites.reserve(arena.localSites.size());
         out.parameterSites.reserve(arena.parameterSites.size());
         // A position `job` wrote, flattened: only holes before it count, and theirs are filled.
+        // A site's positions lie close together, most of them between the same two holes.
+        size_t near = 0;
         const auto at = [&](const Job& job, size_t position) {
             const auto first = jobs.begin() + ptrdiff_t(job.begin.jobs), last = jobs.begin() + ptrdiff_t(job.end.jobs);
-            const auto after = std::lower_bound(first, last, position, [](const Job& child, size_t p) { return child.hole.text < p; });
+            auto after = jobs.begin() + ptrdiff_t(std::clamp(near, job.begin.jobs, job.end.jobs));
+            if ((after != first && (after - 1)->hole.text >= position) || (after != last && after->hole.text < position))
+                after = std::lower_bound(first, last, position, [](const Job& child, size_t p) { return child.hole.text < p; });
+            near = size_t(after - jobs.begin());
             if (after == first)
                 return job.start + (position - job.begin.text);
             const Job& hole = *(after - 1);
@@ -758,12 +763,19 @@ private:
             // No segment spans a hole, so what lies between two of them moves as one.
             const size_t moved = out.size() - frame.next.text;
             out.text.append(arena.text, frame.next.text, to.text - frame.next.text);
-            for (size_t k = frame.next.segments; k < to.segments; ++k)
+            if (frame.next.segments < to.segments)
             {
-                Segment segment = arena.segments[k];
-                segment.begin += moved;
-                segment.end += moved;
-                out.record(segment);
+                const auto shifted = [moved](Segment segment) {
+                    segment.begin += moved;
+                    segment.end += moved;
+                    return segment;
+                };
+                // The first may continue what was spliced before it; the rest are as they were recorded.
+                const auto first = arena.segments.begin() + ptrdiff_t(frame.next.segments);
+                out.record(shifted(*first));
+                const size_t kept = out.segments.size();
+                out.segments.insert(out.segments.end(), first + 1, arena.segments.begin() + ptrdiff_t(to.segments));
+                for (size_t k = kept; k < out.segments.size(); ++k) out.segments[k] = shifted(out.segments[k]);
             }
             move(job, arena.sites, out.sites, frame.next.sites.sites, to.sites.sites);
             move(job, arena.sliceSites, out.sliceSites, frame.next.sites.slices, to.sites.slices);
