@@ -25,16 +25,24 @@ fn limited(memory_bytes: usize, graph_nodes: usize, programs: usize) -> Rc<Runti
     plan(ComputeExtension::new(ComputeLimits { memory_bytes, graph_nodes, programs, ..ComputeLimits::default() }))
 }
 
+/// A runtime whose scripts share a table, `state`, from one `exec` to the next. The first of them seals the
+/// globals, so what one leaves for a later one is a field of it.
+fn remembering(plan: &Rc<RuntimePlan>) -> Runtime {
+    let runtime = Runtime::from_plan(plan).unwrap();
+    runtime.initialize("state = {}").unwrap();
+    runtime
+}
+
 #[test]
 fn every_runtime_from_a_plan_gets_its_own_domain() {
     let plan = limited(1024, 64, 8);
-    let (first, second) = (Runtime::from_plan(&plan).unwrap(), Runtime::from_plan(&plan).unwrap());
+    let (first, second) = (remembering(&plan), remembering(&plan));
     first
         .exec(
-            "held = compute.f32(buffer.create(800), 1, 200); assert(compute.used() == 800 and compute.limit() == 1024)",
+            "state.held = compute.f32(buffer.create(800), 1, 200); assert(compute.used() == 800 and compute.limit() == 1024)",
         )
         .unwrap();
-    second.exec("assert(compute.used() == 0); held = compute.f32(buffer.create(800), 1, 200)").unwrap();
+    second.exec("assert(compute.used() == 0); state.held = compute.f32(buffer.create(800), 1, 200)").unwrap();
 }
 
 #[test]
@@ -115,24 +123,24 @@ fn a_checkpoint_is_loaded_within_the_budget_or_not_at_all() {
 #[test]
 fn graph_limits_are_the_hosts_and_come_back_when_collected() {
     let (budget, domain) = (Budget::new(1024), Domain::new(4, 1));
-    let runtime = Runtime::from_plan(&plan(ComputeExtension::shared(budget, domain.clone()))).unwrap();
+    let runtime = remembering(&plan(ComputeExtension::shared(budget, domain.clone())));
     runtime
         .exec(
-            "a, b = compute.slot(0, 1, 1), compute.slot(1, 1, 1)
-             program = a:add(b):compile()
+            "local a, b = compute.slot(0, 1, 1), compute.slot(1, 1, 1)
+             state.program = a:add(b):compile()
              local ok, message = pcall(function() return a:add(b):compile() end)
              assert(not ok and string.find(message, 'budget', 1, true), message)
-             c, d = a:relu(), a:relu()",
+             state.a, state.b, state.c, state.d = a, b, a:relu(), a:relu()",
         )
         .unwrap();
     assert_eq!((domain.live_nodes(), domain.live_plans()), (4, 1), "held, with garbage collected on demand");
     runtime
         .exec(
-            "local ok, message = pcall(function() return a:relu() end)
+            "local ok, message = pcall(function() return state.a:relu() end)
              assert(not ok and string.find(message, 'budget', 1, true), 'a fifth node')",
         )
         .unwrap();
-    runtime.exec("a, b, c, d, program = nil, nil, nil, nil, nil").unwrap();
+    runtime.exec("table.clear(state)").unwrap();
     runtime.collect_garbage();
     assert_eq!((domain.live_nodes(), domain.live_plans()), (0, 0));
     runtime.exec("local x = compute.slot(0, 1, 1); x:relu():compile()").unwrap();
@@ -142,12 +150,12 @@ fn graph_limits_are_the_hosts_and_come_back_when_collected() {
 fn runtimes_sharing_a_domain_charge_it_together_and_closing_them_returns_everything() {
     let (budget, domain) = (Budget::new(1024), Domain::new(64, 8));
     let plan = plan(ComputeExtension::shared(budget.clone(), domain.clone()));
-    let (first, second) = (Runtime::from_plan(&plan).unwrap(), Runtime::from_plan(&plan).unwrap());
+    let (first, second) = (remembering(&plan), remembering(&plan));
     first
         .exec(
-            "held = compute.f32(buffer.create(800), 1, 200)
-             expression = compute.slot(0, 1, 200):relu()
-             program = expression:compile()",
+            "state.held = compute.f32(buffer.create(800), 1, 200)
+             state.expression = compute.slot(0, 1, 200):relu()
+             state.program = state.expression:compile()",
         )
         .unwrap();
     assert_eq!(budget.used(), 800);
@@ -163,7 +171,7 @@ fn runtimes_sharing_a_domain_charge_it_together_and_closing_them_returns_everyth
     drop(first);
     assert_eq!(budget.used(), 0, "closing a runtime releases what it held");
     assert_eq!((domain.live_nodes(), domain.live_plans()), (0, 0));
-    second.exec("kept = compute.f32(buffer.create(800), 1, 200)").unwrap();
+    second.exec("state.kept = compute.f32(buffer.create(800), 1, 200)").unwrap();
     assert_eq!(budget.used(), 800);
     drop(second);
     assert_eq!(budget.used(), 0);
@@ -173,13 +181,13 @@ fn runtimes_sharing_a_domain_charge_it_together_and_closing_them_returns_everyth
 fn closing_a_runtime_releases_prepared_weights_views_and_scratchless_results() {
     let budget = Budget::new(1 << 20);
     let plan = plan(ComputeExtension::shared(budget.clone(), Domain::new(64, 8)));
-    let runtime = Runtime::from_plan(&plan).unwrap();
+    let runtime = remembering(&plan);
     runtime
         .exec(
-            "weights = compute.f32(buffer.create(64), 4, 4)
-             left, right = weights:prepareLeft(), weights:prepareRight()
-             column = weights:view(4, 1, 4, 16, 0)
-             product = compute.slot(0, 4, 4):matmul(compute.slot(1, 4, 1)):compile():run(left, column)",
+            "local weights = compute.f32(buffer.create(64), 4, 4)
+             local left, column = weights:prepareLeft(), weights:view(4, 1, 4, 16, 0)
+             state.weights, state.left, state.right, state.column = weights, left, weights:prepareRight(), column
+             state.product = compute.slot(0, 4, 4):matmul(compute.slot(1, 4, 1)):compile():run(left, column)",
         )
         .unwrap();
     assert!(budget.used() > 64);
@@ -199,7 +207,7 @@ impl Storage for HostBytes {
 fn a_host_owned_tensor_lives_as_long_as_a_script_holds_it_and_never_longer() {
     let budget = Budget::new(1 << 20);
     let plan = plan(ComputeExtension::shared(budget.clone(), Domain::new(64, 8)));
-    let runtime = Runtime::from_plan(&plan).unwrap();
+    let runtime = remembering(&plan);
     let bytes: Vec<u8> = [1.0f32, 2.0, 3.0, 4.0].iter().flat_map(|v| v.to_le_bytes()).collect();
     let owner = Arc::new(HostBytes(bytes));
     let tensor = Tensor::from_storage(owner.clone(), Shape::Matrix(2, 2), 0, [8, 4]).unwrap();
@@ -210,7 +218,7 @@ fn a_host_owned_tensor_lives_as_long_as_a_script_holds_it_and_never_longer() {
         .exec(
             "local sums = compute.slot(0, 2, 2):sumRows():compile():run(hosted):read()
              assert(buffer.readf32(sums, 0) == 3 and buffer.readf32(sums, 4) == 7)
-             shared_view = hosted:view(1, 2, 8, 8, 4)",
+             state.view = hosted:view(1, 2, 8, 8, 4)",
         )
         .unwrap();
     assert_eq!(Arc::strong_count(&owner), 3);
