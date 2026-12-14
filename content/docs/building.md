@@ -274,8 +274,9 @@ they can take more than 7 GB of memory. `-j 4` keeps it in bounds, and `quick.sh
 
 {% callout(kind="note", title="Clippy runs the build script") %}
 `cargo clippy` compiles Luau, so it needs the same clang and lld as a build; CI's daily quality
-job sets them up before running it. `L3I_CHECK_ONLY=1` skips all of the C++ for Clippy, `cargo check`
-and `cargo doc`, which never link. A build made with it cannot be linked.
+job sets them up before running it. `L3I_CHECK_ONLY=1` skips L3i's C++ and libopus for Clippy, `cargo check`
+and `cargo doc`, which never link; a dependency's own C++ still compiles. A build made with it cannot
+be linked, and archives an earlier build left in its `out` directory are stale.
 {% end %}
 
 Debug builds carry file and line tables and no other debug information, so a backtrace names its
