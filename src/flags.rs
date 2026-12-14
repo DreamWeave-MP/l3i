@@ -181,6 +181,8 @@ pub const LUAU_ANALYSIS_FLAGS: &[&str] = &[
     // Luau 0.750: a type that recurs with its type pack in another place is reported as recursive, where
     // the checker expanded it until it gave up.
     "LuauInfiniteTypeFinderSaturatesArguments",
+    // Luau 0.750: `select` past the last argument has no values, where the checker never finished.
+    "LuauAlwaysFillInSelectCall",
 ];
 
 static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();

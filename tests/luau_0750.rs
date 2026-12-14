@@ -261,4 +261,11 @@ print(fits, wrong)
         assert!(found.iter().any(|(_, text)| text.contains("Recursive type being used")), "{found:?}");
         assert!(found.iter().all(|(_, text)| !text.contains("too complex")), "{found:?}");
     }
+
+    /// `LuauAlwaysFillInSelectCall`: the checker never finished with a `select` past the last
+    /// argument.
+    #[test]
+    fn select_past_the_last_argument_has_no_values() {
+        assert_eq!(errors("print(select(1))\n"), []);
+    }
 }
