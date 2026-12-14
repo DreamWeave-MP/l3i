@@ -85,15 +85,14 @@ jobs:
           cargo test --release --target wasm32-unknown-emscripten --test integration --
           --ignored --nocapture --exact carrier_cost::record_the_bound_call_cost_per_argument_kind
       # Every feature but jit and those emscripten cannot back: process, tcp, dns and tls need
-      # processes and sockets, and bytes-crypto's `ring` has no emscripten support. Excluded on
-      # top of the default suite's: fs tests of what emscripten's Node filesystem does not have
-      # (advisory locks, permission bits, FIFOs and devices, links and identity, direct writes,
-      # child processes), and tests that spawn threads.
+      # processes and sockets. Excluded on top of the default suite's: fs tests of what emscripten's
+      # Node filesystem does not have (advisory locks, permission bits, FIFOs and devices, links
+      # and identity, direct writes, child processes), and tests that spawn threads.
       - name: Test the feature-gated suites
         timeout-minutes: 30
         run: >
           cargo test --target wasm32-unknown-emscripten --test integration
-          --features analysis,soft-render,bytes,bytes-codecs,bytes-digests,bytes-text,bytes-regex,data,syntax,fs,fs-authenticated,intern,intl,audio
+          --features analysis,soft-render,bytes,bytes-codecs,bytes-digests,bytes-crypto,bytes-text,bytes-regex,data,syntax,fs,fs-authenticated,intern,intl,audio
           -- --test-threads=1 --skip udp:: --skip memory::a_failed_coroutine_hands_its_error_to_its_finalizers
           --skip memory::a_finalizer_registers_from_inside_a_lua_call --skip memory::coroutine_finalizers_run_when_asked
           --skip source::hostile_source_is_scanned_in_linear_time
