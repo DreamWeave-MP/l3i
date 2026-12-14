@@ -89,6 +89,9 @@ pub const LUAU_FLAGS: &[&str] = &[
     "LuauNoInline",
     // Luau 0.750: `(A | B)` in `G<(A | B)?>` has a span that includes its parentheses.
     "LuauTypeGroupInTypeArgumentsLocation",
+    // Luau 0.750: a resume that returns a few values checks that the stack has room for them, as it
+    // did for many. No script is known to run out there.
+    "LuauCoroResumeSpace",
 ];
 
 /// The rest of the policy, defined in Luau's CodeGen component. CodeGen is compiled only
