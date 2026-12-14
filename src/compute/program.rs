@@ -2336,6 +2336,11 @@ impl Program {
         self.execute(inputs, outs, budget, self.isa(), CHUNK, executor)
     }
 
+    /// Whether anything in this program is large enough to share among workers.
+    pub(crate) fn shares(&self) -> bool {
+        self.shares
+    }
+
     /// [`Self::run_into`] sharing work among a host's workers where that pays, with the same result to
     /// the bit: only how the rows and elements are divided changes, never how one is computed. Each
     /// worker's scratch is charged and held before the first of them starts, so an `Err` still leaves
@@ -2537,6 +2542,10 @@ impl Program {
                 Work::Gather { table, indices, shape, rows } => {
                     let (table, indices) = (view_of(*table), view_of(*indices));
                     let row = |row: usize, out: &mut [Element]| {
+                        if let Some(elements) = table.row(row) {
+                            out.copy_from_slice(elements);
+                            return;
+                        }
                         for (col, slot) in out.iter_mut().enumerate() {
                             *slot = table.at(row, col).to_le_bytes();
                         }
@@ -2548,6 +2557,10 @@ impl Program {
                     let (updates, indices) = (view_of(*updates), view_of(*indices));
                     let (rows, cols) = shape.dims();
                     let add = |n: usize, sums: &mut [Element]| {
+                        if let Some(update) = updates.row(n) {
+                            gather::add_row(sums, update);
+                            return;
+                        }
                         for (col, sum) in sums.iter_mut().enumerate() {
                             *sum = (f32::from_le_bytes(*sum) + updates.at(n, col)).to_le_bytes();
                         }
