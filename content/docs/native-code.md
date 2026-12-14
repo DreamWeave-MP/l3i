@@ -125,11 +125,40 @@ renumbers the IR cannot silently desynchronise this layer. Operands are `IrOp` v
 | `vm_exit(pcpos)` | The exit guards take when a check fails |
 | `load_and_check_tag(location, tag, fallback)` | Loads a tag and branches unless it matches |
 | `block(kind)`, `begin_block(block)`, `block_at_inst`, `fallback_block`, `in_terminated_block()` | Control flow |
+| `new_userdata::<T>(context, pcpos, result_reg, fields)` | Creates a `T` in a register from its fields |
 | `namecall_call(pcpos)` | The namecall and call Luau would have emitted: a userdata namecall hook's slow path, so a miss runs the bound method in place and stays in native code |
 
 `bytecode_type` holds the answers a `*_type` hook may give (`NIL`, `NUMBER`, `VECTOR`, `INTEGER`,
 `ANY`, ...) and `TAGGED_USERDATA_BASE`, 64: an annotated userdata type at index `i` of the
 compilation's type list reaches the hooks as `64 + i`.
+
+### Creating userdata
+
+A lowered result too big for 64 bits, as a position in doubles or a matrix, is a new userdata.
+`new_userdata::<T>` creates one with the tag and metatable `T` has in this runtime. `T` is `Copy`, and
+each field is its byte offset and a `FieldStore` of its width (`F64`, `F32`, `I64`, `I32`, `I16`,
+`I8`); they have to write every byte of `T` once, so a type with padding names it as a field.
+
+```rust
+let sums = [offset_of!(Vec3d, x), offset_of!(Vec3d, y), offset_of!(Vec3d, z)].map(|offset| {
+    let at = build.const_int(offset as i32);
+    let left = build.inst(IrCmd::BUFFER_READF64, &[a, at, kind]);
+    let right = build.inst(IrCmd::BUFFER_READF64, &[b, at, kind]);
+    (offset, FieldStore::F64(build.inst(IrCmd::ADD_NUM, &[left, right])))
+});
+build.new_userdata::<Vec3d>(context, site.pcpos, site.result_reg, &sums)
+```
+
+Make every check, with its VM exit, before it: once the object exists, leaving to the interpreter
+runs the operation again. Answer with `T`'s type from the matching `*_type` hook, and Luau passes the
+fields of an intermediate result straight to the next operation, so `a + b + c` creates one object.
+
+Per operation on three doubles, in retired instructions on x86-64 (`benches/instructions`):
+
+| | through the binder | lowered |
+|---|---|---|
+| one addition or subtraction | 1,285 | 250 |
+| three in a chain | 3,862 | 269 |
 
 ### Tags come from the VM
 

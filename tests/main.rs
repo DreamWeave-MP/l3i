@@ -119,6 +119,8 @@ mod first_keyed;
 mod fs;
 #[cfg(feature = "fs-authenticated")]
 mod fs_authenticated;
+#[cfg(feature = "jit")]
+mod hook_userdata;
 #[cfg(all(feature = "dns", feature = "tls"))]
 mod https;
 #[cfg(feature = "intern")]
