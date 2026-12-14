@@ -16,7 +16,7 @@ use l3i::value::Table;
 #[test]
 fn gc_controls_and_counters() {
     let runtime = Runtime::new().unwrap();
-    runtime.exec("keep = {} for i = 1, 1000 do keep[i] = { i } end").unwrap();
+    runtime.initialize("keep = {} for i = 1, 1000 do keep[i] = { i } end").unwrap();
     assert_eq!(runtime.gc(GcControl::IsRunning), 1);
     runtime.gc(GcControl::Stop);
     assert_eq!(runtime.gc(GcControl::IsRunning), 0);
@@ -168,7 +168,7 @@ fn a_native_function_collects_through_its_call() {
 #[test]
 fn dumps_write_files() {
     let runtime = Runtime::new().unwrap();
-    runtime.exec("held = { nested = { 1, 2, 3 }, text = 'x' }").unwrap();
+    runtime.initialize("held = { nested = { 1, 2, 3 }, text = 'x' }").unwrap();
     let dir = std::env::temp_dir().join(format!("l3i-dump-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let memory = dir.join("memory.txt");
@@ -337,6 +337,9 @@ fn embedder_traverses_native_edges_before_returning() {
         }
     }
     let runtime = Runtime::new().unwrap();
+    // The native root sits in a table of the host's: globals are sealed.
+    runtime.initialize("roots = {}").unwrap();
+    let roots = Table::from_value(runtime.global("roots").unwrap()).unwrap();
     tagged::register::<Native>(&runtime, 34, |_| Ok(())).unwrap();
     memory::set_userdata_mark::<Native, RevealOnMark>(&runtime).unwrap();
     let weak = runtime
@@ -344,15 +347,16 @@ fn embedder_traverses_native_edges_before_returning() {
         .with_frame(|frame| {
             let table = Table::new(frame, 0, 0)?;
             let weak = Rc::new(runtime.weak_ref(table.push_to(frame)?.value())?);
+            let roots = roots.push_to(frame)?;
             tagged::push(frame, Native { id: 1 })?;
-            frame.set_global("gc_native_root")?;
+            roots.raw_set(frame, "native")?;
             Ok(weak)
         })
         .unwrap();
     runtime.set_embedder_gc(NativeGraph(weak.clone()));
     runtime.collect_garbage();
     assert!(runtime.stack().with_frame(|frame| Ok(weak.get(frame).is_some())).unwrap());
-    runtime.exec("gc_native_root = nil").unwrap();
+    runtime.exec("roots.native = nil").unwrap();
     runtime.collect_garbage();
     runtime.collect_garbage();
     assert!(runtime.stack().with_frame(|frame| Ok(weak.get(frame).is_none())).unwrap());
@@ -540,12 +544,14 @@ fn coroutine_finalizers_run_when_asked() {
         return;
     }
     let runtime = Runtime::builder().coroutine_finalizers(true).build().unwrap();
+    // A table of the host's: globals are sealed, so finalizers report in it.
+    runtime.initialize("state = {}").unwrap();
     assert!(l3i::flags::coroutine_finalizers());
     assert!(runtime.eval::<bool>("return type(coroutine.finally) == 'function'").unwrap());
-    let body = runtime.load_function("return function() finalized = 'no' coroutine.yield() return 1 end").unwrap();
-    let on_finish = runtime.load_function("return function(how) finalized = how end").unwrap();
-    let finalized =
-        || runtime.global("finalized").unwrap().with_value(&runtime.stack(), |_, v| v.read::<String>()).unwrap();
+    let body =
+        runtime.load_function("return function() state.finalized = 'no' coroutine.yield() return 1 end").unwrap();
+    let on_finish = runtime.load_function("return function(how) state.finalized = how end").unwrap();
+    let finalized = || runtime.eval::<String>("return state.finalized").unwrap();
     let thread = runtime.new_thread().unwrap();
     // A fresh thread counts as finished for Luau: finalizers attach to a live coroutine.
     assert!(runtime.stack().with_frame(|frame| thread.add_finalizer(frame, on_finish.push_to(frame)?)).is_err());
@@ -584,6 +590,8 @@ fn a_finalizer_registers_from_inside_a_lua_call() {
         return;
     }
     let runtime = Runtime::builder().coroutine_finalizers(true).build().unwrap();
+    // A table of the host's: globals are sealed, so finalizers report in it.
+    runtime.initialize("state = {}").unwrap();
     let thread = Rc::new(runtime.new_thread().unwrap());
     let running = Rc::clone(&thread);
     // The callback is the call's second argument, so the value to register is the one the
@@ -595,17 +603,14 @@ fn a_finalizer_registers_from_inside_a_lua_call() {
         .unwrap();
     runtime.set_global("watch", &watch).unwrap();
     let body = runtime
-        .load_function("return function() watch(42, function(how) finalized = how end) coroutine.yield() end")
+        .load_function("return function() watch(42, function(how) state.finalized = how end) coroutine.yield() end")
         .unwrap();
     assert!(matches!(thread.start(&runtime.stack(), &body, ()).unwrap(), Resume::Yielded(_)));
     assert!(thread.has_finalizers());
     assert!(matches!(thread.resume(&runtime.stack(), ()).unwrap(), Resume::Finished(_)));
     let finalize = thread.finalizer_function(&runtime.stack(), false).unwrap();
     finalize.invoke::<(), _>(&runtime.stack(), ()).unwrap();
-    assert_eq!(
-        runtime.global("finalized").unwrap().with_value(&runtime.stack(), |_, v| v.read::<String>()).unwrap(),
-        "finished"
-    );
+    assert_eq!(runtime.eval::<String>("return state.finalized").unwrap(), "finished");
 
     // A thread of another VM is refused before Luau is asked.
     let other = Runtime::new().unwrap();
@@ -625,9 +630,11 @@ fn a_failed_coroutine_hands_its_error_to_its_finalizers() {
         return;
     }
     let runtime = Runtime::builder().coroutine_finalizers(true).build().unwrap();
+    // A table of the host's: globals are sealed, so finalizers report in it.
+    runtime.initialize("state = {}").unwrap();
     let body = runtime.load_function("return function() coroutine.yield() error('boom') end").unwrap();
     let on_finish =
-        runtime.load_function("return function(how, problem) finalized = how .. ': ' .. problem end").unwrap();
+        runtime.load_function("return function(how, problem) state.finalized = how .. ': ' .. problem end").unwrap();
     let thread = runtime.new_thread().unwrap();
     assert!(matches!(thread.start(&runtime.stack(), &body, ()).unwrap(), Resume::Yielded(_)));
     runtime.stack().with_frame(|frame| thread.add_finalizer(frame, on_finish.push_to(frame)?)).unwrap();
@@ -641,8 +648,7 @@ fn a_failed_coroutine_hands_its_error_to_its_finalizers() {
     let finalize = thread.finalizer_function(&runtime.stack(), false).unwrap();
     let raised = finalize.invoke::<(), _>(&runtime.stack(), ()).unwrap_err().to_string();
     assert!(raised.ends_with(message), "{raised}");
-    let finalized =
-        runtime.global("finalized").unwrap().with_value(&runtime.stack(), |_, v| v.read::<String>()).unwrap();
+    let finalized = runtime.eval::<String>("return state.finalized").unwrap();
     assert_eq!(finalized, format!("error: {message}"));
     assert!(!thread.has_finalizers());
 

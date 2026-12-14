@@ -29,7 +29,7 @@ fn runtime() -> Runtime {
     let plan = RuntimePlan::builder().policy(policy).finalize().unwrap();
     let runtime = Runtime::from_plan(&plan).unwrap();
     runtime
-        .exec(&format!(
+        .initialize(&format!(
             "records = table.create({ITEMS}) proxies = table.create({ITEMS})
             for i = 1, {ITEMS} do
                 records[i] = {{ x = i, y = i * 2, z = i * 3, position = {{ x = i, y = -i }} }}

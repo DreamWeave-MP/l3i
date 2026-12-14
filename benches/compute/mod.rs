@@ -17,6 +17,8 @@ mod cubecl;
 // Counts cycles with the CPU's counter, which only Linux gives this binary.
 #[cfg(target_os = "linux")]
 mod elementwise;
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+mod floor;
 #[path = "../../tests/compute/host.rs"]
 mod host;
 #[cfg(any(l3i_compare, l3i_matrix))]
@@ -1350,6 +1352,26 @@ fn overhead() {
             "{name:<22} cycles={c:<8.0} instructions={i:<8.0} allocations={:.1}",
             allocations as f64 / CALLS as f64
         );
+        #[cfg(target_arch = "x86_64")]
+        if let Some(floor) = floor::of(name) {
+            // Every input above is the start of one of these two.
+            let held = if *size <= 16 && !name.contains("x12") { &values } else { &wide };
+            let held: Vec<f32> = held.as_chunks::<4>().0.iter().map(|element| f32::from_le_bytes(*element)).collect();
+            let mut made = vec![0.0f32; size / 4];
+            let mut body = || {
+                for _ in 0..CALLS {
+                    let [x, y, z] = [held.as_ptr(); 3].map(black_box);
+                    // SAFETY: `floor::of` checked the host, and these are as long as the inputs and the
+                    // output of the program it is named for.
+                    let found = unsafe { black_box(floor)(made.as_mut_ptr(), x, y, z) };
+                    black_box(found);
+                    black_box(&mut made);
+                }
+            };
+            let (c, i) = (median(&cycles, CALLS as f64, &mut body), median(&instructions, CALLS as f64, &mut body));
+            assert_eq!(bytes_of_floats(&made), out, "{name}: the floor computes something else");
+            println!("{:<22} cycles={c:<8.0} instructions={i:<8.0}", format!("{name}_floor"));
+        }
     }
     let runtime = host::runtime().unwrap();
     runtime

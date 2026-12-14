@@ -36,7 +36,10 @@ fn runtime_with(capabilities: &[&str]) -> Runtime {
         policy = policy.capability(capability);
     }
     let plan = RuntimePlan::builder().policy(policy).extension(FsExtension).finalize().unwrap();
-    Runtime::from_plan(&plan).unwrap()
+    let runtime = Runtime::from_plan(&plan).unwrap();
+    // A table of the host's: globals are sealed, so a script keeps handles in it.
+    runtime.initialize("S = {}").unwrap();
+    runtime
 }
 
 fn runtime() -> Runtime {
@@ -463,7 +466,7 @@ fn locks_are_the_operating_systems_and_end_with_their_holder() {
              local another = assert(fs.lock(path, {{ shared = true }}), 'shared locks share') \
              assert(reader:shared() and fs.lock(path) == nil, 'an exclusive lock waits for shared ones') \
              reader:unlock() another:unlock() \
-             held = assert(fs.lock(path))",
+             S.held = assert(fs.lock(path))",
             scratch.lua()
         ))
         .unwrap();
@@ -483,7 +486,7 @@ fn shutdown_flushes_writers_a_script_never_closed() {
     let runtime = runtime();
     runtime
         .exec(&format!(
-            "kept = fs.openWrite({} .. '/kept.txt') kept:write(string.rep('x', 100)) \
+            "S.kept = fs.openWrite({} .. '/kept.txt') S.kept:write(string.rep('x', 100)) \
              local dropped = fs.openWrite({} .. '/dropped.txt') dropped:write('y')",
             scratch.lua(),
             scratch.lua()
@@ -662,51 +665,51 @@ fn durability_process_child() {
         "single_tx" | "single_checkpoint" | "single_marker" | "single_torn" => {
             let suffix = match boundary.as_str() {
                 "single_tx" => "",
-                "single_checkpoint" => "assert(held:write(checkpoint) == #checkpoint) assert(held:syncAll())",
+                "single_checkpoint" => "assert(S.held:write(checkpoint) == #checkpoint) assert(S.held:syncAll())",
                 "single_marker" => {
-                    "assert(held:write(checkpoint) == #checkpoint) assert(held:syncAll()) assert(held:write(marker) == #marker) assert(held:syncData())"
+                    "assert(S.held:write(checkpoint) == #checkpoint) assert(S.held:syncAll()) assert(S.held:write(marker) == #marker) assert(S.held:syncData())"
                 }
                 "single_torn" => {
-                    "assert(held:write(checkpoint) == #checkpoint) assert(held:syncAll()) assert(held:write(marker) == #marker) assert(held:syncData()) assert(held:write(next, 0, #next - 1) == #next - 1) assert(held:flush())"
+                    "assert(S.held:write(checkpoint) == #checkpoint) assert(S.held:syncAll()) assert(S.held:write(marker) == #marker) assert(S.held:syncData()) assert(S.held:write(next, 0, #next - 1) == #next - 1) assert(S.held:flush())"
                 }
                 _ => unreachable!(),
             };
             format!(
                 "local tx, checkpoint, marker, next = {tx}, {checkpoint}, {marker}, {next} \
-                held_lock = assert(fs.lock({root} .. '/lock')) \
-                held = assert(fs.openWrite({root} .. '/stream', {{ append = true, create = false, writeThrough = true }})) \
-                assert(held:write(tx) == #tx) assert(held:syncData()) {suffix}"
+                S.held_lock = assert(fs.lock({root} .. '/lock')) \
+                S.held = assert(fs.openWrite({root} .. '/stream', {{ append = true, create = false, writeThrough = true }})) \
+                assert(S.held:write(tx) == #tx) assert(S.held:syncData()) {suffix}"
             )
         }
-        "lock" => format!("held = assert(fs.lock({root} .. '/lock'))"),
-        "create" => format!("held = assert(fs.openWrite({root} .. '/journal', {{ exclusive = true }}))"),
+        "lock" => format!("S.held = assert(fs.lock({root} .. '/lock'))"),
+        "create" => format!("S.held = assert(fs.openWrite({root} .. '/journal', {{ exclusive = true }}))"),
         "durable_create" => format!("assert(fs.createDurable({root} .. '/journal', 'header') == 6)"),
         "write" => format!(
-            "held = assert(fs.openWrite({root} .. '/journal', {{ exclusive = true }})) assert(held:write('old') == 3)"
+            "S.held = assert(fs.openWrite({root} .. '/journal', {{ exclusive = true }})) assert(S.held:write('old') == 3)"
         ),
         "file_sync" => format!(
-            "held = assert(fs.openWrite({root} .. '/journal', {{ exclusive = true }})) assert(held:write('old') == 3) assert(held:syncAll())"
+            "S.held = assert(fs.openWrite({root} .. '/journal', {{ exclusive = true }})) assert(S.held:write('old') == 3) assert(S.held:syncAll())"
         ),
         "dir_sync" => format!(
-            "held = assert(fs.openWrite({root} .. '/journal', {{ exclusive = true }})) assert(held:write('old') == 3) assert(held:syncAll()) assert(fs.syncDirectory({root}))"
+            "S.held = assert(fs.openWrite({root} .. '/journal', {{ exclusive = true }})) assert(S.held:write('old') == 3) assert(S.held:syncAll()) assert(fs.syncDirectory({root}))"
         ),
         "append" => format!(
-            "held = assert(fs.openWrite({root} .. '/journal', {{ append = true }})) assert(held:write('new') == 3)"
+            "S.held = assert(fs.openWrite({root} .. '/journal', {{ append = true }})) assert(S.held:write('new') == 3)"
         ),
         "append_sync" => format!(
-            "held = assert(fs.openWrite({root} .. '/journal', {{ append = true }})) assert(held:write('new') == 3) assert(held:syncData())"
+            "S.held = assert(fs.openWrite({root} .. '/journal', {{ append = true }})) assert(S.held:write('new') == 3) assert(S.held:syncData())"
         ),
         "temp_write" => format!(
-            "held = assert(fs.openWrite({root} .. '/temp', {{ exclusive = true }})) assert(held:write('replacement') == 11)"
+            "S.held = assert(fs.openWrite({root} .. '/temp', {{ exclusive = true }})) assert(S.held:write('replacement') == 11)"
         ),
         "temp_sync" => format!(
-            "held = assert(fs.openWrite({root} .. '/temp', {{ exclusive = true }})) assert(held:write('replacement') == 11) assert(held:syncAll()) assert(held:close())"
+            "S.held = assert(fs.openWrite({root} .. '/temp', {{ exclusive = true }})) assert(S.held:write('replacement') == 11) assert(S.held:syncAll()) assert(S.held:close())"
         ),
         "replace" => format!(
-            "held = assert(fs.openWrite({root} .. '/temp', {{ exclusive = true }})) assert(held:write('replacement') == 11) assert(held:syncAll()) assert(held:close()) assert(fs.replace({root} .. '/temp', {root} .. '/journal'))"
+            "S.held = assert(fs.openWrite({root} .. '/temp', {{ exclusive = true }})) assert(S.held:write('replacement') == 11) assert(S.held:syncAll()) assert(S.held:close()) assert(fs.replace({root} .. '/temp', {root} .. '/journal'))"
         ),
         "replace_sync" => format!(
-            "held = assert(fs.openWrite({root} .. '/temp', {{ exclusive = true }})) assert(held:write('replacement') == 11) assert(held:syncAll()) assert(held:close()) assert(fs.replace({root} .. '/temp', {root} .. '/journal')) assert(fs.syncDirectory({root}))"
+            "S.held = assert(fs.openWrite({root} .. '/temp', {{ exclusive = true }})) assert(S.held:write('replacement') == 11) assert(S.held:syncAll()) assert(S.held:close()) assert(fs.replace({root} .. '/temp', {root} .. '/journal')) assert(fs.syncDirectory({root}))"
         ),
         _ => panic!("unknown boundary"),
     };
