@@ -18,7 +18,7 @@ use l3i::Result;
 use l3i::Runtime;
 use l3i::bind::Call;
 use l3i::convert::{Bits64, Vector3};
-use l3i::direct::field::{DirectField, FieldValue};
+use l3i::direct::field::{DirectField, FieldRead, FieldValue, TypedField};
 use l3i::direct::{self, Atom, DirectAccess, DirectMetamethods};
 use l3i::extension::{Extension, ExtensionDescriptor, RuntimePlan, RuntimePolicy, TagPolicy};
 use l3i::ffi;
@@ -54,6 +54,18 @@ impl DirectField<Planned> for PlannedValue {
     fn get(planned: &Planned) -> FieldValue {
         FieldValue::Number(planned.value.get())
     }
+}
+
+struct PlannedMember;
+
+impl TypedField<Planned> for PlannedMember {
+    const READ: FieldRead<Planned> = FieldRead::Member(l3i::member!(Planned, value));
+}
+
+struct PlannedNumber;
+
+impl TypedField<Planned> for PlannedNumber {
+    const READ: FieldRead<Planned> = FieldRead::Number(|planned| planned.value.get());
 }
 
 struct Nums(Vec<i64>);
@@ -205,6 +217,8 @@ impl Extension for PlannedExtension {
         planned.method("addTwo", |p: &Planned, a: f64, b: f64| p.value.get() + a + b).untyped();
         planned.getter("value", |p: &Planned| p.value.get()).untyped();
         planned.field::<PlannedValue>("field").untyped();
+        planned.field::<PlannedMember>("member").untyped();
+        planned.field::<PlannedNumber>("number").untyped();
         #[cfg(feature = "jit")]
         {
             let mut vec3d = d.userdata::<Vec3d>("dream.bench.Vec3d");
@@ -492,6 +506,8 @@ const NATIVE: &[(&str, &str)] = &[
     ("userdata: method (f64, f64) -> f64", "s = planned:addTwo(x, 1)"),
     ("userdata: getter", "s = planned.value"),
     ("userdata: direct field", "s = planned.field"),
+    ("userdata: typed field, computed", "s = planned.number"),
+    ("userdata: typed field, member", "s = planned.member"),
     ("table: method with a metatable __index", "s = object:get()"),
     // A result too big for 64 bits: made by the binder, and by a hook.
     ("buffer: vector:writef32x3", "p:writef32x3(bytes, i % 4)"),
@@ -560,7 +576,7 @@ fn native(counters: &[Option<Counter>], rounds: usize, only: Option<&str>) {
                     &format!(
                         "--!native\nlocal Q: dream_quat_Math = quat.math()\nlocal C: dream_raster_Math = raster.math()\n\
                          local r = quat.axisAngle(vector.create(0, 0, 1), 0.3)\nlocal p = vector.create(1, 2, 3)\nlocal sink\n\
-                         local planned = bench.new(7)\n{VERTICES}local bytes = buffer.create(64)\nlocal tint = raster.rgb8(1, 2, 3)\nlocal turn: dream_bench_Mat4, move: dream_bench_Mat4 = bench.mat4(0.1), bench.mat4(0.2)\nlocal near: dream_bench_Vec3d, far: dream_bench_Vec3d = bench.vec3d(1, 2, 3), bench.vec3d(4, 5, 6)\nlocal Object = table.freeze({{ __index = table.freeze({{ get = function(self) return self.value end }}) }})\n\
+                         local planned: dream_bench_Planned = bench.new(7)\n{VERTICES}local bytes = buffer.create(64)\nlocal tint = raster.rgb8(1, 2, 3)\nlocal turn: dream_bench_Mat4, move: dream_bench_Mat4 = bench.mat4(0.1), bench.mat4(0.2)\nlocal near: dream_bench_Vec3d, far: dream_bench_Vec3d = bench.vec3d(1, 2, 3), bench.vec3d(4, 5, 6)\nlocal Object = table.freeze({{ __index = table.freeze({{ get = function(self) return self.value end }}) }})\n\
                          local object = setmetatable({{ value = 7 }}, Object)\n\
                          return function() local s, t, u, v = 0, 0, 0, 0 local acc = r for i = 1, {CALLS} do local x = 0.1 + (i % 64) * 0.01 {body} end sink = {{ s, t, u, v, acc }} return 0 end"
                     ),
