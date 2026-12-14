@@ -27,46 +27,19 @@ do real work with, and a dialect of Luau that compiles to the code you would hav
 {{ pipeline(data_path="data/pipeline/plan.json") }}
 
 {% features() %}
-- **Its own Luau.** Luau 0.750 is a git submodule compiled by `build.rs` with clang, lld and
-  cross-language thin LTO, so the Rust thunks and the Luau API inline into each other. No `mlua`,
-  no separate binding crate, nothing fetched at build time.
-- **Arguments read from the value layout.** The typed binder reads stack slots straight from
-  Luau's 16-byte `TValue`, and each runtime proves the mirror against the API once at creation. A
-  bound `(f64, f64) -> f64` call retires 315 instructions against 179 for a bare `lua_CFunction`.
-- **Tags, atoms and slots are plan data.** A `RuntimePlan` assigns userdata tags, Luau's 32
-  compiler type slots, atoms and direct-access slots per VM, so the same Rust type can be tag 8
-  in one runtime and untagged in another, and one handler serves both.
-- **Typed by construction.** Every module member carries a Luau signature or is marked untyped.
-  The plan renders the `.d.luau`, and the `analysis` feature type checks strict scripts against
-  it in the crate's tests, so the declared API and the runtime cannot disagree.
-- **Values that never allocate.** Rotations, animation keys, colours and clip rectangles travel
-  as 64 bits each in a tagged light userdata, each kind its own type, with a kind nibble checked
-  on every read. A packed `rotate` runs in about 21 ns lowered to native code.
-- **The network is not optional.** Every plan carries the `dream.udp` bridge; the policy's
-  capabilities decide what a script may do with it. Nothing calls into Luau from inside the
-  transport.
-- **Array math that gives the same bits everywhere.** With `compute`, a script writes an
-  expression over matrices and compiles it once into a program that runs on native kernels.
-  Gradients, losses and AdamW are expressions too, so a script can train a small model as well as
-  run one. Every result is [specified to the bit](@/docs/compute-numerics.md).
-- **Cryptography with keys as handles.** With `crypto`, scripts encrypt, sign, hash
-  passwords and agree on keys, and a key's bytes leave only through one plainly named call. Key agreement pairs
-  a post-quantum algorithm with a classical one, and `tls` prefers the same kind of pairing.
-- **Environments nobody can tamper with.** The first chunk loaded into an environment seals it. No
-  script can assign a global, patch a library or swap an environment out from under another one, and
-  reads and calls cost what they did before.
-- **Sandboxes the engine can account for.** Per-script instances cloned from compiled templates, a
-  watchdog on time and heap, memory categories, call scopes with self-time accounting, and a
-  sampling profiler.
-- **A dialect with no runtime.** Comprehensions, slices, record patterns, `match`, `?.`, `??` and
-  named buffer layouts are source syntax. They lower to the Luau you would have typed, and there
-  is no library to load.
-- **Modules that inline into each other.** Luau can't inline a call into another module. Give l3i the
-  module's summary and it copies the small exported functions into the importer, where Luau can. A
-  native loop over a cursor reader went from 32 to 3.4 ns a call.
-- **Lowering hooks in Rust.** With `jit`, hosts write Luau's userdata and vector lowering hooks
-  against an `IrBuilder` C ABI. A hook can create userdata, so a 4x4 matrix product takes 323
-  instructions instead of 1,324, and native code reads a field declared as a `TypedField` in 5.
+- **Its own Luau.** Luau 0.750 is a git submodule compiled by `build.rs` with clang, lld and cross-language thin LTO, so the Rust thunks and the Luau API inline into each other. No `mlua`, no separate binding crate, nothing fetched at build time.
+- **Arguments read from the value layout.** The typed binder reads stack slots straight from Luau's 16-byte `TValue`, and each runtime proves the mirror against the API once at creation. A bound `(f64, f64) -> f64` call retires 315 instructions against 179 for a bare `lua_CFunction`.
+- **Tags, atoms and slots are plan data.** A `RuntimePlan` assigns userdata tags, Luau's 32 compiler type slots, atoms and direct-access slots per VM, so the same Rust type can be tag 8 in one runtime and untagged in another, and one handler serves both.
+- **Typed by construction.** Every module member carries a Luau signature or is marked untyped. The plan renders the `.d.luau`, and the `analysis` feature type checks strict scripts against it in the crate's tests, so the declared API and the runtime cannot disagree.
+- **Values that never allocate.** Rotations, animation keys, colours and clip rectangles travel as 64 bits each in a tagged light userdata, each kind its own type, with a kind nibble checked on every read. A packed `rotate` runs in about 21 ns lowered to native code.
+- **The network is not optional.** Every plan carries the `dream.udp` bridge; the policy's capabilities decide what a script may do with it. Nothing calls into Luau from inside the transport.
+- **Array math that gives the same bits everywhere.** With `compute`, a script writes an expression over matrices and compiles it once into a program that runs on native kernels. Gradients, losses and AdamW are expressions too, so a script can train a small model as well as run one. Every result is [specified to the bit](@/docs/compute-numerics.md).
+- **Cryptography with keys as handles.** With `crypto`, scripts encrypt, sign, hash passwords and agree on keys, and a key's bytes leave only through one plainly named call. Key agreement pairs a post-quantum algorithm with a classical one, and `tls` prefers the same kind of pairing.
+- **Environments nobody can tamper with.** The first chunk loaded into an environment seals it. No script can assign a global, patch a library or swap an environment out from under another one, and reads and calls cost what they did before.
+- **Sandboxes the engine can account for.** Per-script instances cloned from compiled templates, a watchdog on time and heap, memory categories, call scopes with self-time accounting, and a sampling profiler.
+- **A dialect with no runtime.** Comprehensions, slices, record patterns, `match`, `?.`, `??` and named buffer layouts are source syntax. They lower to the Luau you would have typed, and there is no library to load.
+- **Modules that inline into each other.** Luau can't inline a call into another module. Give l3i the module's summary and it copies the small exported functions into the importer, where Luau can. A native loop over a cursor reader went from 32 to 3.4 ns a call.
+- **Lowering hooks in Rust.** With `jit`, hosts write Luau's userdata and vector lowering hooks against an `IrBuilder` C ABI. A hook can create userdata, so a 4x4 matrix product takes 323 instructions instead of 1,324, and native code reads a field declared as a `TypedField` in 5.
 {% end %}
 
 ## What a host writes
