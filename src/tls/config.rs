@@ -32,7 +32,7 @@ use crate::outcome::{Failure, Outcome};
 use crate::stack::{Frame, ValueView};
 use crate::userdata::{Owned, Userdata};
 
-use super::provider;
+use super::{provider, provider_for};
 
 /// The most bytes one certificate input may have.
 pub const MAX_INPUT_BYTES: usize = 1 << 20;
@@ -173,7 +173,7 @@ impl Context {
             return made.clone();
         }
         let made = self.platform().and_then(|verifier| {
-            client_over(verifier, &[&rustls::version::TLS13, &rustls::version::TLS12], Vec::new())
+            client_over(verifier, &[&rustls::version::TLS13, &rustls::version::TLS12], Vec::new(), false)
         });
         self.default_client.borrow_mut().insert(made).clone()
     }
@@ -296,8 +296,16 @@ fn private_key(what: &str, bytes: &[u8]) -> std::result::Result<PrivateKeyDer<'s
 }
 
 /// `versions = { "1.2", "1.3" }`, both by default.
-fn versions(what: &str, names: Option<Vec<String>>) -> Result<Vec<&'static SupportedProtocolVersion>> {
-    let Some(names) = names else { return Ok(vec![&rustls::version::TLS13, &rustls::version::TLS12]) };
+///
+/// With `hybrid` only TLS 1.3, the one version that has hybrid groups.
+fn versions(what: &str, names: Option<Vec<String>>, hybrid: bool) -> Result<Vec<&'static SupportedProtocolVersion>> {
+    let Some(names) = names else {
+        return Ok(if hybrid {
+            vec![&rustls::version::TLS13]
+        } else {
+            vec![&rustls::version::TLS13, &rustls::version::TLS12]
+        });
+    };
     let mut versions = Vec::new();
     for name in names {
         let version = match name.as_str() {
@@ -309,6 +317,9 @@ fn versions(what: &str, names: Option<Vec<String>>) -> Result<Vec<&'static Suppo
                 )));
             }
         };
+        if hybrid && name == "1.2" {
+            return Err(Error::runtime(format!("{what}: TLS 1.2 has no hybrid groups, which requireHybrid asks for")));
+        }
         if !versions.contains(&version) {
             versions.push(version);
         }
@@ -391,8 +402,9 @@ fn client_over(
     verifier: Arc<dyn ServerCertVerifier>,
     versions: &[&'static SupportedProtocolVersion],
     alpn: Vec<Vec<u8>>,
+    hybrid: bool,
 ) -> std::result::Result<Arc<rustls::ClientConfig>, Failure> {
-    let builder = rustls::ClientConfig::builder_with_provider(provider())
+    let builder = rustls::ClientConfig::builder_with_provider(provider_for(hybrid))
         .with_protocol_versions(versions)
         .map_err(|error| failure(format!("dream.tls: {error}"), "tlsIncompatible"))?;
     // `dangerous` is rustls's name for supplying a verifier at all; the one supplied verifies
@@ -403,7 +415,7 @@ fn client_over(
     Ok(Arc::new(config))
 }
 
-/// `tls.clientConfig{ roots?, platform?, alpn?, versions? }`.
+/// `tls.clientConfig{ roots?, platform?, alpn?, versions?, requireHybrid? }`.
 pub(crate) fn client_config(
     call: &Call<'_>,
     context: &Context,
@@ -416,6 +428,7 @@ pub(crate) fn client_config(
     };
     let mut roots: Option<std::result::Result<Vec<CertificateDer<'static>>, Failure>> = None;
     let mut platform = true;
+    let mut hybrid = false;
     let mut protocols = Vec::new();
     let mut names: Option<Vec<String>> = None;
     if let Some(options) = options.filter(|view| !view.is_nil()) {
@@ -424,6 +437,7 @@ pub(crate) fn client_config(
                 certificates(frame, &format!("{WHAT}: roots"), view, MAX_ROOTS)
             })?;
             platform = o.or("platform", true)?;
+            hybrid = o.or("requireHybrid", false)?;
             protocols = o
                 .with_optional_in("alpn", |frame, view| alpn(frame, &format!("{WHAT}: alpn"), view))?
                 .unwrap_or_default();
@@ -432,7 +446,7 @@ pub(crate) fn client_config(
             Ok(())
         })?;
     }
-    let versions = versions(WHAT, names)?;
+    let versions = versions(WHAT, names, hybrid)?;
     let roots = match roots.transpose() {
         Ok(roots) => roots.unwrap_or_default(),
         Err(failure) => return Ok(Outcome::Failed(failure)),
@@ -460,13 +474,13 @@ pub(crate) fn client_config(
             Err(error) => return Ok(Outcome::Failed(failure(format!("{WHAT}: {error}"), "invalidCertificate"))),
         }
     };
-    Ok(match client_over(verifier, &versions, protocols) {
+    Ok(match client_over(verifier, &versions, protocols, hybrid) {
         Ok(config) => Outcome::Done(Owned(ClientConfig(config, place))),
         Err(failure) => Outcome::Failed(failure),
     })
 }
 
-/// `tls.serverConfig{ certChain, privateKey, alpn?, versions? }`.
+/// `tls.serverConfig{ certChain, privateKey, alpn?, versions?, requireHybrid? }`.
 pub(crate) fn server_config(
     call: &Call<'_>,
     context: &Context,
@@ -479,6 +493,7 @@ pub(crate) fn server_config(
     };
     let mut chain = None;
     let mut key = None;
+    let mut hybrid = false;
     let mut protocols = Vec::new();
     let mut names: Option<Vec<String>> = None;
     Options::read(call, options, WHAT, |o| {
@@ -489,9 +504,10 @@ pub(crate) fn server_config(
         protocols =
             o.with_optional_in("alpn", |frame, view| alpn(frame, &format!("{WHAT}: alpn"), view))?.unwrap_or_default();
         names = o.with_optional_in("versions", |frame, view| string_list(frame, &format!("{WHAT}: versions"), view))?;
+        hybrid = o.or("requireHybrid", false)?;
         Ok(())
     })?;
-    let versions = versions(WHAT, names)?;
+    let versions = versions(WHAT, names, hybrid)?;
     let chain = match chain.expect("required") {
         Ok(chain) if chain.is_empty() => return Err(Error::runtime(format!("{WHAT}: certChain is empty"))),
         Ok(chain) => chain,
@@ -501,10 +517,11 @@ pub(crate) fn server_config(
         Ok(key) => key,
         Err(failure) => return Ok(Outcome::Failed(failure)),
     };
-    let builder = match rustls::ServerConfig::builder_with_provider(provider()).with_protocol_versions(&versions) {
-        Ok(builder) => builder,
-        Err(error) => return Ok(Outcome::Failed(failure(format!("{WHAT}: {error}"), "tlsIncompatible"))),
-    };
+    let builder =
+        match rustls::ServerConfig::builder_with_provider(provider_for(hybrid)).with_protocol_versions(&versions) {
+            Ok(builder) => builder,
+            Err(error) => return Ok(Outcome::Failed(failure(format!("{WHAT}: {error}"), "tlsIncompatible"))),
+        };
     // Checks that the key parses and is the leaf certificate's.
     let mut config = match builder.with_no_client_auth().with_single_cert(chain, key) {
         Ok(config) => config,
@@ -531,10 +548,10 @@ pub(crate) fn describe(d: &mut ExtensionDescriptor) {
     d.module(super::MODULE)
         .installed("clientConfig")
         .signature("(options: dream_tls_ClientConfigOptions?) -> (dream_tls_ClientConfig?, string?, dream_tls_ErrorKind?)")
-        .doc("Builds client settings once: the platform's trust store (platform = true, the default) with any extra roots, or only the given roots (platform = false). The platform store alone is loaded once per runtime; build a config once and reuse it. A runtime keeps at most the host's maximum of configurations alive (32 by default); past it, limitReached.")
+        .doc("Builds client settings once: the platform's trust store (platform = true, the default) with any extra roots, or only the given roots (platform = false). With requireHybrid = true a server without a post-quantum hybrid group is refused. The platform store alone is loaded once per runtime; build a config once and reuse it. A runtime keeps at most the host's maximum of configurations alive (32 by default); past it, limitReached.")
         .installed("serverConfig")
         .signature("(options: dream_tls_ServerConfigOptions) -> (dream_tls_ServerConfig?, string?, dream_tls_ErrorKind?)")
-        .doc("Builds server settings once from a PEM or DER chain and its private key, checking that they match. New configs serve new sessions; sessions keep the config they started with.");
+        .doc("Builds server settings once from a PEM or DER chain and its private key, checking that they match. With requireHybrid = true a client without a post-quantum hybrid group is refused. New configs serve new sessions; sessions keep the config they started with.");
 }
 
 #[cfg(test)]

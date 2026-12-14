@@ -19,23 +19,24 @@ deliberate change that re-audits the hand-declared C API and the flag list.
 
 - **Rust 1.95** or newer, declared as `rust-version` and checked in CI. Edition 2024.
 - `unsafe` is used, at the FFI boundary and in the value-layout reads; every block states the invariant it relies on (see [Safety](@/docs/safety.md)).
-- Optional features, all off by default: `jit`, `analysis`, `soft-render`, `bytes` with `bytes-codecs`, `bytes-digests`, `bytes-text` and `bytes-regex`, `intern`, `intl`, `syntax`, `tcp`, `dns` and `tls` (see [Building](@/docs/building.md)).
+- Optional features, all off by default: `jit`, `analysis`, `soft-render`, `bytes` with `bytes-codecs`, `bytes-digests`, `bytes-text`, `bytes-regex` and `bytes-crypto`, `crypto`, `intern`, `intl`, `syntax`, `tcp`, `dns` and `tls` (see [Building](@/docs/building.md)).
 
 | Dependency | Version | For |
 |---|---|---|
-| `dream-net` | `=2.1.0` | The `dream.udp` bridge every plan carries; compiles Más Bandwidth's C netcode and reliable with clang |
+| `dream-net` | `=3.0.0` | The `dream.udp` bridge every plan carries; compiles Más Bandwidth's C netcode and reliable with clang |
 | `dream-soft-render` | `=2.0.0`, optional (`soft-render`) | The `dream.soft_render` extension |
 | `memchr`, `miniz_oxide`, `lz4_flex`, `ruzstd`, `lzma-rs`, `crc32fast`, `adler2`, `xxhash-rust`, `md-5`, `sha1`, `sha2`, `blake3`, `encoding_rs`, `regex` | Optional, behind `bytes` and its `bytes-*` features (`ruzstd` from `0.9.1`) | `@dream/bytes`'s searches, codecs, digests, text encodings and regular expressions |
-| `ring`, `zeroize` | `0.17`, `1.8`, optional, behind `bytes-crypto` | `@dream/bytes`'s random bytes, HMAC and signatures |
+| `aws-lc-rs`, `getrandom`, `zeroize` | `1.20`, `0.4`, `1.8`, optional, behind `bytes-crypto` and `crypto` | `@dream/bytes`'s random bytes, HMAC and signatures, and most of `@dream/crypto` |
+| `argon2` | `0.6`, optional, behind `crypto` | `@dream/crypto`'s passwords |
 | `memmap2`, `walkdir`, `same-file` | `0.9`, `2.5`, `1.0.6`, optional, behind `fs` (`sha2` too, behind `fs-authenticated`) | `@dream/fs`'s mapped reads, walks and file identity |
 | `nanomp3`, `lewton` | `0.2`, `0.10.2`, optional, behind `audio` | `@dream/audio`'s MP3 and Vorbis decoders; Opus is the `opus` submodule |
 | `icu_locale_core`, `icu_plurals`, `icu_decimal`, `fixed_decimal`, `writeable` | `2.3` (`fixed_decimal` `0.7` with `ryu`, `writeable` `0.6`), optional, behind `intl` | `@dream/intl`'s locales, plural rules and decimal formatting, with ICU4X's compiled CLDR data |
 | `mio`, `socket2` | `1.2` (`os-poll`, `net`), `0.6` (`all`), optional, behind `tcp` | `@dream/tcp`'s nonblocking sockets and OS readiness |
 | `idna`, `libc` (Unix) | `1.1`, `0.2`, optional, behind `dns` (`idna` also behind `tls`) | Host names mapped to A-labels; `getaddrinfo` |
-| `rustls`, `rustls-platform-verifier`, `zeroize` | `0.23.46` (ring, std, tls12), `0.7`, `1.8`, optional, behind `tls` | `@dream/tls`'s sessions, the platform trust store, the zeroed copy of key input |
+| `rustls`, `rustls-platform-verifier`, `zeroize` | `0.23.49` (aws_lc_rs, std, tls12), `0.7`, `1.8`, optional, behind `tls` | `@dream/tls`'s sessions, the platform trust store, the zeroed copy of key input |
 | `cc` | `1`, `parallel` feature, build only | Compiling the Luau submodule and `csrc/` |
 | `criterion` | `0.8.2`, dev only | The benchmarks |
-| `rcgen` | `0.14` (ring, pem), dev only | Test PKIs for `@dream/tls`, made per run |
+| `rcgen` | `0.14` (aws_lc_rs, pem), dev only | Test PKIs for `@dream/tls`, made per run |
 
 The two DreamWeave crates are pinned exactly: they define what goes on the wire and what a pixel
 is, and the byte-identical tests hold against those versions.
@@ -53,9 +54,9 @@ code is MIT OR Apache-2.0, and the C it vendors and compiles is netcode and reli
 notice, and a product that ships l3i reproduces them.
 
 The `dns` and `tls` features link ICU4X's normalizer data through `idna`, also under the
-Unicode License v3. `tls` links rustls (Apache-2.0, ISC or MIT), rustls-webpki (ISC) and ring
-(`Apache-2.0 AND ISC`: its own code ISC, code from BoringSSL under Apache-2.0 or ISC as each
-file states).
+Unicode License v3. `tls` links rustls (Apache-2.0, ISC or MIT) and rustls-webpki (ISC), and
+`tls` and `bytes-crypto` link aws-lc-rs (ISC, parts of it Apache-2.0 or ISC) and AWS-LC, whose
+files are under ISC, Apache-2.0, MIT or BSD-3-Clause as `aws-lc-sys`'s `LICENSE` lists.
 
 The `intl` feature links ICU4X and its compiled CLDR data, under the Unicode License v3
 (`Unicode-3.0`); a product that enables it carries that notice too.

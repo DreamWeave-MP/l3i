@@ -8,7 +8,7 @@
 CXX = "clang++"
 CXX_x86_64-pc-windows-msvc = "clang-cl"
 CXX_aarch64-pc-windows-msvc = "clang-cl"
-# C (libopus under `audio`, BLAKE3's SIMD kernels, ring under `tls`) goes through the same
+# C (libopus under `audio`, BLAKE3's SIMD kernels, AWS-LC under `tls`) goes through the same
 # compiler: the system `cc` is GCC on many Linux hosts, and l3i is never built with GCC.
 CC = "clang"
 CC_x86_64-pc-windows-msvc = "clang-cl"

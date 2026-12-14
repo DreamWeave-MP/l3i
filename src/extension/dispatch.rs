@@ -11,6 +11,7 @@
 use std::ffi::{c_int, c_void};
 
 use super::plan::ResolvedUserdata;
+use crate::bind::Receiver;
 use crate::direct::plan::DirectPlan;
 use crate::direct::registry::UNKNOWN_SLOT;
 use crate::direct::{AccessKind, Atom};
@@ -155,7 +156,7 @@ unsafe extern "C-unwind" fn namecall(
             let top = ffi::l3i_direct_enter(state, &mut record, &mut base);
             let Some(shared) = planned(state) else { return namecall_fallback(state, utag, top) };
             match member(shared, slot, utag, atom as Atom, AccessKind::Namecall) {
-                Some(entry) => Ok(entry.call_recorded(state, top, record, base)),
+                Some(entry) => Ok(entry.call_recorded(state, top, record, base, Receiver::Verified)),
                 None => namecall_fallback(state, utag, top),
             }
         })
@@ -181,7 +182,7 @@ unsafe extern "C-unwind" fn index(
                     let mut record: *mut c_void = std::ptr::null_mut();
                     let mut base: *const crate::convert::RawValue = std::ptr::null();
                     ffi::l3i_direct_enter(state, &mut record, &mut base);
-                    let pushed = entry.call_recorded(state, 1, record, base);
+                    let pushed = entry.call_recorded(state, 1, record, base, Receiver::Verified);
                     if pushed == 0 {
                         ffi::lua_pushnil(state);
                     } else if pushed > 1 {
@@ -212,7 +213,7 @@ unsafe extern "C-unwind" fn newindex(
                     let mut record: *mut c_void = std::ptr::null_mut();
                     let mut base: *const crate::convert::RawValue = std::ptr::null();
                     ffi::l3i_direct_enter(state, &mut record, &mut base);
-                    entry.call_recorded(state, 2, record, base);
+                    entry.call_recorded(state, 2, record, base, Receiver::Verified);
                     Ok(0)
                 }
                 None => newindex_fallback(state, utag),
