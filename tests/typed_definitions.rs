@@ -40,6 +40,8 @@ fn plan() -> Rc<RuntimePlan> {
     let builder = builder.extension(l3i::audio::AudioExtension);
     #[cfg(feature = "bytes")]
     let builder = builder.extension(l3i::bytes::BytesExtension);
+    #[cfg(feature = "crypto")]
+    let builder = builder.extension(l3i::crypto::CryptoExtension::default());
     #[cfg(feature = "data")]
     let builder = builder.extension(l3i::data::DataExtension);
     #[cfg(feature = "intern")]
@@ -391,6 +393,29 @@ const TLS_SCRIPT: (&str, &str) = (
      secure:close()\n",
 );
 
+#[cfg(feature = "crypto")]
+const CRYPTO_SCRIPT: (&str, &str) = (
+    "crypto_script",
+    "--!strict\n\
+     local crypto = require('@dream/crypto')\n\
+     local key: dream_crypto_Key = crypto.generateKey('aes-256-gcm')\n\
+     local cipher: dream_crypto_Cipher = key.algorithm\n\
+     local sealed: buffer = key:seal('text', buffer.create(4))\n\
+     local opened: buffer? = key:open(sealed)\n\
+     local fixed: buffer = key:sealWithNonce(string.rep('n', 12), 'text')\n\
+     local again: buffer? = key:openWithNonce(string.rep('n', 12), fixed, 'aad')\n\
+     local same = crypto.importKey(cipher, key:exportSecret())\n\
+     local derived = crypto.hkdf('secret', { algorithm = 'chacha20-poly1305', info = 'v1', salt = buffer.create(8), hash = 'sha512' })\n\
+     local signing: dream_crypto_SigningKey = crypto.generateSigningKey('rsa-4096')\n\
+     local algorithm: dream_crypto_SigningAlgorithm = signing.algorithm\n\
+     local public: dream_crypto_VerifyingKey = signing:publicKey()\n\
+     local right: boolean = public:verify('data', signing:sign('data'))\n\
+     local stored = crypto.importSigningKey(algorithm, signing:exportSecret())\n\
+     local other = crypto.importVerifyingKey('ed25519', public:export())\n\
+     local named: dream_crypto_VerifyingAlgorithm = other.algorithm\n\
+     print(opened, again, same, derived, right, stored, named)\n",
+);
+
 /// A strict walker over the tree: refinement on `kind` narrows each union to its node type.
 #[cfg(feature = "syntax")]
 const SYNTAX_SCRIPT: (&str, &str) = (
@@ -587,6 +612,8 @@ fn the_generated_definitions_type_check_and_typed_scripts_pass_strict_mode() {
     all_scripts.push(DNS_POLL_SCRIPT);
     #[cfg(feature = "tls")]
     all_scripts.push(TLS_SCRIPT);
+    #[cfg(feature = "crypto")]
+    all_scripts.push(CRYPTO_SCRIPT);
     let scripts = plan.analysis_sources(Scripts(all_scripts.iter().copied().collect()));
     let options = AnalysisOptions {
         definitions: vec![Definitions { name: "dream.d.luau".to_owned(), source: definitions.clone() }],

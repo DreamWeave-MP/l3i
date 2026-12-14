@@ -730,9 +730,9 @@ on the other curve, an RSA key, or anything else is refused the way `rsaSign` re
 local signature = bytes.ecdsaSign(header .. '.' .. claims, ecPrivateKeyPem, 'sha256')
 ```
 
-All of it is AWS-LC, the library `tls` already builds. There are no ciphers, no key generation
-and no key storage here, on purpose: a key arrives as bytes the caller already holds, and leaves
-with the call.
+All of it is AWS-LC, the library `tls` already builds. A key arrives here as bytes the caller already
+holds, and leaves with the call. Encryption, key generation and checking signatures are in
+[`@dream/crypto`](#dream-crypto), which keeps keys as handles.
 
 ### Text (`bytes-text`)
 
@@ -2633,6 +2633,121 @@ else: no TCP or UDP capability implies it, and it implies no right to connect. L
 wherever the OS sends them (the configured resolvers, hosts file, VPN), so a script that may
 resolve can make the machine ask its resolvers about names of its choosing. This is not
 DNS-over-HTTPS and no public resolver is ever substituted.
+
+## dream.crypto
+
+Feature `crypto` (which turns on `bytes-crypto`); module `@dream/crypto`,
+`l3i::crypto::CryptoExtension`. Authenticated encryption, signatures and key derivation, through
+AWS-LC, the library `tls` links. It needs no capability, because it reaches nothing outside the
+runtime.
+
+```lua
+local crypto = require('@dream/crypto')
+
+-- Encrypt a save file, bound to the slot it belongs to.
+local key = crypto.generateKey('aes-256-gcm')
+local sealed = key:seal(save, 'slot 3')
+local opened = key:open(sealed, 'slot 3')
+if not opened then
+    error('the save is damaged, or is not from this slot')
+end
+
+-- Sign a release, and check it with the public half alone.
+local signing = crypto.generateSigningKey('ml-dsa-87')
+local signature = signing:sign(archive)
+local published = signing:publicKey():export()
+assert(crypto.importVerifyingKey('ml-dsa-87', published):verify(archive, signature))
+```
+
+### Rules every function keeps
+
+- **A key is a handle, tied to one algorithm.** `tostring`, errors and properties never show its
+  bytes. They leave through `exportSecret` only, and the handle's copy is wiped when it is
+  collected. Luau can't wipe a string, so read a stored key into a `buffer` and `buffer.fill` it
+  after the import.
+- **Failure gives no reason.** `open` returns `nil` and `verify` returns `false`, whatever was
+  wrong. Telling a caller which part failed has broken real protocols.
+- **A mistake raises.** An unknown algorithm, a key of the wrong kind or size and a nonce of the
+  wrong length are bugs in the script, not answers.
+- **Handles are bounded.** A runtime holds at most 4096 live ones, or what the host sets with
+  `CryptoExtension::max_keys`, since their memory is outside the VM's limit.
+
+### Which algorithms, and why
+
+| Use | Offered |
+|---|---|
+| Encryption | `aes-256-gcm`, `chacha20-poly1305` |
+| New signing keys | `ml-dsa-87`, `ecdsa-p384`, `rsa-3072`, `rsa-4096` |
+| Importing a signing key | `ml-dsa-87`, `ecdsa-p384`, `rsa-pss-sha384` (3072 bits or more) |
+| Checking signatures | All of those, `ml-dsa-65`, `ml-dsa-44`, `ecdsa-p384-der`, `ecdsa-p256`, `ecdsa-p256-der`, `ed25519`, and `rsa-pss-` or `rsa-pkcs1-` with `sha256`, `sha384` or `sha512` (2048 bits or more) |
+
+In December 2026 several security agencies warned of progress against widely used public-key
+cryptography, without naming an algorithm. New keys therefore use ML-DSA, which is post-quantum, or
+the larger classical sizes. Ed25519 and P-256 are for checking what other systems already sign.
+TLS follows the same policy ([`dream.tls`](#dream-tls)).
+
+Choose `ml-dsa-87` when both sides are yours and a signature may be 4627 bytes. Choose `ecdsa-p384`
+(96 bytes) when size matters or the other side has no ML-DSA.
+
+### Encryption
+
+| Method | Meaning |
+|---|---|
+| `generateKey(algorithm)` | A new random key |
+| `importKey(algorithm, secret)` | The key whose 32 bytes are `secret`: random or derived, never a password |
+| `key:seal(plaintext, associatedData?)` | The 12-byte nonce, the ciphertext, the 16-byte tag |
+| `key:open(sealed, associatedData?)` | The plaintext, or `nil` |
+| `key:sealWithNonce(nonce, plaintext, associatedData?)` | The ciphertext and tag, for a protocol that fixes the nonce |
+| `key:openWithNonce(nonce, sealed, associatedData?)` | The plaintext, or `nil` |
+| `key:exportSecret()` | The 32 bytes, for the host to store |
+
+`associatedData` is checked but not encrypted or included. Put in it whatever the message must stay
+attached to, such as a slot, a user or a sequence number. Encryption alone doesn't stop someone from
+sending an old message again: number the messages and check the numbers.
+
+`seal` picks a random nonce for every message. Random nonces may repeat once a key has sealed about
+2^32 messages, and a repeat breaks the key, so a handle refuses to seal more than that. The count is
+the handle's own. If several handles or machines share a key, divide the limit between them. With
+`sealWithNonce` the script is responsible: two messages under one key and nonce reveal both and let
+anyone forge more.
+
+### Signatures
+
+| Method | Meaning |
+|---|---|
+| `generateSigningKey(algorithm)` | A new key pair. An RSA one can take a few seconds and blocks the thread |
+| `importSigningKey(algorithm, privateKey)` | An unencrypted private key in PEM or DER: PKCS#8, SEC1 for `ecdsa-p384`, PKCS#1 for RSA |
+| `signing:sign(data)` | The signature. It differs on every call |
+| `signing:publicKey()` | The verifying key |
+| `signing:exportSecret()` | The private key as PKCS#8 DER. An ML-DSA key imported without its seed can't be exported |
+| `importVerifyingKey(algorithm, publicKey)` | A `PUBLIC KEY` in PEM or DER, or the algorithm's raw bytes |
+| `verifying:verify(data, signature)` | `true` or `false` |
+| `verifying:export()` | The public key as DER |
+
+`ecdsa-p384` and `ecdsa-p256` signatures are `r` then `s` at a fixed width, as JSON Web Tokens have
+them. The `-der` names read the ASN.1 form OpenSSL and X.509 use. New RSA signatures are PSS with
+SHA-384; for a token that requires RS256, use `bytes.rsaSign`.
+
+The algorithm comes from the script and never from the message. A token that names its own algorithm
+must be checked against the one you expect.
+
+### Deriving keys
+
+`hkdf(secret, { algorithm, info, salt?, hash? })` derives a key from a shared secret (RFC 5869).
+`info` says what the key is for. The same secret gives an unrelated key for every `info`, so use one
+per purpose and per direction. `hash` is `sha384` unless you choose `sha256` or `sha512` to match
+another system. The secret must already be hard to guess, so a password is no use here.
+
+```lua
+local toServer = crypto.hkdf(secret, { algorithm = 'aes-256-gcm', info = 'chat v1 client to server', salt = salt })
+local toClient = crypto.hkdf(secret, { algorithm = 'aes-256-gcm', info = 'chat v1 server to client', salt = salt })
+```
+
+### Not here
+
+Key storage is the host's. There is no unauthenticated encryption, no ECB or CBC, no raw curve
+operation and no way to choose the random source. Every operation is tested against Project
+Wycheproof's vectors and OpenSSL's output.
 
 ## dream.tls
 

@@ -136,6 +136,9 @@ cc = { version = "1", features = ["parallel"] }
 # Signal masks, dispositions and descriptor limits for tests of what the OS does at the edges.
 libc = "0.2"
 
+# Project Wycheproof's vectors, for `@dream/crypto`.
+wycheproof = { version = "0.7", default-features = false, features = ["aead", "ecdsa", "eddsa", "hkdf", "mldsa_sign", "mldsa_verify", "rsa_sig"] }
+
 # Not on emscripten, where wasm32's tests run without them: Criterion (rayon refuses wasm
 # targets; only the benches use it) and rcgen, the test PKIs for `@dream/tls`, which is not tested
 # there.
@@ -191,6 +194,10 @@ bytes-digests = ["bytes", "dep:crc32fast", "dep:adler2", "dep:xxhash-rust", "dep
 # Secure random bytes, HMAC with constant-time verification, PKCS#1 v1.5 RSA and ECDSA signing,
 # through AWS-LC (as `tls` links it), with zeroize for decoded key bytes.
 bytes-crypto = ["bytes", "dep:aws-lc-rs", "dep:zeroize"]
+# The `@dream/crypto` extension (`crypto`): authenticated encryption, signatures and HKDF through
+# AWS-LC, with keys as handles. `ring-io` is how aws-lc-rs shows an RSA key's modulus, whose size
+# decides whether the key is accepted.
+crypto = ["bytes-crypto", "aws-lc-rs/ring-io"]
 # Text decoding and encoding for every WHATWG label (windows-1252, shift_jis, utf-16 ...).
 bytes-text = ["bytes", "dep:encoding_rs"]
 # `bytes.regex`: regular expressions over bytes, matched against many ranges of a buffer in one call.

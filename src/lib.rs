@@ -78,6 +78,8 @@ mod bytecode_scan;
 pub mod bytes;
 pub mod call;
 pub mod convert;
+#[cfg(feature = "crypto")]
+pub mod crypto;
 #[cfg(feature = "data")]
 pub mod data;
 pub mod debug;

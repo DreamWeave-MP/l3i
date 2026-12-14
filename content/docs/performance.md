@@ -26,7 +26,7 @@ deliberate change that re-audits the hand-declared C API and the flag list.
 | `dream-net` | `=2.1.0` | The `dream.udp` bridge every plan carries; compiles Más Bandwidth's C netcode and reliable with clang |
 | `dream-soft-render` | `=2.0.0`, optional (`soft-render`) | The `dream.soft_render` extension |
 | `memchr`, `miniz_oxide`, `lz4_flex`, `ruzstd`, `lzma-rs`, `crc32fast`, `adler2`, `xxhash-rust`, `md-5`, `sha1`, `sha2`, `blake3`, `encoding_rs`, `regex` | Optional, behind `bytes` and its `bytes-*` features (`ruzstd` from `0.9.1`) | `@dream/bytes`'s searches, codecs, digests, text encodings and regular expressions |
-| `aws-lc-rs`, `zeroize` | `1.20`, `1.8`, optional, behind `bytes-crypto` | `@dream/bytes`'s random bytes, HMAC and signatures |
+| `aws-lc-rs`, `zeroize` | `1.20`, `1.8`, optional, behind `bytes-crypto` and `crypto` | `@dream/bytes`'s random bytes, HMAC and signatures, and all of `@dream/crypto` |
 | `memmap2`, `walkdir`, `same-file` | `0.9`, `2.5`, `1.0.6`, optional, behind `fs` (`sha2` too, behind `fs-authenticated`) | `@dream/fs`'s mapped reads, walks and file identity |
 | `nanomp3`, `lewton` | `0.2`, `0.10.2`, optional, behind `audio` | `@dream/audio`'s MP3 and Vorbis decoders; Opus is the `opus` submodule |
 | `icu_locale_core`, `icu_plurals`, `icu_decimal`, `fixed_decimal`, `writeable` | `2.3` (`fixed_decimal` `0.7` with `ryu`, `writeable` `0.6`), optional, behind `intl` | `@dream/intl`'s locales, plural rules and decimal formatting, with ICU4X's compiled CLDR data |
