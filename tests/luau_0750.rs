@@ -253,4 +253,12 @@ print(fits, wrong)
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].0 == 2 && found[0].1.contains("Chain<number>"), "{found:?}");
     }
+
+    /// `LuauInfiniteTypeFinderSaturatesArguments`: the checker expanded such a type until it gave up.
+    #[test]
+    fn a_type_that_grows_as_it_recurs_is_named_as_such() {
+        let found = errors("export type Grows<A..., A...> = { [Grows<any, A...>]: any }\n");
+        assert!(found.iter().any(|(_, text)| text.contains("Recursive type being used")), "{found:?}");
+        assert!(found.iter().all(|(_, text)| !text.contains("too complex")), "{found:?}");
+    }
 }

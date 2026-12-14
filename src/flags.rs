@@ -178,6 +178,9 @@ pub const LUAU_ANALYSIS_FLAGS: &[&str] = &[
     "LuauErrorSuppressionIncludedInGenerics",
     // Luau 0.750: a recursive type can leave out its type pack, where the checker gave up on it.
     "LuauSaturateMissingPackWithSharedEmptyPack",
+    // Luau 0.750: a type that recurs with its type pack in another place is reported as recursive, where
+    // the checker expanded it until it gave up.
+    "LuauInfiniteTypeFinderSaturatesArguments",
 ];
 
 static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
