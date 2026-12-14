@@ -3918,8 +3918,8 @@ fn panel<const FUSED: bool, const PANEL: usize>(
 /// written, and each lane adds the same products in the same order as the generic version.
 ///
 /// # Safety
-/// `avx2` and, with `FUSED`, `fma` must be available. `width` is at most `8 * V`, and `column + width`
-/// is inside every row of `b` and inside `out`.
+/// `avx2` and `fma` must be available, whether `FUSED` or not. `width` is at most `8 * V`, and
+/// `column + width` is inside every row of `b` and inside `out`.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2,fma")]
 #[allow(clippy::cast_ptr_alignment)] // Every access below tolerates any alignment.
