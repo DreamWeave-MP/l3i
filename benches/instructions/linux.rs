@@ -400,6 +400,11 @@ fn report(
     }
 }
 
+#[cfg(all(feature = "jit", feature = "soft-render"))]
+const VERTICES: &str = "local V: dream_soft_render_Vertices = soft.vertices()\n";
+#[cfg(all(feature = "jit", not(feature = "soft-render")))]
+const VERTICES: &str = "";
+
 #[cfg(feature = "jit")]
 const NATIVE: &[(&str, &str)] = &[
     ("native loop only", "s = x"),
@@ -429,6 +434,13 @@ const NATIVE: &[(&str, &str)] = &[
     ("userdata: direct field", "s = planned.field"),
     ("table: method with a metatable __index", "s = object:get()"),
     // A result too big for 64 bits: made by the binder, and by a hook.
+    ("buffer: vector:writef32x3", "p:writef32x3(bytes, i % 4)"),
+    (
+        "buffer: three buffer.writef32",
+        "local at = i % 4 buffer.writef32(bytes, at, p.x) buffer.writef32(bytes, at + 4, p.y) buffer.writef32(bytes, at + 8, p.z)",
+    ),
+    #[cfg(feature = "soft-render")]
+    ("buffer: lowered Vertices:write", "s = V:write(bytes, i % 4, p, p, tint)"),
     ("vec3d: binder a - b", "s = near - far"),
     ("vec3d: lowered a + b", "s = near + far"),
     ("vec3d: binder a - b - a - b", "s = near - far - near - far"),
@@ -450,15 +462,17 @@ fn native(counters: &[Option<Counter>], rounds: usize, only: Option<&str>) {
     let policy = RuntimePolicy::new()
         .compat_global("@dream/quat", "quat")
         .compat_global("@dream/raster", "raster")
+        .compat_global("@dream/soft-render", "soft")
         .compat_global("@dream/bench", "bench")
         .native_code(NativeCodePolicy { mode: NativeCodeMode::Eager, ..NativeCodePolicy::default() });
     let plan = RuntimePlan::builder()
         .policy(policy)
         .extension(QuatExtension)
         .extension(RasterExtension)
-        .extension(PlannedExtension)
-        .finalize()
-        .unwrap();
+        .extension(PlannedExtension);
+    #[cfg(feature = "soft-render")]
+    let plan = plan.extension(l3i::soft_render::SoftRenderExtension);
+    let plan = plan.finalize().unwrap();
     let runtime = Runtime::from_plan(&plan).unwrap();
     if !runtime.native_code().is_some_and(l3i::native_code::NativeCodeGen::is_available) {
         eprintln!("no Luau code generator on this platform; the native table is skipped");
@@ -482,7 +496,7 @@ fn native(counters: &[Option<Counter>], rounds: usize, only: Option<&str>) {
                     &format!(
                         "--!native\nlocal Q: dream_quat_Math = quat.math()\nlocal C: dream_raster_Math = raster.math()\n\
                          local r = quat.axisAngle(vector.create(0, 0, 1), 0.3)\nlocal p = vector.create(1, 2, 3)\nlocal sink\n\
-                         local planned = bench.new(7)\nlocal near: dream_bench_Vec3d, far: dream_bench_Vec3d = bench.vec3d(1, 2, 3), bench.vec3d(4, 5, 6)\nlocal Object = table.freeze({{ __index = table.freeze({{ get = function(self) return self.value end }}) }})\n\
+                         local planned = bench.new(7)\n{VERTICES}local bytes = buffer.create(64)\nlocal tint = raster.rgb8(1, 2, 3)\nlocal near: dream_bench_Vec3d, far: dream_bench_Vec3d = bench.vec3d(1, 2, 3), bench.vec3d(4, 5, 6)\nlocal Object = table.freeze({{ __index = table.freeze({{ get = function(self) return self.value end }}) }})\n\
                          local object = setmetatable({{ value = 7 }}, Object)\n\
                          return function() local s, t, u, v = 0, 0, 0, 0 local acc = r for i = 1, {CALLS} do local x = 0.1 + (i % 64) * 0.01 {body} end sink = {{ s, t, u, v, acc }} return 0 end"
                     ),
