@@ -1,4 +1,4 @@
-//! Luau binder for DreamWeave component crates, which owns its own Luau 0.747 build (no
+//! Luau binder for DreamWeave component crates, which owns its own Luau 0.750 build (no
 //! intermediate Lua binding crate).
 //!
 //! l3i is its author's second Luau binder. The first is C++: `components/luau`, which Dave
@@ -165,7 +165,7 @@ const fn parse_tag_limit(text: &str) -> u8 {
     value as u8
 }
 
-/// The Luau release the linked VM was built from, e.g. `"0.747"`.
+/// The Luau release the linked VM was built from, e.g. `"0.750"`.
 pub const LUAU_VERSION: &str = env!("LUAU_VERSION");
 
 /// Whether this build of l3i met the verified toolchain

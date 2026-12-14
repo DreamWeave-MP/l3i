@@ -582,7 +582,7 @@ own architecture.
 {{ api_signature(value="fn initialize() -> Result<()>") }}
 
 Freezes the policy. Idempotent and thread-safe. A flag name the linked Luau lacks is
-`Error::Logic` (`Luau 0.748 has no fast flag named ...`) rather than a silent no-op.
+`Error::Logic` (`Luau 0.750 has no fast flag named ...`) rather than a silent no-op.
 
 {{ api_signature(value="fn luau_assertions() -> bool") }}
 

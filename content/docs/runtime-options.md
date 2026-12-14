@@ -205,13 +205,17 @@ emits, so `flags::initialize()` freezes one policy before the first VM is create
 (`flags::LUAU_FLAGS`, plus `flags::LUAU_CODEGEN_FLAGS` under `jit`), never Luau's "enable
 everything". Every flag on it is there for a stated reason, in the source next to its name:
 
-- The compiler and runtime optimizations and fixes that Luau 0.748 still gates, including the
-  0.742 miscompile fix (`LuauCompileTableFoldFix`), 0.748's fix for an inlined call that
-  overwrote a captured local (`LuauCompileCapturedCallTarget`), the
+- The compiler and runtime optimizations and fixes that Luau 0.750 still gates, including the
   0.741 GC pacing fix (`LuauGcHeapShrinkFix`), which read a heap that shrank between
   measurements as an enormous allocation rate, and the 0.746 and 0.747 fixes to `require`
-  inlining, the loader's GC pause, string interning, x64 register conflicts, negative zero in
-  unrolled loops, exit synchronisation and fastcall analysis.
+  inlining, string interning, exit synchronisation and fastcall analysis.
+- 0.750's fixes for wrong results: `LuauCompileConstantRecordFix`, where a table in one copy of
+  inlined or unrolled code became the constant from the copy before, and
+  `LuauCompileTableFoldConditionLocals`, where a write to a table through the name an `if local`
+  binds was not seen. `LuauCoroWrapFinalizeClear` drops the finalizers of a wrapped coroutine that
+  fails, and `LuauCoroResumeSpace` checks the stack for room for a few results as for many.
+- `LuauNoInline`, so `@noinline` on a function keeps the compiler and the inliner from copying it
+  into its callers, and `LuauTypeGroupInTypeArgumentsLocation`, for the span of a type in parentheses.
 - `LuauExperimentalIfLocalSyntax`, so `if local x = f() then .. end` parses, and, under `analysis`,
   `LuauExperimentalIfLocalAnalysis` to type it. The C++ binder leaves it off.
 - `LuauExperimentalWhileLocalSyntax`, so `while local x = f() do .. end` parses, with `while const`, and,
@@ -219,15 +223,12 @@ everything". Every flag on it is there for a stated reason, in the source next t
   still calls this syntax experimental, so it can change with a Luau release.
 - `LuauGcTraceUdata` and `LuauBufferCage`, which gate the embedder GC and memory cage APIs the
   binder exposes; both are inert until a host installs the callback.
-- `LuauPromoteProto`, so functions the inliner rebuilt run as rebuilt. Every script call checks for
-  one even with the inliner off: 3 more instructions, 0.8 to 0.9% on the filter benchmarks.
-  `LuauSkipDebugLocked` puts a breakpoint in the rebuilt version, so the next call stops at it. A
-  call that was already running the old version when it was replaced does not. A function that has
+- `LuauSkipDebugLocked` puts a breakpoint in the version of a function the inliner rebuilt, so the
+  next call stops at it. A call that was already running the old version when it was replaced does not. A function that has
   ever had a breakpoint is left out of inlining from then on.
-- Under `jit`, `LuauCodegenUserdataDirect`, so native code reaches a userdata's direct handlers
-  through the slot the interpreter caches: a method call takes 9 to 13% fewer instructions and a
-  getter 26% fewer. `LuauCodegenMetatableCache` finds a table's method through a frozen
-  metatable's `__index` with 10% fewer.
+- Under `jit`, 0.750's native code fixes: `LuauCodegenMaterializingInvalidation`, for a value whose
+  place changes when another is stored, `LuauCodegenIterativeKill`, for long dead code that
+  overflowed the native stack while it was compiled, and, on ARM64, `LuauCodegenA64AlignTValue`.
 - `LuauDeclarationFixCrashOnBadUnicode`, a parser crash fix, and, under `analysis`,
   `LuauBanGlobalsInTypeFunctions`, which keeps a type function's globals apart from its module's.
 - `LuauExportValueSyntax`, so `export local`, `export const` and `export function` parse: the module
@@ -244,28 +245,52 @@ everything". Every flag on it is there for a stated reason, in the source next t
   - `LuauDisallowRedefiningBuiltinTypes` refuses `type number = string`.
   - `LuauDoesCallErrorUnwrapsGroups` treats `(assert)(x)` and `(error)(..)` as it does the calls
     without the parentheses.
-- `LuauCoroutineFinally`, for `coroutine.finally` in scripts and `Thread::add_finalizer` in the host.
+  - `LuauAssignIndexHandlesUnions` checks a value assigned to an element of a union of arrays, such
+    as `{ string } | { number }`, against each of them.
+  - `LuauReworkSubtypingSubstitutions2`, `LuauErrorSuppressionIncludedInGenerics` and
+    `LuauFixNormalizeFunctionIntersections` fix how generic functions and intersections of functions
+    are compared. The first also finds the missing argument in `pcall(pcall)`.
+  - `LuauFillInUninitializedGlobals`, `LuauIterableMetatableSelfReference`,
+    `LuauSupportNegationOfIntersectionType`, `LuauAlwaysFillInSelectCall`,
+    `LuauSaturateMissingPackWithSharedEmptyPack` and `LuauInfiniteTypeFinderSaturatesArguments`
+    check code the checker failed or gave up on.
+  - `LuauRefactorAutocompleteAncestry` completes the name of a function being declared.
 
-These of 0.748's flags are off, each for its reason:
+These of 0.750's flags are off, each for its reason:
 
 - `LuauBytecodeFold` gives wrong answers: in code the inliner builds, `0.5 * x` becomes `x * 0.5`,
   which a metamethod can tell apart. `LuauBytecodeLoadbSkip` mostly serves it; without folding it
   only drops a branch that cannot be taken from the graph the inliner builds.
 - `LuauBytecodeSlotAlloc`, with the fix it needs (`LuauInlinerNamecallSelfFromMove`), made no clear
   difference to the inlined code measured here.
-- `LuauCodegenForwardSplitStore` changed no row of the instruction benchmark, and
+- `LuauCompileConstantModelIife` changed no row of the instruction benchmark, and
+  `LuauCodegenSinkConstantLoads` only added two instructions to one.
   `LuauCodegenMultiLaneDot` applies to nothing l3i lowers.
-- `LuauCodegenRuntimeFeedback`, which recompiles native code as it runs, is a feature to measure on
-  its own.
-- `LuauSandboxFreezesVectorMetatable` freezes a metatable that sealing the globals freezes already.
-  `LuauBufferSweep` was not measured. Luau 0.750 makes both permanent.
-  `LuauIsYieldableSimplify` gives the same answer a shorter way.
-- `LuauRefactorStringSemanticSubtyping` is on Luau's own list of experimental type checker flags.
+- `LuauBufferVectorLibrary` and `LuauBufferVectorFastcalls` add `buffer.readvectorf32x3` and its
+  like, a library Luau has not settled; `vector:writef32x3` is l3i's.
+- `LuauRuntimeFeedback` and `LuauCodegenRuntimeFeedback`, which recompile native code as it runs, are
+  a feature to measure on its own.
+- `LuauIsYieldableSimplify` gives the same answer a shorter way. Luau no longer reads
+  `LuauCodegenNopPadding` or `LuauSolverV2`: `NativeCodeOptions::nop_padding` and
+  `AnalysisOptions::solver` choose those. `LuauCodegenPromoExtras` adds logging to recompilation. `LuauRbsConfigAliasResolution` is for `.config.luau` files, which l3i
+  does not read.
+- `LuauRefactorStringSemanticSubtyping`, `LuauInstantiateInSubtyping` and
+  `LuauFixIndexerSubtypingOrdering` are on Luau's own list of experimental type checker flags.
 - `LuauOnlyCheckWidthSubtypingForReadOnlyProperty` refuses a table that lacks an optional read-only
   field, which is common in working code.
 - The `LuauCyclicRequire*` flags replace the error for modules that require each other with a
   warning: a feature, not a fix. `LuauExportedTypesParticipateInScc` is unfinished: a module of types
   alone returns a table, and the checker still refuses to `require` it.
+- `LuauReduceTypeFunctionToSyntheticError` only shortens how a failed type function is printed.
+  `LuauUseExplicitTypeArgsInGenerics` ranks completions, which l3i does not report, and
+  `LuauAutocompleteTypesGlobals` and `LuauAutocompleteIfSlurpsCond` are for completing a fragment of
+  a file, which l3i does not use. `LuauKnowsTheDataModel4` is for Roblox's own types.
+- These changed nothing in the scripts tried here: `LuauTraverseScopeToFunction`,
+  `LuauEqualityConstraintBinds`, `LuauEZAddBuiltins` and `LuauNarrowSelectSignature`, which needs it,
+  `LuauErrorSuppressionForIndexers`, `LuauAddRecursionCounterToNonStrictTypeChecker`,
+  `LuauNormalizerBuildsUnionsWithUnionBuilder`, `LuauSubtypingSharedIterationCount`,
+  `LuauSubtypingSkipUnreadReasoning`, `LuauSkipUnusedTypeTraversals` and
+  `LuauOrderedDenseHashMapConstFindDedup`.
 
 A flag name the linked Luau lacks is a logic error rather than a silent no-op, so drift against
 the linked Luau release is caught at once; flags that graduate, as `LuauCompileIifeInline` did in
