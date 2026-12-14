@@ -69,6 +69,74 @@ impl l3i::sequence::SequenceSource for Nums {
     }
 }
 
+/// A position too precise for Luau's vector: what a hook creates as userdata.
+#[cfg(feature = "jit")]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Vec3d([f64; 3]);
+
+#[cfg(feature = "jit")]
+unsafe impl Userdata for Vec3d {
+    const NAME: &'static str = "dream.bench.Vec3d";
+}
+
+/// Lowers `a + b` on `Vec3d`. `a - b` is left to the binder, to compare with.
+#[cfg(feature = "jit")]
+struct Vec3dLowering;
+
+#[cfg(feature = "jit")]
+mod vec3d_lowering {
+    use l3i::ffi::LUA_TUSERDATA;
+    use l3i::native_code::hooks::{MetamethodSite, NativeCodeHooks, NativeContext};
+    use l3i::native_code::ir::{FieldStore, HostMetamethod, IrBuilder, IrCmd, bytecode_type};
+
+    use super::{Vec3d, Vec3dLowering};
+
+    impl NativeCodeHooks for Vec3dLowering {
+        fn userdata_metamethod_type(
+            &self,
+            context: &NativeContext<'_>,
+            lhs: u8,
+            rhs: u8,
+            method: HostMetamethod,
+        ) -> u8 {
+            match context.userdata_type_of::<Vec3d>() {
+                Some(own) if lhs == own && rhs == own && method == HostMetamethod::Add => own,
+                _ => bytecode_type::ANY,
+            }
+        }
+
+        fn userdata_metamethod(
+            &self,
+            context: &NativeContext<'_>,
+            build: &mut IrBuilder<'_>,
+            site: MetamethodSite,
+        ) -> bool {
+            let own = context.userdata_type_of::<Vec3d>();
+            if own != Some(site.lhs_type) || own != Some(site.rhs_type) || site.method != HostMetamethod::Add {
+                return false;
+            }
+            let Some(tag) = context.tag_of::<Vec3d>() else { return false };
+            let kind = build.const_tag(LUA_TUSERDATA as u8);
+            let exit = build.vm_exit(site.pcpos);
+            let [a, b] = [site.lhs, site.rhs].map(|operand| {
+                build.load_and_check_tag(operand, LUA_TUSERDATA as u8, exit);
+                let object = build.inst(IrCmd::LOAD_POINTER, &[operand]);
+                let tag = build.const_int(i32::from(tag));
+                build.inst(IrCmd::CHECK_USERDATA_TAG, &[object, tag, exit]);
+                object
+            });
+            let sums = [(0, 0), (8, 8), (16, 16)].map(|(offset, field)| {
+                let at = build.const_int(offset);
+                let left = build.inst(IrCmd::BUFFER_READF64, &[a, at, kind]);
+                let right = build.inst(IrCmd::BUFFER_READF64, &[b, at, kind]);
+                (field, FieldStore::F64(build.inst(IrCmd::ADD_NUM, &[left, right])))
+            });
+            build.new_userdata::<Vec3d>(context, site.pcpos, site.result_reg, &sums)
+        }
+    }
+}
+
 struct PlannedExtension;
 
 impl Extension for PlannedExtension {
@@ -83,6 +151,15 @@ impl Extension for PlannedExtension {
         planned.method("addTwo", |p: &Planned, a: f64, b: f64| p.value.get() + a + b).untyped();
         planned.getter("value", |p: &Planned| p.value.get()).untyped();
         planned.field::<PlannedValue>("field").untyped();
+        #[cfg(feature = "jit")]
+        {
+            let mut vec3d = d.userdata::<Vec3d>("dream.bench.Vec3d");
+            vec3d.tag(TagPolicy::Required);
+            vec3d.metamethod("__add", |a: &Vec3d, b: &Vec3d| Owned(Vec3d(std::array::from_fn(|i| a.0[i] + b.0[i]))));
+            vec3d.metamethod("__sub", |a: &Vec3d, b: &Vec3d| Owned(Vec3d(std::array::from_fn(|i| a.0[i] - b.0[i]))));
+            d.native_hooks(Vec3dLowering);
+            d.module("@dream/bench").function("vec3d", |x: f64, y: f64, z: f64| Owned(Vec3d([x, y, z]))).untyped();
+        }
         d.sequence::<Nums>("dream.bench.Nums").tag(TagPolicy::Preferred).item_type("number");
         d.module("@dream/bench")
             .function("new", |v: f64| Owned(Planned { value: Cell::new(v) }))
@@ -323,6 +400,41 @@ fn report(
     }
 }
 
+#[cfg(feature = "jit")]
+const NATIVE: &[(&str, &str)] = &[
+    ("native loop only", "s = x"),
+    ("quat: four numbers (plain Luau)", "s, t, u, v = x, 0.2, 0.3, 0.9"),
+    ("quat: table { x, y, z, w } (plain Luau)", "s = { x, 0.2, 0.3, 0.9 }"),
+    ("quat: binder quat.fromXYZW", "s = quat.fromXYZW(x, 0.2, 0.3, 0.9)"),
+    ("quat: lowered Q:fromXYZW", "s = Q:fromXYZW(x, 0.2, 0.3, 0.9)"),
+    (
+        "rotate: four numbers, vector math (plain Luau)",
+        "local axis = vector.create(x, 0.2, 0.3) local twice = 2 * vector.cross(axis, p) s = p + 0.9 * twice + vector.cross(axis, twice)",
+    ),
+    ("rotate: lowered Q:fromXYZW + Q:rotate", "local q = Q:fromXYZW(x, 0.2, 0.3, 0.9) s = Q:rotate(q, p)"),
+    ("rotate: lowered Q:rotate of a packed rotation", "s = Q:rotate(r, p)"),
+    // The two shapes the packed carrier budgets tell apart: a result that lands in its local,
+    // and one that is reassigned to a value the next call reads (a store-forwarding stall on
+    // the light userdata carrier).
+    ("mul: lowered Q:mul into a local", "s = Q:mul(r, r)"),
+    ("mul: lowered Q:mul reassigned, acc = Q:mul(acc, r)", "acc = Q:mul(acc, r)"),
+    ("color: four numbers (plain Luau)", "s, t, u, v = i % 256, 40, 40, 255"),
+    ("color: binder raster.rgba8", "s = raster.rgba8(i % 256, 40, 40, 255)"),
+    ("color: lowered C:rgba8", "s = C:rgba8(i % 256, 40, 40, 255)"),
+    ("color: lowered C:rgba8 into a fresh local, C:red", "local c = C:rgba8(i % 256, 40, 40, 255) s = C:red(c)"),
+    // What no hook lowers: Luau's own native path to a userdata's direct handlers.
+    ("userdata: method () -> f64", "s = planned:get()"),
+    ("userdata: method (f64, f64) -> f64", "s = planned:addTwo(x, 1)"),
+    ("userdata: getter", "s = planned.value"),
+    ("userdata: direct field", "s = planned.field"),
+    ("table: method with a metatable __index", "s = object:get()"),
+    // A result too big for 64 bits: made by the binder, and by a hook.
+    ("vec3d: binder a - b", "s = near - far"),
+    ("vec3d: lowered a + b", "s = near + far"),
+    ("vec3d: binder a - b - a - b", "s = near - far - near - far"),
+    ("vec3d: lowered a + b + a + b", "s = near + far + near + far"),
+];
+
 /// Packed rotations and colors in natively compiled code: the lowered receivers against the
 /// binder and against plain Luau values (numbers, tables, vectors). Every body computes a varying
 /// component first, so nothing is hoisted, and the loop row does that alone.
@@ -359,35 +471,7 @@ fn native(counters: &[Option<Counter>], rounds: usize, only: Option<&str>) {
     let instance = sandbox
         .new_instance(&runtime, &InstanceSpec { name: "n", packages: &[], hidden_data: None, loader: &loader })
         .unwrap();
-    let scenarios: &[(&str, &str)] = &[
-        ("native loop only", "s = x"),
-        ("quat: four numbers (plain Luau)", "s, t, u, v = x, 0.2, 0.3, 0.9"),
-        ("quat: table { x, y, z, w } (plain Luau)", "s = { x, 0.2, 0.3, 0.9 }"),
-        ("quat: binder quat.fromXYZW", "s = quat.fromXYZW(x, 0.2, 0.3, 0.9)"),
-        ("quat: lowered Q:fromXYZW", "s = Q:fromXYZW(x, 0.2, 0.3, 0.9)"),
-        (
-            "rotate: four numbers, vector math (plain Luau)",
-            "local axis = vector.create(x, 0.2, 0.3) local twice = 2 * vector.cross(axis, p) s = p + 0.9 * twice + vector.cross(axis, twice)",
-        ),
-        ("rotate: lowered Q:fromXYZW + Q:rotate", "local q = Q:fromXYZW(x, 0.2, 0.3, 0.9) s = Q:rotate(q, p)"),
-        ("rotate: lowered Q:rotate of a packed rotation", "s = Q:rotate(r, p)"),
-        // The two shapes the packed carrier budgets tell apart: a result that lands in its local,
-        // and one that is reassigned to a value the next call reads (a store-forwarding stall on
-        // the light userdata carrier).
-        ("mul: lowered Q:mul into a local", "s = Q:mul(r, r)"),
-        ("mul: lowered Q:mul reassigned, acc = Q:mul(acc, r)", "acc = Q:mul(acc, r)"),
-        ("color: four numbers (plain Luau)", "s, t, u, v = i % 256, 40, 40, 255"),
-        ("color: binder raster.rgba8", "s = raster.rgba8(i % 256, 40, 40, 255)"),
-        ("color: lowered C:rgba8", "s = C:rgba8(i % 256, 40, 40, 255)"),
-        ("color: lowered C:rgba8 into a fresh local, C:red", "local c = C:rgba8(i % 256, 40, 40, 255) s = C:red(c)"),
-        // What no hook lowers: Luau's own native path to a userdata's direct handlers.
-        ("userdata: method () -> f64", "s = planned:get()"),
-        ("userdata: method (f64, f64) -> f64", "s = planned:addTwo(x, 1)"),
-        ("userdata: getter", "s = planned.value"),
-        ("userdata: direct field", "s = planned.field"),
-        ("table: method with a metatable __index", "s = object:get()"),
-    ];
-    let functions: Vec<(&str, Function)> = scenarios
+    let functions: Vec<(&str, Function)> = NATIVE
         .iter()
         .filter(|(name, _)| only.is_none_or(|only| only == *name || *name == "native loop only"))
         .map(|(name, body)| {
@@ -398,7 +482,7 @@ fn native(counters: &[Option<Counter>], rounds: usize, only: Option<&str>) {
                     &format!(
                         "--!native\nlocal Q: dream_quat_Math = quat.math()\nlocal C: dream_raster_Math = raster.math()\n\
                          local r = quat.axisAngle(vector.create(0, 0, 1), 0.3)\nlocal p = vector.create(1, 2, 3)\nlocal sink\n\
-                         local planned = bench.new(7)\nlocal Object = table.freeze({{ __index = table.freeze({{ get = function(self) return self.value end }}) }})\n\
+                         local planned = bench.new(7)\nlocal near: dream_bench_Vec3d, far: dream_bench_Vec3d = bench.vec3d(1, 2, 3), bench.vec3d(4, 5, 6)\nlocal Object = table.freeze({{ __index = table.freeze({{ get = function(self) return self.value end }}) }})\n\
                          local object = setmetatable({{ value = 7 }}, Object)\n\
                          return function() local s, t, u, v = 0, 0, 0, 0 local acc = r for i = 1, {CALLS} do local x = 0.1 + (i % 64) * 0.01 {body} end sink = {{ s, t, u, v, acc }} return 0 end"
                     ),
