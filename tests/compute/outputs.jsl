@@ -1,0 +1,146 @@
+-- Programs of several outputs through whole JSL invocations: what each output holds, what a call
+-- that is refused leaves behind, and what happens to their native memory.
+local function buffer_of(values)
+ local bytes=buffer.create(#values*4)
+ for i,v in values do buffer.writef32(bytes,(i-1)*4,v) end
+ return bytes
+end
+local function floats(bytes)
+ local values={}
+ for i=0,buffer.len(bytes)/4-1 do values[i+1]=buffer.readf32(bytes,i*4) end
+ return values
+end
+local function same(bytes,values)
+ local got=floats(bytes)
+ assert(#got==#values,`{#got} elements, not {#values}`)
+ for i,v in values do assert(got[i]==v,`element {i}: {got[i]}, not {v}`) end
+end
+local function refused(make,...)
+ local ok,message=pcall(make)
+ assert(not ok)
+ for _,part in {...} do assert(string.find(tostring(message),part,1,true),tostring(message)) end
+end
+
+testing.collect()
+local base=compute.used()
+
+-- A layer of two rows from three columns to two, the row its greatest is in, and its product:
+-- x*w is {{-2,3},{-2,6}}, and with the bias {3,-4} the layer is {{1,0},{1,2}}.
+local x,w,b=compute.slot(0,2,3),compute.slot(1,3,2),compute.slot(2,1,2)
+local pre=x:matmul(w)
+local hidden=pre:add(b):relu()
+local best=hidden:argmaxRows()
+local input,weights,bias=buffer_of({1,2,3,4,5,6}),buffer_of({1,-1,0,2,-1,0}),buffer_of({3,-4})
+
+-- In a function, so that no tensor outlives it in a register nothing clears.
+local function all()
+for _,compile in {compute.compile,compute.compileFast} do
+ local program=compile(hidden,best,pre)
+ local h,at,p=buffer.create(16),buffer.create(8),buffer.create(16)
+ program:runInto(h,at,p,input,weights,bias)
+ same(h,{1,0,1,2}) same(at,{0,1}) same(p,{-2,3,-2,6})
+ -- Tensors in give a tensor for each output, in the order the outputs were asked for.
+ local tx,tw,tb=compute.f32(input,2,3),compute.f32(weights,3,2),compute.f32(bias,1,2)
+ assert(select('#',program:run(tx,tw,tb))==3)
+ local th,tat,tp=program:run(tx,tw,tb)
+ same(th:read(),{1,0,1,2}) same(tat:read(),{0,1}) same(tp:read(),{-2,3,-2,6})
+ -- The order asked for is the order given, and an output asked for twice is given twice.
+ local turned=compile(pre,hidden,pre,best)
+ local again=buffer.create(16)
+ turned:runInto(p,h,again,at,input,weights,bias)
+ same(p,{-2,3,-2,6}) same(h,{1,0,1,2}) same(again,{-2,3,-2,6}) same(at,{0,1})
+ assert(select('#',turned:run(tx,tw,tb))==4)
+ -- More outputs than a call names are taken from the buffers after them, and held to the same rules.
+ local six=compile(pre,hidden,best,best,hidden,pre)
+ local o={buffer.create(16),buffer.create(16),buffer.create(8),buffer.create(8),buffer.create(16),buffer.create(16)}
+ six:runInto(o[1],o[2],o[3],o[4],o[5],o[6],input,weights,bias)
+ same(o[1],{-2,3,-2,6}) same(o[2],{1,0,1,2}) same(o[3],{0,1}) same(o[4],{0,1}) same(o[5],{1,0,1,2}) same(o[6],{-2,3,-2,6})
+ for _,out in o do buffer.fill(out,0,0x55) end
+ local spare=buffer_of({1,-1,0,2,-1,0})
+ refused(function() six:runInto(o[1],o[2],o[3],o[4],o[5],o[5],input,weights,bias) end,'output buffer aliases another output')
+ refused(function() six:runInto(o[1],o[2],o[3],o[4],o[5],spare,input,spare,bias) end,'output buffer aliases an input')
+ refused(function() six:runInto(o[1],o[2],o[3],o[4],o[5],o[6],input,weights) end,'output and input set mismatch')
+ refused(function() six:runInto(o[1],o[2],o[3],o[4],o[5],buffer.create(12),input,weights,bias) end,'output byte size mismatch')
+ refused(function() six:runInto(o[1],o[2],o[3],o[4],o[5],o[6],input,weights,buffer.create(12)) end,'input byte size mismatch')
+ for _,out in o do
+  for i=0,buffer.len(out)-1 do assert(buffer.readu8(out,i)==0x55) end
+ end
+ same(spare,{1,-1,0,2,-1,0})
+ -- One expression compiled by the module is the program its own compile gives.
+ local one=compile(hidden)
+ local out=buffer.create(16)
+ one:runInto(out,input,weights,bias)
+ same(out,{1,0,1,2})
+ assert(select('#',one:run(tx,tw,tb))==1)
+ one:runTensorsInto(out,tx,tw,tb)
+ same(out,{1,0,1,2})
+end
+
+-- Nothing a refused call was given is written: not the outputs before the one that is wrong, and not it.
+do
+ local program=compute.compile(hidden,best,pre)
+ local function fresh(bytes)
+  local out=buffer.create(bytes)
+  buffer.fill(out,0,0x55)
+  return out
+ end
+ local h,at,p=fresh(16),fresh(8),fresh(16)
+ local function untouched()
+  for _,out in {h,at,p} do
+   for i=0,buffer.len(out)-1 do assert(buffer.readu8(out,i)==0x55) end
+  end
+ end
+ refused(function() program:runInto(h,at,p,input,weights) end,'output and input set mismatch')
+ refused(function() program:runInto(h,at,p,input,weights,bias,bias) end,'output and input set mismatch')
+ refused(function() program:runInto(h,at,p) end,'output and input set mismatch')
+ refused(function() (program :: any):runInto(h,at,nil,input,weights,bias) end,'output and input set mismatch')
+ refused(function() (program :: any):runInto(h,nil,at,p,input,weights,bias) end,'output and input set mismatch')
+ refused(function() program:runInto(h,h,p,input,weights,bias) end,'output buffer aliases another output')
+ refused(function() program:runInto(h,at,h,input,weights,bias) end,'output buffer aliases another output')
+ local scratch=buffer_of({1,2,3,4,5,6})
+ refused(function() program:runInto(h,at,scratch,scratch,weights,bias) end,'output buffer aliases an input')
+ refused(function() program:runInto(scratch,at,p,input,scratch,bias) end,'output buffer aliases an input')
+ same(scratch,{1,2,3,4,5,6})
+ refused(function() program:runInto(h,at,p,input,weights,buffer.create(4)) end,'input byte size mismatch')
+ refused(function() program:runInto(h,at,p,input,weights,buffer.create(12)) end,'input byte size mismatch')
+ refused(function() program:runInto(h,at,fresh(12),input,weights,bias) end,'output byte size mismatch')
+ refused(function() program:runInto(h,fresh(4),p,input,weights,bias) end,'output byte size mismatch')
+ refused(function() program:runInto(fresh(20),at,p,input,weights,bias) end,'output byte size mismatch')
+ -- What takes one output does not take a program of three.
+ local tx,tw,tb=compute.f32(input,2,3),compute.f32(weights,3,2),compute.f32(bias,1,2)
+ refused(function() program:runTensorsInto(h,tx,tw,tb) end,'output set mismatch')
+ refused(function() program:run(tx,tw) end,'slot set mismatch')
+ untouched()
+ -- Inputs may share bytes with each other, as they may where there is one output.
+ local doubled=compute.compile(x:add(x),x:mul(x))
+ local sum,square=buffer.create(24),buffer.create(24)
+ doubled:runInto(sum,square,input)
+ same(sum,{2,4,6,8,10,12}) same(square,{1,4,9,16,25,36})
+ -- A buffer left out is not passed over for the ones after it, even where their number would then be right.
+ buffer.fill(sum,0,0x55) buffer.fill(square,0,0x55)
+ refused(function() (doubled :: any):runInto(sum,nil,square,input) end,'output and input set mismatch')
+ refused(function() (doubled :: any):runInto(sum,square,nil,nil,input) end,'output and input set mismatch')
+ for i=0,23 do assert(buffer.readu8(sum,i)==0x55 and buffer.readu8(square,i)==0x55) end
+end
+
+-- No expression is no program, and what is not an expression is refused by its type.
+refused(function() (compute :: any).compile() end,'at least one output')
+refused(function() (compute :: any).compileFast() end,'at least one output')
+assert(not pcall(function() return (compute :: any).compile(hidden,1) end))
+assert(not pcall(function() return (compute :: any).compile(input) end))
+
+-- An input and a constant are outputs like any other.
+do
+ local program=compute.compile(x,compute.constant(2.5),x:sumRows())
+ local copy,constant,sums=buffer.create(24),buffer.create(4),buffer.create(8)
+ program:runInto(copy,constant,sums,input)
+ same(copy,{1,2,3,4,5,6}) same(constant,{2.5}) same(sums,{6,15})
+end
+end
+all()
+
+-- A program holds no expression and no result: when all are collected, nothing is charged.
+x,w,b,pre,hidden,best=nil,nil,nil,nil,nil,nil
+testing.collect()
+assert(compute.used()==base)
+print('outputs: several outputs, their order, refusals that write nothing and recovery verified')

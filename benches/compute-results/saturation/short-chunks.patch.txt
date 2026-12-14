@@ -1,0 +1,36 @@
+diff --git a/src/compute/kernels.rs b/src/compute/kernels.rs
+index c9bc94c..cb3b21b 100644
+--- a/src/compute/kernels.rs
++++ b/src/compute/kernels.rs
+@@ -21,6 +21,7 @@ use crate::compute::{Shape, View};
+ 
+ /// Elements per dispatch. `benches/compute-results` holds the sweep behind this value.
+ pub const CHUNK: usize = 1024;
++const SHORT_CHUNK: usize = 512;
+ /// Inner-dimension rows per matmul pass, ascending so each element's addition order is intact. One
+ /// column block of a pass (`K_BLOCK * NR * 4` bytes) is half of a 32 KiB first-level cache, and a
+ /// longer pass reads and writes the output fewer times.
+@@ -876,10 +877,14 @@ pub(crate) fn filled_scratch<T: Clone>(len: usize, value: T) -> crate::Result<Ve
+     Ok(scratch)
+ }
+ 
++/// The chunk a stage runs in. One that holds two or more values between loops takes shorter ones.
++fn chunk_of(stage: &Elementwise, chunk: usize) -> usize {
++    if stage.registers > 1 { chunk.min(SHORT_CHUNK) } else { chunk }
++}
+ /// Scratch elements one elementwise stage needs for `count` output elements.
+ pub(crate) fn scratch_elements(stage: &Elementwise, sources: &[Source<'_>], count: usize, chunk: usize) -> usize {
+     let walked = sources.iter().filter(|s| matches!(s, Source::Walk(_))).count();
+-    (stage.registers + walked) * count.min(chunk)
++    (stage.registers + walked) * count.min(chunk_of(stage, chunk))
+ }
+ 
+ /// A short list held inline, so the common small plan binds without touching the heap, spilling for
+@@ -961,6 +966,7 @@ pub(crate) fn elementwise(
+         return;
+     }
+     assert!(isa.available(), "{isa:?} is not available on this host");
++    let chunk = chunk_of(stage, chunk);
+     let r = stage.registers;
+     match (isa, stage.fast.is_empty()) {
+         #[cfg(target_arch = "x86_64")]
