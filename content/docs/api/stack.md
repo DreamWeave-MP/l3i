@@ -127,6 +127,8 @@ fn main() -> l3i::Result<()> {
 
 {{ api_signature(value="enum Type { None, Nil, Boolean, LightUserdata, Number, Vector, String, Table, Function, Userdata, Thread, Buffer }") }}
 
+`#[non_exhaustive]`: Luau still adds types, so a `match` needs an arm for the rest.
+
 Luau's value types, including the Luau-only ones, with the `LUA_T*` discriminants. `None` is
 `LUA_TNONE`, a slot that does not exist. `Clone`, `Copy`, `Debug`, `Eq`.
 

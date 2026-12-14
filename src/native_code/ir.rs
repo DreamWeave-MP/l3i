@@ -7,6 +7,8 @@
 use std::ffi::c_int;
 
 use super::ffi;
+use super::hooks::NativeContext;
+use crate::userdata::{Userdata, assert_userdata_layout};
 
 include!(concat!(env!("OUT_DIR"), "/ir_enums.rs"));
 
@@ -36,6 +38,55 @@ pub struct IrOp(pub(crate) u32);
 
 impl IrOp {
     pub const NONE: IrOp = IrOp(0);
+}
+
+/// A value [`IrBuilder::new_userdata`] writes into a field: the operand, by the field's width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldStore {
+    /// Four consecutive `f32` fields, from a vector value with all four lanes computed.
+    ///
+    /// `IrCmd::FLOAT_TO_VEC` fills only three lanes from a constant, and Luau turns a load into a
+    /// constant when the field was stored as one. So where a hook spreads a loaded `f32` over four
+    /// lanes, store that type with this, never with `F32`.
+    F32x4(IrOp),
+    /// An `f64` field, from a double.
+    F64(IrOp),
+    /// An `f32` field, from a float (`IrCmd::NUM_TO_FLOAT` makes one of a double).
+    F32(IrOp),
+    /// An `i64` or `u64` field, from an int64.
+    I64(IrOp),
+    /// An `i32` or `u32` field, from an int.
+    I32(IrOp),
+    /// An `i16` or `u16` field, from an int, truncated.
+    I16(IrOp),
+    /// An `i8` or `u8` field, from an int, truncated.
+    I8(IrOp),
+}
+
+impl FieldStore {
+    fn parts(self) -> (IrCmd, usize, IrOp) {
+        match self {
+            FieldStore::F32x4(op) => (IrCmd::BUFFER_WRITEF32X4, 16, op),
+            FieldStore::F64(op) => (IrCmd::BUFFER_WRITEF64, 8, op),
+            FieldStore::F32(op) => (IrCmd::BUFFER_WRITEF32, 4, op),
+            FieldStore::I64(op) => (IrCmd::BUFFER_WRITEI64, 8, op),
+            FieldStore::I32(op) => (IrCmd::BUFFER_WRITEI32, 4, op),
+            FieldStore::I16(op) => (IrCmd::BUFFER_WRITEI16, 2, op),
+            FieldStore::I8(op) => (IrCmd::BUFFER_WRITEI8, 1, op),
+        }
+    }
+}
+
+/// Whether `fields` write every byte of a `size`-byte value once and nothing past it.
+fn covers(size: usize, fields: &[(usize, FieldStore)]) -> bool {
+    let mut ranges: Vec<(usize, usize)> = fields.iter().map(|(offset, field)| (*offset, field.parts().1)).collect();
+    ranges.sort_unstable();
+    let mut end = 0;
+    ranges.iter().all(|(offset, width)| {
+        let follows = *offset == end;
+        end = offset + width;
+        follows
+    }) && end == size
 }
 
 /// Luau's IR builder for the function being compiled, valid for one hook invocation.
@@ -116,10 +167,73 @@ impl IrBuilder<'_> {
     pub fn in_terminated_block(&self) -> bool {
         unsafe { ffi::db_ir_in_terminated_block(self.raw) != 0 }
     }
+    /// Creates a `T` in VM register `result_reg`, with the tag and metatable this runtime gave it,
+    /// from `fields`: the byte offset of each (`std::mem::offset_of!`) and its value. Returns false,
+    /// having emitted nothing, when `T` is not registered tagged in this runtime.
+    ///
+    /// Make every check, with its VM exit, before this: after it the object exists, so leaving to
+    /// the interpreter would run the operation again. The values are computed before the register is
+    /// written, so it may be one of the operands'.
+    ///
+    /// In `a + b + c` Luau drops the object of `a + b` and passes its fields on, so a chain of these
+    /// allocates once. The collector runs where Luau checks for it, which includes every loop.
+    ///
+    /// `T` is `Copy`, so it has no destructor to run. The fields must make a valid `T`, as
+    /// `std::ptr::write` would: a `bool` field takes 0 or 1, and a reference cannot be made here.
+    ///
+    /// # Panics
+    /// When the fields leave a byte of `T` unwritten, overlap, or go past it. A type with padding
+    /// names it as a field. A hook runs under Luau's code generator, so its panic aborts the process.
+    pub fn new_userdata<T: Userdata + Copy>(
+        &mut self,
+        context: &NativeContext<'_>,
+        pcpos: c_int,
+        result_reg: c_int,
+        fields: &[(usize, FieldStore)],
+    ) -> bool {
+        const { assert_userdata_layout::<T>() };
+        let size = size_of::<T>();
+        assert!(covers(size, fields), "the fields of a new {} must write each of its {size} bytes once", T::NAME);
+        let Some(tag) = context.tag_of::<T>() else { return false };
+        // The allocation can raise for memory, so the error needs the line.
+        let next = self.const_uint(pcpos as u32 + 1);
+        self.inst(IrCmd::SET_SAVEDPC, &[next]);
+        let size = self.const_int(c_int::try_from(size).expect("a userdata fits Luau's size limit"));
+        let tag = self.const_int(c_int::from(tag));
+        let object = self.inst(IrCmd::NEW_USERDATA, &[size, tag]);
+        let kind = self.const_tag(crate::ffi::LUA_TUSERDATA as u8);
+        for (offset, field) in fields {
+            let (write, _, value) = field.parts();
+            let offset = self.const_int(*offset as c_int);
+            self.inst(write, &[object, offset, value, kind]);
+        }
+        let result = self.vm_reg(result_reg);
+        self.inst(IrCmd::STORE_POINTER, &[result, object]);
+        self.inst(IrCmd::STORE_TAG, &[result, kind]);
+        true
+    }
+
     /// The generic path of the namecall at `pcpos` and the call after it, as Luau translates
     /// them when no hook lowers the pair: a userdata namecall hook emits this on its slow path,
     /// since returning true skips both instructions.
     pub fn namecall_call(&mut self, pcpos: c_int) {
         unsafe { ffi::db_ir_namecall_call(self.raw, pcpos as u32) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FieldStore, IrOp, covers};
+
+    #[test]
+    fn fields_cover_a_value_when_each_byte_is_written_once() {
+        let (wide, half) = (FieldStore::F64(IrOp::NONE), FieldStore::F32(IrOp::NONE));
+        assert!(covers(16, &[(0, wide), (8, wide)]));
+        assert!(covers(16, &[(12, half), (0, wide), (8, half)]), "in any order");
+        assert!(covers(0, &[]));
+        assert!(!covers(16, &[(0, wide)]), "short");
+        assert!(!covers(16, &[(0, wide), (12, half)]), "a gap");
+        assert!(!covers(12, &[(0, wide), (4, wide)]), "an overlap");
+        assert!(!covers(12, &[(0, wide), (8, wide)]), "past the end");
     }
 }

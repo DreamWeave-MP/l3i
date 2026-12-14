@@ -253,6 +253,7 @@ Luau's IR builder for the function being compiled, valid for one hook invocation
 | `fn vm_const(&mut self, index: u32) -> IrOp`, `fn vm_upvalue(&mut self, index: u8) -> IrOp` | |
 | `fn vm_exit(&mut self, pcpos: c_int) -> IrOp` | The VM exit guards take when a check fails at bytecode position `pcpos` |
 | `fn in_terminated_block(&self) -> bool` | |
+| `fn new_userdata<T: Userdata + Copy>(&mut self, context: &NativeContext<'_>, pcpos: c_int, result_reg: c_int, fields: &[(usize, FieldStore)]) -> bool` | Creates a `T` in VM register `result_reg` from its fields, each a byte offset and a value; `false` when `T` is not registered tagged here. Panics, which in a hook aborts the process, unless the fields write every byte of `T` once |
 | `fn namecall_call(&mut self, pcpos: c_int)` | The generic namecall at `pcpos` and the call after it, as Luau emits them when no hook lowers the pair: a userdata namecall hook's slow path, since returning `true` skips both instructions |
 
 ## The vector buffer writer
@@ -262,7 +263,7 @@ Module `l3i::native_code::vector_buffer`.
 {{ api_signature(value="struct VectorBufferWriter") }}
 
 The `writef32x3` lowering, part of the default hook set: a statement call `v:writef32x3(buffer,
-offset)` becomes three native f32 buffer stores. Any other shape (results wanted, wrong arity, a
+offset)` becomes one native vector store. Any other shape (results wanted, wrong arity, a
 non-buffer or non-number argument, an offset that is not an in-range integer) exits to the
 interpreter, whose writer, which every runtime has, applies the exact library semantics.
 

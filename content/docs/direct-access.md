@@ -231,6 +231,56 @@ and since Luau offers no query, replacement or removal, registering a field twic
 error. A planned direct field costs 69 instructions per read against 330 for a planned getter;
 [Performance](@/docs/performance.md) has the whole table.
 
+### Fields native code reads itself
+
+A field that always has one type is better declared as a `TypedField`: `--!native` code then reads it
+without Luau's handler table. It is a `DirectField` too, registered in the same way, and the
+interpreter runs the same declaration.
+
+```rust
+use std::cell::Cell;
+
+use l3i::direct::field::{FieldRead, TypedField};
+use l3i::userdata::Userdata;
+
+struct Body {
+    mass: Cell<f32>,
+    speed: f64,
+}
+
+unsafe impl Userdata for Body {
+    const NAME: &'static str = "dreamweave.Body";
+}
+
+/// Loaded straight from the userdata.
+struct Mass;
+impl TypedField<Body> for Mass {
+    const READ: FieldRead<Body> = FieldRead::Member(l3i::member!(Body, mass));
+}
+
+/// Computed: one C call.
+struct Energy;
+impl TypedField<Body> for Energy {
+    const READ: FieldRead<Body> = FieldRead::Number(|body| 0.5 * f64::from(body.mass.get()) * body.speed.powi(2));
+}
+```
+
+`member!` takes a member that is an `f64`, `f32`, an integer of up to 32 bits, a `bool`, a `Vector3`,
+or a `Cell` of one of those. `FieldRead::Number`, `Boolean` and `Vector` compute a value; a function
+there must have no side effects, since native code may call it once for two reads that have no call
+between them. A field that can be nil stays a `DirectField`.
+
+Native code has to know the receiver's type: the type is declared by an extension with a compiler
+type, and the script annotates the value. Anywhere else the field works as a `DirectField` does. In
+retired instructions on x86-64, for one read in native code (`benches/instructions`):
+
+| | instructions |
+|---|---|
+| planned getter | 359 |
+| `DirectField` | 102 |
+| `TypedField`, computed | 12 |
+| `TypedField`, a member | 5 |
+
 ## The vector buffer writer
 
 A runtime that opens the `vector` library adds
@@ -257,5 +307,5 @@ assert(buffer.readf32(b, 4) == 1.5 and buffer.readf32(b, 12) == 1e10)
 ```
 
 Under the `jit` feature, `native_code::vector_buffer::VectorBufferWriter` lowers the same call
-to three native f32 stores; natively compiled functions reach this one only when a guard fails.
+to one native vector store; natively compiled functions reach this one only when a guard fails.
 [Native code](@/docs/native-code.md) covers the hooks.

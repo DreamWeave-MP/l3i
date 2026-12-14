@@ -125,11 +125,46 @@ renumbers the IR cannot silently desynchronise this layer. Operands are `IrOp` v
 | `vm_exit(pcpos)` | The exit guards take when a check fails |
 | `load_and_check_tag(location, tag, fallback)` | Loads a tag and branches unless it matches |
 | `block(kind)`, `begin_block(block)`, `block_at_inst`, `fallback_block`, `in_terminated_block()` | Control flow |
+| `new_userdata::<T>(context, pcpos, result_reg, fields)` | Creates a `T` in a register from its fields |
 | `namecall_call(pcpos)` | The namecall and call Luau would have emitted: a userdata namecall hook's slow path, so a miss runs the bound method in place and stays in native code |
 
 `bytecode_type` holds the answers a `*_type` hook may give (`NIL`, `NUMBER`, `VECTOR`, `INTEGER`,
 `ANY`, ...) and `TAGGED_USERDATA_BASE`, 64: an annotated userdata type at index `i` of the
 compilation's type list reaches the hooks as `64 + i`.
+
+### Creating userdata
+
+A lowered result too big for 64 bits, as a position in doubles or a matrix, is a new userdata.
+`new_userdata::<T>` creates one with the tag and metatable `T` has in this runtime. `T` is `Copy`, and
+each field is its byte offset and a `FieldStore` of its width (`F32x4` for four floats at once, `F64`, `F32`, `I64`, `I32`, `I16`,
+`I8`); they have to write every byte of `T` once, so a type with padding names it as a field.
+
+```rust
+let sums = [offset_of!(Vec3d, x), offset_of!(Vec3d, y), offset_of!(Vec3d, z)].map(|offset| {
+    let at = build.const_int(offset as i32);
+    let left = build.inst(IrCmd::BUFFER_READF64, &[a, at, kind]);
+    let right = build.inst(IrCmd::BUFFER_READF64, &[b, at, kind]);
+    (offset, FieldStore::F64(build.inst(IrCmd::ADD_NUM, &[left, right])))
+});
+build.new_userdata::<Vec3d>(context, site.pcpos, site.result_reg, &sums)
+```
+
+Make every check, with its VM exit, before it: once the object exists, leaving to the interpreter
+runs the operation again. Answer with `T`'s type from the matching `*_type` hook, and Luau passes the
+fields of an intermediate result straight to the next operation, so `a + b + c` creates one object.
+
+Store four floats with `F32x4` wherever a hook spreads one of them over four lanes with
+`FLOAT_TO_VEC`: that instruction fills three lanes from a constant, and Luau turns the load of a
+field stored as a constant into that constant.
+
+In retired instructions on x86-64, the object and its collection included (`benches/instructions`):
+
+| | through the binder | lowered |
+|---|---|---|
+| one addition or subtraction of three doubles | 1,236 | 254 |
+| three in a chain | 3,730 | 274 |
+| one product of 4x4 matrices | 1,324 | 323 |
+| two in a chain | 2,657 | 387 |
 
 ### Tags come from the VM
 
@@ -218,12 +253,12 @@ The hook sets in the crate:
 
 | Hook set | Lowers |
 |---|---|
-| `native_code::vector_buffer::VectorBufferWriter` | `vector:writef32x3(buffer, offset)` to three native f32 stores; part of the default hook set. Its interpreter half, which every runtime has, is behind the `__index` of Luau's vector metatable, with exactly the semantics of three `buffer.writef32` calls, and is where a failed guard lands |
+| `native_code::vector_buffer::VectorBufferWriter` | `vector:writef32x3(buffer, offset)` to one native vector store; part of the default hook set. Its interpreter half, which every runtime has, is behind the `__index` of Luau's vector metatable, with exactly the semantics of three `buffer.writef32` calls, and is where a failed guard lands |
 | `quat::lowering::Lowering` | `dream_quat_Math`'s `rotate`, `mul`, `slerp`, `fromXYZW`, `key`, `keyRotation`, `keyFlags`: light userdata loads and kind checks, double arithmetic, vector, number or light userdata stores, no C call |
 | `raster::lowering::ColorMath` | `dream_raster_Math`'s color arithmetic in both widths |
 | `bytes::lowering::ByteMath` | `dream_bytes_Math`'s 16-, 24-, 32- and 64-bit integer reads and writes (the 64-bit ones as `Bits64`): a tag check, Luau's own bounds check, one load or store, and a byte swap for the big-endian forms |
 | `intern::lowering::InternLowering` | An annotated `dream_intern_Pool`'s `intern` and `find` on a string or buffer span: the policy's hash eight bytes at a time, the probe and a word compare against the arena; an insert or a bad argument runs the bound method through `namecall_call` |
-| `soft_render::lowering::VertexWriter` | `dream_soft_render_Vertices:write`: one bounds check and six buffer stores |
+| `soft_render::lowering::VertexWriter` | `dream_soft_render_Vertices:write`: one bounds check, a store for each of the two vectors and two for the color |
 
 ## Which call sites lower
 

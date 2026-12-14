@@ -608,7 +608,8 @@ reported rather than aliased and a module that ran out of code space never retri
 as three native f32 stores behind one bounds check ([`nativevectorbuffer.cpp` 71-105](https://gitlab.com/magicaldave1/openmw/-/blob/f69579c8d54fb2ae4d7a79a4d7033205effaec0e/components/lua/nativevectorbuffer.cpp#L71-105)).
 
 `native_code::NativeCodeGen` keeps all of it, the seed included, and
-`native_code::vector_buffer::VectorBufferWriter` is that lowering.
+`native_code::vector_buffer::VectorBufferWriter` is that lowering, with one vector store in place of the
+three.
 
 Further: the C++ lowering is C++ against Luau's `IrBuilder`. l3i puts a C ABI over the builder
 and writes its hooks in Rust, and a hook asks the VM it is compiling for which tag a type has

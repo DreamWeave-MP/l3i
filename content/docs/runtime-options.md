@@ -269,12 +269,13 @@ These of 0.750's flags are off, each for its reason:
   `LuauCodegenMultiLaneDot` applies to nothing l3i lowers.
 - `LuauBufferVectorLibrary` and `LuauBufferVectorFastcalls` add `buffer.readvectorf32x3` and its
   like, a library Luau has not settled; `vector:writef32x3` is l3i's.
-- `LuauRuntimeFeedback` and `LuauCodegenRuntimeFeedback`, which recompile native code as it runs, are
-  a feature to measure on its own.
+- `LuauRuntimeFeedback` and `LuauCodegenRuntimeFeedback` recompile native code with the types it met.
+  Luau builds everything that became hot in one garbage collection step, with no limit: 100 small
+  functions stopped the program for 29 ms here. Annotate the parameters of hot functions instead.
 - `LuauIsYieldableSimplify` gives the same answer a shorter way. Luau no longer reads
   `LuauCodegenNopPadding` or `LuauSolverV2`: `NativeCodeOptions::nop_padding` and
-  `AnalysisOptions::solver` choose those. `LuauCodegenPromoExtras` adds logging to recompilation. `LuauRbsConfigAliasResolution` is for `.config.luau` files, which l3i
-  does not read.
+  `AnalysisOptions::solver` choose those. `LuauCodegenPromoExtras` adds logging to recompilation.
+  `LuauRbsConfigAliasResolution` is for `.config.luau` files, which l3i does not read.
 - `LuauRefactorStringSemanticSubtyping`, `LuauInstantiateInSubtyping` and
   `LuauFixIndexerSubtypingOrdering` are on Luau's own list of experimental type checker flags.
 - `LuauOnlyCheckWidthSubtypingForReadOnlyProperty` refuses a table that lacks an optional read-only

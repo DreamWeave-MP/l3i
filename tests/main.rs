@@ -142,6 +142,8 @@ mod first_keyed;
 mod fs;
 #[cfg(feature = "fs-authenticated")]
 mod fs_authenticated;
+#[cfg(feature = "jit")]
+mod hook_userdata;
 #[cfg(all(feature = "dns", feature = "tls"))]
 mod https;
 #[cfg(feature = "intern")]
@@ -195,6 +197,8 @@ mod tls;
 mod type_surface;
 #[cfg(all(feature = "analysis", feature = "soft-render"))]
 mod typed_definitions;
+#[cfg(feature = "jit")]
+mod typed_fields;
 mod udp;
 mod untagged;
 mod vector_writer;

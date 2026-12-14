@@ -334,7 +334,9 @@ unsafe extern "C-unwind" {
         env: c_int,
     ) -> c_int;
     /// Luau 0.747: `luau_load`, but every function other than the main one is built on first
-    /// access; `data` must stay valid until `release(owner)`. Declared, not yet used.
+    /// access; `data` must stay valid until `release(owner)`. Not used: over 13,351
+    /// scripts it saved 2% of compiling and loading, and keeping the bytecode took more memory than
+    /// the functions it left out.
     pub fn luau_loadlazy(
         L: *mut lua_State,
         chunkname: *const c_char,

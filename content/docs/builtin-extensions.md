@@ -481,8 +481,8 @@ pixel budget exceeded.
 returns the next offset; the offset truncates toward zero like the buffer library's, and anything
 outside the buffer is `buffer access out of bounds`. Under `jit`,
 `soft_render::lowering::VertexWriter` lowers a call on an annotated receiver
-(`local V: dream_soft_render_Vertices = soft.vertices()`) to one bounds check, four f32 stores
-from the two vectors, and two 16-bit stores for the color; a wrong tag, a color of another kind,
+(`local V: dream_soft_render_Vertices = soft.vertices()`) to one bounds check, one store
+for each of the two vectors, and two 16-bit stores for the color; a wrong tag, a color of another kind,
 or an offset outside the buffer exits to the interpreter, whose bound method reports the error.
 The bytes written are identical on all three paths: five `buffer.write*` calls, the bound writer,
 and the lowered writer.

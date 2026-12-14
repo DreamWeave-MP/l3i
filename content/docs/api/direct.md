@@ -215,11 +215,23 @@ the canonical property. `Clone`, `Copy`, `Debug`, `PartialEq`.
 A direct field getter for `T`: a unit type, so the getter is a plain function pointer with no
 context.
 
+{{ api_signature(value="trait TypedField<T: Userdata>: 'static { const READ: FieldRead<T>; }") }}
+
+A field whose values all have one type, which natively compiled code reads itself. Every `TypedField`
+is a `DirectField`.
+
+{{ api_signature(value="enum FieldRead<T> { Member(Member<T>), Number(fn(&T) -> f64), Boolean(fn(&T) -> bool), Vector(fn(&T) -> Vector3) }") }}
+
+How it is read. `l3i::member!(T, name)` makes a `Member`, of a type that implements the sealed
+`MemberType`: `f64`, `f32`, `i32`, `u32`, `i16`, `u16`, `i8`, `u8`, `bool`, `Vector3`, or a `Cell` of
+one. The functions must have no side effects.
+
 {{ api_signature(value="fn register<T: Userdata, H: DirectField<T>>(runtime: &Runtime, field: &str) -> Result<()>") }}
 
 Registers `H` as the direct getter for `field` on `T`, which must be a registered tagged type
 with a read-only metatable. Luau offers no query, replacement or removal for direct fields, so
-registering a field twice is a logic error here.
+registering a field twice is a logic error here: the last handler answers, except in native code
+compiled before it.
 
 ```rust
 use l3i::direct::field::{DirectField, FieldValue};
@@ -267,8 +279,8 @@ unsafe extern "C-unwind" fn good_method_body(state: *mut ffi::lua_State) -> c_in
 Module `l3i::vector_writer`: the interpreter half of OpenMW's native vector buffer writer. It is
 behind the `__index` of Luau's `vector` metatable, so a script can write a vector into a buffer in
 a single call with exactly the semantics of three `buffer.writef32` calls. Every other name goes to
-Luau's own `__index`. The code generation half, `native_code::vector_buffer::VectorBufferWriter`, lowers the call to three
-native f32 stores.
+Luau's own `__index`. The code generation half, `native_code::vector_buffer::VectorBufferWriter`, lowers the call to
+one native vector store.
 
 {{ api_signature(value="fn install_vector_buffer_writer(&self) -> Result<()>") }}
 

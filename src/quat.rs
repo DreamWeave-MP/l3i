@@ -630,8 +630,8 @@ impl Extension for QuatExtension {
 #[cfg(feature = "jit")]
 #[allow(clippy::many_single_char_names)]
 pub mod lowering {
+    use std::cell::Cell;
     use std::ffi::c_int;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::{AnimationKey, CENTER, COMPONENT_BITS, COMPONENT_MAX, NORM2_FLOOR, Quaternion, RANGE, SCALE};
     use crate::native_code::hooks::{NamecallSite, NativeCodeHooks, NativeContext};
@@ -651,12 +651,15 @@ pub mod lowering {
         const NAME: &'static str = "dream.quat.Math";
     }
 
-    static LOWERED: AtomicUsize = AtomicUsize::new(0);
+    // Per thread: tests compare this before and after, and they run in parallel.
+    thread_local! {
+        static LOWERED: Cell<usize> = const { Cell::new(0) };
+    }
 
-    /// How many call sites the hook has lowered in this process (a diagnostic for tests).
+    /// How many call sites the hook has lowered on this thread (a diagnostic for tests).
     #[doc(hidden)]
     pub fn lowered_sites() -> usize {
-        LOWERED.load(Ordering::Relaxed)
+        LOWERED.get()
     }
 
     /// The hook set; [`super::QuatExtension`] registers it.
@@ -1122,7 +1125,7 @@ pub mod lowering {
                 }
                 _ => return false,
             }
-            LOWERED.fetch_add(1, Ordering::Relaxed);
+            LOWERED.set(LOWERED.get() + 1);
             true
         }
     }

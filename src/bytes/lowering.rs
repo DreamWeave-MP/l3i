@@ -7,7 +7,7 @@
 //! that needs them in native code reads the integer form and moves it through a scratch buffer
 //! with `buffer.writeu32` and `buffer.readf32`, both of which Luau lowers.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::cell::Cell;
 
 use super::Math;
 use crate::native_code::hooks::{NamecallSite, NativeCodeHooks, NativeContext};
@@ -16,12 +16,15 @@ use crate::native_code::packed_ir;
 use crate::packed::carrier::BITS64_TAG;
 use crate::raw::ffi::{LUA_TBUFFER, LUA_TNUMBER};
 
-static LOWERED: AtomicUsize = AtomicUsize::new(0);
+// Per thread: tests compare this before and after, and they run in parallel.
+thread_local! {
+    static LOWERED: Cell<usize> = const { Cell::new(0) };
+}
 
-/// How many call sites the hook has lowered in this process (a diagnostic for tests).
+/// How many call sites the hook has lowered on this thread (a diagnostic for tests).
 #[doc(hidden)]
 pub fn lowered_sites() -> usize {
-    LOWERED.load(Ordering::Relaxed)
+    LOWERED.get()
 }
 
 /// The hook set; [`super::BytesExtension`] registers it.
@@ -262,7 +265,7 @@ impl NativeCodeHooks for ByteMath {
                 build.inst(IrCmd::BUFFER_WRITEI64, &[buffer, offset, swapped, buffer_tag]);
             }
         }
-        LOWERED.fetch_add(1, Ordering::Relaxed);
+        LOWERED.set(LOWERED.get() + 1);
         true
     }
 }

@@ -5,8 +5,10 @@ use super::TableView;
 use crate::error::{Error, Result};
 use crate::raw::ffi;
 
-/// Luau's value types, including the Luau-only ones.
+/// Luau's value types, including the Luau-only ones. Luau is still adding to them, so a `match` on
+/// one needs an arm for the rest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 #[repr(i32)]
 pub enum Type {
     None = ffi::LUA_TNONE,

@@ -40,7 +40,7 @@ use std::rc::Rc;
 use dream_soft_render::{SoftwareRenderer, TextureId};
 
 use crate::convert::{BufferView, BytesView, Exact, Vector3};
-use crate::direct::field::{DirectField, FieldValue};
+use crate::direct::field::{FieldRead, TypedField};
 use crate::error::{Error, Result};
 use crate::extension::{Extension, ExtensionDescriptor, TagPolicy};
 use crate::packed::Packed;
@@ -426,10 +426,8 @@ pub fn write_vertex(
 macro_rules! size_field {
     ($name:ident, $ty:ty, $get:expr) => {
         struct $name;
-        impl DirectField<$ty> for $name {
-            fn get(value: &$ty) -> FieldValue {
-                FieldValue::Number($get(value) as f64)
-            }
+        impl TypedField<$ty> for $name {
+            const READ: FieldRead<$ty> = FieldRead::Number(|value| $get(value) as f64);
         }
     };
 }
@@ -566,14 +564,14 @@ impl Extension for SoftRenderExtension {
     }
 }
 
-/// Native lowering of `Vertices:write` (`jit`): one buffer bounds check, four f32 stores from
-/// the two vectors, and the color's four bytes as two 16-bit stores (the IR has no 64-to-32-bit
+/// Native lowering of `Vertices:write` (`jit`): one buffer bounds check, one store from
+/// each of the two vectors, and the color's four bytes as two 16-bit stores (the IR has no 64-to-32-bit
 /// integer narrowing, and a 32-bit store through a double would lose bit 31). A wrong tag, a
 /// color of another packed kind, or an offset outside the buffer exits to the interpreter,
 /// whose bound method reports the error.
 #[cfg(feature = "jit")]
 pub mod lowering {
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::cell::Cell;
 
     use super::{VERTEX_BYTES, Vertices};
     use crate::native_code::hooks::{NamecallSite, NativeCodeHooks, NativeContext};
@@ -583,12 +581,15 @@ pub mod lowering {
     use crate::raster::Color;
     use crate::raw::ffi::{LUA_TBUFFER, LUA_TNUMBER, LUA_TVECTOR};
 
-    static LOWERED: AtomicUsize = AtomicUsize::new(0);
+    // Per thread: tests compare this before and after, and they run in parallel.
+    thread_local! {
+        static LOWERED: Cell<usize> = const { Cell::new(0) };
+    }
 
-    /// How many call sites the hook has lowered in this process (a diagnostic for tests).
+    /// How many call sites the hook has lowered on this thread (a diagnostic for tests).
     #[doc(hidden)]
     pub fn lowered_sites() -> usize {
-        LOWERED.load(Ordering::Relaxed)
+        LOWERED.get()
     }
 
     /// The hook set; [`super::SoftRenderExtension`] registers it.
@@ -596,13 +597,10 @@ pub mod lowering {
 
     fn write_f32_pair(build: &mut IrBuilder<'_>, buffer: IrOp, offset: IrOp, at: i32, reg: IrOp, tag: IrOp) {
         let vector = build.inst(IrCmd::LOAD_TVALUE, &[reg]);
-        for lane in 0..2i32 {
-            let index = build.const_int(lane);
-            let value = build.inst(IrCmd::EXTRACT_VEC, &[vector, index]);
-            let step = build.const_int(at + lane * 4);
-            let destination = build.inst(IrCmd::ADD_INT, &[offset, step]);
-            build.inst(IrCmd::BUFFER_WRITEF32, &[buffer, destination, value, tag]);
-        }
+        let step = build.const_int(at);
+        let destination = build.inst(IrCmd::ADD_INT, &[offset, step]);
+        let components = build.const_int(2);
+        build.inst(IrCmd::BUFFER_WRITEVECTOR, &[buffer, destination, vector, tag, components]);
     }
 
     impl NativeCodeHooks for VertexWriter {
@@ -684,7 +682,7 @@ pub mod lowering {
                 let number_tag = build.const_tag(LUA_TNUMBER as u8);
                 build.inst(IrCmd::STORE_TAG, &[result, number_tag]);
             }
-            LOWERED.fetch_add(1, Ordering::Relaxed);
+            LOWERED.set(LOWERED.get() + 1);
             true
         }
     }

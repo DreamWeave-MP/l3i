@@ -83,6 +83,15 @@ impl NativeContext<'_> {
     pub fn userdata_type_of<T: crate::userdata::Userdata>(&self) -> Option<u8> {
         self.shared.userdata_type_of(std::any::TypeId::of::<T>())
     }
+
+    /// The tag and the read of a typed field registered on the type `userdata_type` names.
+    pub(crate) fn native_field(
+        &self,
+        userdata_type: u8,
+        name: &str,
+    ) -> Option<(crate::userdata::RuntimeTag, super::typed_fields::NativeRead)> {
+        self.shared.native_field(userdata_type, name)
+    }
 }
 
 /// Lowering hooks. Every method has a "not mine" default; implement the ones the host lowers.
