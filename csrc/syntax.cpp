@@ -70,6 +70,8 @@ using namespace Luau;
     X(SMax, "max") \
     X(SAny, "any") \
     X(SAll, "all") \
+    X(SFirst, "first") \
+    X(SKeyed, "keyed") \
     X(KStatLocalPattern, "StatLocalPattern") \
     X(KPatternRecord, "PatternRecord") \
     X(KPatternField, "PatternField") \
@@ -136,7 +138,9 @@ using namespace Luau;
     X(elsebody, "elsebody") \
     X(thenLocation, "thenLocation") \
     X(elseLocation, "elseLocation") \
+    X(handler, "handler") \
     X(hasDo, "hasDo") \
+    X(safe, "safe") \
     X(list, "list") \
     X(vars, "vars") \
     X(values, "values") \
@@ -213,6 +217,18 @@ using namespace Luau;
     X(KStatBlock, "StatBlock") \
     X(KStatIf, "StatIf") \
     X(KStatWhile, "StatWhile") \
+    X(KStatLayout, "StatLayout") \
+    X(KLayoutField, "LayoutField") \
+    X(KExprLayout, "ExprLayout") \
+    X(sizeField, "size") \
+    X(layoutField, "layout") \
+    X(fieldField, "field") \
+    X(KStatMatch, "StatMatch") \
+    X(KMatchArm, "MatchArm") \
+    X(subject, "subject") \
+    X(arms, "arms") \
+    X(patterns, "patterns") \
+    X(guard, "guard") \
     X(KStatRepeat, "StatRepeat") \
     X(KStatBreak, "StatBreak") \
     X(KStatContinue, "StatContinue") \
@@ -281,6 +297,9 @@ using namespace Luau;
     X(SGe, ">=") \
     X(SAnd, "and") \
     X(SOr, "or") \
+    X(SCoalesce, "\?\?") \
+    X(SSafeDot, "?.") \
+    X(SSafeColon, "?:") \
     X(SDot, ".") \
     X(SColon, ":") \
     X(SRead, "read") \
@@ -485,6 +504,152 @@ public:
     const std::unordered_set<AstLocal*>& reads;
 };
 
+// The constructs of a masked source (surface_constructs.h), found in Luau's tree of it after its
+// locations are the source's again.
+struct LocalElseNode
+{
+    const L3i::Surface::LocalElse* record = nullptr;
+    AstStatBlock* body = nullptr;
+};
+struct MatchNode
+{
+    const L3i::Surface::Match* record = nullptr;
+    AstExpr* subject = nullptr;
+    struct Arm
+    {
+        AstArray<AstExpr*> patterns{};
+        AstExpr* guard = nullptr;
+        AstStatBlock* body = nullptr;
+    };
+    std::vector<Arm> arms;
+    AstStatBlock* otherwise = nullptr;
+};
+struct ConstructNodes
+{
+    std::unordered_map<AstStatLocal*, LocalElseNode> handlers;
+    std::vector<L3i::Surface::NilOperator> operators;
+    std::unordered_map<AstStatBlock*, MatchNode> matches;
+    std::vector<L3i::Surface::LayoutAccess> accesses;
+    std::unordered_map<AstStatBlock*, const L3i::Surface::Layout*> layouts;
+
+    template<class Positions>
+    const L3i::Surface::LayoutAccess* access(const Positions& positions, const AstExprIndexExpr* node) const
+    {
+        if (accesses.empty()) return nullptr;
+        auto it = std::lower_bound(accesses.begin(), accesses.end(), positions.offset(node->expr->location.end),
+            [](const L3i::Surface::LayoutAccess& found, size_t at) { return found.bracket.begin < at; });
+        return it != accesses.end() && it->bracket.begin < positions.offset(node->index->location.begin) ? &*it : nullptr;
+    }
+
+    // The operator between two nodes, when there is one. `positions` turns a Position into an offset.
+    template<class Positions>
+    const L3i::Surface::NilOperator* between(const Positions& positions, const Location& left, const Location& right) const
+    {
+        if (operators.empty()) return nullptr;
+        auto it = std::lower_bound(operators.begin(), operators.end(), positions.offset(left.end),
+            [](const L3i::Surface::NilOperator& op, size_t at) { return op.token.begin < at; });
+        return it != operators.end() && it->token.end <= positions.offset(right.begin) ? &*it : nullptr;
+    }
+};
+struct Constructs final : AstVisitor
+{
+    Constructs(std::string_view source, const L3i::Surface::Document& document, ConstructNodes& nodes)
+        : nodes(nodes)
+    {
+        for (size_t i = 0; i < source.size(); ++i)
+            if (source[i] == '\n') starts.push_back(i + 1);
+        nodes.operators = document.nilOperators;
+        nodes.accesses = document.layoutAccesses;
+        for (const auto& record : document.layouts) layouts.emplace(record.range.begin, &record);
+        for (const auto& record : document.matches) matches.emplace(record.keyword.begin, &record);
+        for (const auto& record : document.localElses) elses.emplace(record.token.begin + 2, &record);
+    }
+    size_t offset(Position p) const { return p.line < starts.size() ? starts[p.line] + p.column : SIZE_MAX; }
+    static void drop(AstStatBlock* block)
+    {
+        ++block->body.data;
+        --block->body.size;
+    }
+    void match(AstStatBlock* block, const L3i::Surface::Match& record)
+    {
+        MatchNode node;
+        node.record = &record;
+        if (auto* subject = block->body.data[0]->as<AstStatAssign>(); subject && subject->values.size) node.subject = subject->values.data[0];
+        for (size_t k = 1; k < block->body.size; ++k)
+        {
+            auto* body = block->body.data[k]->as<AstStatBlock>();
+            if (!body) continue;
+            if (node.arms.size() == record.arms.size())
+            {
+                if (!node.otherwise) node.otherwise = body;
+                continue;
+            }
+            MatchNode::Arm arm;
+            arm.body = body;
+            auto* patterns = body->body.size ? body->body.data[0]->as<AstStatAssign>() : nullptr;
+            if (patterns)
+            {
+                arm.patterns = patterns->values;
+                drop(body);
+                auto* guard = !record.arms[node.arms.size()].guard.empty() && body->body.size ? body->body.data[0]->as<AstStatAssign>() : nullptr;
+                if (guard && guard->values.size)
+                {
+                    arm.guard = guard->values.data[0];
+                    drop(body);
+                }
+            }
+            node.arms.push_back(std::move(arm));
+        }
+        for (const MatchNode::Arm& arm : node.arms)
+            arm.body->visit(this);
+        if (node.otherwise) node.otherwise->visit(this);
+        if (node.subject) node.subject->visit(this);
+        for (const MatchNode::Arm& arm : node.arms)
+            if (arm.guard) arm.guard->visit(this);
+        nodes.matches.emplace(block, std::move(node));
+    }
+    // A handler's block belongs to its declaration, not to the block around both.
+    bool visit(AstStatBlock* block) override
+    {
+        // A layout stands in the tree as an empty block.
+        if (!layouts.empty() && block->body.size == 0)
+            if (auto it = layouts.find(offset(block->location.begin)); it != layouts.end())
+                nodes.layouts.emplace(block, it->second);
+        // The block around a match may begin where it does; only the match's holds its subject.
+        if (!matches.empty() && block->body.size && block->body.data[0]->is<AstStatAssign>())
+            if (auto it = matches.find(offset(block->location.begin)); it != matches.end() && !nodes.matches.count(block))
+            {
+                const L3i::Surface::Match* record = it->second;
+                matches.erase(it);
+                match(block, *record);
+                return false;
+            }
+        size_t kept = 0;
+        for (size_t i = 0; i < block->body.size; ++i)
+        {
+            auto* handler = block->body.data[i]->as<AstStatBlock>();
+            auto* local = kept ? block->body.data[kept - 1]->as<AstStatLocal>() : nullptr;
+            auto it = handler && local ? elses.find(offset(handler->location.begin)) : elses.end();
+            if (it == elses.end())
+            {
+                block->body.data[kept++] = block->body.data[i];
+                continue;
+            }
+            handler->location.begin.column -= 2; // The `else` itself.
+            local->location.end = handler->location.end;
+            nodes.handlers[local] = {it->second, handler};
+            handler->visit(this);
+        }
+        block->body.size = kept;
+        return true;
+    }
+    ConstructNodes& nodes;
+    std::vector<size_t> starts{0};
+    std::unordered_map<size_t, const L3i::Surface::LocalElse*> elses;
+    std::unordered_map<size_t, const L3i::Surface::Match*> matches;
+    std::unordered_map<size_t, const L3i::Surface::Layout*> layouts;
+};
+
 struct SurfaceClause
 {
     AstLocal* binding = nullptr;
@@ -503,6 +668,7 @@ struct SurfaceExpression
     const L3i::Surface::Comprehension* record = nullptr;
     std::vector<SurfaceClause> clauses;
     AstExpr* projection = nullptr;
+    AstExpr* key = nullptr;
     AstExpr* sink = nullptr;
     AstExpr* sinkOffset = nullptr;
 };
@@ -601,6 +767,7 @@ public:
                     for (AstLocal* target : pattern.targets) local(target);
             }
         }
+        walk(it->second.key);
         walk(it->second.projection);
         loopDepth = saved;
         return false;
@@ -1155,13 +1322,29 @@ public:
         setNode(expr, node->expr);
         setName(index, node->index);
         span(indexLocation, node->indexLocation);
-        setString(op, node->op == ':' ? SColon : SDot);
+        const bool isSafe = constructs.between(*this, node->expr->location, node->indexLocation) != nullptr;
+        setString(op, node->op == ':' ? (isSafe ? SSafeColon : SColon) : isSafe ? SSafeDot : SDot);
         return false;
     }
 
     bool visit(AstExprIndexExpr* node) override
     {
-        open(KExprIndexExpr, node->location, 2);
+        if (const auto* access = constructs.access(*this, node))
+        {
+            open(KExprLayout, node->location, 4);
+            setNode(sourceField, node->expr);
+            lua_pushlstring(L, source + access->name.begin, access->name.end - access->name.begin);
+            popInto(layoutField);
+            if (!access->field.empty())
+            {
+                lua_pushlstring(L, source + access->field.begin, access->field.end - access->field.begin);
+                popInto(fieldField);
+            }
+            setNode(offsetField, node->index);
+            return false;
+        }
+        open(KExprIndexExpr, node->location, 3);
+        if (constructs.between(*this, node->expr->location, node->index->location)) setBool(safe, true);
         setNode(expr, node->expr);
         setNode(index, node->index);
         return false;
@@ -1228,7 +1411,8 @@ public:
     bool visit(AstExprBinary* node) override
     {
         open(KExprBinary, node->location, 3);
-        setString(op, binaryOp(node->op));
+        setString(op, node->op == AstExprBinary::Or && constructs.between(*this, node->left->location, node->right->location)
+                ? SCoalesce : binaryOp(node->op));
         setNode(left, node->left);
         setNode(right, node->right);
         return false;
@@ -1284,8 +1468,70 @@ public:
         return false;
     }
 
+    void matchNode(AstStatBlock* node, const MatchNode& match)
+    {
+        const L3i::Surface::Match& record = *match.record;
+        stat(node, KStatMatch, 4);
+        setNode(subject, match.subject);
+        newTable(int(match.arms.size()), 0);
+        for (size_t i = 0; i < match.arms.size(); ++i)
+        {
+            const MatchNode::Arm& arm = match.arms[i];
+            // An arm ends where the next keyword of the match begins.
+            const Position close = i + 1 < record.arms.size() ? position(record.arms[i + 1].when.begin)
+                : !record.otherwise.empty()                   ? position(record.otherwise.begin)
+                : !record.end.empty()                         ? position(record.end.begin)
+                                                              : node->location.end;
+            open(KMatchArm, Location(position(record.arms[i].when.begin), close), 4);
+            setArray(patterns, arm.patterns);
+            if (arm.guard) setNode(guard, arm.guard);
+            arm.body->location = Location(position(record.arms[i].then.end), close);
+            setNode(body, arm.body);
+            span(keywordLocation, location(record.arms[i].when));
+            popAt(int(i + 1));
+        }
+        popInto(arms);
+        if (match.otherwise)
+        {
+            match.otherwise->location =
+                Location(position(record.otherwise.end), record.end.empty() ? node->location.end : position(record.end.begin));
+            setNode(elsebody, match.otherwise);
+            span(elseLocation, location(record.otherwise));
+        }
+    }
+
     bool visit(AstStatBlock* node) override
     {
+        if (auto found = constructs.layouts.find(node); found != constructs.layouts.end())
+        {
+            const L3i::Surface::Layout& record = *found->second;
+            node->location = location(record.range);
+            stat(node, KStatLayout, 4);
+            lua_pushlstring(L, record.name.data(), record.name.size());
+            popInto(name);
+            span(nameLocation, location(record.nameRange));
+            newTable(int(record.fields.size()), 0);
+            for (size_t i = 0; i < record.fields.size(); ++i)
+            {
+                const L3i::Surface::LayoutField& field = record.fields[i];
+                open(KLayoutField, Location(position(field.key.begin), position(field.kindRange.end)), 4);
+                lua_pushlstring(L, field.name.data(), field.name.size());
+                popInto(key);
+                span(keyLocation, location(field.key));
+                lua_pushlstring(L, field.kind.data(), field.kind.size());
+                popInto(elementKind);
+                setNumber(offsetField, double(field.offset));
+                popAt(int(i + 1));
+            }
+            popInto(patternFields);
+            setNumber(sizeField, double(record.size));
+            return false;
+        }
+        if (auto found = constructs.matches.find(node); found != constructs.matches.end())
+        {
+            matchNode(node, found->second);
+            return false;
+        }
         stat(node, KStatBlock, 2);
         setArray(body, node->body);
         setBool(hasEnd, node->hasEnd);
@@ -1370,12 +1616,19 @@ public:
             }
             return false;
         }
-        stat(node, KStatLocal, 5);
+        stat(node, KStatLocal, 7);
         setLocals(vars, node->vars);
         setArray(values, node->values);
         setBool(isConst, node->isConst);
         setBool(isExported, node->isExported);
         optionalSpan(equalsSignLocation, node->equalsSignLocation);
+        if (auto found = constructs.handlers.find(node); found != constructs.handlers.end())
+        {
+            span(elseLocation, location(found->second.record->token));
+            // A `;` after the handler's `end` ends the declaration; Luau gave it to the block.
+            setBool(hasSemicolon, std::exchange(found->second.body->hasSemicolon, false));
+            setNode(handler, found->second.body);
+        }
         return false;
     }
 
@@ -1403,6 +1656,16 @@ public:
 
     bool visit(AstStatAssign* node) override
     {
+        // `x ??= v`
+        if (node->vars.size == 1 && node->values.size == 1 &&
+            constructs.between(*this, node->vars.data[0]->location, node->values.data[0]->location))
+        {
+            stat(node, KStatCompoundAssign, 3);
+            setString(op, SCoalesce);
+            setNode(var, node->vars.data[0]);
+            setNode(value, node->values.data[0]);
+            return false;
+        }
         stat(node, KStatAssign, 2);
         setArray(vars, node->vars);
         setArray(values, node->values);
@@ -1799,11 +2062,13 @@ public:
             case L3i::Surface::Reducer::Max: setString(op, SMax); break;
             case L3i::Surface::Reducer::Any: setString(op, SAny); break;
             case L3i::Surface::Reducer::All: setString(op, SAll); break;
+            case L3i::Surface::Reducer::First: setString(op, SFirst); break;
+            case L3i::Surface::Reducer::Keyed: setString(op, SKeyed); break;
             case L3i::Surface::Reducer::Sum:
             case L3i::Surface::Reducer::None: setString(op, SSum); break;
             }
         }
-        open(KExprComprehension, location(record.range), 8);
+        open(KExprComprehension, location(record.range), 9);
         span(openLocation, location(record.open));
         if (!record.close.empty()) span(closeLocation, location(record.close));
         if (!record.arrow.empty()) span(arrowLocation, location(record.arrow));
@@ -1902,6 +2167,11 @@ public:
             popAt(int(i + 1));
         }
         popInto(clauses);
+        if (record.reducer == L3i::Surface::Reducer::Keyed)
+        {
+            surfaceExpr(surface.key, record.key);
+            popInto(key);
+        }
         surfaceExpr(surface.projection, record.projection);
         popInto(projection);
         if (reduction || sink) popInto(expr);
@@ -2062,6 +2332,7 @@ public:
     SurfaceSlices slices;
     SurfaceLocals localPatterns;
     SurfaceParameters parameterPatterns;
+    ConstructNodes constructs;
     const std::vector<ParseError>* parseErrors = nullptr;
 
     lua_State* L;
@@ -2114,6 +2385,7 @@ int l3i_luau_parse(lua_State* L, const char* source, size_t length, int flags)
     SurfaceSlices sliceSurfaces;
     SurfaceLocals localSurfaces;
     SurfaceParameters parameterSurfaces;
+    ConstructNodes constructNodes;
     bool surfaceMode = (flags & L3I_PARSE_LUAU) == 0;
     std::string failure;
     try
@@ -2128,6 +2400,13 @@ int l3i_luau_parse(lua_State* L, const char* source, size_t length, int flags)
                 lowered = L3i::Surface::lower(std::string_view(source, length), true, false);
                 result = Parser::parse(lowered.source.data(), lowered.source.size(), names, allocator, options);
             }
+            if ((!result.errors.empty() || !lowered.document.errors.empty()) &&
+                L3i::Surface::mayHaveConstructs(std::string_view(source, length)))
+                if (auto other = L3i::Surface::lower(std::string_view(source, length), true, false, {}, false, {}, false, true); other.constructs)
+                {
+                    lowered = std::move(other);
+                    result = Parser::parse(lowered.source.data(), lowered.source.size(), names, allocator, options);
+                }
             ensureRoot(result, lowered.source, allocator);
             SiteIndex index(lowered.source);
             if (result.root) result.root->visit(&index);
@@ -2168,6 +2447,7 @@ int l3i_luau_parse(lua_State* L, const char* source, size_t length, int flags)
                     }
                 }
                 surface.projection = index.expression(site.projection);
+                surface.key = index.expression(site.key);
                 surface.sink = index.expression(site.sink);
                 surface.sinkOffset = index.expression(site.sinkOffset);
                 surfaces.emplace(call, std::move(surface));
@@ -2217,6 +2497,11 @@ int l3i_luau_parse(lua_State* L, const char* source, size_t length, int flags)
             // Remap while every declaration is still in the tree: the remapper reaches a local
             // through its declaration, and skips unchanged subtrees that merely use it.
             L3i::Surface::remapLocations(result, lowered.map);
+            if (lowered.constructs && result.root)
+            {
+                Constructs constructs(std::string_view(source, length), lowered.document, constructNodes);
+                result.root->visit(&constructs);
+            }
             if (!reads.empty() && result.root)
             {
                 HideReads hide(reads);
@@ -2246,6 +2531,7 @@ int l3i_luau_parse(lua_State* L, const char* source, size_t length, int flags)
     builder.slices = std::move(sliceSurfaces);
     builder.localPatterns = std::move(localSurfaces);
     builder.parameterPatterns = std::move(parameterSurfaces);
+    builder.constructs = std::move(constructNodes);
     if (surfaceMode)
         for (const auto& error : lowered.document.errors)
             result.errors.emplace_back(builder.location(error.range), error.message);
@@ -2255,7 +2541,7 @@ int l3i_luau_parse(lua_State* L, const char* source, size_t length, int flags)
     builder.setNode(root, result.root);
     builder.errors(result.errors);
     if (surfaceMode && (!lowered.document.comprehensions.empty() || !lowered.document.slices.empty() || !lowered.document.locals.empty() ||
-            !lowered.document.parameters.empty()))
+            !lowered.document.parameters.empty() || lowered.constructs))
         builder.originalTrivia(names);
     else
     {

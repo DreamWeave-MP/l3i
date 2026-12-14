@@ -19,6 +19,7 @@
 // `inline(always)` is the mechanism: it is how a body gets compiled under each instantiation's
 // target features. The matmul names (a, b, m, k, n, p) are the mathematics'.
 #![allow(clippy::inline_always, clippy::many_single_char_names, clippy::items_after_statements)]
+use crate::compute::lanes::{self, Lanes, One};
 use crate::compute::program::{Dst, Elementwise, MOST_DEGREE, Op, Operand, TILE_SOURCES, TILE_STEPS, Tile, TileStep};
 use crate::compute::{Map, Pair, Shape, View, math};
 
@@ -73,7 +74,7 @@ fn read(element: Element) -> f32 {
     f32::from_le_bytes(element)
 }
 #[inline(always)]
-fn relu(value: f32) -> f32 {
+pub(super) fn relu(value: f32) -> f32 {
     if value <= 0.0 { 0.0 } else { value }
 }
 
@@ -97,7 +98,7 @@ pub(crate) fn settle(out: &mut [Element]) {
 }
 #[cold]
 #[inline(never)]
-fn settle_each(out: &mut [Element]) {
+pub(crate) fn settle_each(out: &mut [Element]) {
     for slot in out {
         *slot = settled(read(*slot)).to_le_bytes();
     }
@@ -299,14 +300,6 @@ impl Bound<'_> {
         if let Self::Value(value) = self { value } else { 0.0 }
     }
 }
-/// One tile's operands for a run.
-#[derive(Clone, Copy)]
-struct Binding<'a> {
-    start: Bound<'a>,
-    x: [Bound<'a>; TILE_STEPS],
-    y: [Bound<'a>; TILE_STEPS],
-    coefficients: [f32; MOST_DEGREE],
-}
 /// Where this chunk's operands live. Registers are split around the destination, which is never
 /// an operand of its own tile (the planner guarantees it), so both borrows are safe.
 struct Frame<'a> {
@@ -336,392 +329,545 @@ impl<'a> Frame<'a> {
     }
 }
 
-/// One element of a slice `fused` has cut to its output's length. A checked index here makes LLVM
-/// keep a scalar fallback that runs the last vector's worth of every chunk one element at a time.
-#[inline(always)]
-fn at(slice: &[Element], i: usize) -> f32 {
-    debug_assert!(i < slice.len());
-    // SAFETY: `fused` passes every step slices of exactly `out.len()` and `i < out.len()`.
-    read(unsafe { *slice.get_unchecked(i) })
+/// What a tile's loop is given beside its slices: its operands that are constants, by operand. One that is
+/// a slice is zero here.
+#[derive(Clone, Copy)]
+struct Constants {
+    /// Whether the loop writes the output, where what it says of a NaN is heeded.
+    marks: bool,
+    start: f32,
+    x: [f32; TILE_STEPS],
+    y: [f32; TILE_STEPS],
+    coefficients: [f32; MOST_DEGREE],
+}
+/// The compiled loop for one tile: so many elements written at the first argument, from its constants
+/// and where each of its operands that is a slice begins. Those are in the order start, then each step's
+/// `x` and `y`. The first two come as arguments, which travel in registers, and the third on are read
+/// through the last. Says whether it wrote a NaN, by something other than zero: any NaN, not the one NaN.
+///
+/// # Safety
+///
+/// Every slice operand is valid for reading that many elements and the first argument for writing them,
+/// with no element of one in the other. The last argument is valid for reading one pointer for each slice
+/// operand past the second. The host has the instructions the loop was compiled for.
+type KernelFn =
+    unsafe fn(*mut Element, usize, &Constants, *const Element, *const Element, *const *const Element) -> u32;
+
+/// A tile with its loop chosen and its operands sorted into constants and slices.
+#[derive(Clone, Copy)]
+struct Ready<'a> {
+    kernel: KernelFn,
+    constants: Constants,
+    /// The first `count` are the slices, in the order the loop takes them.
+    slices: [Bound<'a>; TILE_SOURCES],
+    count: usize,
+}
+impl<'a> Ready<'a> {
+    #[inline(always)]
+    fn new(
+        kernel: KernelFn,
+        marks: bool,
+        start: Bound<'a>,
+        x: [Bound<'a>; TILE_STEPS],
+        y: [Bound<'a>; TILE_STEPS],
+        coefficients: [f32; MOST_DEGREE],
+    ) -> Self {
+        let constants =
+            Constants { marks, start: start.value(), x: x.map(Bound::value), y: y.map(Bound::value), coefficients };
+        let mut slices = [Bound::Value(0.0); TILE_SOURCES];
+        let mut count = 0;
+        for operand in [start, x[0], y[0], x[1], y[1], x[2], y[2]] {
+            if is_slice(operand) {
+                slices[count] = operand;
+                count += 1;
+            }
+        }
+        Self { kernel, constants, slices, count }
+    }
+    /// The tile over one chunk: `into` from the operands `frame` finds. See [`KernelFn`] for what it says.
+    #[inline(always)]
+    fn run(&self, frame: &Frame<'a>, into: &mut [Element]) -> u32 {
+        let mut heads = [std::ptr::null::<Element>(); TILE_SOURCES];
+        for (head, operand) in heads.iter_mut().zip(&self.slices[..self.count]) {
+            let slice = frame.slice(*operand);
+            assert_eq!(slice.len(), into.len(), "an operand is the chunk's elements long");
+            *head = slice.as_ptr();
+        }
+        // SAFETY: each of the `count` slices the loop takes is as long as `into`, which is borrowed mutably
+        // and so shares nothing with them, and `heads` outlives the call. `elementwise` chose the loop
+        // after `Isa::available` confirmed its instructions, on a host whose features do not change.
+        unsafe {
+            (self.kernel)(into.as_mut_ptr(), into.len(), &self.constants, heads[0], heads[1], heads.as_ptr().add(2))
+        }
+    }
 }
 
 /// One operation of a fused loop, applied to the running value. Zero-sized: every combination of
-/// these is a separately compiled and separately vectorized loop.
+/// these is a separately compiled loop.
 trait Step {
-    /// Which operands this step reads as slices, and which as constants.
+    /// Which operands this step reads as slices. One it doesn't is a constant, if it reads it at all.
     const SX: bool;
     const SY: bool;
-    const VX: bool;
-    const VY: bool;
-    fn apply(acc: f32, x: &[Element], y: &[Element], vx: f32, vy: f32, i: usize) -> f32;
+    fn apply<V: Lanes>(acc: V, x: V, y: V) -> V;
 }
 macro_rules! step {
-    ($name:ident, $sx:literal, $sy:literal, $vx:literal, $vy:literal, |$acc:ident, $xs:ident, $ys:ident, $cx:ident, $cy:ident, $i:ident| $body:expr) => {
+    ($name:ident, $sx:literal, $sy:literal, |$acc:ident, $x:ident, $y:ident| $body:expr) => {
         struct $name;
         impl Step for $name {
             const SX: bool = $sx;
             const SY: bool = $sy;
-            const VX: bool = $vx;
-            const VY: bool = $vy;
             #[inline(always)]
             #[allow(unused_variables)]
-            fn apply($acc: f32, $xs: &[Element], $ys: &[Element], $cx: f32, $cy: f32, $i: usize) -> f32 {
+            fn apply<V: Lanes>($acc: V, $x: V, $y: V) -> V {
                 $body
             }
         }
     };
 }
-step!(Nop, false, false, false, false, |acc, xs, ys, vx, vy, i| acc);
-step!(AddS, true, false, false, false, |acc, xs, ys, vx, vy, i| acc + at(xs, i));
-step!(AddV, false, false, true, false, |acc, xs, ys, vx, vy, i| acc + vx);
-step!(MulS, true, false, false, false, |acc, xs, ys, vx, vy, i| acc * at(xs, i));
-step!(MulV, false, false, true, false, |acc, xs, ys, vx, vy, i| acc * vx);
-step!(Relu, false, false, false, false, |acc, xs, ys, vx, vy, i| relu(acc));
+step!(Nop, false, false, |acc, x, y| acc);
+step!(AddS, true, false, |acc, x, y| acc.add(x));
+step!(AddV, false, false, |acc, x, y| acc.add(x));
+step!(MulS, true, false, |acc, x, y| acc.mul(x));
+step!(MulV, false, false, |acc, x, y| acc.mul(x));
+step!(Relu, false, false, |acc, x, y| acc.relu());
 // Operations that are a tile by themselves: the running value is the tile's start, and no other step
 // follows. Compiling these into every combination of three steps would multiply the loops by each.
-step!(SubS, true, false, false, false, |acc, xs, ys, vx, vy, i| acc - at(xs, i));
-step!(SubV, false, false, true, false, |acc, xs, ys, vx, vy, i| acc - vx);
-step!(DivS, true, false, false, false, |acc, xs, ys, vx, vy, i| acc / at(xs, i));
-step!(DivV, false, false, true, false, |acc, xs, ys, vx, vy, i| acc / vx);
-step!(MinS, true, false, false, false, |acc, xs, ys, vx, vy, i| math::min(acc, at(xs, i)));
-step!(MinV, false, false, true, false, |acc, xs, ys, vx, vy, i| math::min(acc, vx));
-step!(MaxS, true, false, false, false, |acc, xs, ys, vx, vy, i| math::max(acc, at(xs, i)));
-step!(MaxV, false, false, true, false, |acc, xs, ys, vx, vy, i| math::max(acc, vx));
-step!(Abs, false, false, false, false, |acc, xs, ys, vx, vy, i| math::abs(acc));
-step!(Sqrt, false, false, false, false, |acc, xs, ys, vx, vy, i| acc.sqrt());
-step!(Rsqrt, false, false, false, false, |acc, xs, ys, vx, vy, i| math::rsqrt(acc));
-step!(Exp, false, false, false, false, |acc, xs, ys, vx, vy, i| math::exp(acc));
-step!(Log, false, false, false, false, |acc, xs, ys, vx, vy, i| math::log(acc));
-step!(Sigmoid, false, false, false, false, |acc, xs, ys, vx, vy, i| math::sigmoid(acc));
-step!(Tanh, false, false, false, false, |acc, xs, ys, vx, vy, i| math::tanh(acc));
-step!(Silu, false, false, false, false, |acc, xs, ys, vx, vy, i| math::silu(acc));
-step!(Gelu, false, false, false, false, |acc, xs, ys, vx, vy, i| math::gelu(acc));
-step!(Clamp, false, false, true, true, |acc, xs, ys, vx, vy, i| math::clamp(acc, vx, vy));
+step!(SubS, true, false, |acc, x, y| acc.each(x, y, |a, x, _| a - x));
+step!(SubV, false, false, |acc, x, y| acc.each(x, y, |a, x, _| a - x));
+step!(DivS, true, false, |acc, x, y| acc.each(x, y, |a, x, _| a / x));
+step!(DivV, false, false, |acc, x, y| acc.each(x, y, |a, x, _| a / x));
+step!(MinS, true, false, |acc, x, y| acc.each(x, y, |a, x, _| math::min(a, x)));
+step!(MinV, false, false, |acc, x, y| acc.each(x, y, |a, x, _| math::min(a, x)));
+step!(MaxS, true, false, |acc, x, y| acc.each(x, y, |a, x, _| math::max(a, x)));
+step!(MaxV, false, false, |acc, x, y| acc.each(x, y, |a, x, _| math::max(a, x)));
+step!(Abs, false, false, |acc, x, y| acc.each(x, y, |a, _, _| math::abs(a)));
+step!(Sqrt, false, false, |acc, x, y| acc.each(x, y, |a, _, _| a.sqrt()));
+step!(Rsqrt, false, false, |acc, x, y| acc.each(x, y, |a, _, _| math::rsqrt(a)));
+step!(Exp, false, false, |acc, x, y| acc.each(x, y, |a, _, _| math::exp(a)));
+step!(Log, false, false, |acc, x, y| acc.each(x, y, |a, _, _| math::log(a)));
+step!(Sigmoid, false, false, |acc, x, y| acc.each(x, y, |a, _, _| math::sigmoid(a)));
+step!(Tanh, false, false, |acc, x, y| acc.each(x, y, |a, _, _| math::tanh(a)));
+step!(Silu, false, false, |acc, x, y| acc.each(x, y, |a, _, _| math::silu(a)));
+step!(Gelu, false, false, |acc, x, y| acc.each(x, y, |a, _, _| math::gelu(a)));
+step!(Clamp, false, false, |acc, x, y| acc.each(x, y, math::clamp));
 // The value where `x` is greater than zero, and `y` elsewhere.
-step!(KeepSS, true, true, false, false, |acc, xs, ys, vx, vy, i| math::keep(acc, at(xs, i), at(ys, i)));
-step!(KeepSV, true, false, false, true, |acc, xs, ys, vx, vy, i| math::keep(acc, at(xs, i), vy));
-step!(KeepVS, false, true, true, false, |acc, xs, ys, vx, vy, i| math::keep(acc, vx, at(ys, i)));
-step!(KeepVV, false, false, true, true, |acc, xs, ys, vx, vy, i| math::keep(acc, vx, vy));
+step!(KeepSS, true, true, |acc, x, y| acc.each(x, y, math::keep));
+step!(KeepSV, true, false, |acc, x, y| acc.each(x, y, math::keep));
+step!(KeepVS, false, true, |acc, x, y| acc.each(x, y, math::keep));
+step!(KeepVV, false, false, |acc, x, y| acc.each(x, y, math::keep));
 // `Numeric::Fast` only: a fused multiply-add, under an instantiation that has the instruction.
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-step!(MaSS, true, true, false, false, |acc, xs, ys, vx, vy, i| acc.mul_add(at(xs, i), at(ys, i)));
+step!(MaSS, true, true, |acc, x, y| acc.mul_add(x, y));
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-step!(MaSV, true, false, false, true, |acc, xs, ys, vx, vy, i| acc.mul_add(at(xs, i), vy));
+step!(MaSV, true, false, |acc, x, y| acc.mul_add(x, y));
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-step!(MaVS, false, true, true, false, |acc, xs, ys, vx, vy, i| acc.mul_add(vx, at(ys, i)));
+step!(MaVS, false, true, |acc, x, y| acc.mul_add(x, y));
 #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-step!(MaVV, false, false, true, true, |acc, xs, ys, vx, vy, i| acc.mul_add(vx, vy));
+step!(MaVV, false, false, |acc, x, y| acc.mul_add(x, y));
 
-/// How a fused loop obtains its first value.
+/// Whether an operand of a loop is a slice.
 trait Start {
     const SLICE: bool;
-    fn get(slice: &[Element], value: f32, i: usize) -> f32;
 }
 struct FromSlice;
 impl Start for FromSlice {
     const SLICE: bool = true;
-    #[inline(always)]
-    fn get(slice: &[Element], _: f32, i: usize) -> f32 {
-        at(slice, i)
-    }
 }
 struct FromValue;
 impl Start for FromValue {
     const SLICE: bool = false;
+}
+
+/// One operand of a loop: where its elements begin, or the value standing for all of them.
+#[derive(Clone, Copy)]
+struct Feed {
+    at: *const Element,
+    value: f32,
+}
+impl Feed {
+    /// The operand's lanes from element `i` on.
+    ///
+    /// # Safety
+    ///
+    /// The host has `V`'s instructions, and if `slice`, `at` is valid for reading elements up to `i` and
+    /// `V::COUNT` more.
     #[inline(always)]
-    fn get(_: &[Element], value: f32, _: usize) -> f32 {
-        value
+    unsafe fn lanes<V: Lanes>(self, slice: bool, i: usize) -> V {
+        // SAFETY: the caller's.
+        unsafe { if slice { V::load(self.at.add(i)) } else { V::splat(self.value) } }
+    }
+}
+/// A loop's slice operands, handed out in the order [`KernelFn`] takes them.
+struct Feeds {
+    first: *const Element,
+    second: *const Element,
+    rest: *const *const Element,
+    taken: usize,
+}
+impl Feeds {
+    /// The next slice operand if this one is a slice, and `value` if not.
+    ///
+    /// # Safety
+    ///
+    /// A loop asks for as many slices as it was chosen for, and `rest` is as [`KernelFn`] says.
+    #[inline(always)]
+    unsafe fn next(&mut self, slice: bool, value: f32) -> Feed {
+        if !slice {
+            return Feed { at: std::ptr::null(), value };
+        }
+        let at = match self.taken {
+            0 => self.first,
+            1 => self.second,
+            // SAFETY: the caller's: `rest` has a pointer for each slice past the second.
+            past => unsafe { *self.rest.add(past - 2) },
+        };
+        self.taken += 1;
+        Feed { at, value }
     }
 }
 
-/// One fused loop, resolving only the operands its steps read. Every slice is exactly `out.len()`
-/// long, which is what lets `at` skip its check and LLVM vectorize the whole body with no scalar
-/// tail beyond the true remainder.
-#[inline(always)]
-fn fused<'c, S: Start, A: Step, B: Step, C: Step>(frame: &Frame<'c>, bind: &Binding<'c>, out: &mut [Element]) {
-    let n = out.len();
-    let s = cut(frame, n, S::SLICE, bind.start);
-    let (ax, ay) = (cut(frame, n, A::SX, bind.x[0]), cut(frame, n, A::SY, bind.y[0]));
-    let (bx, by) = (cut(frame, n, B::SX, bind.x[1]), cut(frame, n, B::SY, bind.y[1]));
-    let (cx, cy) = (cut(frame, n, C::SX, bind.x[2]), cut(frame, n, C::SY, bind.y[2]));
-    let constant = |wanted: bool, bound: Bound<'_>| if wanted { bound.value() } else { 0.0 };
-    let start_value = constant(!S::SLICE, bind.start);
-    let (avx, avy) = (constant(A::VX, bind.x[0]), constant(A::VY, bind.y[0]));
-    let (bvx, bvy) = (constant(B::VX, bind.x[1]), constant(B::VY, bind.y[1]));
-    let (cvx, cvy) = (constant(C::VX, bind.x[2]), constant(C::VY, bind.y[2]));
-    for (i, slot) in out.iter_mut().enumerate() {
-        let mut v = S::get(s, start_value, i);
-        v = A::apply(v, ax, ay, avx, avy, i);
-        v = B::apply(v, bx, by, bvx, bvy, i);
-        v = C::apply(v, cx, cy, cvx, cvy, i);
-        *slot = v.to_le_bytes();
+/// What a loop computes: its result's lanes from element `i` on.
+trait Body {
+    /// # Safety
+    ///
+    /// As for [`Feed::lanes`], for every operand.
+    unsafe fn lanes<V: Lanes>(&self, i: usize) -> V;
+}
+/// `start`, then up to three steps, with the running value in a register throughout.
+struct Fused<S, A, B, C> {
+    start: Feed,
+    x: [Feed; TILE_STEPS],
+    y: [Feed; TILE_STEPS],
+    steps: std::marker::PhantomData<(S, A, B, C)>,
+}
+impl<S: Start, A: Step, B: Step, C: Step> Body for Fused<S, A, B, C> {
+    #[inline(always)]
+    unsafe fn lanes<V: Lanes>(&self, i: usize) -> V {
+        // SAFETY: the caller's.
+        unsafe {
+            let v = self.start.lanes::<V>(S::SLICE, i);
+            let v = A::apply(v, self.x[0].lanes(A::SX, i), self.y[0].lanes(A::SY, i));
+            let v = B::apply(v, self.x[1].lanes(B::SX, i), self.y[1].lanes(B::SY, i));
+            C::apply(v, self.x[2].lanes(C::SX, i), self.y[2].lanes(C::SY, i))
+        }
     }
 }
-/// One Horner loop: `v = v * x + c` for each coefficient, with `v` and `x` in registers throughout.
+/// `v * x + c`, rounded once if `FUSED`.
 #[inline(always)]
-fn horner<'c, S: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
-    frame: &Frame<'c>,
-    bind: &Binding<'c>,
-    out: &mut [Element],
-) {
-    let n = out.len();
-    let (s, x) = (cut(frame, n, S::SLICE, bind.start), cut(frame, n, X::SLICE, bind.x[0]));
-    let constant = |wanted: bool, bound: Bound<'_>| if wanted { bound.value() } else { 0.0 };
-    let (start_value, x_value) = (constant(!S::SLICE, bind.start), constant(!X::SLICE, bind.x[0]));
-    let coefficients: [f32; DEGREE] = *bind.coefficients.first_chunk().expect("at most the most a tile holds");
-    for (i, slot) in out.iter_mut().enumerate() {
-        let x = X::get(x, x_value, i);
-        let mut v = S::get(s, start_value, i);
-        for c in coefficients {
-            v = if FUSED { v.mul_add(x, c) } else { v * x + c };
+fn multiply_add<V: Lanes, const FUSED: bool>(v: V, x: V, c: V) -> V {
+    if FUSED { v.mul_add(x, c) } else { v.mul(x).add(c) }
+}
+/// `v = v * x + c` for each coefficient, with `v` and `x` in registers throughout.
+struct Horner<S, X, const FUSED: bool, const DEGREE: usize> {
+    start: Feed,
+    x: Feed,
+    coefficients: [f32; DEGREE],
+    operands: std::marker::PhantomData<(S, X)>,
+}
+impl<S: Start, X: Start, const FUSED: bool, const DEGREE: usize> Body for Horner<S, X, FUSED, DEGREE> {
+    #[inline(always)]
+    unsafe fn lanes<V: Lanes>(&self, i: usize) -> V {
+        // SAFETY: the caller's.
+        unsafe {
+            let x = self.x.lanes::<V>(X::SLICE, i);
+            let mut v = self.start.lanes::<V>(S::SLICE, i);
+            for c in self.coefficients {
+                v = multiply_add::<V, FUSED>(v, x, V::splat(c));
+            }
+            v
         }
-        *slot = v.to_le_bytes();
     }
 }
-/// [`horner`] beginning from `start * c + y`, rounded as its own steps are.
-#[inline(always)]
-fn led<'c, S: Start, C: Start, Y: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
-    frame: &Frame<'c>,
-    bind: &Binding<'c>,
-    out: &mut [Element],
-) {
-    let n = out.len();
-    let (s, x) = (cut(frame, n, S::SLICE, bind.start), cut(frame, n, X::SLICE, bind.x[0]));
-    let (c, y) = (cut(frame, n, C::SLICE, bind.x[1]), cut(frame, n, Y::SLICE, bind.y[1]));
-    let (start_value, x_value) = (bind.start.value(), bind.x[0].value());
-    let (c_value, y_value) = (bind.x[1].value(), bind.y[1].value());
-    let coefficients: [f32; DEGREE] = *bind.coefficients.first_chunk().expect("at most the most a tile holds");
-    let step = |v: f32, x: f32, c: f32| if FUSED { v.mul_add(x, c) } else { v * x + c };
-    for (i, slot) in out.iter_mut().enumerate() {
-        let x = X::get(x, x_value, i);
-        let mut v = step(S::get(s, start_value, i), C::get(c, c_value, i), Y::get(y, y_value, i));
-        for c in coefficients {
-            v = step(v, x, c);
+/// [`Horner`] beginning from `start * c + y`, rounded as its own steps are.
+struct Led<S, C, Y, X, const FUSED: bool, const DEGREE: usize> {
+    start: Feed,
+    c: Feed,
+    y: Feed,
+    x: Feed,
+    coefficients: [f32; DEGREE],
+    operands: std::marker::PhantomData<(S, C, Y, X)>,
+}
+impl<S: Start, C: Start, Y: Start, X: Start, const FUSED: bool, const DEGREE: usize> Body
+    for Led<S, C, Y, X, FUSED, DEGREE>
+{
+    #[inline(always)]
+    unsafe fn lanes<V: Lanes>(&self, i: usize) -> V {
+        // SAFETY: the caller's.
+        unsafe {
+            let x = self.x.lanes::<V>(X::SLICE, i);
+            let (start, c, y) = (self.start.lanes(S::SLICE, i), self.c.lanes(C::SLICE, i), self.y.lanes(Y::SLICE, i));
+            let mut v = multiply_add::<V, FUSED>(start, c, y);
+            for c in self.coefficients {
+                v = multiply_add::<V, FUSED>(v, x, V::splat(c));
+            }
+            v
         }
-        *slot = v.to_le_bytes();
     }
 }
 /// `start * x + c * d`, then one more step, then a rectifier if `RECTIFIED`.
-#[inline(always)]
-fn products<'c, S: Start, X: Start, C: Start, D: Start, T: Step, const FUSED: bool, const RECTIFIED: bool>(
-    frame: &Frame<'c>,
-    bind: &Binding<'c>,
-    out: &mut [Element],
-) {
-    let n = out.len();
-    let (s, x) = (cut(frame, n, S::SLICE, bind.start), cut(frame, n, X::SLICE, bind.x[0]));
-    let (c, d) = (cut(frame, n, C::SLICE, bind.x[1]), cut(frame, n, D::SLICE, bind.y[1]));
-    let (tx, ty) = (cut(frame, n, T::SX, bind.x[2]), cut(frame, n, T::SY, bind.y[2]));
-    let (start_value, x_value) = (bind.start.value(), bind.x[0].value());
-    let (c_value, d_value) = (bind.x[1].value(), bind.y[1].value());
-    let (tvx, tvy) = (bind.x[2].value(), bind.y[2].value());
-    for (i, slot) in out.iter_mut().enumerate() {
-        let one = S::get(s, start_value, i) * X::get(x, x_value, i);
-        let (c, d) = (C::get(c, c_value, i), D::get(d, d_value, i));
-        let mut v = if FUSED { c.mul_add(d, one) } else { c * d + one };
-        v = T::apply(v, tx, ty, tvx, tvy, i);
-        if RECTIFIED {
-            v = relu(v);
-        }
-        *slot = v.to_le_bytes();
-    }
+struct Products<S, X, C, D, T, const FUSED: bool, const RECTIFIED: bool> {
+    start: Feed,
+    x: Feed,
+    c: Feed,
+    d: Feed,
+    third: [Feed; 2],
+    operands: std::marker::PhantomData<(S, X, C, D, T)>,
 }
-/// A bound operand's slice when a step reads it, asserted to be the output's length so `at`'s
-/// contract holds.
-#[inline(always)]
-fn cut<'c>(frame: &Frame<'c>, n: usize, wanted: bool, bound: Bound<'c>) -> &'c [Element] {
-    if !wanted {
-        return &[];
+impl<S: Start, X: Start, C: Start, D: Start, T: Step, const FUSED: bool, const RECTIFIED: bool> Body
+    for Products<S, X, C, D, T, FUSED, RECTIFIED>
+{
+    #[inline(always)]
+    unsafe fn lanes<V: Lanes>(&self, i: usize) -> V {
+        // SAFETY: the caller's.
+        unsafe {
+            let one = self.start.lanes::<V>(S::SLICE, i).mul(self.x.lanes(X::SLICE, i));
+            let v = multiply_add::<V, FUSED>(self.c.lanes(C::SLICE, i), self.d.lanes(D::SLICE, i), one);
+            let v = T::apply(v, self.third[0].lanes(T::SX, i), self.third[1].lanes(T::SY, i));
+            if RECTIFIED { v.relu() } else { v }
+        }
     }
-    let slice = frame.slice(bound);
-    assert_eq!(slice.len(), n);
-    slice
 }
 
-/// An instantiation of every fused loop under one set of target features.
+/// Writes `body`'s `n` elements: the widest vectors first, four to a pass while that many remain, then
+/// one vector of each narrower width its length has left over, so that no element is computed twice and
+/// a later loop over the same length loads exactly what was stored.
+///
+/// The result is looked at for NaN while it is still in registers. Reading it back would wait for the
+/// stores, which for a few elements takes as long as everything else here. A loop that only fills a
+/// register needn't look, and over many elements doesn't without `marks`: what a later step makes of them is
+/// looked at then.
+///
+/// # Safety
+///
+/// [`KernelFn`]'s, and the host has the instructions of each of `R`'s vectors.
+#[inline(always)]
+unsafe fn sweep<R: Arch>(out: *mut Element, n: usize, marks: bool, body: &impl Body) -> u32 {
+    /// # Safety
+    ///
+    /// [`sweep`]'s, with `V::COUNT` elements left from `i` on.
+    #[inline(always)]
+    unsafe fn one<V: Lanes>(out: *mut Element, i: usize, body: &impl Body) -> V {
+        // SAFETY: the caller's.
+        unsafe {
+            let v = body.lanes::<V>(i);
+            v.store(out.add(i));
+            v
+        }
+    }
+    let wide = R::Wide::COUNT;
+    let (mut i, mut found) = (0, 0);
+    // SAFETY: each vector is computed and stored only where that many elements are left.
+    unsafe {
+        if n >= 4 * wide {
+            let mut seen = R::Wide::splat(0.0);
+            while n - i >= 4 * wide {
+                let a = one::<R::Wide>(out, i, body);
+                let b = one::<R::Wide>(out, i + wide, body);
+                let c = one::<R::Wide>(out, i + 2 * wide, body);
+                let d = one::<R::Wide>(out, i + 3 * wide, body);
+                // The same on every pass, so compiled as two loops.
+                if marks {
+                    seen = seen.or(a.unordered(b).or(c.unordered(d)));
+                }
+                i += 4 * wide;
+            }
+            found = seen.any();
+        }
+        while n - i >= wide {
+            let v = one::<R::Wide>(out, i, body);
+            found |= v.unordered(v).any();
+            i += wide;
+        }
+        if wide > R::Narrow::COUNT && n - i >= R::Narrow::COUNT {
+            let v = one::<R::Narrow>(out, i, body);
+            found |= v.unordered(v).any();
+            i += R::Narrow::COUNT;
+        }
+        if i == n {
+            return found;
+        }
+        if n - i >= R::Pair::COUNT {
+            let v = one::<R::Pair>(out, i, body);
+            found |= v.unordered(v).any();
+            i += R::Pair::COUNT;
+        }
+        if i < n {
+            let v = one::<One>(out, i, body);
+            found |= v.unordered(v).any();
+        }
+    }
+    found
+}
+
+/// Every loop under one set of target features. Each is a [`KernelFn`], and is called as one.
 trait Arch {
-    fn run<'c, S: Start, A: Step, B: Step, C: Step>(frame: &Frame<'c>, bind: &Binding<'c>, out: &mut [Element]);
-    fn horner<'c, S: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
-        frame: &Frame<'c>,
-        bind: &Binding<'c>,
-        out: &mut [Element],
-    );
-    fn led<'c, S: Start, C: Start, Y: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
-        frame: &Frame<'c>,
-        bind: &Binding<'c>,
-        out: &mut [Element],
-    );
-    fn products<'c, S: Start, X: Start, C: Start, D: Start, T: Step, const FUSED: bool, const RECTIFIED: bool>(
-        frame: &Frame<'c>,
-        bind: &Binding<'c>,
-        out: &mut [Element],
-    );
+    /// Vectors of at least four lanes, of four, and of two.
+    type Wide: Lanes;
+    type Narrow: Lanes;
+    type Pair: Lanes;
+    /// # Safety
+    ///
+    /// [`KernelFn`]'s.
+    unsafe fn run<S: Start, A: Step, B: Step, C: Step>(
+        out: *mut Element,
+        n: usize,
+        constants: &Constants,
+        first: *const Element,
+        second: *const Element,
+        rest: *const *const Element,
+    ) -> u32;
+    /// # Safety
+    ///
+    /// [`KernelFn`]'s.
+    unsafe fn horner<S: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
+        out: *mut Element,
+        n: usize,
+        constants: &Constants,
+        first: *const Element,
+        second: *const Element,
+        rest: *const *const Element,
+    ) -> u32;
+    /// # Safety
+    ///
+    /// [`KernelFn`]'s.
+    unsafe fn led<S: Start, C: Start, Y: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
+        out: *mut Element,
+        n: usize,
+        constants: &Constants,
+        first: *const Element,
+        second: *const Element,
+        rest: *const *const Element,
+    ) -> u32;
+    /// # Safety
+    ///
+    /// [`KernelFn`]'s.
+    unsafe fn products<S: Start, X: Start, C: Start, D: Start, T: Step, const FUSED: bool, const RECTIFIED: bool>(
+        out: *mut Element,
+        n: usize,
+        constants: &Constants,
+        first: *const Element,
+        second: *const Element,
+        rest: *const *const Element,
+    ) -> u32;
 }
+/// Implements [`Arch`] for a set of vectors, under the target features they need.
+macro_rules! arch {
+    ($name:ident, $wide:ty, $narrow:ty, $pair:ty $(, $feature:literal)?) => {
+        impl Arch for $name {
+            type Wide = $wide;
+            type Narrow = $narrow;
+            type Pair = $pair;
+            $(#[target_feature(enable = $feature)])?
+            unsafe fn run<S: Start, A: Step, B: Step, C: Step>(
+                out: *mut Element,
+                n: usize,
+                constants: &Constants,
+                first: *const Element,
+                second: *const Element,
+                rest: *const *const Element,
+            ) -> u32 {
+                let &Constants { start, x: [ax, bx, cx], y: [ay, by, cy], .. } = constants;
+                let mut feeds = Feeds { first, second, rest, taken: 0 };
+                // SAFETY: the caller's: these are the slices the loop was chosen for, in order.
+                unsafe {
+                    let start = feeds.next(S::SLICE, start);
+                    let (ax, ay) = (feeds.next(A::SX, ax), feeds.next(A::SY, ay));
+                    let (bx, by) = (feeds.next(B::SX, bx), feeds.next(B::SY, by));
+                    let (cx, cy) = (feeds.next(C::SX, cx), feeds.next(C::SY, cy));
+                    let steps = std::marker::PhantomData::<(S, A, B, C)>;
+                    sweep::<Self>(out, n, constants.marks, &Fused { start, x: [ax, bx, cx], y: [ay, by, cy], steps })
+                }
+            }
+            $(#[target_feature(enable = $feature)])?
+            unsafe fn horner<S: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
+                out: *mut Element,
+                n: usize,
+                constants: &Constants,
+                first: *const Element,
+                second: *const Element,
+                rest: *const *const Element,
+            ) -> u32 {
+                let coefficients = *constants.coefficients.first_chunk().expect("at most the most a tile holds");
+                let mut feeds = Feeds { first, second, rest, taken: 0 };
+                let operands = std::marker::PhantomData::<(S, X)>;
+                // SAFETY: the caller's: these are the slices the loop was chosen for, in order.
+                unsafe {
+                    let start = feeds.next(S::SLICE, constants.start);
+                    let x = feeds.next(X::SLICE, constants.x[0]);
+                    sweep::<Self>(out, n, constants.marks, &Horner::<S, X, FUSED, DEGREE> { start, x, coefficients, operands })
+                }
+            }
+            $(#[target_feature(enable = $feature)])?
+            unsafe fn led<S: Start, C: Start, Y: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
+                out: *mut Element,
+                n: usize,
+                constants: &Constants,
+                first: *const Element,
+                second: *const Element,
+                rest: *const *const Element,
+            ) -> u32 {
+                let coefficients = *constants.coefficients.first_chunk().expect("at most the most a tile holds");
+                let mut feeds = Feeds { first, second, rest, taken: 0 };
+                let operands = std::marker::PhantomData::<(S, C, Y, X)>;
+                // SAFETY: the caller's: these are the slices the loop was chosen for, in order.
+                unsafe {
+                    let start = feeds.next(S::SLICE, constants.start);
+                    let x = feeds.next(X::SLICE, constants.x[0]);
+                    let c = feeds.next(C::SLICE, constants.x[1]);
+                    let y = feeds.next(Y::SLICE, constants.y[1]);
+                    let body = Led::<S, C, Y, X, FUSED, DEGREE> { start, c, y, x, coefficients, operands };
+                    sweep::<Self>(out, n, constants.marks, &body)
+                }
+            }
+            $(#[target_feature(enable = $feature)])?
+            unsafe fn products<
+                S: Start,
+                X: Start,
+                C: Start,
+                D: Start,
+                T: Step,
+                const FUSED: bool,
+                const RECTIFIED: bool,
+            >(
+                out: *mut Element,
+                n: usize,
+                constants: &Constants,
+                first: *const Element,
+                second: *const Element,
+                rest: *const *const Element,
+            ) -> u32 {
+                let mut feeds = Feeds { first, second, rest, taken: 0 };
+                let operands = std::marker::PhantomData::<(S, X, C, D, T)>;
+                // SAFETY: the caller's: these are the slices the loop was chosen for, in order.
+                unsafe {
+                    let start = feeds.next(S::SLICE, constants.start);
+                    let x = feeds.next(X::SLICE, constants.x[0]);
+                    let c = feeds.next(C::SLICE, constants.x[1]);
+                    let d = feeds.next(D::SLICE, constants.y[1]);
+                    let third = [feeds.next(T::SX, constants.x[2]), feeds.next(T::SY, constants.y[2])];
+                    let body = Products::<S, X, C, D, T, FUSED, RECTIFIED> { start, x, c, d, third, operands };
+                    sweep::<Self>(out, n, constants.marks, &body)
+                }
+            }
+        }
+    };
+}
+/// What every host of this architecture has.
 struct Base;
-impl Arch for Base {
-    #[inline(never)]
-    fn run<'c, S: Start, A: Step, B: Step, C: Step>(frame: &Frame<'c>, bind: &Binding<'c>, out: &mut [Element]) {
-        fused::<S, A, B, C>(frame, bind, out);
-    }
-    #[inline(never)]
-    fn horner<'c, S: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
-        frame: &Frame<'c>,
-        bind: &Binding<'c>,
-        out: &mut [Element],
-    ) {
-        horner::<S, X, FUSED, DEGREE>(frame, bind, out);
-    }
-    #[inline(never)]
-    fn led<'c, S: Start, C: Start, Y: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
-        frame: &Frame<'c>,
-        bind: &Binding<'c>,
-        out: &mut [Element],
-    ) {
-        led::<S, C, Y, X, FUSED, DEGREE>(frame, bind, out);
-    }
-    #[inline(never)]
-    fn products<'c, S: Start, X: Start, C: Start, D: Start, T: Step, const FUSED: bool, const RECTIFIED: bool>(
-        frame: &Frame<'c>,
-        bind: &Binding<'c>,
-        out: &mut [Element],
-    ) {
-        products::<S, X, C, D, T, FUSED, RECTIFIED>(frame, bind, out);
-    }
-}
 #[cfg(target_arch = "x86_64")]
-mod x86 {
-    use super::{Arch, Binding, Element, Frame, Start, Step, fused, horner, led, products};
-    #[target_feature(enable = "avx2")]
-    fn products_avx2<'c, S: Start, X: Start, C: Start, D: Start, T: Step, const FUSED: bool, const RECTIFIED: bool>(
-        frame: &Frame<'c>,
-        bind: &Binding<'c>,
-        out: &mut [Element],
-    ) {
-        products::<S, X, C, D, T, FUSED, RECTIFIED>(frame, bind, out);
-    }
-    #[target_feature(enable = "avx2,fma")]
-    fn products_fma<'c, S: Start, X: Start, C: Start, D: Start, T: Step, const FUSED: bool, const RECTIFIED: bool>(
-        frame: &Frame<'c>,
-        bind: &Binding<'c>,
-        out: &mut [Element],
-    ) {
-        products::<S, X, C, D, T, FUSED, RECTIFIED>(frame, bind, out);
-    }
-    #[target_feature(enable = "avx2")]
-    fn led_avx2<'c, S: Start, C: Start, Y: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
-        frame: &Frame<'c>,
-        bind: &Binding<'c>,
-        out: &mut [Element],
-    ) {
-        led::<S, C, Y, X, FUSED, DEGREE>(frame, bind, out);
-    }
-    #[target_feature(enable = "avx2,fma")]
-    fn led_fma<'c, S: Start, C: Start, Y: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
-        frame: &Frame<'c>,
-        bind: &Binding<'c>,
-        out: &mut [Element],
-    ) {
-        led::<S, C, Y, X, FUSED, DEGREE>(frame, bind, out);
-    }
-    #[target_feature(enable = "avx2")]
-    fn horner_avx2<'c, S: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
-        frame: &Frame<'c>,
-        bind: &Binding<'c>,
-        out: &mut [Element],
-    ) {
-        horner::<S, X, FUSED, DEGREE>(frame, bind, out);
-    }
-    #[target_feature(enable = "avx2,fma")]
-    fn horner_fma<'c, S: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
-        frame: &Frame<'c>,
-        bind: &Binding<'c>,
-        out: &mut [Element],
-    ) {
-        horner::<S, X, FUSED, DEGREE>(frame, bind, out);
-    }
-    #[target_feature(enable = "avx2")]
-    fn run_avx2<'c, S: Start, A: Step, B: Step, C: Step>(frame: &Frame<'c>, bind: &Binding<'c>, out: &mut [Element]) {
-        fused::<S, A, B, C>(frame, bind, out);
-    }
-    #[target_feature(enable = "avx2,fma")]
-    fn run_fma<'c, S: Start, A: Step, B: Step, C: Step>(frame: &Frame<'c>, bind: &Binding<'c>, out: &mut [Element]) {
-        fused::<S, A, B, C>(frame, bind, out);
-    }
-    pub(super) struct Avx2;
-    impl Arch for Avx2 {
-        #[inline]
-        fn run<'c, S: Start, A: Step, B: Step, C: Step>(frame: &Frame<'c>, bind: &Binding<'c>, out: &mut [Element]) {
-            // SAFETY: `Avx2` is only selected by `elementwise` and `DirectLoop::new` after `Isa::available`
-            // confirms it, on a host whose features do not change.
-            unsafe { run_avx2::<S, A, B, C>(frame, bind, out) }
-        }
-        #[inline]
-        fn horner<'c, S: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
-            frame: &Frame<'c>,
-            bind: &Binding<'c>,
-            out: &mut [Element],
-        ) {
-            // SAFETY: as for `run`.
-            unsafe { horner_avx2::<S, X, FUSED, DEGREE>(frame, bind, out) }
-        }
-        #[inline]
-        fn led<'c, S: Start, C: Start, Y: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
-            frame: &Frame<'c>,
-            bind: &Binding<'c>,
-            out: &mut [Element],
-        ) {
-            // SAFETY: as for `run`.
-            unsafe { led_avx2::<S, C, Y, X, FUSED, DEGREE>(frame, bind, out) }
-        }
-        #[inline]
-        fn products<'c, S: Start, X: Start, C: Start, D: Start, T: Step, const FUSED: bool, const RECTIFIED: bool>(
-            frame: &Frame<'c>,
-            bind: &Binding<'c>,
-            out: &mut [Element],
-        ) {
-            // SAFETY: as for `run`.
-            unsafe { products_avx2::<S, X, C, D, T, FUSED, RECTIFIED>(frame, bind, out) }
-        }
-    }
-    pub(super) struct Fma;
-    impl Arch for Fma {
-        #[inline]
-        fn run<'c, S: Start, A: Step, B: Step, C: Step>(frame: &Frame<'c>, bind: &Binding<'c>, out: &mut [Element]) {
-            // SAFETY: as for `Avx2`.
-            unsafe { run_fma::<S, A, B, C>(frame, bind, out) }
-        }
-        #[inline]
-        fn horner<'c, S: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
-            frame: &Frame<'c>,
-            bind: &Binding<'c>,
-            out: &mut [Element],
-        ) {
-            // SAFETY: as for `Avx2`.
-            unsafe { horner_fma::<S, X, FUSED, DEGREE>(frame, bind, out) }
-        }
-        #[inline]
-        fn led<'c, S: Start, C: Start, Y: Start, X: Start, const FUSED: bool, const DEGREE: usize>(
-            frame: &Frame<'c>,
-            bind: &Binding<'c>,
-            out: &mut [Element],
-        ) {
-            // SAFETY: as for `run`.
-            unsafe { led_fma::<S, C, Y, X, FUSED, DEGREE>(frame, bind, out) }
-        }
-        #[inline]
-        fn products<'c, S: Start, X: Start, C: Start, D: Start, T: Step, const FUSED: bool, const RECTIFIED: bool>(
-            frame: &Frame<'c>,
-            bind: &Binding<'c>,
-            out: &mut [Element],
-        ) {
-            // SAFETY: as for `run`.
-            unsafe { products_fma::<S, X, C, D, T, FUSED, RECTIFIED>(frame, bind, out) }
-        }
-    }
-}
-
-/// The compiled loop for one tile, chosen once per run.
-type KernelFn = for<'c> fn(&Frame<'c>, &Binding<'c>, &mut [Element]);
+arch!(Base, lanes::x86::Four, lanes::x86::Four, lanes::x86::Two);
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+arch!(Base, lanes::arm::Four, lanes::arm::Four, lanes::arm::Two);
+#[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", target_endian = "little"))))]
+arch!(Base, lanes::Array<4>, lanes::Array<4>, lanes::Array<2>);
+#[cfg(target_arch = "x86_64")]
+struct Avx2;
+#[cfg(target_arch = "x86_64")]
+arch!(Avx2, lanes::x86::Eight, lanes::x86::Four, lanes::x86::Two, "avx2");
+#[cfg(target_arch = "x86_64")]
+struct Fma;
+#[cfg(target_arch = "x86_64")]
+arch!(Fma, lanes::x86::EightFused, lanes::x86::FourFused, lanes::x86::TwoFused, "avx2,fma");
 
 /// What loop a step needs, once a run's bindings say which operands are slices.
 #[derive(Clone, Copy)]
@@ -1005,11 +1151,7 @@ fn is_slice(bound: Bound<'_>) -> bool {
 }
 /// [`bind_tile`] for a sum of two products. Apart, so binding other tiles doesn't pay for it.
 #[inline(never)]
-fn bind_products<'a>(
-    tile: &Tile,
-    bound: impl Fn(Operand) -> Bound<'a>,
-    select: SelectProducts,
-) -> (KernelFn, Binding<'a>) {
+fn bind_products<'a>(tile: &Tile, bound: impl Fn(Operand) -> Bound<'a>, select: SelectProducts) -> Ready<'a> {
     let [one, two, third] = tile.steps;
     // Each product's lone slice goes first.
     let pair = |a: Operand, b: Operand| {
@@ -1022,7 +1164,7 @@ fn bind_products<'a>(
     let ty = if third.op == Op::MulAdd { bound(third.y) } else { unused };
     let form = Form { op: third.op, x: is_slice(tx), y: is_slice(ty) };
     let kernel = select((is_slice(start), is_slice(x)), (is_slice(c), is_slice(d)), form, tile.rectified);
-    (kernel, Binding { start, x: [x, c, tx], y: [unused, d, ty], coefficients: tile.coefficients })
+    Ready::new(kernel, tile.dst == Dst::Output, start, [x, c, tx], [unused, d, ty], tile.coefficients)
 }
 
 /// The compiled loop for `tile` and its operands, as `bound` binds them. Always inlined: a small call
@@ -1032,7 +1174,7 @@ fn bind_tile<'a, R: Arch, const FUSED: bool>(
     tile: &Tile,
     bound: impl Fn(Operand) -> Bound<'a>,
     select: impl Fn(bool, [Form; TILE_STEPS]) -> KernelFn,
-) -> (KernelFn, Binding<'a>) {
+) -> Ready<'a> {
     // Most tiles leave steps unused, and most steps leave `y` unused: those bind nothing at all.
     let step = |step: TileStep| {
         let unused = Bound::Value(0.0);
@@ -1041,13 +1183,12 @@ fn bind_tile<'a, R: Arch, const FUSED: bool>(
         (Form { op: step.op, x: is_slice(x), y: is_slice(y) }, x, y)
     };
     let (a, b, c) = (step(tile.steps[0]), step(tile.steps[1]), step(tile.steps[2]));
-    let start = bound(tile.start);
-    let mut binding = Binding { start, x: [a.1, b.1, c.1], y: [a.2, b.2, c.2], coefficients: tile.coefficients };
+    let (mut start, mut x, y) = (bound(tile.start), [a.1, b.1, c.1], [a.2, b.2, c.2]);
     let kernel = if tile.led() {
-        if !is_slice(binding.start) {
-            std::mem::swap(&mut binding.start, &mut binding.x[1]);
+        if !is_slice(start) {
+            std::mem::swap(&mut start, &mut x[1]);
         }
-        let forms = (is_slice(binding.start), is_slice(binding.x[1]), is_slice(binding.y[1]));
+        let forms = (is_slice(start), is_slice(x[1]), is_slice(y[1]));
         select_led::<R, FUSED>(forms, a.0.x, tile.degree)
     } else if tile.degree > 0 {
         select_horner::<R, FUSED>(is_slice(start), a.0.x, tile.degree)
@@ -1056,7 +1197,7 @@ fn bind_tile<'a, R: Arch, const FUSED: bool>(
     } else {
         select(is_slice(start), [a.0, b.0, c.0])
     };
-    (kernel, binding)
+    Ready::new(kernel, tile.dst == Dst::Output, start, x, y, tile.coefficients)
 }
 /// The chunk loop, shared by every instantiation: one indirect call per tile per chunk. Loops and
 /// operands are bound once, here, because a run's bindings cannot change between chunks.
@@ -1084,26 +1225,25 @@ fn elementwise_loop<R: Arch, const FUSED: bool>(
                 }
             }
         }
+        let mut found = 0;
         for tile in tiles {
-            if tile.sums_products() {
-                let (kernel, binding) = bind_products(tile, bound, select_products);
-                run_tile(kernel, tile.dst, &binding, (registers, registers_used, width), walked, first, out);
-                continue;
-            }
-            let (kernel, binding) = bind(tile);
-            run_tile(kernel, tile.dst, &binding, (registers, registers_used, width), walked, first, out);
+            let place = (&mut *registers, registers_used, width);
+            found |= if tile.sums_products() {
+                run_tile(&bind_products(tile, bound, select_products), tile.dst, place, walked, first, out)
+            } else {
+                run_tile(&bind(tile), tile.dst, place, walked, first, out)
+            };
         }
-        if settles {
-            settle(out);
+        if found != 0 && settles {
+            settle_each(out);
         }
         return;
     }
-    let bound_tiles: Vec<(KernelFn, Dst, Binding<'_>)> = tiles
+    let bound_tiles: Vec<(Ready<'_>, Dst)> = tiles
         .iter()
         .map(|tile| {
-            let (kernel, binding) =
-                if tile.sums_products() { bind_products(tile, bound, select_products) } else { bind(tile) };
-            (kernel, tile.dst, binding)
+            let ready = if tile.sums_products() { bind_products(tile, bound, select_products) } else { bind(tile) };
+            (ready, tile.dst)
         })
         .collect();
     let mut start = first;
@@ -1116,39 +1256,41 @@ fn elementwise_loop<R: Arch, const FUSED: bool>(
                 }
             }
         }
-        for (kernel, dst, binding) in &bound_tiles {
-            run_tile(*kernel, *dst, binding, (registers, registers_used, width), walked, start, out_chunk);
+        let mut found = 0;
+        for (ready, dst) in &bound_tiles {
+            found |= run_tile(ready, *dst, (registers, registers_used, width), walked, start, out_chunk);
         }
         // While the chunk is still in the first-level cache.
-        if settles {
-            settle(out_chunk);
+        if found != 0 && settles {
+            settle_each(out_chunk);
         }
         start += len;
     }
 }
-/// One tile over one chunk, with registers split around where it writes.
+/// One tile over one chunk, with registers split around where it writes. Says whether it left a NaN in
+/// the output, as [`KernelFn`] does: one in a register can still be rectified or selected away.
 #[inline(always)]
 fn run_tile(
-    kernel: KernelFn,
+    ready: &Ready<'_>,
     dst: Dst,
-    binding: &Binding<'_>,
     (registers, registers_used, width): (&mut [Element], usize, usize),
     walked: &[Element],
     start: usize,
     out_chunk: &mut [Element],
-) {
+) -> u32 {
     let len = out_chunk.len();
     match dst {
         Dst::Output => {
             let frame = Frame { boundary: registers_used, before: registers, after: &[], walked, width, start, len };
-            kernel(&frame, binding, out_chunk);
+            ready.run(&frame, out_chunk)
         }
         Dst::Register(r) => {
             let r = r as usize;
             let (before, rest) = registers.split_at_mut(r * width);
             let (register, after) = rest.split_at_mut(width);
             let frame = Frame { boundary: r, before, after, walked, width, start, len };
-            kernel(&frame, binding, &mut register[..len]);
+            ready.run(&frame, &mut register[..len]);
+            0
         }
     }
 }
@@ -1158,6 +1300,19 @@ fn run_tile(
 pub(crate) const STACK_SCRATCH: usize = 8192;
 #[repr(align(64))]
 struct StackScratch(std::mem::MaybeUninit<[u8; STACK_SCRATCH]>);
+/// `body` with room on the stack for `bytes`, at most [`STACK_SCRATCH`], none of it initialized. It starts on
+/// a cache line.
+#[inline(always)]
+pub(crate) fn with_room<R>(bytes: usize, body: impl FnOnce(*mut u8) -> R) -> R {
+    /// Apart, so that only a run using the room makes it.
+    #[inline(never)]
+    fn roomy<R>(body: impl FnOnce(*mut u8) -> R) -> R {
+        let mut room = StackScratch(std::mem::MaybeUninit::uninit());
+        body(room.0.as_mut_ptr().cast())
+    }
+    assert!(bytes <= STACK_SCRATCH);
+    if bytes == 0 { body(std::ptr::NonNull::<StackScratch>::dangling().as_ptr().cast()) } else { roomy(body) }
+}
 /// Scratch lives only for the charged call. No thread-local allocation survives its budget.
 /// The planner writes every register before reading it.
 pub(crate) fn with_scratch<R>(bytes: usize, body: impl FnOnce(&mut [u8]) -> R) -> crate::Result<R> {
@@ -1289,14 +1444,14 @@ pub(crate) fn elementwise(
     match (isa, stage.fast.is_empty()) {
         #[cfg(target_arch = "x86_64")]
         (Isa::Fma, false) => {
-            elementwise_loop::<x86::Fma, true>(
+            elementwise_loop::<Fma, true>(
                 &stage.fast,
                 r,
                 sources,
                 scratch,
                 out,
                 span,
-                (select_fast::<x86::Fma>, select_products_fused::<x86::Fma>),
+                (select_fast::<Fma>, select_products_fused::<Fma>),
             );
         }
         // AArch64's baseline already has the instruction `mul_add` compiles to.
@@ -1314,14 +1469,14 @@ pub(crate) fn elementwise(
         }
         #[cfg(target_arch = "x86_64")]
         (Isa::Avx2 | Isa::Fma, _) => {
-            elementwise_loop::<x86::Avx2, false>(
+            elementwise_loop::<Avx2, false>(
                 &stage.tiles,
                 r,
                 sources,
                 scratch,
                 out,
                 span,
-                (select_strict::<x86::Avx2>, select_products_plain::<x86::Avx2>),
+                (select_strict::<Avx2>, select_products_plain::<Avx2>),
             );
         }
         _ => elementwise_loop::<Base, false>(
@@ -1336,42 +1491,48 @@ pub(crate) fn elementwise(
     }
 }
 
-/// One tile from sources that lie in the output's order into the whole output, bound when its program
-/// is compiled: what [`elementwise`] does for a stage that is one such tile, without the registers, the
-/// walks and the scratch such a stage has none of, and without choosing the loop again on every run.
+/// What a tile's slice operand is, whatever it lies in on a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Read {
+    Source(u16),
+    Register(u16),
+}
+/// One tile with its loop chosen when its program is compiled, for sources that lie in the output's order:
+/// what [`elementwise`] works out on every run.
 #[derive(Clone, Copy)]
 pub(crate) struct DirectLoop {
     kernel: KernelFn,
-    /// The tile's operands, with a mark where each source's elements go.
-    binding: Binding<'static>,
-    /// Which operand is which source, `count` of them: the start is operand 0, the steps' `x` are 1 to
-    /// 3 and their `y` 4 to 6.
-    places: [(u8, u8); TILE_SOURCES],
+    /// How many slice operands the loop takes.
     count: usize,
-    /// See [`Elementwise::settles`].
-    settles: bool,
+    constants: Constants,
+    /// What each of the loop's slice operands is, `count` of them.
+    reads: [Read; TILE_SOURCES],
 }
 impl std::fmt::Debug for DirectLoop {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DirectLoop").field("places", &&self.places[..self.count]).finish_non_exhaustive()
+        f.debug_struct("DirectLoop").field("reads", &&self.reads[..self.count]).finish_non_exhaustive()
     }
 }
 impl DirectLoop {
-    /// The loop for `tile`, whose operands are constants and at most [`TILE_SOURCES`] sources, on this
-    /// host for as long as the program lasts. `fused` says the tile is a `Numeric::Fast` one, which
-    /// `Isa::Fma` alone runs, and `settles` is its stage's.
-    pub(crate) fn new(tile: &Tile, fused: bool, isa: Isa, settles: bool) -> Self {
-        // Each source stands in as a slice whose length says which it is, so that whatever order the
-        // binding puts its operands in can be read back from it.
+    /// The loop for `tile` on this host for as long as the program lasts. `fused` says the tile is a
+    /// `Numeric::Fast` one, which `Isa::Fma` alone runs.
+    pub(crate) fn new(tile: &Tile, fused: bool, isa: Isa) -> Self {
+        // Each operand stands in as a slice whose length says which it is, so that whatever order the
+        // binding puts them in can be read back from it.
         static MARKS: [Element; TILE_SOURCES] = [[0; 4]; TILE_SOURCES];
         fn bind<R: Arch, const FUSED: bool>(
             tile: &Tile,
+            held: &[Option<Read>],
             (select, select_products): (impl Fn(bool, [Form; TILE_STEPS]) -> KernelFn, SelectProducts),
-        ) -> (KernelFn, Binding<'static>) {
+        ) -> Ready<'static> {
+            let marked = |read: Read| {
+                let nth = held.iter().position(|operand| *operand == Some(read)).expect("one of the tile's");
+                Bound::Direct(&MARKS[..nth])
+            };
             let bound = |operand: Operand| match operand {
                 Operand::Constant(value) => Bound::Value(value),
-                Operand::Source(source) => Bound::Direct(&MARKS[..source as usize]),
-                Operand::Register(_) => unreachable!("a lone tile into the output reads no register"),
+                Operand::Source(source) => marked(Read::Source(source)),
+                Operand::Register(register) => marked(Read::Register(register)),
             };
             if tile.sums_products() {
                 bind_products(tile, bound, select_products)
@@ -1380,69 +1541,64 @@ impl DirectLoop {
             }
         }
         assert!(isa.available(), "{isa:?} is not available on this host");
-        let (kernel, binding) = match (isa, fused) {
+        let [one, two, three] = tile.steps;
+        let held = [tile.start, one.x, one.y, two.x, two.y, three.x, three.y].map(|operand| match operand {
+            Operand::Constant(_) => None,
+            Operand::Source(source) => Some(Read::Source(source)),
+            Operand::Register(register) => Some(Read::Register(register)),
+        });
+        let Ready { kernel, constants, slices, count } = match (isa, fused) {
             #[cfg(target_arch = "x86_64")]
-            (Isa::Fma, true) => {
-                bind::<x86::Fma, true>(tile, (select_fast::<x86::Fma>, select_products_fused::<x86::Fma>))
-            }
+            (Isa::Fma, true) => bind::<Fma, true>(tile, &held, (select_fast::<Fma>, select_products_fused::<Fma>)),
             #[cfg(target_arch = "aarch64")]
-            (Isa::Fma, true) => bind::<Base, true>(tile, (select_fast::<Base>, select_products_fused::<Base>)),
+            (Isa::Fma, true) => bind::<Base, true>(tile, &held, (select_fast::<Base>, select_products_fused::<Base>)),
             #[cfg(target_arch = "x86_64")]
             (Isa::Avx2 | Isa::Fma, _) => {
-                bind::<x86::Avx2, false>(tile, (select_strict::<x86::Avx2>, select_products_plain::<x86::Avx2>))
+                bind::<Avx2, false>(tile, &held, (select_strict::<Avx2>, select_products_plain::<Avx2>))
             }
-            _ => bind::<Base, false>(tile, (select_strict::<Base>, select_products_plain::<Base>)),
+            _ => bind::<Base, false>(tile, &held, (select_strict::<Base>, select_products_plain::<Base>)),
         };
-        let operands = [binding.start].into_iter().chain(binding.x).chain(binding.y);
-        let mut places = [(0, 0); TILE_SOURCES];
-        let mut count = 0;
-        for (place, operand) in operands.enumerate() {
-            if let Bound::Direct(mark) = operand {
-                places[count] = (place as u8, mark.len() as u8);
-                count += 1;
-            }
+        let mut reads = [Read::Source(0); TILE_SOURCES];
+        for (read, operand) in reads.iter_mut().zip(&slices[..count]) {
+            let Bound::Direct(mark) = operand else { unreachable!("a slice here is an operand's mark") };
+            *read = held[mark.len()].expect("marked because it is one");
         }
-        Self { kernel, binding, places, count, settles }
+        Self { kernel, count, constants, reads }
     }
 
-    /// Which source each of the tile's slice operands reads, in the order [`DirectLoop::run`] asks.
-    pub(crate) fn reads(&self) -> impl Iterator<Item = usize> {
-        self.places[..self.count].iter().map(|&(_, source)| source as usize)
+    /// What each of the tile's slice operands is, in the order [`DirectLoop::run`] asks.
+    pub(crate) fn reads(&self) -> &[Read] {
+        &self.reads[..self.count]
     }
 
-    /// The tile into `out`, `chunk` elements at a time, over what `source` gives for each of
-    /// [`DirectLoop::reads`]: exactly the output's elements each. Runs nothing and says so if `source`
-    /// gives nothing for one of them.
+    /// The tile's first `n` elements into `out`, over what `source` gives for each of
+    /// [`DirectLoop::reads`]. None if it gives nothing for one of them, when nothing runs. Otherwise what
+    /// [`KernelFn`] says, if the tile writes the output, and 0 if it fills a register.
+    ///
+    /// # Safety
+    ///
+    /// `out` is valid for writing `n` elements, and all that `source` gives for reading as many, none of
+    /// them in `out`.
     #[inline(always)]
-    pub(crate) fn run<'a>(
+    pub(crate) unsafe fn run(
         &self,
-        source: impl Fn(usize) -> Option<&'a [Element]>,
-        out: &mut [u8],
-        chunk: usize,
-    ) -> bool {
-        let (out, _) = out.as_chunks_mut::<4>();
-        let mut binding: Binding<'a> = self.binding;
-        for (read, &(place, _)) in self.places[..self.count].iter().enumerate() {
-            let Some(elements) = source(read) else { return false };
-            assert_eq!(elements.len(), out.len(), "a source is the output's elements long");
-            let bound = Bound::Direct(elements);
-            match place {
-                0 => binding.start = bound,
-                1..=3 => binding.x[place as usize - 1] = bound,
-                _ => binding.y[place as usize - 4] = bound,
-            }
+        source: impl Fn(usize) -> Option<*const Element>,
+        out: *mut Element,
+        n: usize,
+    ) -> Option<u32> {
+        let none = std::ptr::null();
+        let first = if self.count > 0 { source(0)? } else { none };
+        let second = if self.count > 1 { source(1)? } else { none };
+        let mut rest = std::mem::MaybeUninit::<[*const Element; TILE_SOURCES - 2]>::uninit();
+        for past in 2..self.count {
+            let at = source(past)?;
+            // SAFETY: `count` is at most `TILE_SOURCES`, so this is one of the places.
+            unsafe { rest.as_mut_ptr().cast::<*const Element>().add(past - 2).write(at) };
         }
-        let mut start = 0;
-        for piece in out.chunks_mut(chunk) {
-            let len = piece.len();
-            let frame = Frame { boundary: 0, before: &[], after: &[], walked: &[], width: len, start, len };
-            (self.kernel)(&frame, &binding, piece);
-            if self.settles {
-                settle(piece);
-            }
-            start += len;
-        }
-        true
+        // SAFETY: the caller's, for the `count` slices the loop takes, of which those past the second are
+        // in `rest`, which outlives the call. `new` chose the loop after `Isa::available` confirmed its
+        // instructions, on a host whose features do not change.
+        Some(unsafe { (self.kernel)(out, n, &self.constants, first, second, rest.as_ptr().cast()) })
     }
 }
 
@@ -4091,28 +4247,38 @@ const fn column_by_eights(m: usize, k: usize, fused: bool) -> bool {
 #[cfg(target_arch = "x86_64")]
 macro_rules! column_kernel {
     ($name:ident, $features:literal, $fused:literal) => {
-        #[inline(never)]
+        /// Says whether it wrote a NaN, as [`KernelFn`] does.
+        ///
+        /// # Safety
+        ///
+        /// [`ProductFn`]'s, for one column of at least [`COLUMN_ROWS`] rows, each of at least
+        /// [`COLUMN_BLOCK`] products.
         #[target_feature(enable = $features)]
         #[allow(clippy::cast_ptr_alignment)] // Every access below tolerates any alignment.
-        fn $name(a: &[Element], b: &[Element], k: usize, out: &mut [Element]) {
+        unsafe fn $name(
+            out: *mut Element,
+            a: *const Element,
+            b: *const Element,
+            _: *const Element,
+            product: &Product,
+        ) -> u32 {
             use std::arch::x86_64::{
-                __m256, _mm_loadu_ps, _mm256_castps128_ps256, _mm256_insertf128_ps, _mm256_set1_ps, _mm256_setzero_ps,
-                _mm256_shuffle_ps, _mm256_storeu_ps, _mm256_unpackhi_ps, _mm256_unpacklo_ps,
+                __m256, _CMP_UNORD_Q, _mm_loadu_ps, _mm256_castps128_ps256, _mm256_cmp_ps, _mm256_insertf128_ps,
+                _mm256_movemask_ps, _mm256_set1_ps, _mm256_setzero_ps, _mm256_shuffle_ps, _mm256_storeu_ps,
+                _mm256_unpackhi_ps, _mm256_unpacklo_ps,
             };
             const ROWS: usize = COLUMN_ROWS;
             const BLOCK: usize = COLUMN_BLOCK;
-            let m = out.len();
-            assert!(m >= ROWS && k >= BLOCK && b.len() >= k);
-            assert!(m.checked_mul(k).is_some_and(|elements| elements <= a.len()));
-            let rows = a.as_ptr().cast::<f32>();
-            let weights = b.as_ptr().cast::<f32>();
-            let target = out.as_mut_ptr().cast::<f32>();
+            let &Product { m, k, .. } = product;
+            debug_assert!(m >= ROWS && k >= BLOCK);
+            let (rows, weights, target) = (a.cast::<f32>(), b.cast::<f32>(), out.cast::<f32>());
             let mut group = 0;
+            let mut found = 0;
             loop {
                 // The last eight rows, where fewer are left.
                 let first = group.min(m - ROWS);
-                // SAFETY: the assertions put `m` rows of `k` elements inside `a`, `k` weights inside `b`
-                // and `m` sums inside `out`. `first + 8 <= m` and every `at + 4 <= k`, so every row read
+                // SAFETY: the caller's: `a` has `m` rows of `k` elements, `b` has `k` weights and `out`
+                // room for `m` sums. `first + 8 <= m` and every `at + 4 <= k`, so every row read
                 // is one of the `m`, every element read of it and every weight one of its `k`, and the
                 // eight sums stored are inside `out`. Every access tolerates any alignment, and x86 is
                 // little-endian, so these are the f32s `read` would give.
@@ -4159,9 +4325,10 @@ macro_rules! column_kernel {
                         }
                     }
                     _mm256_storeu_ps(target.add(first), sums);
+                    found |= _mm256_movemask_ps(_mm256_cmp_ps::<_CMP_UNORD_Q>(sums, sums));
                 }
                 if first + ROWS >= m {
-                    break;
+                    return found.cast_unsigned();
                 }
                 group += ROWS;
             }
@@ -4184,65 +4351,6 @@ fn column_step<const FUSED: bool>(
 column_kernel!(column_eights_avx2, "avx2", false);
 #[cfg(target_arch = "x86_64")]
 column_kernel!(column_eights_fma, "avx2,fma", true);
-
-/// One row or one column of a product by a kernel chosen ahead of time: `a`, `b`, `k`, `n` and the
-/// output's elements.
-pub(crate) type VectorLoop = fn(&[Element], &[Element], (usize, usize), &mut [Element]);
-/// The kernel [`matmul`] computes a product of one row or one column by with `isa`, if this is one:
-/// chosen once, where it chooses again on every call.
-pub(crate) fn vector_loop(m: usize, k: usize, n: usize, isa: Isa) -> Option<VectorLoop> {
-    fn whole<'a>(a: &'a [Element], b: &'a [Element], (k, n): (usize, usize)) -> Operands<'a> {
-        Operands { a, b, k, n, stride: n, left: None, right: None }
-    }
-    fn plain(a: &[Element], b: &[Element], sizes: (usize, usize), out: &mut [Element]) {
-        vector_body::<false>(&whole(a, b, sizes), out);
-    }
-    #[cfg(target_arch = "aarch64")]
-    fn fused(a: &[Element], b: &[Element], sizes: (usize, usize), out: &mut [Element]) {
-        vector_body::<true>(&whole(a, b, sizes), out);
-    }
-    // Only this function names the four below, each after its instantiation was found available on a host
-    // whose features do not change.
-    #[cfg(target_arch = "x86_64")]
-    fn strict(a: &[Element], b: &[Element], sizes: (usize, usize), out: &mut [Element]) {
-        // SAFETY: the instantiation is available, as said above.
-        unsafe { vector_avx2(&whole(a, b, sizes), out) }
-    }
-    #[cfg(target_arch = "x86_64")]
-    fn fused(a: &[Element], b: &[Element], sizes: (usize, usize), out: &mut [Element]) {
-        // SAFETY: the instantiation is available, as said above.
-        unsafe { vector_fma(&whole(a, b, sizes), out) }
-    }
-    #[cfg(target_arch = "x86_64")]
-    fn strict_eights(a: &[Element], b: &[Element], (k, _): (usize, usize), out: &mut [Element]) {
-        // SAFETY: the instantiation is available, as said above.
-        unsafe { column_eights_avx2(a, b, k, out) }
-    }
-    #[cfg(target_arch = "x86_64")]
-    fn fused_eights(a: &[Element], b: &[Element], (k, _): (usize, usize), out: &mut [Element]) {
-        // SAFETY: the instantiation is available, as said above.
-        unsafe { column_eights_fma(a, b, k, out) }
-    }
-    if m == 0 || k == 0 || n == 0 || (m != 1 && n != 1) {
-        return None;
-    }
-    assert!(isa.available(), "{isa:?} is not available on this host");
-    #[cfg(target_arch = "x86_64")]
-    {
-        // Eight rows or more are a column: one row or one column is all that came this far.
-        let eights = column_by_eights(m, k, isa == Isa::Fma);
-        match isa {
-            Isa::Avx2 => return Some(if eights { strict_eights } else { strict }),
-            Isa::Fma => return Some(if eights { fused_eights } else { fused }),
-            Isa::Baseline => {}
-        }
-    }
-    #[cfg(target_arch = "aarch64")]
-    if isa == Isa::Fma {
-        return Some(fused);
-    }
-    Some(plain)
-}
 
 /// One packing pass per block of rows of `b` and per block of its columns, in the order `matmul_body`
 /// reads them.
@@ -4432,35 +4540,581 @@ fn tiny_product<const FUSED: bool>(a: &[Element], b: &[Element], k: usize, n: us
         }
     }
 }
-/// [`tiny_product`] for sizes known while compiling, each sum built in the same order from the same
-/// zero: so the same bits, with no loops left to count.
+/// [`tiny_product`] for sizes known while compiling, each row of sums in one vector `V` of `N` lanes and
+/// each sum built in the same order from the same zero: so the same bits, with no loops left to count.
+/// Says whether it wrote a NaN, as [`KernelFn`] does.
+///
+/// # Safety
+///
+/// The host has `V`'s instructions, `a` is valid for reading `M * K` elements and `b` for `K * N`, and
+/// `out` for writing `M * N`, none of which is in the other two.
 #[inline(always)]
-fn fixed_product<const FUSED: bool, const M: usize, const K: usize, const N: usize>(
-    a: &[Element],
-    b: &[Element],
-    out: &mut [Element],
-) {
-    let (a, b, out) = (&a[..M * K], &b[..K * N], &mut out[..M * N]);
-    for i in 0..M {
-        for j in 0..N {
-            let mut sum = 0.0f32;
-            for p in 0..K {
-                let (scale, factor) = (read(a[i * K + p]), read(b[p * N + j]));
-                sum = if FUSED { scale.mul_add(factor, sum) } else { sum + scale * factor };
+unsafe fn fixed_product<V: Lanes, const FUSED: bool, const M: usize, const K: usize>(
+    out: *mut Element,
+    a: *const Element,
+    b: *const Element,
+) -> u32 {
+    // SAFETY: the caller's: `V::COUNT` is `N`.
+    unsafe {
+        let factors: [V; K] = std::array::from_fn(|p| V::load(b.add(p * V::COUNT)));
+        let sums: [V; M] = std::array::from_fn(|i| {
+            let mut sum = V::splat(0.0);
+            for (p, factor) in factors.into_iter().enumerate() {
+                let scale = V::splat(read(*a.add(i * K + p)));
+                sum = if FUSED { scale.mul_add(factor, sum) } else { sum.add(scale.mul(factor)) };
             }
-            out[i * N + j] = sum.to_le_bytes();
+            sum.store(out.add(i * V::COUNT));
+            sum
+        });
+        let mut marks = sums[0].unordered(sums[1 % M]);
+        for i in (2..M).step_by(2) {
+            marks = marks.or(sums[i].unordered(sums[(i + 1).min(M - 1)]));
+        }
+        marks.any()
+    }
+}
+/// The vector of `N` lanes a fixed product's rows are, among an instantiation's.
+trait Row<const N: usize>: Arch {
+    type Lanes: Lanes;
+}
+macro_rules! rows {
+    ($name:ident, $three:ty) => {
+        impl Row<2> for $name {
+            type Lanes = <$name as Arch>::Pair;
+        }
+        impl Row<3> for $name {
+            type Lanes = $three;
+        }
+        impl Row<4> for $name {
+            type Lanes = <$name as Arch>::Narrow;
+        }
+    };
+}
+#[cfg(target_arch = "x86_64")]
+rows!(Base, lanes::x86::Three);
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+rows!(Base, lanes::arm::Three);
+#[cfg(not(any(target_arch = "x86_64", all(target_arch = "aarch64", target_endian = "little"))))]
+rows!(Base, lanes::Array<3>);
+#[cfg(target_arch = "x86_64")]
+rows!(Avx2, lanes::x86::Three);
+#[cfg(target_arch = "x86_64")]
+rows!(Fma, lanes::x86::ThreeFused);
+/// # Safety
+///
+/// [`ProductFn`]'s.
+unsafe fn fixed_base<const M: usize, const K: usize, const N: usize>(
+    out: *mut Element,
+    a: *const Element,
+    b: *const Element,
+    _: *const Element,
+    _: &Product,
+) -> u32
+where
+    Base: Row<N>,
+{
+    // SAFETY: the caller's.
+    unsafe { fixed_product::<<Base as Row<N>>::Lanes, false, M, K>(out, a, b) }
+}
+/// # Safety
+///
+/// [`ProductFn`]'s.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn fixed_avx2<const M: usize, const K: usize, const N: usize>(
+    out: *mut Element,
+    a: *const Element,
+    b: *const Element,
+    _: *const Element,
+    _: &Product,
+) -> u32
+where
+    Avx2: Row<N>,
+{
+    // SAFETY: the caller's.
+    unsafe { fixed_product::<<Avx2 as Row<N>>::Lanes, false, M, K>(out, a, b) }
+}
+/// # Safety
+///
+/// [`ProductFn`]'s.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn fixed_fma<const M: usize, const K: usize, const N: usize>(
+    out: *mut Element,
+    a: *const Element,
+    b: *const Element,
+    _: *const Element,
+    _: &Product,
+) -> u32
+where
+    Fma: Row<N>,
+{
+    // SAFETY: the caller's.
+    unsafe { fixed_product::<<Fma as Row<N>>::Lanes, true, M, K>(out, a, b) }
+}
+/// Eight square, fused: one vector of sums for each row.
+///
+/// # Safety
+///
+/// [`ProductFn`]'s.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2,fma")]
+unsafe fn fixed_eight(out: *mut Element, a: *const Element, b: *const Element, _: *const Element, _: &Product) -> u32 {
+    // SAFETY: the caller's.
+    unsafe { fixed_product::<lanes::x86::EightFused, true, 8, 8>(out, a, b) }
+}
+
+/// Which kernel computes a product.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum How {
+    /// The loop compiled for its size.
+    Fixed,
+    /// The asm kernels' calls, planned.
+    #[cfg(target_arch = "x86_64")]
+    Planned,
+    /// One pass of the block kernels over `b` where it lies.
+    #[cfg(target_arch = "x86_64")]
+    InPlace,
+    /// Whole rows of few columns in registers.
+    #[cfg(target_arch = "x86_64")]
+    Narrow,
+    /// The kernel for one row or one column.
+    Vector,
+    /// [`matmul`] with nothing to pack into: the textbook loop, or passes over a `b` small enough to read
+    /// where it lies.
+    Unpacked,
+}
+/// A product into the first argument from `a` and `b`, all whole and in row-major order, of the sizes it
+/// was made for. Says whether it wrote a NaN, as [`KernelFn`] does.
+///
+/// # Safety
+///
+/// `a` is valid for reading the product's `m * k` elements and `b` for `k * n`, and the first argument
+/// for writing `m * n`, none of which is in the other two. The host has the instructions the product was
+/// made for. The fourth argument is null, or, for a product that is a [`Product::layer`], may be valid for
+/// reading a row of `n` elements that are not in the first either.
+pub(super) type ProductFn = unsafe fn(*mut Element, *const Element, *const Element, *const Element, &Product) -> u32;
+/// A product that packs nothing, with its kernel chosen for its size: choosing one for a small product
+/// costs more than its arithmetic does.
+#[derive(Debug)]
+pub(crate) struct Product {
+    kernel: ProductFn,
+    m: usize,
+    k: usize,
+    n: usize,
+    how: How,
+    /// Whether each sum is rectified before it is written.
+    rectified: bool,
+    #[cfg(target_arch = "x86_64")]
+    plan: Option<Planned>,
+}
+impl Product {
+    /// The kernel `Program::lone_product` would compute this product by with `isa`, in its order, if that
+    /// packs nothing.
+    pub(crate) fn new(m: usize, k: usize, n: usize, isa: Isa) -> Option<Self> {
+        assert!(isa.available(), "{isa:?} is not available on this host");
+        let of = |kernel: ProductFn, how: How| {
+            Some(Self {
+                kernel,
+                m,
+                k,
+                n,
+                how,
+                rectified: false,
+                #[cfg(target_arch = "x86_64")]
+                plan: None,
+            })
+        };
+        if let Some(fixed) = fixed_loop(m, k, n, isa) {
+            return of(fixed, How::Fixed);
+        }
+        #[cfg(target_arch = "x86_64")]
+        if m > 1
+            && super::narrow::soonest(m, k, n, isa)
+            && let Some(narrow) = super::narrow::narrow_loop(m, k, n, isa)
+        {
+            return of(narrow, How::Narrow);
+        }
+        #[cfg(target_arch = "x86_64")]
+        if lone_in_place(m, k, n, isa) {
+            if isa == Isa::Fma
+                && let Some(plan) = Planned::new(m, k, n)
+            {
+                let how = How::Planned;
+                return Some(Self { kernel: planned_product, m, k, n, how, rectified: false, plan: Some(plan) });
+            }
+            return of(if isa == Isa::Fma { in_place::<true> } else { in_place::<false> }, How::InPlace);
+        }
+        if matmul_scratch(m, k, n, isa) != 0 {
+            return None;
+        }
+        if let Some(vector) = vector_loop(m, k, n, isa) {
+            return of(vector, How::Vector);
+        }
+        of(
+            match isa {
+                Isa::Baseline => unpacked::<0>,
+                Isa::Avx2 => unpacked::<1>,
+                Isa::Fma => unpacked::<2>,
+            },
+            How::Unpacked,
+        )
+    }
+    #[cfg(test)]
+    pub(crate) fn how(&self) -> How {
+        self.how
+    }
+    /// The same product for [`Product::run_layer`]: with a row added to each of its rows, if a run gives one,
+    /// and then each element rectified if `rectified`. None where no kernel does that while the sums are
+    /// still in registers.
+    pub(crate) fn layer(&self, rectified: bool, isa: Isa) -> Option<Self> {
+        #[cfg(target_arch = "x86_64")]
+        {
+            let &Self { m, k, n, .. } = self;
+            let kernel = super::narrow::narrow_loop(m, k, n, isa)?;
+            Some(Self { kernel, m, k, n, how: How::Narrow, rectified, plan: None })
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let _ = (rectified, isa);
+            None
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn rectified(&self) -> bool {
+        self.rectified
+    }
+    /// The rows, the products to a sum and the columns.
+    #[cfg(target_arch = "x86_64")]
+    pub(super) fn sizes(&self) -> (usize, usize, usize) {
+        (self.m, self.k, self.n)
+    }
+    /// The bytes of `a`, of `b` and of the product.
+    pub(crate) fn bytes(&self) -> [usize; 3] {
+        let Self { m, k, n, .. } = *self;
+        [m * k * 4, k * n * 4, m * n * 4]
+    }
+    /// The product into `out`, with any NaN the one NaN.
+    ///
+    /// # Safety
+    ///
+    /// `a` and `b` are valid for reading the product's [`Product::bytes`] and `out` for reading and writing
+    /// them, and none of `out`'s is in the other two.
+    #[inline(always)]
+    pub(crate) unsafe fn run(&self, a: *const Element, b: *const Element, out: *mut Element) {
+        // SAFETY: the caller's.
+        unsafe { self.run_layer(a, b, std::ptr::null(), out) };
+    }
+    /// [`Product::run`] with `bias` added to each row, unless it is null.
+    ///
+    /// # Safety
+    ///
+    /// [`Product::run`]'s. If `bias` isn't null, the product is a [`Product::layer`] and `bias` is valid for
+    /// reading a row of it, none of which is in `out`.
+    #[inline(always)]
+    pub(crate) unsafe fn run_layer(
+        &self,
+        a: *const Element,
+        b: *const Element,
+        bias: *const Element,
+        out: *mut Element,
+    ) {
+        // SAFETY: the caller's. `new` found `isa` available, on a host whose features do not change.
+        let found = unsafe { (self.kernel)(out, a, b, bias, self) };
+        if found != 0 {
+            // SAFETY: the caller's, and the kernel wrote every element.
+            settle_each(unsafe { std::slice::from_raw_parts_mut(out, self.m * self.n) });
+        }
+    }
+    /// The operands and the output as slices.
+    ///
+    /// # Safety
+    ///
+    /// [`ProductFn`]'s, for as long as the slices are used.
+    #[inline(always)]
+    unsafe fn slices<'a>(
+        &self,
+        out: *mut Element,
+        a: *const Element,
+        b: *const Element,
+    ) -> (&'a mut [Element], &'a [Element], &'a [Element]) {
+        let Self { m, k, n, .. } = *self;
+        // SAFETY: the caller's.
+        unsafe {
+            (
+                std::slice::from_raw_parts_mut(out, m * n),
+                std::slice::from_raw_parts(a, m * k),
+                std::slice::from_raw_parts(b, k * n),
+            )
         }
     }
 }
+/// # Safety
+///
+/// [`ProductFn`]'s.
 #[cfg(target_arch = "x86_64")]
-#[inline(never)]
-#[target_feature(enable = "fma")]
-fn fixed_fma<const M: usize, const K: usize, const N: usize>(a: &[Element], b: &[Element], out: &mut [Element]) {
-    fixed_product::<true, M, K, N>(a, b, out);
+unsafe fn planned_product(
+    out: *mut Element,
+    a: *const Element,
+    b: *const Element,
+    _: *const Element,
+    product: &Product,
+) -> u32 {
+    let plan = product.plan.as_ref().expect("made with one");
+    // SAFETY: the caller's: the plan was made for the product's sizes.
+    unsafe {
+        plan.walk(a, b, out);
+        u32::from(any_nan(std::slice::from_raw_parts(out, product.m * product.n)))
+    }
 }
-#[inline(never)]
-fn fixed_strict<const M: usize, const K: usize, const N: usize>(a: &[Element], b: &[Element], out: &mut [Element]) {
-    fixed_product::<false, M, K, N>(a, b, out);
+/// # Safety
+///
+/// [`ProductFn`]'s.
+#[cfg(target_arch = "x86_64")]
+unsafe fn in_place<const FUSED: bool>(
+    out: *mut Element,
+    a: *const Element,
+    b: *const Element,
+    _: *const Element,
+    product: &Product,
+) -> u32 {
+    // SAFETY: the caller's.
+    let (out, a, b) = unsafe { product.slices(out, a, b) };
+    // `lone_in_place` found the instantiation available, which the kernels this reaches rely on.
+    one_pass::<FUSED>(a, b, (product.m, product.k, product.n, product.n), out);
+    u32::from(any_nan(out))
+}
+/// By [`matmul`] with the `ISA`th instantiation.
+///
+/// # Safety
+///
+/// [`ProductFn`]'s.
+unsafe fn unpacked<const ISA: usize>(
+    out: *mut Element,
+    a: *const Element,
+    b: *const Element,
+    _: *const Element,
+    product: &Product,
+) -> u32 {
+    // SAFETY: the caller's.
+    let (out, a, b) = unsafe { product.slices(out, a, b) };
+    let operands = Operands { a, b, k: product.k, n: product.n, stride: product.n, left: None, right: None };
+    matmul(&operands, out.as_flattened_mut(), &mut [], [Isa::Baseline, Isa::Avx2, Isa::Fma][ISA]);
+    u32::from(any_nan(out))
+}
+/// By a kernel for one row or one column, over slices.
+macro_rules! vector_product {
+    ($(#[$about:meta])* $name:ident, |$a:ident, $b:ident, $k:ident, $n:ident, $out:ident| $body:expr) => {
+        $(#[$about])*
+        /// # Safety
+        ///
+        /// [`ProductFn`]'s.
+        unsafe fn $name(
+            out: *mut Element,
+            a: *const Element,
+            b: *const Element,
+            _: *const Element,
+            product: &Product,
+        ) -> u32 {
+            // SAFETY: the caller's.
+            let ($out, $a, $b) = unsafe { product.slices(out, a, b) };
+            let ($k, $n) = (product.k, product.n);
+            $body;
+            u32::from(any_nan($out))
+        }
+    };
+}
+fn whole<'a>(a: &'a [Element], b: &'a [Element], k: usize, n: usize) -> Operands<'a> {
+    Operands { a, b, k, n, stride: n, left: None, right: None }
+}
+vector_product!(vector_plain, |a, b, k, n, out| vector_body::<false>(&whole(a, b, k, n), out));
+#[cfg(target_arch = "aarch64")]
+vector_product!(vector_fused, |a, b, k, n, out| vector_body::<true>(&whole(a, b, k, n), out));
+// SAFETY: `vector_loop` names each of the four below only for an instantiation found available.
+#[cfg(target_arch = "x86_64")]
+vector_product!(vector_strict, |a, b, k, n, out| unsafe { vector_avx2(&whole(a, b, k, n), out) });
+#[cfg(target_arch = "x86_64")]
+vector_product!(vector_fused, |a, b, k, n, out| unsafe { vector_fma(&whole(a, b, k, n), out) });
+/// One row by `b`, `COUNT` vectors of sums wide and each held in a register down every row of `b`: the bits
+/// [`stream_row`] gives, each sum adding its products in increasing `k` from +0. Says whether it wrote a
+/// NaN, as [`KernelFn`] does.
+///
+/// # Safety
+///
+/// The host has `V`'s instructions, `a` is valid for reading `k` elements and `b` for `k` rows of
+/// `COUNT * V::COUNT`, and `out` for writing one such row, none of which is in the other two.
+#[inline(always)]
+unsafe fn row_sums<V: Lanes, const COUNT: usize, const FUSED: bool>(
+    out: *mut Element,
+    a: *const Element,
+    b: *const Element,
+    k: usize,
+) -> u32 {
+    // SAFETY: the caller's: every vector is one of a row's `COUNT`.
+    unsafe {
+        let mut sums = [V::splat(0.0); COUNT];
+        for p in 0..k {
+            let (scale, row) = (V::splat(read(*a.add(p))), b.add(p * COUNT * V::COUNT));
+            for (v, sum) in sums.iter_mut().enumerate() {
+                let factor = V::load(row.add(v * V::COUNT));
+                *sum = if FUSED { scale.mul_add(factor, *sum) } else { sum.add(scale.mul(factor)) };
+            }
+        }
+        let mut marks = sums[0].unordered(sums[COUNT - 1]);
+        for (v, sum) in sums.into_iter().enumerate() {
+            sum.store(out.add(v * V::COUNT));
+            if v % 2 == 1 && v + 1 < COUNT {
+                marks = marks.or(sum.unordered(sums[v + 1]));
+            }
+        }
+        marks.any()
+    }
+}
+/// [`row_sums`] under the target features its vectors need.
+macro_rules! row_kernel {
+    ($name:ident, $fused:literal $(, $feature:literal)?) => {
+        /// # Safety
+        ///
+        /// [`ProductFn`]'s, for a row of `COUNT` vectors of `V`.
+        $(#[target_feature(enable = $feature)])?
+        unsafe fn $name<V: Lanes, const COUNT: usize>(
+            out: *mut Element,
+            a: *const Element,
+            b: *const Element,
+            _: *const Element,
+            product: &Product,
+        ) -> u32 {
+            // SAFETY: the caller's.
+            unsafe { row_sums::<V, COUNT, $fused>(out, a, b, product.k) }
+        }
+    };
+}
+row_kernel!(row_base, false);
+#[cfg(target_arch = "aarch64")]
+row_kernel!(row_base_fused, true);
+#[cfg(target_arch = "x86_64")]
+row_kernel!(row_avx2, false, "avx2");
+#[cfg(target_arch = "x86_64")]
+row_kernel!(row_fma, true, "avx2,fma");
+/// One row whose last vector of `V` is ragged.
+///
+/// # Safety
+///
+/// [`ProductFn`]'s, for a row of at most `V` vectors of eight, on a host with AVX2 and FMA.
+#[cfg(target_arch = "x86_64")]
+unsafe fn row_ragged<const FUSED: bool, const V: usize>(
+    out: *mut Element,
+    a: *const Element,
+    b: *const Element,
+    _: *const Element,
+    product: &Product,
+) -> u32 {
+    // SAFETY: the caller's: the whole row is one panel.
+    unsafe {
+        let (out, a, b) = product.slices(out, a, b);
+        ragged_avx::<FUSED, V>(a, b, product.n, 0, product.n, out);
+        u32::from(any_nan(out))
+    }
+}
+/// The loop for a row of few enough columns that one vector or a few hold all its sums, with `isa`.
+fn row_loop(k: usize, n: usize, isa: Isa) -> Option<ProductFn> {
+    /// The loop of `$n / $lanes` vectors, for a row of up to eight.
+    macro_rules! whole_vectors {
+        ($loop:ident, $lanes:ty, $count:expr) => {
+            match $count {
+                1 => $loop::<$lanes, 1>,
+                2 => $loop::<$lanes, 2>,
+                3 => $loop::<$lanes, 3>,
+                4 => $loop::<$lanes, 4>,
+                5 => $loop::<$lanes, 5>,
+                6 => $loop::<$lanes, 6>,
+                7 => $loop::<$lanes, 7>,
+                _ => $loop::<$lanes, 8>,
+            }
+        };
+    }
+    #[cfg(target_arch = "x86_64")]
+    macro_rules! ragged_vectors {
+        ($fused:literal) => {
+            match n.div_ceil(8) {
+                1 => row_ragged::<$fused, 1>,
+                2 => row_ragged::<$fused, 2>,
+                3 => row_ragged::<$fused, 3>,
+                4 => row_ragged::<$fused, 4>,
+                5 => row_ragged::<$fused, 5>,
+                6 => row_ragged::<$fused, 6>,
+                7 => row_ragged::<$fused, 7>,
+                8 => row_ragged::<$fused, 8>,
+                _ => row_ragged::<$fused, 9>,
+            }
+        };
+    }
+    if k * n > PANELS_UP_TO || n < 2 {
+        return None;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        use lanes::x86::{Eight, EightFused, Four, FourFused, Three, ThreeFused, Two, TwoFused};
+        let eights = n.is_multiple_of(8) && n <= 64;
+        let ragged = n <= RAGGED_MAX && is_x86_feature_detected!("fma");
+        match (isa, n) {
+            (Isa::Avx2, 2) => return Some(row_avx2::<Two, 1>),
+            (Isa::Avx2, 3) => return Some(row_avx2::<Three, 1>),
+            (Isa::Avx2, 4) => return Some(row_avx2::<Four, 1>),
+            (Isa::Avx2, _) if eights => return Some(whole_vectors!(row_avx2, Eight, n / 8)),
+            (Isa::Avx2, _) if ragged => return Some(ragged_vectors!(false)),
+            (Isa::Fma, 2) => return Some(row_fma::<TwoFused, 1>),
+            (Isa::Fma, 3) => return Some(row_fma::<ThreeFused, 1>),
+            (Isa::Fma, 4) => return Some(row_fma::<FourFused, 1>),
+            (Isa::Fma, _) if eights => return Some(whole_vectors!(row_fma, EightFused, n / 8)),
+            (Isa::Fma, _) if ragged => return Some(ragged_vectors!(true)),
+            (Isa::Avx2 | Isa::Fma, _) => return None,
+            (Isa::Baseline, _) => {}
+        }
+    }
+    let whole = n.is_multiple_of(4) && n <= 32;
+    #[cfg(target_arch = "aarch64")]
+    if isa == Isa::Fma {
+        return match n {
+            2 => Some(row_base_fused::<<Base as Row<2>>::Lanes, 1>),
+            3 => Some(row_base_fused::<<Base as Row<3>>::Lanes, 1>),
+            _ if whole => Some(whole_vectors!(row_base_fused, <Base as Arch>::Wide, n / 4)),
+            _ => None,
+        };
+    }
+    let _ = isa;
+    match n {
+        2 => Some(row_base::<<Base as Row<2>>::Lanes, 1>),
+        3 => Some(row_base::<<Base as Row<3>>::Lanes, 1>),
+        _ if whole => Some(whole_vectors!(row_base, <Base as Arch>::Wide, n / 4)),
+        _ => None,
+    }
+}
+/// The kernel for a product of one row or one column with `isa`, if this is one: [`matmul`]'s bits.
+fn vector_loop(m: usize, k: usize, n: usize, isa: Isa) -> Option<ProductFn> {
+    if m == 0 || k == 0 || n == 0 || (m != 1 && n != 1) {
+        return None;
+    }
+    if m == 1
+        && let Some(row) = row_loop(k, n, isa)
+    {
+        return Some(row);
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        // Eight rows or more are a column: one row or one column is all that came this far.
+        let eights = column_by_eights(m, k, isa == Isa::Fma);
+        match isa {
+            Isa::Avx2 => return Some(if eights { column_eights_avx2 } else { vector_strict }),
+            Isa::Fma => return Some(if eights { column_eights_fma } else { vector_fused }),
+            Isa::Baseline => {}
+        }
+    }
+    #[cfg(target_arch = "aarch64")]
+    if isa == Isa::Fma {
+        return Some(vector_fused);
+    }
+    Some(vector_plain)
 }
 /// A product of the few smallest sizes, by a loop compiled for that size, and whether it was one. It
 /// gives the bits [`matmul`] gives, but skips its dispatch and the textbook loop's counting. One row or
@@ -4473,130 +5127,67 @@ pub(crate) fn matmul_fixed(
     out: &mut [u8],
     isa: Isa,
 ) -> bool {
-    // A range first: every other product pays only for these comparisons, and keeps its code where it was.
-    fixed_size(m, k, n, isa) && fixed_sizes(a, b, (m, k, n), out, isa)
-}
-/// A loop compiled for one size of product: `a`, `b` and the output's elements.
-pub(crate) type FixedLoop = fn(&[Element], &[Element], &mut [Element]);
-/// The loop [`matmul_fixed`] computes a product of this size by with `isa`, if it has one: chosen once,
-/// where it chooses again on every call. A fused loop for a size exists only where the fused instruction
-/// is a target feature.
-pub(crate) fn fixed_loop(m: usize, k: usize, n: usize, isa: Isa) -> Option<FixedLoop> {
-    fn of<const M: usize, const K: usize, const N: usize>(fused: bool) -> FixedLoop {
-        #[cfg(target_arch = "x86_64")]
-        if fused {
-            return fixed_fused::<M, K, N>;
-        }
-        let _ = fused;
-        fixed_strict::<M, K, N>
+    // A range first: every other product pays only for these comparisons.
+    if !fixed_size(m, k, n, isa) {
+        return false;
     }
-    fn wide<const M: usize, const K: usize>(n: usize, fused: bool) -> Option<FixedLoop> {
-        Some(match n {
-            2 => of::<M, K, 2>(fused),
-            3 => of::<M, K, 3>(fused),
-            4 => of::<M, K, 4>(fused),
+    let Some(product) = Product::new(m, k, n, isa).filter(|product| product.how == How::Fixed) else { return false };
+    assert_eq!([a.len() * 4, b.len() * 4, out.len()], product.bytes(), "a product runs on operands of its sizes");
+    // SAFETY: the lengths were just asserted, and `out` is borrowed mutably.
+    unsafe { product.run(a.as_ptr(), b.as_ptr(), out.as_mut_ptr().cast()) };
+    true
+}
+/// The loop compiled for a product of this size with `isa`, if there is one. A fused loop for a size exists
+/// only where the fused instruction is a target feature.
+fn fixed_loop(m: usize, k: usize, n: usize, isa: Isa) -> Option<ProductFn> {
+    fn wide<const M: usize, const K: usize>(n: usize, isa: Isa) -> Option<ProductFn> {
+        Some(match (isa, n) {
+            #[cfg(target_arch = "x86_64")]
+            (Isa::Avx2, 2) => fixed_avx2::<M, K, 2>,
+            #[cfg(target_arch = "x86_64")]
+            (Isa::Avx2, 3) => fixed_avx2::<M, K, 3>,
+            #[cfg(target_arch = "x86_64")]
+            (Isa::Avx2, 4) => fixed_avx2::<M, K, 4>,
+            #[cfg(target_arch = "x86_64")]
+            (Isa::Fma, 2) => fixed_fma::<M, K, 2>,
+            #[cfg(target_arch = "x86_64")]
+            (Isa::Fma, 3) => fixed_fma::<M, K, 3>,
+            #[cfg(target_arch = "x86_64")]
+            (Isa::Fma, 4) => fixed_fma::<M, K, 4>,
+            (_, 2) => fixed_base::<M, K, 2>,
+            (_, 3) => fixed_base::<M, K, 3>,
+            (_, 4) => fixed_base::<M, K, 4>,
             _ => return None,
         })
     }
-    fn deep<const M: usize>(k: usize, n: usize, fused: bool) -> Option<FixedLoop> {
+    fn deep<const M: usize>(k: usize, n: usize, isa: Isa) -> Option<ProductFn> {
         match k {
-            1 => wide::<M, 1>(n, fused),
-            2 => wide::<M, 2>(n, fused),
-            3 => wide::<M, 3>(n, fused),
-            4 => wide::<M, 4>(n, fused),
+            1 => wide::<M, 1>(n, isa),
+            2 => wide::<M, 2>(n, isa),
+            3 => wide::<M, 3>(n, isa),
+            4 => wide::<M, 4>(n, isa),
             _ => None,
         }
     }
-    let fused = isa == Isa::Fma;
-    if !fixed_size(m, k, n, isa) || fused && !cfg!(target_arch = "x86_64") {
+    if !fixed_size(m, k, n, isa) || isa == Isa::Fma && !cfg!(target_arch = "x86_64") {
         return None;
     }
-    assert!(isa.available(), "{isa:?} is not available on this host");
     match m {
-        2 => deep::<2>(k, n, fused),
-        3 => deep::<3>(k, n, fused),
-        4 => deep::<4>(k, n, fused),
+        2 => deep::<2>(k, n, isa),
+        3 => deep::<3>(k, n, isa),
+        4 => deep::<4>(k, n, isa),
         // Fused only, as `fixed_size` said.
-        _ => Some(of::<8, 8, 8>(true)),
+        #[cfg(target_arch = "x86_64")]
+        _ => Some(fixed_eight),
+        #[cfg(not(target_arch = "x86_64"))]
+        _ => None,
     }
-}
-/// [`fixed_fma`] as [`fixed_loop`] hands it out.
-#[cfg(target_arch = "x86_64")]
-fn fixed_fused<const M: usize, const K: usize, const N: usize>(a: &[Element], b: &[Element], out: &mut [Element]) {
-    // SAFETY: only `fixed_loop` names this, after `Isa::Fma` was found available on a host whose
-    // features do not change.
-    unsafe { fixed_fma::<M, K, N>(a, b, out) }
 }
 /// Whether a product is of a size [`matmul_fixed`] has a loop for.
 #[inline(always)]
 fn fixed_size(m: usize, k: usize, n: usize, isa: Isa) -> bool {
     let small = (2..=4).contains(&m) && (1..=4).contains(&k) && (2..=4).contains(&n);
     small || ((m, k, n) == (8, 8, 8) && isa == Isa::Fma)
-}
-#[inline(always)]
-fn fixed_sizes(a: &[Element], b: &[Element], (m, k, n): (usize, usize, usize), out: &mut [u8], isa: Isa) -> bool {
-    match (m, k, n) {
-        (2, 1, 2) => fixed::<2, 1, 2>(a, b, out, isa),
-        (2, 1, 3) => fixed::<2, 1, 3>(a, b, out, isa),
-        (2, 1, 4) => fixed::<2, 1, 4>(a, b, out, isa),
-        (2, 2, 2) => fixed::<2, 2, 2>(a, b, out, isa),
-        (2, 2, 3) => fixed::<2, 2, 3>(a, b, out, isa),
-        (2, 2, 4) => fixed::<2, 2, 4>(a, b, out, isa),
-        (2, 3, 2) => fixed::<2, 3, 2>(a, b, out, isa),
-        (2, 3, 3) => fixed::<2, 3, 3>(a, b, out, isa),
-        (2, 3, 4) => fixed::<2, 3, 4>(a, b, out, isa),
-        (2, 4, 2) => fixed::<2, 4, 2>(a, b, out, isa),
-        (2, 4, 3) => fixed::<2, 4, 3>(a, b, out, isa),
-        (2, 4, 4) => fixed::<2, 4, 4>(a, b, out, isa),
-        (3, 1, 2) => fixed::<3, 1, 2>(a, b, out, isa),
-        (3, 1, 3) => fixed::<3, 1, 3>(a, b, out, isa),
-        (3, 1, 4) => fixed::<3, 1, 4>(a, b, out, isa),
-        (3, 2, 2) => fixed::<3, 2, 2>(a, b, out, isa),
-        (3, 2, 3) => fixed::<3, 2, 3>(a, b, out, isa),
-        (3, 2, 4) => fixed::<3, 2, 4>(a, b, out, isa),
-        (3, 3, 2) => fixed::<3, 3, 2>(a, b, out, isa),
-        (3, 3, 3) => fixed::<3, 3, 3>(a, b, out, isa),
-        (3, 3, 4) => fixed::<3, 3, 4>(a, b, out, isa),
-        (3, 4, 2) => fixed::<3, 4, 2>(a, b, out, isa),
-        (3, 4, 3) => fixed::<3, 4, 3>(a, b, out, isa),
-        (3, 4, 4) => fixed::<3, 4, 4>(a, b, out, isa),
-        (4, 1, 2) => fixed::<4, 1, 2>(a, b, out, isa),
-        (4, 1, 3) => fixed::<4, 1, 3>(a, b, out, isa),
-        (4, 1, 4) => fixed::<4, 1, 4>(a, b, out, isa),
-        (4, 2, 2) => fixed::<4, 2, 2>(a, b, out, isa),
-        (4, 2, 3) => fixed::<4, 2, 3>(a, b, out, isa),
-        (4, 2, 4) => fixed::<4, 2, 4>(a, b, out, isa),
-        (4, 3, 2) => fixed::<4, 3, 2>(a, b, out, isa),
-        (4, 3, 3) => fixed::<4, 3, 3>(a, b, out, isa),
-        (4, 3, 4) => fixed::<4, 3, 4>(a, b, out, isa),
-        (4, 4, 2) => fixed::<4, 4, 2>(a, b, out, isa),
-        (4, 4, 3) => fixed::<4, 4, 3>(a, b, out, isa),
-        (4, 4, 4) => fixed::<4, 4, 4>(a, b, out, isa),
-        // Fused only: unrolled, the strict loop's separate products and sums cost 8 square 22%.
-        (8, 8, 8) if isa == Isa::Fma => fixed::<8, 8, 8>(a, b, out, isa),
-        _ => false,
-    }
-}
-#[inline(always)]
-fn fixed<const M: usize, const K: usize, const N: usize>(
-    a: &[Element],
-    b: &[Element],
-    out: &mut [u8],
-    isa: Isa,
-) -> bool {
-    let (out, _) = out.as_chunks_mut::<4>();
-    match isa {
-        #[cfg(target_arch = "x86_64")]
-        Isa::Fma => {
-            assert!(isa.available(), "{isa:?} is not available on this host");
-            // SAFETY: availability was just asserted.
-            unsafe { fixed_fma::<M, K, N>(a, b, out) }
-        }
-        Isa::Avx2 | Isa::Baseline => fixed_strict::<M, K, N>(a, b, out),
-        #[allow(unreachable_patterns)]
-        _ => return false,
-    }
-    true
 }
 
 /// A product of one pass over `b` where it lies. Apart from the general body, which first computes what
@@ -4687,6 +5278,18 @@ impl Operands<'_> {
         self.n == 1 || (out.len() == self.n && self.right.is_none())
     }
 }
+/// One column by [`column_eights_avx2`] or [`column_eights_fma`], which [`column_by_eights`] said it is for.
+/// Any NaN is the caller's to settle.
+#[cfg(target_arch = "x86_64")]
+fn column_eights(operands: &Operands<'_>, out: &mut [Element], isa: Isa) {
+    let &Operands { a, b, k, .. } = operands;
+    let product = Product::new(out.len(), k, 1, isa).expect("a column packs nothing");
+    let [scales, factors, _] = product.bytes();
+    // A worker given some of the rows has all of those from its first on.
+    assert!(a.len() * 4 >= scales && b.len() * 4 >= factors, "a column of its operands' sizes");
+    // SAFETY: the lengths were just asserted, and `out` is borrowed mutably.
+    unsafe { product.run(a.as_ptr(), b.as_ptr(), out.as_mut_ptr()) };
+}
 /// One row or one column, in a function of its own: its short loops otherwise lose up to a tenth to where
 /// the block kernels' code happens to put them.
 #[cfg(target_arch = "x86_64")]
@@ -4694,7 +5297,7 @@ impl Operands<'_> {
 #[target_feature(enable = "avx2")]
 fn vector_avx2(operands: &Operands<'_>, out: &mut [Element]) {
     if operands.n == 1 && operands.left.is_none() && column_by_eights(out.len(), operands.k, false) {
-        return column_eights_avx2(operands.a, operands.b, operands.k, out);
+        return column_eights(operands, out, Isa::Avx2);
     }
     vector_body::<false>(operands, out);
 }
@@ -4703,7 +5306,7 @@ fn vector_avx2(operands: &Operands<'_>, out: &mut [Element]) {
 #[target_feature(enable = "avx2,fma")]
 fn vector_fma(operands: &Operands<'_>, out: &mut [Element]) {
     if operands.n == 1 && operands.left.is_none() && column_by_eights(out.len(), operands.k, true) {
-        return column_eights_fma(operands.a, operands.b, operands.k, out);
+        return column_eights(operands, out, Isa::Fma);
     }
     vector_body::<true>(operands, out);
 }
@@ -4784,6 +5387,7 @@ fn sooner_unplanned(m: usize, k: usize, n: usize) -> bool {
 #[derive(Debug)]
 pub(crate) struct Planned {
     /// The elements of `a`, of `b` and of the product.
+    #[cfg(test)]
     sizes: [usize; 3],
     calls: Box<[Call]>,
 }
@@ -4834,18 +5438,30 @@ impl Planned {
             }
             row += rows;
         }
-        (calls.len() <= PLANNED_CALLS).then(|| Self { sizes, calls: calls.into() })
+        (calls.len() <= PLANNED_CALLS).then(|| Self {
+            #[cfg(test)]
+            sizes,
+            calls: calls.into(),
+        })
     }
 
     /// The product of `a` and `b`, which are what the plan was made for.
-    #[inline(always)]
+    #[cfg(test)]
     pub(crate) fn run(&self, a: &[Element], b: &[Element], out: &mut [u8]) {
         let (out, _) = out.as_chunks_mut::<4>();
         assert_eq!([a.len(), b.len(), out.len()], self.sizes, "a plan runs on operands of its sizes");
-        let (a, b, out) = (a.as_ptr(), b.as_ptr(), out.as_mut_ptr());
+        // SAFETY: the sizes were just asserted, and `out` is borrowed mutably.
+        unsafe { self.walk(a.as_ptr(), b.as_ptr(), out.as_mut_ptr()) };
+    }
+    /// # Safety
+    ///
+    /// `a`, `b` and `out` have the elements the plan was made for, to read and to write, and `out` shares
+    /// none with the others.
+    #[inline(always)]
+    unsafe fn walk(&self, a: *const Element, b: *const Element, out: *mut Element) {
         for call in &self.calls {
             // SAFETY: `new` found `avx2` and `fma` on this host, and checked each call's rows against
-            // operands of the sizes just asserted: every block lies inside them.
+            // operands of the caller's sizes: every block lies inside them.
             unsafe { call.run(a, b, out) };
         }
     }
@@ -4866,26 +5482,6 @@ pub(crate) fn a_plan_runs_on(scales: usize, factors: usize, output: usize) {
     let (a, b, mut out) = (vec![[0u8; 4]; scales], vec![[0u8; 4]; factors], vec![0u8; output * 4]);
     Planned::new(7, 8, 16).expect("a block of 16 columns from seven rows is planned").run(&a, &b, &mut out);
 }
-/// The product [`lone_in_place`] answered for with these dimensions, fused if it was asked about
-/// `Isa::Fma` and not otherwise: [`matmul_in_place`] of it, without asking again.
-#[cfg(target_arch = "x86_64")]
-#[inline]
-pub(crate) fn run_lone_in_place(
-    a: &[Element],
-    b: &[Element],
-    (m, k, n): (usize, usize, usize),
-    out: &mut [u8],
-    fused: bool,
-) {
-    let (out, _) = out.as_chunks_mut::<4>();
-    // `lone_in_place` found the instantiation available, which the kernels these reach rely on.
-    if fused {
-        one_pass::<true>(a, b, (m, k, n, n), out);
-    } else {
-        one_pass::<false>(a, b, (m, k, n, n), out);
-    }
-}
-
 /// [`matmul`] of a whole product, if the block kernels compute it in one pass over `b` where it lies, and
 /// whether they do. Asking first keeps its setup for every other kind of product out of a small one.
 #[cfg(target_arch = "x86_64")]

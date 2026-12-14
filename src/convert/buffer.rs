@@ -85,7 +85,8 @@ impl<'v> BufferView<'v> {
         self.write(offset, &value.to_ne_bytes())
     }
 
-    /// Three consecutive host-order f32 writes, the semantics of OpenMW's `vector:writef32x3`.
+    /// Three consecutive host-order f32 writes, the semantics of OpenMW's `vector:writef32x3`:
+    /// all twelve bytes are checked first, so a write that does not fit writes nothing.
     pub fn write_f32x3(&self, offset: usize, vector: Vector3) -> Result<()> {
         self.check(offset, 12)?;
         let mut bytes = [0u8; 12];
