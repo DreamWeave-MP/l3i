@@ -368,6 +368,20 @@ fn a_gradient_has_the_bits_of_the_operations_the_specification_names() {
                 over(&less(&inner, &g.reduce(Reduce::Mean)?)?, &s)
             },
         ),
+        // The adjoint is one column here, and its mean is taken as it is.
+        (
+            "layerNorm of one column's adjoint",
+            |s| s[0].normalize(1.0e-5, true)?.sum_rows()?.mul(&s[1]),
+            0,
+            |[a, b, g]| {
+                let g = g.mul(b)?.sum_rows()?;
+                let y = a.normalize(1.0e-5, true)?;
+                let d = less(a, &a.reduce(Reduce::Mean)?)?;
+                let s = d.mul(&d)?.reduce(Reduce::Mean)?.add(&one(a).scale(1.0e-5)?)?.map(Map::Sqrt)?;
+                let inner = less(&g, &y.mul(&g.mul(&y)?.reduce(Reduce::Mean)?)?)?;
+                over(&less(&inner, &g.reduce(Reduce::Mean)?)?, &s)
+            },
+        ),
         (
             "matmul",
             |s| s[0].matmul(&s[1].transpose()?)?.matmul(&s[1]),

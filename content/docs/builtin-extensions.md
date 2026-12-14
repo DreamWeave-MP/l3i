@@ -1503,7 +1503,9 @@ bytes. The same names, shapes and elements are the same bytes and so the same ha
 the table gives them and on whatever machine: entries are written in the order of their names' bytes,
 there is no padding, and no name is there twice. Elements are kept bit for bit, a NaN's payload and a
 zero's sign among them. A shape is part of the content: the same elements as 2x3 and as 3x2 are
-different checkpoints.
+different checkpoints. `save` writes into the buffer it gives, which Luau's memory limit counts, and
+makes no other copy. It raises before it makes one if the checkpoint is past 1 GiB, the most a buffer
+holds.
 
 `load` reads nothing it has not checked. It raises, having made no tensor, unless the bytes begin with
 the format's name, the hash is of the bytes before it, and the layout holds to the last byte: every
