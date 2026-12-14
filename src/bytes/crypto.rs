@@ -92,10 +92,15 @@ pub(crate) fn key_der(key: &[u8], what: &str, kind: &str, labels: &[&str]) -> Re
 
     let text =
         std::str::from_utf8(trimmed).map_err(|_| Error::runtime(format!("{what}: the PEM text is not UTF-8")))?;
-    let label_end = text["-----BEGIN ".len()..]
-        .find("-----")
-        .ok_or_else(|| Error::runtime(format!("{what}: the PEM text has no BEGIN line")))?;
-    let found = &text["-----BEGIN ".len().."-----BEGIN ".len() + label_end];
+    // The label ends on its own line. Without that, a damaged BEGIN line would run on to the END
+    // line, and the error below would quote the key.
+    let (found, rest) = text["-----BEGIN ".len()..]
+        .split_once("-----")
+        .filter(|(label, _)| {
+            label.len() <= 32
+                && label.bytes().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b' ')
+        })
+        .ok_or_else(|| Error::runtime(format!("{what}: the PEM text has no whole BEGIN line")))?;
     let Some(label) = labels.iter().copied().find(|label| *label == found) else {
         return Err(Error::runtime(format!(
             "{what}: a PEM '{found}' block is not {kind}; expected {}",
@@ -103,12 +108,10 @@ pub(crate) fn key_der(key: &[u8], what: &str, kind: &str, labels: &[&str]) -> Re
         )));
     };
 
-    let body_start = "-----BEGIN ".len() + label_end + "-----".len();
-    let end = text
-        .find(&format!("-----END {label}-----"))
+    let (body, _) = rest
+        .split_once(&format!("-----END {label}-----"))
         .ok_or_else(|| Error::runtime(format!("{what}: the PEM text has no END {label} line")))?;
-    let body =
-        Zeroizing::new(text[body_start..end].bytes().filter(|byte| !byte.is_ascii_whitespace()).collect::<Vec<u8>>());
+    let body = Zeroizing::new(body.bytes().filter(|byte| !byte.is_ascii_whitespace()).collect::<Vec<u8>>());
     super::decode_base64(&body, what)
         .map(Zeroizing::new)
         .map_err(|_| Error::runtime(format!("{what}: the PEM body is not base64")))
@@ -202,4 +205,24 @@ pub(crate) fn describe(module: &mut ModuleDecl) {
         })
         .signature("(data: buffer | string, privateKey: buffer | string, algorithm: string) -> buffer")
         .doc("The raw ECDSA signature of data, r then s fixed-width (ES256 for algorithm sha256 under a P-256 key, ES384 for sha384 under a P-384 key), from a PKCS#8 or SEC1 key, PEM or DER. Randomized: every call signs afresh.");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::key_der;
+
+    #[test]
+    fn pem_text_must_be_well_formed() {
+        let read = |text: &str| key_der(text.as_bytes(), "test", "a key", &["PRIVATE KEY"]);
+        assert_eq!(read("-----BEGIN PRIVATE KEY-----\nAAEC\n-----END PRIVATE KEY-----\n").unwrap()[..], [0, 1, 2]);
+        for text in [
+            "-----BEGIN PRIVATE KEY-----END PRIVATE KEY-----",
+            "-----BEGIN PRIVATE KEY-----\nAAEC\n",
+            "-----BEGIN PRIVATE KEY----\nAAEC\n-----END PRIVATE KEY-----\n",
+            "-----BEGIN PUBLIC KEY-----\nAAEC\n-----END PUBLIC KEY-----\n",
+        ] {
+            let error = read(text).unwrap_err().to_string();
+            assert!(!error.contains("AAEC"), "{error}");
+        }
+    }
 }
