@@ -2198,6 +2198,17 @@ public:
             size_t at; // The operator, outermost first within one range.
             std::vector<Part> open, close;
             Rewrite::Policy policy = Rewrite::Both;
+            bool uncallable = false; // See Rewrite.
+        };
+        // Whether Luau would call what ends in `expr` if a parenthesis followed.
+        const auto callable = [](const Luau::AstExpr* expr) {
+            for (;;)
+                if (const auto* binary = expr->as<Luau::AstExprBinary>()) expr = binary->right;
+                else if (const auto* unary = expr->as<Luau::AstExprUnary>()) expr = unary->expr;
+                else if (const auto* choice = expr->as<Luau::AstExprIfElse>()) expr = choice->falseExpr;
+                else break;
+            return expr->is<Luau::AstExprLocal>() || expr->is<Luau::AstExprGlobal>() || expr->is<Luau::AstExprCall>() ||
+                expr->is<Luau::AstExprIndexName>() || expr->is<Luau::AstExprIndexExpr>() || expr->is<Luau::AstExprGroup>();
         };
         std::vector<Piece> pieces;
         std::vector<Rewrite> ends; // Of the blocks around hoisted values, in opening order.
@@ -2510,7 +2521,8 @@ public:
             const auto* local = first->as<Luau::AstExprLocal>();
             const Range range{map.begin(first->location.begin), map.end(coalesces[outer].node->right->location.end)};
             const auto id = [&](size_t k) { return candidates.operators[coalesces[links[k]].at].token.begin; };
-            Piece piece{range, id(0), {}, {}};
+            const bool uncallable = !callable(coalesces[outer].node->right);
+            Piece piece{range, id(0), {}, {}, Rewrite::Both, uncallable};
             const size_t count = links.size();
             const bool wrapped = group.wrapped;
             const Taker& taken = group.taken;
@@ -2554,7 +2566,7 @@ public:
                     document.rewrites.push_back({at, Rewrite::Replace, at,
                         {literal(k ? " end if " : " if "), held(" == nil then "), held(" = ")}, {}, Rewrite::Compile});
                 }
-                Piece runs{range, id(0), {}, {}, Rewrite::Compile};
+                Piece runs{range, id(0), {}, {}, Rewrite::Compile, uncallable};
                 runs.close = {literal(" end")};
                 closes(taken, runs.close, range.end);
                 pieces.push_back(std::move(runs));
@@ -2564,7 +2576,7 @@ public:
                 // What runs tests one local and assigns it: no move or jump when it is not nil.
                 // Types take the if-expression, whose result both solvers know.
                 piece.policy = Rewrite::Types;
-                Piece runs{range, id(0), {}, {}, Rewrite::Compile};
+                Piece runs{range, id(0), {}, {}, Rewrite::Compile, uncallable};
                 runs.open = {literal(variadic ? "(function(...) local " : "(function() local "), stem(id(0), " = ")};
                 for (size_t k = 0; k < count; ++k)
                 {
@@ -2587,7 +2599,7 @@ public:
             document.rewrites.push_back({{piece.range.begin, piece.range.begin}, Rewrite::Open, anchor(piece.at), piece.open, piece.range, piece.policy});
         // The last to open is the first to close.
         for (auto it = pieces.rbegin(); it != pieces.rend(); ++it)
-            document.rewrites.push_back({{it->range.end, it->range.end}, Rewrite::Close, anchor(it->at), it->close, it->range, it->policy});
+            document.rewrites.push_back({{it->range.end, it->range.end}, Rewrite::Close, anchor(it->at), it->close, it->range, it->policy, it->uncallable});
         std::sort(ends.begin(), ends.end(), [](const Rewrite& a, const Rewrite& b) { return a.span.begin > b.span.begin; });
         for (Rewrite& end : ends) document.rewrites.push_back(std::move(end));
         for (const auto& [node, at] : assigns)
@@ -2602,14 +2614,15 @@ public:
 
     void finish()
     {
-        // What a rewrite opens a statement with separates it: a slice or sink there must not.
+        // What a rewrite opens a statement with separates it: what begins there must not.
         std::unordered_set<size_t> opened;
         for (const Rewrite& rewrite : document.rewrites)
             if (rewrite.kind == Rewrite::Open || (rewrite.kind == Rewrite::Split && rewrite.range.empty())) opened.insert(rewrite.range.begin);
         for (Slice& slice : document.slices)
             if (opened.count(slice.range.begin)) slice.statement = false;
-        for (Comprehension& sink : document.comprehensions)
-            if (sink.sinkStatement && opened.count(sink.sinkPrefix.begin)) sink.sinkStatement = false;
+        for (Comprehension& node : document.comprehensions)
+            if (node.statement && opened.count(node.sinkPrefix.empty() ? node.reducerPrefix.begin : node.sinkPrefix.begin))
+                node.statement = false;
     }
 
     void unfound()
