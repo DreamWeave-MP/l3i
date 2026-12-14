@@ -441,6 +441,103 @@ fn the_host_and_the_runtime_bound_a_passwords_memory() {
 }
 
 #[test]
+fn two_peers_agree_seal_open_sign_and_verify() {
+    runtime()
+        .exec(
+            r"
+            -- The server's identity, whose public half the client already has.
+            local identity = crypto.generateSigningKey('ml-dsa-87')
+            local known = crypto.importVerifyingKey('ml-dsa-87', identity:publicKey():export())
+
+            -- Server: a key for this conversation, signed.
+            local mine = crypto.generateAgreementKey('mlkem1024-p384')
+            local offer = mine:publicKey():export()
+            local signature = identity:sign(offer)
+
+            -- Client: the offer is the server's, so agree with it.
+            assert(known:verify(offer, signature))
+            local message, secret = crypto.encapsulate(crypto.importAgreementPublicKey('mlkem1024-p384', offer))
+            local toServer = secret:deriveKey('aes-256-gcm', 'chat v1 client to server')
+            local toClient = secret:deriveKey('aes-256-gcm', 'chat v1 server to client')
+            local first = toServer:seal('hello', 'message 1')
+
+            -- Server: the same keys, from the message.
+            local shared = assert(mine:decapsulate(message))
+            local fromClient = shared:deriveKey('aes-256-gcm', 'chat v1 client to server')
+            local opened = assert(fromClient:open(first, 'message 1'))
+            assert(buffer.tostring(opened) == 'hello')
+            local second = shared:deriveKey('aes-256-gcm', 'chat v1 server to client'):seal('welcome', 'message 1')
+            assert(buffer.tostring(toClient:open(second, 'message 1')) == 'welcome')
+
+            -- One direction's key does not open the other's messages.
+            assert(toServer:open(second, 'message 1') == nil)
+            assert(fromClient:open(first, 'message 2') == nil)
+            ",
+        )
+        .unwrap();
+}
+
+#[test]
+fn an_altered_agreement_never_gives_the_peers_key() {
+    runtime()
+        .exec(
+            r"
+            local mine = crypto.generateAgreementKey('mlkem1024-p384')
+            local message, secret = crypto.encapsulate(mine:publicKey())
+            local sealed = secret:deriveKey('aes-256-gcm', 'v1'):seal('text')
+            assert(buffer.len(message) == 1665)
+            -- In ML-KEM's part: another secret, which the sealed message shows.
+            local other = assert(mine:decapsulate(flipped(message, 100)))
+            assert(other:deriveKey('aes-256-gcm', 'v1'):open(sealed) == nil)
+            -- In the point, or the length: malformed.
+            assert(mine:decapsulate(flipped(message, 1600)) == nil)
+            assert(mine:decapsulate(buffer.create(1665)) == nil)
+            assert(mine:decapsulate('') == nil)
+            -- Another key's holder gets nothing from it.
+            local theirs = assert(crypto.generateAgreementKey('mlkem1024-p384'):decapsulate(message))
+            assert(theirs:deriveKey('aes-256-gcm', 'v1'):open(sealed) == nil)
+            assert(mine:decapsulate(message):deriveKey('aes-256-gcm', 'v2'):open(sealed) == nil)
+            ",
+        )
+        .unwrap();
+}
+
+#[test]
+fn an_agreement_key_survives_storage_and_shows_nothing() {
+    runtime()
+        .exec(
+            r"
+            local mine = crypto.generateAgreementKey('mlkem1024-p384')
+            local public = mine:publicKey()
+            local stored = mine:exportSecret()
+            assert(buffer.len(stored) == 3216 and buffer.len(public:export()) == 1665)
+            local again = crypto.importAgreementKey('mlkem1024-p384', stored)
+            assert(buffer.tostring(again:publicKey():export()) == buffer.tostring(public:export()))
+            local message, secret = crypto.encapsulate(public)
+            local key = assert(again:decapsulate(message)):deriveKey('chacha20-poly1305', 'v1')
+            assert(key:open(secret:deriveKey('chacha20-poly1305', 'v1'):seal('text')))
+
+            for _, handle in { mine, public, secret } :: { any } do
+                assert(string.find(tostring(handle), '^dream%.crypto%.%a+'), tostring(handle))
+                assert(#tostring(handle) < 80 and handle.secret == nil)
+            end
+            assert(mine.algorithm == 'mlkem1024-p384' and public.algorithm == 'mlkem1024-p384')
+            assert((secret :: any).exportSecret == nil, 'a shared secret only derives keys')
+
+            assert(refused(crypto.generateAgreementKey, 'x25519'))
+            assert(refused(crypto.importAgreementKey, 'mlkem1024-p384', flipped(stored, 2000)))
+            assert(refused(crypto.importAgreementKey, 'mlkem1024-p384', public:export()))
+            assert(refused(crypto.importAgreementPublicKey, 'mlkem1024-p384', stored))
+            assert(refused(crypto.importAgreementPublicKey, 'mlkem1024-p384', flipped(public:export(), 1600)))
+            assert(refused(crypto.encapsulate, mine))
+            assert(refused(secret.deriveKey, secret, 'rot13', 'v1'))
+            assert(refused(secret.deriveKey, secret, 'aes-256-gcm'))
+            ",
+        )
+        .unwrap();
+}
+
+#[test]
 fn a_runtime_holds_only_so_many_keys() {
     runtime_with(CryptoExtension::new().max_keys(4))
         .exec(

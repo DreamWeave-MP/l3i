@@ -416,7 +416,12 @@ const CRYPTO_SCRIPT: (&str, &str) = (
      local hash: string = crypto.hashPassword('password', { passes = 4 })\n\
      local matches: boolean = crypto.verifyPassword(buffer.create(8), hash)\n\
      local locked: dream_crypto_Key = crypto.passwordKey('password', buffer.create(16), { algorithm = 'aes-256-gcm', memoryKiB = 65536 })\n\
-     print(hash, matches, locked)\n\
+     local mine: dream_crypto_AgreementKey = crypto.generateAgreementKey('mlkem1024-p384')\n\
+     local theirs: dream_crypto_AgreementPublicKey = crypto.importAgreementPublicKey(mine.algorithm, mine:publicKey():export())\n\
+     local message: buffer, secret: dream_crypto_SharedSecret = crypto.encapsulate(theirs)\n\
+     local shared: dream_crypto_SharedSecret? = crypto.importAgreementKey('mlkem1024-p384', mine:exportSecret()):decapsulate(message)\n\
+     local agreed: dream_crypto_Key = secret:deriveKey('aes-256-gcm', 'v1')\n\
+     print(hash, matches, locked, shared, agreed)\n\
      print(opened, again, same, derived, right, stored, named)\n",
 );
 

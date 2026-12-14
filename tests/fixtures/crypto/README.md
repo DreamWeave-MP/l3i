@@ -12,3 +12,11 @@ openssl dgst -sha384 -sign rsa3072.pem -sigopt rsa_padding_mode:pss \
     -sigopt rsa_pss_saltlen:digest -out rsa3072.sig data.txt
 openssl dgst -sha256 -sign rsa2048.pem -out rsa2048.sig data.txt             # PKCS#1 v1.5
 ```
+
+`mlkem1024-p384.txt` holds three of the CFRG draft's vectors for the key agreement. The draft gives
+each private key as seeds, which OpenSSL expanded to the form `exportSecret` gives:
+
+```sh
+openssl genpkey -algorithm ML-KEM-1024 -pkeyopt hexseed:SEED -provparam ml-kem.output_formats=priv-only \
+    -outform DER | tail -c 3168
+```

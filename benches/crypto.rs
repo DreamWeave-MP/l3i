@@ -1,6 +1,7 @@
 //! `@dream/crypto` from Luau: sealing and opening a small message and a mebibyte with each cipher,
 //! and generating keys, signing and verifying with each signing algorithm. Then one password, at
-//! the cheapest parameters allowed, the defaults, and the most work the default limits allow.
+//! the cheapest parameters allowed, the defaults, and the most work the default limits allow; and
+//! each step of a key agreement.
 
 #![allow(clippy::semicolon_if_nothing_returned, clippy::missing_panics_doc)]
 
@@ -73,6 +74,27 @@ fn signatures(c: &mut Criterion) {
     group.finish();
 }
 
+fn agreement(c: &mut Criterion) {
+    let runtime = runtime();
+    let mut group = c.benchmark_group("crypto_agreement");
+    for (name, body) in [
+        ("generate", "crypto.generateAgreementKey('mlkem1024-p384')"),
+        ("encapsulate", "crypto.encapsulate(public)"),
+        ("decapsulate", "assert(mine:decapsulate(message))"),
+        ("derive", "secret:deriveKey('aes-256-gcm', 'v1')"),
+    ] {
+        let function = runtime
+            .load_function(&format!(
+                "local mine = crypto.generateAgreementKey('mlkem1024-p384') local public = mine:publicKey() \
+                 local message, secret = crypto.encapsulate(public) return function() {body} return 0 end"
+            ))
+            .unwrap();
+        let stack = runtime.stack();
+        group.bench_function(name, |b| b.iter(|| function.invoke::<f64, _>(&stack, ()).unwrap()));
+    }
+    group.finish();
+}
+
 fn configure() -> Criterion {
     Criterion::default().warm_up_time(Duration::from_secs(1)).measurement_time(Duration::from_secs(3))
 }
@@ -95,4 +117,4 @@ fn passwords(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group! { name = benches; config = configure(); targets = ciphers, signatures, passwords }
+criterion_group! { name = benches; config = configure(); targets = ciphers, signatures, passwords, agreement }
