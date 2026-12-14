@@ -1,0 +1,193 @@
+# CPU compute results
+
+The engine is `src/compute` behind the `compute` feature; `compute-testing` adds its oracle and comparators to tests and benches. This page holds the current figures, `compute-results/history.md` the decision record, and `compute-results/` the raw reports: `compute-*.txt` the benchmark runs, `compare-*.txt` CubeCL's, `mutations.txt` the injected-bug record, `kernel-instructions.txt` and `luau-relu-sum-ir-and-x64.txt` the compiled-code evidence, `contract.md` the engine's contract, `matrix-compare.md`, `row-kernels.md` and `int8.md` their kernels. `saturation/` holds the December 2026 saturation campaign, and replaces these figures where they disagree. Paths in older entries name `research/`, this work's previous home; the CubeCL bridge experiments' last revision is `9e70c0f`.
+
+- Harnesses, named explicitly: `cargo bench --features compute-testing --bench main -- compute_shapes` (also `compute_native`, `compute_rows`, `compute_softmax`, `compute_int8`).
+- Against competitors: `scripts/compute_compare.sh compute_matrix` (matrixmultiply, and any CBLAS library named in `L3I_BENCH_BLAS`) and `scripts/compute_compare.sh compute_cubecl ours` (CubeCL; `scripts/compute_cubecl_container.sh` counts inside a disposable container).
+- Injected bugs: `jess scripts/compute_mutate.jsl`.
+
+## Where it stands (2026-11-05, at `e9e6799`)
+
+These replace every earlier "where it stands" figure. The raw reports are in `compute-results/tournament-e9e6799/`. Single thread on an i7-10870H (AVX2, FMA, no AVX-512), pinned, with packing included unless a row says prepared. All sides ran in one process, at user-space cycles from the CPU's counter, median of five fresh processes unless noted. OpenBLAS is 0.3.29 and BLIS 2.0, each as Fedora 44 builds it, loaded at run time. Each row is validated against an independent f64 bound. Reproduce with:
+
+```sh
+L3I_BENCH_BLAS=openblas=/usr/lib64/libopenblaso.so.0,blis=/path/libblis.so.4 \
+  L3I_BENCH_SHAPES=256x256x256,1024x1024x1024 scripts/compute_compare.sh compute_matrix
+```
+
+### GEMM: Fast against the libraries that fuse
+
+Fast and BLAS both fuse multiply-add, and this table compares nothing else. `prepared` packs `b` once beforehand, a contract the libraries here don't offer through CBLAS, so it isn't a like-for-like win over them.
+
+| Shape | Fast | Prepared | OpenBLAS | BLIS | matrixmultiply |
+|---|---:|---:|---:|---:|---:|
+| 8x8x8 | 1,285 | 630 | 506 | 3,964 | 339 |
+| 16x16x16 | 1,190 | 818 | 1,013 | 4,231 | 1,068 |
+| 32x32x32 | 4,143 | 3,267 | 5,033 | 6,437 | 4,466 |
+| 64x64x64 | 24,507 | 21,105 | 26,233 | 23,446 | 28,332 |
+| 128x128x128 | 173,882 | 161,155 | 173,051 | 167,978 | 197,918 |
+| 256x256x256 | 1.37M | 1.27M | 1.25M | 1.32M | 1.44M |
+| 512x512x512 | 10.44M | 10.41M | 9.75M | 10.16M | 11.30M |
+| 1000x1000x1000 | 83.1M | 82.1M | 71.0M | 76.1M | 91.0M |
+| 1024x1024x1024 | 87.3M | 89.8M | 76.9M | 79.6M | 95.2M |
+| 2048x2048x2048 (one process) | 730M | 778M | 595M | 633M | 759M |
+| 6x128x16 | 1,262 | 1,222 | 2,996 | 4,634 | 3,178 |
+| 12x128x16 | 3,472 | 2,156 | 3,494 | 5,479 | 5,644 |
+| 128x64x512 | 379,303 | 358,793 | 337,151 | 365,743 | 383,899 |
+| 512x64x128 | 353,692 | 350,911 | 338,443 | 352,860 | 385,782 |
+| 1000x16x16 | 33,656 | 32,889 | 41,657 | 26,204 | 45,861 |
+| 16x16x1000 | 36,797 | 29,280 | 33,789 | 28,862 | 33,745 |
+| 31x127x17 | 13,110 | 10,363 | 11,996 | 13,890 | 14,508 |
+| 97x300x80 | 189,127 | 176,597 | 198,410 | 207,497 | 248,579 |
+
+Geometric mean of Fast's cycles over each competitor's, by family (below 1.0 is ours ahead):
+
+| Family | against OpenBLAS | against BLIS | against matrixmultiply |
+|---|---:|---:|---:|
+| 16 to 64 square | 0.97 | 0.57 | 0.96 |
+| 128 to 512 square | 1.06 | 1.04 | 0.92 |
+| 1000 and 1024 square | 1.15 | 1.09 | 0.91 |
+| Rectangular and irregular, 8 shapes | 0.91 | 0.84 | 0.77 |
+
+So OpenBLAS still leads square products past the second-level cache, by 15% on average and 23% in the single 2048 run, and it is the row to beat. Below that it's a contest within a few percent. Past the caches, one binary's cycles swing by more than the smaller gaps here: 256x256x256 read 1.28M to 2.14M across these five processes, so treat a difference under about 5% at those sizes as a tie. A vector product's fair competitor is `sgemv`: rows and cycles are in `after.txt`, where Fast at 1x4096x1 takes 1,236 against 2,235 for OpenBLAS and 1,626 for BLIS, while at 256x256x1 it takes 17,601 against 15,862 and 14,608.
+
+Strict is its own contract with no competitor here: ordered, separately rounded and the same bits everywhere. The same two ports do its multiplies and adds, so 256x256x256 needs at least 2.10M cycles and takes 2.31M.
+
+**Regressions from this round's kernel work.** `1000x16x16` Fast went from 30,453 to 33,656 cycles and `4096x16x1` from 63,341 to 69,017, about 10% each, and strict by similar amounts. An out-of-line kernel costs more per call when `k` is short, and the second of those doesn't reach that kernel, so its cause isn't established. 8x8x8 had also regressed through scratch it never used, which is fixed after these tables were taken: 1,054 now, from 1,115 before this round and still three times matrixmultiply's 339.
+
+### Against CubeCL 0.11.3
+
+Three rounds in alternating processes, one thread, our Fast against CubeCL's best lanes and FMA, cycles in thousands. Its rows at n=16,384 suggest a launch of about 200,000 cycles per call on top of its loop. It also generated these kernels at first use, which is what ours never does.
+
+| Workload | n | Ours | CubeCL | |
+|---|---:|---:|---:|---|
+| workload | 1,048,576 | 1,303 | 1,247 | tie |
+| chain16 | 1,048,576 | 2,303 | 2,044 | CubeCL by 13% |
+| horner | 1,048,576 | 2,435 | 1,391 | CubeCL by 1.75x |
+| residual | 1,048,576 | 2,033 | 1,302 | CubeCL by 1.56x |
+| chain16 | 65,536 | 135 | 291 | ours by 2.2x |
+| horner | 65,536 | 136 | 248 | ours by 1.8x |
+| residual | 65,536 | 109 | 246 | ours by 2.3x |
+
+**Correction.** Commit `7f53a08` says alignment was most of what looked like a fusion gap. Measured beside CubeCL it wasn't: alignment cut our in-cache cycles by 35 to 45%, but CubeCL's numbers from earlier in this file were noisy too, and it still leads large polynomials and DAGs. What remains is fusion, as a JIT compiles a whole expression into one loop, and memory: at this size one binary's cycles still vary by about 30%. Compiled three-step tiles for the common forms were tried and removed: 10 to 15% fewer instructions, at most 5% fewer cycles, for 150 KB of code.
+
+### Threads
+
+Elapsed microseconds, median, with a persistent rayon pool as the host's workers against OpenBLAS's own threads, because cycles on one thread can't show this. Both are at the same thread count on eight physical cores, with a browser and a desktop running. The Fedora BLIS loaded here is its serial build, so it isn't in this table.
+
+| Shape | Threads | Fast | Prepared | OpenBLAS |
+|---|---:|---:|---:|---:|
+| 128x128x128 | 4 | 35 | 15 | 15 |
+| 256x256x256 | 4 | 122 | 99 | 95 |
+| 512x512x512 | 4 | 850 | 766 | 680 |
+| 1024x1024x1024 | 4 | 6,028 | 5,540 | 5,620 |
+| 128x128x128 | 8 | 47 | 30 | 17 |
+| 256x256x256 | 8 | 183 | 101 | 92 |
+| 512x512x512 | 8 | 950 | 806 | 396 |
+| 1024x1024x1024 | 8 | 6,322 | 5,919 | 4,994 |
+
+At four threads prepared weights are level with OpenBLAS up to 256x256x256 and past 1024, and 13% behind at 512. Without them each worker packing its own copy costs 2.3x at 128x128x128, and less as sizes grow. At eight, OpenBLAS is ahead by up to 2x. Part of that is wake-up latency in a pool that sleeps, which is the host's choice, and part is sharing no packed work between workers, which is ours. Row stages aren't shared at all.
+
+### AArch64 and another x86
+
+Native CI runners at `866413e`, elapsed microseconds, one thread, with OpenBLAS 0.3.26 and BLIS as Ubuntu 24.04 builds them: `tournament-ubuntu-24.04-arm.txt` (Neoverse-N2) and `tournament-ubuntu-24.04.txt` (EPYC 7763). There are no counters there and these are shared machines, so this shows the shape and not a lead. No kernel here is specific to AArch64 yet.
+
+| Shape on Neoverse-N2 | Fast | Strict | OpenBLAS | BLIS | matrixmultiply |
+|---|---:|---:|---:|---:|---:|
+| 64x64x64 | 11.5 | 33.8 | 19.3 | 16.3 | 11.4 |
+| 128x128x128 | 84.9 | 269 | 99.8 | 95.5 | 84.2 |
+| 256x256x256 | 682 | 2,159 | 725 | 712 | 660 |
+| 512x512x512 | 5,490 | 17,444 | 5,759 | 5,341 | 5,332 |
+| 1024x1024x1024 | 44,375 | 140,414 | 42,010 | 42,876 | 42,650 |
+
+Fast is level with all of them from LLVM's code alone. Strict being more than 3x Fast there is more than the port count explains, and it is AArch64's most obvious target. Int8 dots use `sdot`: 0.025 us per 1,024 elements against 0.070 for the baseline.
+
+### Quantized
+
+Rust only: `l3i::compute::quantized` has no graph operation and no Luau binding, so no script reaches these kernels.
+
+Exact against an independent i128 oracle, at the extremes and past where a partial sum could overflow. There is no competing library in this table, so this compares our own contracts: `compute_int8`, elapsed, 1024x1024 on the i7.
+
+| Kernel | us | Weight memory |
+|---|---:|---:|
+| int8 matvec, AVX2 | 47.8 | 1 MiB |
+| int8 matvec, baseline | 206 | 1 MiB |
+| int4 matvec with group scales | 68.0 | 512 KiB |
+| f32 strict matvec | about 280 | 4 MiB |
+| f32 strict matvec, prepared | about 83 | 4 MiB, plus the packing |
+
+None of this says how well a real model survives quantizing, which isn't tested.
+
+### What preparing costs
+
+`graph_Fast_prepare_once` against what a prepared call saves, worked out from those rows rather than measured as a sequence. At 64x64x64 and 128x128x128 packing costs under one call's savings, so it pays by the second call. At 512x512x512 and up the saving is smaller than the noise, and repeated products should expect little. A left-prepared `k=256` matvec costs 191,543 cycles and saves 51,042 per strict call, so it pays from the fourth, but saves nothing under Fast with a long inner dimension, whose reordered dot is already as fast.
+
+### Memory and code
+
+The engine allocates through 64-byte aligned, budget-charged blocks, and no row of the tables allocates more than once per call: `allocations=` in the raw reports. Peak budget per shape is `graph_budget_peak_bytes`. `compute` symbols in the bench binary take 1.44 MB of text, from 1.39 MB at the start of this round.
+
+### What moved these
+
+- **LLVM rebuilt six addresses per iteration.** Inlined, the 6x16 kernel's six runs of `a` are visibly a fixed distance apart, so loop strength reduction kept one base: 30 instructions per iteration, against 4 a cycle of rename, or 7.5 cycles where the fused multiply-adds need 6. Out of line it's 23 instructions. The earlier note here that rename width wasn't the limit was wrong for this loop.
+- **malloc's large blocks start 16 bytes into a page**, so vector accesses straddled lines and buffers shared page offsets. Aligning everything the engine owns cut chains' in-cache cycles by 35 to 45%. Caller's buffers can't be aligned for them, so a `runInto` over Luau buffers doesn't get all of this.
+- Tried and dropped, none clearly better than noise: block sizes other than 128 and 256, including 256 and 128 the other way round, and a prefetch of factors in the kernel loop. Packing all of `a` wasn't retried. L1 misses (13.8M against BLIS's 6.2M at 1024 square) are about one per kernel iteration, one line of packed `b`, and 1000 square shows the same ratio, so a 4 KiB stride aliasing isn't what explains them.
+
+### Remaining gaps, by what they could buy (ranked again on 2026-12-10, at `8860b52`)
+
+The tables above this heading are `e9e6799`'s. Small products and small calls have moved since: their
+figures are in `compute-results/saturation/DOSSIER.md` (§7b for products against LIBXSMM, §7c for
+calls). The first users of this engine run small shapes many times a frame, so those come first.
+
+1. **A small call from JSL.** `add:runInto` on 1x4 is 377 cycles. The interpreter's loop and a method call taking four buffers are 181 of them and the run itself is 74 from Rust, so about 120 are the binding's work on its arguments. The binder's share is every extension's and is not this module's to change.
+2. **Small shapes that keep no route yet.** Products four to seven rows tall and narrower than eight columns run the general kernels: 8x12x4 is 250 cycles where 8x12x1 is 99. A small program's stage that is several loops runs the general path.
+3. **AArch64 strict.** More than 3x Fast on Neoverse-N2 at `e9e6799`, and not measured since: no ARM machine is available, and QEMU proves results, not speed. The planned tilings and the assembly kernels are x86-64 only, so AArch64 runs the portable kernels. Read LLVM's code, then an explicit kernel if it is the cause.
+4. **Square products past the caches**, 15 to 23% behind OpenBLAS, and matmul is 84 to 90% of a transformer-style pass. Holding a slice of `b` in the first-level cache with `a` packed, as BLIS does, and counting TLB misses on unpacked `a` and `out`.
+5. **Eight threads**, up to 2x behind OpenBLAS. Parked on 2026-12-09 in favour of small shapes. Sharing packed `b` among workers, and row stages.
+6. **Long expressions over a million elements**, 1.5 to 1.75x behind CubeCL. Worth least: elementwise is about 3% of that pass, and a mandatory JIT stays out of scope.
+
+The gap this list had as "short `k` and tiny products" is closed on x86-64: single-thread small products are ahead of LIBXSMM on 1,010 of 1,040 surveyed shapes (§7b).
+
+Not measured: tail latency beyond `p90_us` in the raw reports, memory bandwidth, cold start other than CubeCL's launch, JSL end to end for large products, Rook or JessQL workloads.
+
+### What a small call costs
+
+`cargo bench --features compute-testing --bench main -- compute_overhead`, at `8860b52`: cycles per
+call, the lowest of three pinned rounds on a machine that was not idle, so good to a few percent
+(`compute-results/saturation/tiny-calls.txt`). The rows from JSL include the loop, which costs 74.
+"Was" is `e9e6799`, whose loop cost 45.
+
+| Call | Cycles | |
+|---|---:|---|
+| a native function, from JSL | 114 | |
+| a method, no arguments, from JSL | 160 | |
+| a method taking four buffers and more, from JSL | 181 | |
+| `add`, 1x4, from Rust | 74 | was 385 |
+| `sumRows`, 1x4, from Rust | 85 | was 114 |
+| `softmax`, 1x4, from Rust | 304 | was 452, with an allocation |
+| a product 2x2x2, from Rust | 39 | was 333 |
+| a product 8x12x1, from Rust | 99 | |
+| a layer 8x12x12 with its bias and ReLU, from Rust | 605 | 1,721 on 2026-12-09, with three allocations |
+| `add:runInto`, 1x4 | 377 | was 757 |
+| `sum:runInto`, 1x4 | 374 | was 386 |
+| `matmul:runInto`, 2x2x2 | 327 | was 675 |
+| a layer 8x12x12 by `runInto` | 997 | 2,186 on 2026-12-09 |
+
+What a small program is does not change between runs, so how it runs is now worked out when it is
+compiled and kept with it: DOSSIER §6i. A run from Rust then checks its views and calls. From JSL the
+method call is half of what is left, and `add:runInto` cannot reach 200 cycles while a method that
+does nothing costs 181: §7c has the tally of one call's instructions.
+
+### What applications spend
+
+JessQL's own bench suite under `jess run --profile`, at JessQL 0.1.6: the hottest lines are row-table
+JSL in `engine.jsl`, closures reading `row[key]`, `table.sort` under a comparator reading a field, and
+`table.clone` per result row, with 4.6 GB of allocation growth across the suite. Native calls such as
+`data.argsort` barely register. The limit there is JessQL's row layout and the interpreter, not this
+binder or these kernels, so neither binder work nor more numeric kernels would speed those queries.
+Rook's worker journal bench needs a temporary managed target and was not run.
+
+## History
+
+The decision to build this engine, the experiments behind it and what was not done at the time are in
+[`compute-results/history.md`](compute-results/history.md). Later work superseded several of its entries, so it is
+kept apart from the figures above.
