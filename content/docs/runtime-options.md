@@ -234,7 +234,8 @@ everything". Every flag on it is there for a stated reason, in the source next t
   returns its exports as a frozen table, and cannot also `return` a value. `LuauOptimizeExportTable`
   builds constant exports into that table, and, under `analysis`, `LuauExportValueTypecheck` types
   them in the modules that `require` it, and `LuauExportAnnotationBinding` goes by the type written
-  on the export. `LuauExportTypecheckTypepacks` types an export initialized by a call.
+  on the export and refuses a write to one of several exported at once, as to any other.
+  `LuauExportTypecheckTypepacks` types an export initialized by a call.
 - Type checker fixes, under `analysis`:
   - `LuauCheckFunctionStatementTypes` checks `function Library.f(...)` against the type `Library`
     declares for `f`.

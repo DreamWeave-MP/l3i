@@ -163,7 +163,8 @@ pub const LUAU_ANALYSIS_FLAGS: &[&str] = &[
     // internal error at the first one.
     "LuauExperimentalIfLocalAnalysis",
     // An export has the type written on it in the modules that require it, where it used to have
-    // its initializer's.
+    // its initializer's; and all the names of `export local a, b = f()` are read-only there, as
+    // other exports already were.
     "LuauExportAnnotationBinding",
     // An export initialized by a call has the type the call returns, where it used to have none.
     "LuauExportTypecheckTypepacks",

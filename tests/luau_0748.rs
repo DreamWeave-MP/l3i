@@ -253,6 +253,22 @@ mod checker {
         assert!(found.iter().any(|(line, text)| *line == 1 && text.contains("string")), "{found:?}");
     }
 
+    /// `LuauExportAnnotationBinding` again: the module's table is frozen, and only a write to an
+    /// export with a statement of its own was an error.
+    #[test]
+    fn every_export_is_read_only_where_it_is_required() {
+        let found = errors(&[
+            (
+                "values",
+                "local function pair(): (number, number) return 1, 2 end\nexport local a, b = pair()\nexport local c = 3",
+            ),
+            ("main", "local values = require('./values')\nvalues.a = 5\nvalues.b = 5\nvalues.c = 5\n"),
+        ]);
+        let lines: Vec<u32> = found.iter().map(|(line, _)| *line).collect();
+        assert_eq!(lines, [1, 2, 3], "{found:?}");
+        assert!(found.iter().all(|(_, text)| text.contains("read-only")), "{found:?}");
+    }
+
     /// `LuauExportTypecheckTypepacks`: an export initialized by a call had no type.
     #[test]
     fn an_export_of_a_calls_result_has_its_type() {
