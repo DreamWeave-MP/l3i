@@ -171,6 +171,9 @@ pub const LUAU_ANALYSIS_FLAGS: &[&str] = &[
     "LuauIterableMetatableSelfReference",
     // A type function can negate an intersection, where that failed one of Luau's assertions.
     "LuauSupportNegationOfIntersectionType",
+    // Luau 0.750: what a generic is matched with in one member of a union that does not fit is dropped
+    // before the next. `pcall(pcall)` is an error for its missing argument.
+    "LuauReworkSubtypingSubstitutions2",
 ];
 
 static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();

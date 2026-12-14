@@ -218,4 +218,21 @@ print(x, y)
         assert_eq!(found.len(), 1, "{found:?}");
         assert_eq!(found[0].0, 5, "{found:?}");
     }
+
+    /// `LuauReworkSubtypingSubstitutions2`: what a generic had been matched with in one member of a
+    /// union, which then did not fit, was kept for the next.
+    #[test]
+    fn a_generic_function_is_matched_afresh_with_each_member_of_a_union() {
+        let source = r"type Numbers = (number) -> (number, 'ok')
+type Strings = (string) -> (string, 'bad')
+local function make<T>(value: T): (T) -> (T, 'ok')
+    return function(given: T): (T, 'ok') return given, 'ok' end
+end
+local fits: (number) -> (Strings | Numbers) = make
+local wrong: (boolean) -> (Strings | Numbers) = make
+print(fits, wrong)
+";
+        let lines: Vec<u32> = errors(source).iter().map(|(line, _)| *line).collect();
+        assert_eq!(lines, [6], "{:?}", errors(source));
+    }
 }
