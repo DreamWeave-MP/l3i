@@ -3966,7 +3966,8 @@ unsafe fn ragged_avx<const FUSED: bool, const V: usize>(
 /// Runs a product's ragged panels in [`ragged_avx`] when the CPU has the features; answers whether it did.
 #[cfg(target_arch = "x86_64")]
 fn ragged_vectors<const FUSED: bool>(a: &[Element], b: &[Element], n: usize, out: &mut [Element]) -> bool {
-    if !(is_x86_feature_detected!("avx2") && (!FUSED || is_x86_feature_detected!("fma"))) {
+    // Both, strict or not: they are what `ragged_avx` is compiled for.
+    if !(is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma")) {
         return false;
     }
     let mut column = 0;
