@@ -1,5 +1,6 @@
 //! `dream.crypto`, the module `@dream/crypto` (feature `crypto`): authenticated encryption,
-//! signatures and key derivation for scripts, through AWS-LC, the library `@dream/tls` links.
+//! signatures, key derivation and passwords for scripts, through AWS-LC, the library `@dream/tls`
+//! links, and the `argon2` crate.
 //!
 //! The module is built to be hard to misuse. A key is a handle tied to one algorithm, never a
 //! string, and leaves only through `exportSecret`. `seal` makes its own nonce. `open` gives `nil`
@@ -12,6 +13,7 @@
 
 mod aead;
 mod kdf;
+mod password;
 mod provider;
 mod signature;
 #[cfg(test)]
@@ -44,12 +46,13 @@ pub const MAX_KEY_BYTES: usize = 64 << 10;
 #[derive(Clone, Copy, Debug)]
 pub struct CryptoExtension {
     max_keys: u32,
+    max_password_memory: usize,
 }
 
 impl CryptoExtension {
-    /// With at most 4096 key handles alive per runtime.
+    /// With at most 4096 key handles alive per runtime, and 256 MiB for one password.
     pub fn new() -> CryptoExtension {
-        CryptoExtension { max_keys: 4096 }
+        CryptoExtension { max_keys: 4096, max_password_memory: 256 << 20 }
     }
 
     /// At most `max` key handles alive per runtime at once (1 to 1048576, default 4096); a
@@ -58,6 +61,16 @@ impl CryptoExtension {
     #[must_use]
     pub fn max_keys(mut self, max: u32) -> CryptoExtension {
         self.max_keys = max.clamp(1, 1 << 20);
+        self
+    }
+
+    /// At most `bytes` of native memory for one password call (default 256 MiB), or the runtime's
+    /// own memory limit when that is smaller. Argon2 needs memory to resist guessing: below 64 MiB
+    /// the default parameters are refused, and below 19 MiB every new hash is. It also bounds the
+    /// time one call takes, which may fill that much memory 16 times.
+    #[must_use]
+    pub fn max_password_memory(mut self, bytes: usize) -> CryptoExtension {
+        self.max_password_memory = bytes;
         self
     }
 }
@@ -74,10 +87,12 @@ impl Extension for CryptoExtension {
     }
 
     fn describe(&self, d: &mut ExtensionDescriptor) -> Result<()> {
-        d.module(MODULE).doc("Authenticated encryption, signatures and key derivation, with keys as handles.");
+        d.module(MODULE)
+            .doc("Authenticated encryption, signatures, key derivation and passwords, with keys as handles.");
         aead::describe(d);
         signature::describe(d);
         kdf::describe(d);
+        password::describe(d);
         Ok(())
     }
 
@@ -87,6 +102,7 @@ impl Extension for CryptoExtension {
         aead::install(module, &keys)?;
         signature::install(module, &keys)?;
         kdf::install(module, &keys)?;
+        password::install(module, &keys, self.max_password_memory)?;
         Ok(())
     }
 }

@@ -3263,9 +3263,9 @@ DNS-over-HTTPS and no public resolver is ever substituted.
 ## dream.crypto
 
 Feature `crypto` (which turns on `bytes-crypto`); module `@dream/crypto`,
-`l3i::crypto::CryptoExtension`. Authenticated encryption, signatures and key derivation, through
-AWS-LC, the library `tls` links. It needs no capability, because it reaches nothing outside the
-runtime.
+`l3i::crypto::CryptoExtension`. Authenticated encryption, signatures, key derivation and passwords,
+through AWS-LC, the library `tls` links, and the `argon2` crate. It needs no capability, because it
+reaches nothing outside the runtime.
 
 ```lua
 local crypto = require('@dream/crypto')
@@ -3362,12 +3362,51 @@ must be checked against the one you expect.
 `hkdf(secret, { algorithm, info, salt?, hash? })` derives a key from a shared secret (RFC 5869).
 `info` says what the key is for. The same secret gives an unrelated key for every `info`, so use one
 per purpose and per direction. `hash` is `sha384` unless you choose `sha256` or `sha512` to match
-another system. The secret must already be hard to guess, so a password is no use here.
+another system. The secret must already be hard to guess: for a password, use `passwordKey`.
 
 ```lua
 local toServer = crypto.hkdf(secret, { algorithm = 'aes-256-gcm', info = 'chat v1 client to server', salt = salt })
 local toClient = crypto.hkdf(secret, { algorithm = 'aes-256-gcm', info = 'chat v1 server to client', salt = salt })
 ```
+
+### Passwords
+
+```lua
+-- Keep the string, never the password.
+local stored = crypto.hashPassword(password)
+if crypto.verifyPassword(attempt, stored) then
+    signIn()
+end
+
+-- A file only its password opens. The salt is not secret: store it with the file.
+local salt = require('@dream/bytes').random(16)
+local key = crypto.passwordKey(password, salt, { algorithm = 'aes-256-gcm' })
+local sealed = key:seal(save)
+```
+
+| Function | Returns |
+|---|---|
+| `hashPassword(password, options?)` | A `$argon2id$...` string holding a random salt, the cost and the hash |
+| `verifyPassword(password, hash)` | `true` or `false`. It reads any Argon2id version 19 hash, and raises for anything else |
+| `passwordKey(password, salt, options)` | The key for `options.algorithm`. The same password, salt and cost always give the same key |
+
+Each is Argon2id (RFC 9106), which is slow and takes a lot of memory so that guessing passwords is
+too. The options set that cost:
+
+| Option | Default | Least |
+|---|---:|---:|
+| `memoryKiB` | 65536 (64 MiB) | 19456 |
+| `passes` | 3 | 2 |
+| `lanes` | 4 | 1 |
+
+Store `passwordKey`'s options next to the salt, since a later version may change the defaults.
+
+A call blocks its thread, and the runtime's execution time limit can't interrupt it. Where a pause
+matters, hash in a runtime on another thread. The memory is native, outside the VM's limit, so the host bounds it: `CryptoExtension::max_password_memory`
+(default 256 MiB), or the runtime's memory limit when that is smaller. One call may fill that much
+memory 16 times. A stored hash names its own cost and may be hostile, so the same limits apply to it,
+before anything is allocated. A runtime limited to less than 64 MiB has to pass a smaller
+`memoryKiB`.
 
 ### Cost
 
@@ -3386,11 +3425,18 @@ Measured from Luau on an i7-10870H, one thread:
 | `ecdsa-p384` | 43 µs | 74 µs | 164 µs |
 | `rsa-3072` | varies, up to seconds | 1346 µs | 28 µs |
 
+| One password | Time |
+|---|---:|
+| The least a new hash may cost | 18 ms |
+| The default cost | 113 ms |
+| The most the default limits allow | 2.2 s |
+
 ### Not here
 
 Key storage is the host's. There is no unauthenticated encryption, no ECB or CBC, no raw curve
-operation and no way to choose the random source. Every operation is tested against Project
-Wycheproof's vectors and OpenSSL's output.
+operation and no way to choose the random source. Encryption, signatures and HKDF are tested against
+Project Wycheproof's vectors and OpenSSL's output, and Argon2id against RFC 9106's vector and
+OpenSSL's output.
 
 ## dream.tls
 

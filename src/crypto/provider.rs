@@ -4,6 +4,7 @@
 //! allocation before it frees it, so a dropped key leaves nothing readable behind.
 
 use aws_lc_rs::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
+use aws_lc_rs::constant_time::verify_slices_are_equal;
 use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der, PublicKeyX509Der};
 use aws_lc_rs::hkdf;
 use aws_lc_rs::rand::SystemRandom;
@@ -23,6 +24,11 @@ pub(super) const KEY_BYTES: usize = 32;
 /// The smallest RSA key that signs, and the smallest that verifies.
 const RSA_SIGNING_BITS: usize = 3072;
 const RSA_VERIFYING_BITS: usize = 2048;
+
+/// Whether two secrets are equal, in a time that depends on their lengths alone.
+pub(super) fn same(a: &[u8], b: &[u8]) -> bool {
+    verify_slices_are_equal(a, b).is_ok()
+}
 
 /// An authenticated cipher.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
