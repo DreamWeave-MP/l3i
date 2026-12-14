@@ -24,6 +24,10 @@ use crate::raw::ffi;
 /// `LuauIntegerFastcalls`, `LuauIntegerBufferFastcalls`, `LuauIntegerLibrary`). 0.748 graduated
 /// `LuauCompileConcatTargetTop`, `LuauCompileMoveElisionFix`, `LuauCompileReuseLocalRegs`,
 /// `LuauCompileReuseLowersLimit`, `LuauLoadRemapOptionalUserdata` and `LuauTableFindImprovement`.
+///
+/// `LuauBytecodeFold`, which folds constants in the code the inliner builds, stays off: it turns
+/// `0.5 * x` into `x * 0.5`, so a metamethod gets its operands the wrong way round. It is also
+/// absent from a binary that never uses the inliner, so it could not be on this list.
 pub const LUAU_FLAGS: &[&str] = &[
     // Compiler side
     // Luau 0.747: an unrolled loop's first iteration binds the loop variable to `from` exactly,
@@ -71,6 +75,10 @@ pub const LUAU_FLAGS: &[&str] = &[
     // the filter benchmarks. It is not raised by `set_jit_inliner`: the flag is process-wide, and
     // other threads may be running VMs that read it.
     "LuauPromoteProto",
+    // Luau 0.748: a breakpoint lands in the code the inliner built, so the next call stops at it,
+    // where it used to go into the code that had been replaced; and the inliner leaves a function
+    // that has one alone. A call already running the replaced code goes on without stopping.
+    "LuauSkipDebugLocked",
     // These two gate APIs the binder exposes (embedder GC integration with userdata marks and
     // weak references; the memory cage). Both are inert until a host installs the corresponding
     // callback.
@@ -104,13 +112,12 @@ pub const LUAU_FLAGS: &[&str] = &[
 /// `LuauCodegenScopedSpillKeepLazy`, `LuauCodegenNoZeroScale` and
 /// `LuauCodegenLimitVersionsExtra`; 0.747 graduated `LuauCodegenPropagateFallbackTags` and removed
 /// the integer type with its three flags here (`LuauCodegenInteger3`, `LuauCodegenIntegerCompare`,
-/// `LuauCodegenBufferInteger`). 0.747's runtime recompilation (`LuauCodegenRuntimeFeedback`),
-/// native direct userdata access (`LuauCodegenUserdataDirect`), the frozen-metatable cache
-/// (`LuauCodegenMetatableCache`), multi-lane dot products (`LuauCodegenMultiLaneDot`) and split-store
-/// forwarding (`LuauCodegenForwardSplitStore`) are features, not fixes, and stay off until each is
-/// measured on its own. 0.748 graduated `LuauCodegenA64ForgLoopArray`,
-/// `LuauCodegenA64BitlrotateSelf`, `LuauCodegenUpdateSafeEnvList`, `LuauCodegenImprovedExitSync`
-/// and `LuauCodegenDseTrackTagInvalidation`.
+/// `LuauCodegenBufferInteger`). 0.747's runtime recompilation (`LuauCodegenRuntimeFeedback`)
+/// is a feature and stays off until it is measured on its own. Split-store forwarding
+/// (`LuauCodegenForwardSplitStore`) was measured and changed nothing, and multi-lane dot products
+/// (`LuauCodegenMultiLaneDot`) apply to nothing l3i lowers. 0.748 graduated
+/// `LuauCodegenA64ForgLoopArray`, `LuauCodegenA64BitlrotateSelf`, `LuauCodegenUpdateSafeEnvList`,
+/// `LuauCodegenImprovedExitSync` and `LuauCodegenDseTrackTagInvalidation`.
 pub const LUAU_CODEGEN_FLAGS: &[&str] = &[
     // Luau 0.745's fixes. A comparison can run `__eq`, but one whose result went unused was
     // deleted with its metamethod; and a store removed from a register marked dead left the
@@ -133,6 +140,13 @@ pub const LUAU_CODEGEN_FLAGS: &[&str] = &[
     // registers the call never wrote a type.
     "LuauCodegenExitSyncExpectedTag",
     "LuauCodegenFastcallAnalysisLimit",
+    // Native code reaches a tagged userdata's direct handlers as the interpreter does, through the
+    // slot cached at the access, and looks a method up and calls it in one step. Measured here: a
+    // method call takes 9 to 13% fewer instructions and a getter 26% fewer.
+    "LuauCodegenUserdataDirect",
+    // A native method call on a table reads `__index` from the cache `table.freeze` gives its
+    // metatable, without a call of its own. Measured here: 10% fewer instructions.
+    "LuauCodegenMetatableCache",
 ];
 
 /// The flags defined in Luau's Analysis component, which only the `analysis` feature compiles.
@@ -141,8 +155,33 @@ pub const LUAU_CODEGEN_FLAGS: &[&str] = &[
 /// finishes, keeps a type function's globals apart from its module's. The linker keeps the file that defines it
 /// only in a binary that uses the type checker, so a binary that doesn't has no such flag, and
 /// none of its checks to apply it to.
-pub const LUAU_ANALYSIS_FLAGS: &[&str] =
-    &["LuauExperimentalWhileLocalAnalysis", "LuauBanGlobalsInTypeFunctions", "LuauExportValueTypecheck"];
+pub const LUAU_ANALYSIS_FLAGS: &[&str] = &[
+    "LuauExperimentalWhileLocalAnalysis",
+    "LuauBanGlobalsInTypeFunctions",
+    "LuauExportValueTypecheck",
+    // Types the `if local` binding the parser flag lets through; without it the checker stops on an
+    // internal error at the first one.
+    "LuauExperimentalIfLocalAnalysis",
+    // An export has the type written on it in the modules that require it, where it used to have
+    // its initializer's; and all the names of `export local a, b = f()` are read-only there, as
+    // other exports already were.
+    "LuauExportAnnotationBinding",
+    // An export initialized by a call has the type the call returns, where it used to have none.
+    "LuauExportTypecheckTypepacks",
+    // `function Library.f(...)` is checked against the type `Library` declares for `f`, where a
+    // mismatch used to pass.
+    "LuauCheckFunctionStatementTypes",
+    // A `for` over a value that may not be iterable, as `number | { number }`, is an error, where
+    // only a value that never was used to be; and the error says "not iterable" where it used to
+    // say the value cannot be called.
+    "LuauTypeCheckGeneralizedIterationSoundness",
+    "LuauTypeCheckUseNotIterable",
+    // `type number = string` is an error, where it used to be accepted.
+    "LuauDisallowRedefiningBuiltinTypes",
+    // `(assert)(x)` narrows `x` and `(error)(..)` ends its block, as they do without the
+    // parentheses.
+    "LuauDoesCallErrorUnwrapsGroups",
+];
 
 static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
 

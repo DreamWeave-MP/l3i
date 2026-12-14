@@ -486,3 +486,81 @@ fn runtime_plans_resolve_slots_from_the_vms_own_tags_and_atoms() {
     assert_eq!(error, Error::logic("This runtime already has a direct plan; plans are published once per VM"));
     assert_eq!(direct::plan::plan(&sealed.stack()).unwrap().resolve_slot(60, 1, AccessKind::Index), 1);
 }
+
+/// Native code reaches a direct handler as the interpreter does: the same results in the same
+/// order, the slot cached at each site, and the closure behind it for a key with no atom.
+#[cfg(feature = "jit")]
+#[test]
+fn native_code_takes_the_interpreters_direct_paths() {
+    use l3i::native_code::{NativeCodeMode, NativeCodeOptions};
+    use l3i::source::{CompileOptions, LoadScope};
+
+    const SOURCE: &str = r"
+        local function read(value) return value.name end
+        local function call(value, ...) return value:get(...) end
+        return function(foo, bar)
+            local out = {}
+            local function note(value) out[#out + 1] = tostring(value) end
+            for _ = 1, 3 do note(foo.get) end
+            for _ = 1, 3 do note(read(foo)) note(read(bar)) end
+            for i = 1, 3 do note(foo:get(i, 'argument')) end
+            note(call(foo, 1, 2))
+            note((select('#', call(foo, 1, 2))))
+            note(call({ get = function(_, a, b) return a + b end }, 3, 4))
+            for i = 1, 3 do foo.set = i note(foo.name) end
+            note(foo.unknown)
+            note(foo:other())
+            note(select(2, pcall(function() foo.other = 1 end)))
+            note(select(2, pcall(function() return bar:get(1, 2) end)))
+            local thread = coroutine.wrap(function()
+                local first = foo:get(1, 'argument')
+                coroutine.yield(first)
+                return foo:get(2, 'argument') .. foo.get
+            end)
+            note(thread())
+            note(thread())
+            return table.concat(out, ' ')
+        end
+    ";
+    let run = |native: bool| {
+        let mut builder = Runtime::builder().atom_catalogue(catalogue());
+        if native {
+            let options = NativeCodeOptions { record_counters: true, ..NativeCodeOptions::default() };
+            builder = builder.native_code(options.mode(NativeCodeMode::Eager));
+        }
+        let runtime = builder.build().unwrap();
+        install_foo(&runtime);
+        runtime.initialize("BarIndex = function(v, k) return 'bar-closure' end").unwrap();
+        let index = runtime.global("BarIndex").unwrap();
+        tagged::register::<Bar>(&runtime, BAR_TAG, |ty| {
+            ty.metamethod_value("__index", &index)?;
+            ty.direct_dispatch::<Bar>(DirectMetamethods::INDEX)
+        })
+        .unwrap();
+        direct::register::<Bar>(&runtime, DirectMetamethods::INDEX).unwrap();
+        let foo = runtime.global("ud").unwrap();
+        let stack = runtime.stack();
+        let bar = stack.with_frame(|frame| l3i::value::Value::store(tagged::push(frame, Bar)?)).unwrap();
+        let options = CompileOptions { optimization_level: 1, ..CompileOptions::default() };
+        let chunk = stack.load_source("=paths", SOURCE, &options).unwrap();
+        let body: l3i::value::Function = chunk.invoke(&stack, ()).unwrap();
+        let counts = || [&INDEX_CALLS, &NEWINDEX_CALLS, &NAMECALL_CALLS, &CACHE_HITS, &CACHE_MISSES].map(count);
+        let before = counts();
+        let text: String = body.invoke(&stack, (&foo, &bar)).unwrap();
+        let mut taken = counts();
+        for (after, before) in taken.iter_mut().zip(before) {
+            *after -= before;
+        }
+        let generator = runtime.native_code().filter(|generator| generator.is_available());
+        if let Some(generator) = generator {
+            assert!(generator.execution_stats(&stack).regular_blocks_executed > 0, "nothing ran natively");
+        }
+        (text, taken, !native || generator.is_some())
+    };
+    let (interpreted, native) = (run(false), run(true));
+    if !native.2 {
+        return;
+    }
+    assert_eq!(native.0, interpreted.0);
+    assert_eq!(native.1, interpreted.1, "index, newindex, namecall, cache hits, cache misses");
+}
