@@ -258,6 +258,7 @@ Collects extensions, services and policy. `Default`.
 | `fn policy(self, policy: RuntimePolicy) -> Self` | |
 | `fn service<S: 'static>(self, service: S) -> Self` | A host service extensions may look up by type at install time |
 | `fn pin_tag(self, key: &str, tag: RuntimeTag) -> Self` | Pins the type with stable `key` to `tag` in every runtime from this plan |
+| `fn max_udp_sockets(self, max: u32) -> Self` | How many `@dream/udp` servers and clients scripts may have open per runtime: 1 to 4096, default 64 |
 | `fn network_clock(self, clock: udp::Clock) -> Self` | The transport clock the network bridge reads instead of a monotonic clock started at creation; scripts never see or set it |
 | `fn extension(self, extension: impl Extension) -> Self`, `fn boxed_extension(self, extension: Box<dyn Extension>) -> Self` | |
 | `fn finalize(self) -> Result<Rc<RuntimePlan>>` | Adds l3i's `dream.udp` bridge and `dream.bits64`, runs every `describe`, resolves and freezes |
@@ -665,13 +666,13 @@ c` with one payload copy and no allocation, `sendEvent(peer, eventId, bytes, off
 |---|---|
 | `fn new(server: dream_net::Server, clock: Clock) -> Server` | Wraps a server the host created, with the clock its `update()` reads |
 | `fn push<'s>(scope: &'s impl Scope, server: dream_net::Server, clock: Clock) -> Result<ValueView<'s>>` | Pushes a server handle; the extension must be installed |
-| `fn with(&self, body: impl FnOnce(&mut dream_net::Server))` | Runs `body` with the wrapped server borrowed mutably, for host code |
+| `fn with<R>(&self, body: impl FnOnce(&mut dream_net::Server) -> R) -> Option<R>` | `body`'s result over the wrapped server, for host code; `None` once a script closed it |
 
 {{ api_signature(value="struct UdpClient") }}
 
 `dream.udp.Client`, with `fn new(client: Client, clock: Clock) -> UdpClient`, `fn push<'s>(scope:
-&'s impl Scope, client: Client, clock: Clock) -> Result<ValueView<'s>>` and `fn with(&self, body:
-impl FnOnce(&mut Client))`. Connection statistics are direct fields on the client.
+&'s impl Scope, client: Client, clock: Clock) -> Result<ValueView<'s>>` and `fn with<R>(&self,
+body: impl FnOnce(&mut Client) -> R) -> Option<R>`. Connection statistics are direct fields on the client.
 
 {{ api_signature(value="fn delivery_name(delivery: Delivery) -> &'static str") }}
 

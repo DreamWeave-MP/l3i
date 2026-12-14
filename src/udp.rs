@@ -24,7 +24,7 @@
 //! `pollInto` is deliberately a tuple interface (`kind, peer, a, b, c`) so a frame of events
 //! allocates nothing; an engine event layer above turns it into something pleasant.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_int;
 use std::rc::Rc;
 use std::time::Instant;
@@ -50,6 +50,13 @@ pub const EXTENSION_ID: &str = "dream.udp";
 pub const MODULE: &str = "@dream/udp";
 /// The capability that lets scripts create transport objects (`udp.client` and `udp.server`).
 pub const TRANSPORT_CAPABILITY: &str = "network.transport";
+
+/// How many servers and clients scripts may have open per runtime unless the host says otherwise.
+pub const DEFAULT_MAX_SOCKETS: u32 = 64;
+/// The longest a connect token may live, and how long one lives unless the script says. A server
+/// remembers every token until it expires, in a table of fixed size, so long-lived ones fill it.
+const MAX_TOKEN_SECONDS: i64 = 300;
+const DEFAULT_TOKEN_SECONDS: i64 = 60;
 
 /// A monotonic clock the transport reads on `update()`; seconds as f64.
 pub type Clock = Rc<dyn Fn() -> f64>;
@@ -294,13 +301,83 @@ fn payload_range<R>(
 }
 
 // ---------------------------------------------------------------------------------------------
+// Sockets
+// ---------------------------------------------------------------------------------------------
+
+/// A runtime's count of the sockets its scripts opened. Each holds a descriptor and native memory
+/// outside the VM's limit.
+#[derive(Clone)]
+struct Sockets {
+    open: Rc<Cell<u32>>,
+    max: u32,
+}
+
+impl Sockets {
+    /// A place for one more socket. One a script dropped without `close` waits for the collector,
+    /// so at the maximum a full collection runs first.
+    fn place(&self, call: &Call<'_>, what: &str) -> Result<Place> {
+        if self.open.get() >= self.max {
+            call.collect_garbage();
+        }
+        if self.open.get() >= self.max {
+            return Err(Error::runtime(format!(
+                "{what}: {} servers and clients are open in this runtime, its maximum; close() one",
+                self.max
+            )));
+        }
+        self.open.set(self.open.get() + 1);
+        Ok(Place(Rc::clone(&self.open)))
+    }
+}
+
+/// One place in [`Sockets`], given back when its socket closes.
+struct Place(Rc<Cell<u32>>);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
+    }
+}
+
+/// A server or client until it is closed, with its place when a script opened it.
+struct Socket<T> {
+    name: &'static str,
+    open: RefCell<Option<(T, Option<Place>)>>,
+}
+
+impl<T> Socket<T> {
+    fn new(name: &'static str, transport: T, place: Option<Place>) -> Socket<T> {
+        Socket { name, open: RefCell::new(Some((transport, place))) }
+    }
+
+    /// `body`'s result over the transport, or an error once it is closed.
+    fn with<R>(&self, body: impl FnOnce(&mut T) -> R) -> Result<R> {
+        self.if_open(body).ok_or_else(|| Error::runtime(format!("{}: this transport is closed", self.name)))
+    }
+
+    /// `body`'s result over the transport, or `None` once it is closed.
+    fn if_open<R>(&self, body: impl FnOnce(&mut T) -> R) -> Option<R> {
+        self.open.borrow_mut().as_mut().map(|(transport, _)| body(transport))
+    }
+
+    fn is_closed(&self) -> bool {
+        self.open.borrow().is_none()
+    }
+
+    /// Drops the transport, which tells its peers and closes its socket.
+    fn close(&self) {
+        self.open.take();
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
 // Server
 // ---------------------------------------------------------------------------------------------
 
 /// A dream-net server as scripts see it (`dream.udp.Server`). The private key stays in this
 /// userdata; Luau can request per-client connect tokens but cannot read or replace the key.
 pub struct Server {
-    inner: RefCell<dream_net::Server>,
+    socket: Socket<dream_net::Server>,
     clock: Clock,
     token_issuer: Option<TokenIssuer>,
 }
@@ -319,11 +396,11 @@ unsafe impl Userdata for Server {
 impl Server {
     /// Wraps a server the host created, with the clock its `update()` reads.
     pub fn new(server: dream_net::Server, clock: Clock) -> Server {
-        Server { inner: RefCell::new(server), clock, token_issuer: None }
+        Server { socket: Socket::new(Server::NAME, server, None), clock, token_issuer: None }
     }
 
-    fn new_from_luau(server: dream_net::Server, clock: Clock, key: dream_net::Key, protocol_id: u64) -> Server {
-        Server { inner: RefCell::new(server), clock, token_issuer: Some(TokenIssuer { key, protocol_id }) }
+    fn new_from_luau(server: dream_net::Server, clock: Clock, token_issuer: TokenIssuer, place: Place) -> Server {
+        Server { socket: Socket::new(Server::NAME, server, Some(place)), clock, token_issuer: Some(token_issuer) }
     }
 
     /// Pushes a server handle onto `scope` (the `dream.udp` extension must be installed).
@@ -331,16 +408,15 @@ impl Server {
         crate::userdata::push_owned(scope, Server::new(server, clock))
     }
 
-    /// Runs `body` with the wrapped server borrowed mutably, for host code.
-    pub fn with(&self, body: impl FnOnce(&mut dream_net::Server)) {
-        body(&mut self.inner.borrow_mut());
+    /// `body`'s result over the wrapped server, for host code; `None` once a script closed it.
+    pub fn with<R>(&self, body: impl FnOnce(&mut dream_net::Server) -> R) -> Option<R> {
+        self.socket.if_open(body)
     }
 
     fn poll_into(&self, mut buffer: BufferView<'_>) -> Result<Polled> {
-        let mut server = self.inner.borrow_mut();
         // SAFETY: dream-net fills the slice and returns; it holds no Lua handle and no other
         // view of the buffer exists in this call, so the slice is the only access while it lives.
-        let polled = server.poll_into(unsafe { buffer.bytes_mut_unchecked() });
+        let polled = self.socket.with(|server| server.poll_into(unsafe { buffer.bytes_mut_unchecked() }))?;
         match polled {
             Ok(None) => Ok(Polled::Empty),
             Ok(Some(ServerEvent::Message { peer, event, channel, payload })) => Ok(Polled::Message {
@@ -366,8 +442,8 @@ impl Server {
         }
     }
 
-    fn stat(&self, peer: Exact<u64>, pick: impl Fn(&dream_net::ConnectionStats) -> f32) -> Option<f64> {
-        self.inner.borrow().stats(peer_from_int(peer)).map(|stats| f64::from(pick(&stats)))
+    fn stat(&self, peer: Exact<u64>, pick: impl Fn(&dream_net::ConnectionStats) -> f32) -> Result<Option<f64>> {
+        self.socket.with(|server| server.stats(peer_from_int(peer)).map(|stats| f64::from(pick(&stats))))
     }
 }
 
@@ -414,7 +490,7 @@ fn memory_table(scope: &impl Scope, usage: &dream_net::MemoryUsage) -> Result<Ta
 
 /// A dream-net client as scripts see it (`dream.udp.Client`).
 pub struct UdpClient {
-    inner: RefCell<Client>,
+    socket: Socket<Client>,
     clock: Clock,
 }
 
@@ -425,21 +501,21 @@ unsafe impl Userdata for UdpClient {
 
 impl UdpClient {
     pub fn new(client: Client, clock: Clock) -> UdpClient {
-        UdpClient { inner: RefCell::new(client), clock }
+        UdpClient { socket: Socket::new(UdpClient::NAME, client, None), clock }
     }
 
     pub fn push<'s>(scope: &'s impl Scope, client: Client, clock: Clock) -> Result<ValueView<'s>> {
         crate::userdata::push_owned(scope, UdpClient::new(client, clock))
     }
 
-    pub fn with(&self, body: impl FnOnce(&mut Client)) {
-        body(&mut self.inner.borrow_mut());
+    /// As [`Server::with`].
+    pub fn with<R>(&self, body: impl FnOnce(&mut Client) -> R) -> Option<R> {
+        self.socket.if_open(body)
     }
 
     fn poll_into(&self, mut buffer: BufferView<'_>) -> Result<Polled> {
-        let mut client = self.inner.borrow_mut();
         // SAFETY: as the server's `poll_into`.
-        let polled = client.poll_into(unsafe { buffer.bytes_mut_unchecked() });
+        let polled = self.socket.with(|client| client.poll_into(unsafe { buffer.bytes_mut_unchecked() }))?;
         match polled {
             Ok(None) => Ok(Polled::Empty),
             Ok(Some(ClientEvent::Message { event, channel, payload })) => Ok(Polled::Message {
@@ -462,18 +538,19 @@ impl UdpClient {
     }
 
     fn stat(&self, pick: impl Fn(&dream_net::ConnectionStats) -> f32) -> FieldValue {
-        match self.inner.borrow().stats() {
+        match self.socket.if_open(|client| client.stats()).flatten() {
             Some(stats) => FieldValue::Number(f64::from(pick(&stats))),
             None => FieldValue::Nil,
         }
     }
 
     fn status_name(&self) -> &'static str {
-        match self.inner.borrow().status() {
-            ClientStatus::Disconnected => "disconnected",
-            ClientStatus::Connecting => "connecting",
-            ClientStatus::Handshaking => "handshaking",
-            ClientStatus::Connected => "connected",
+        match self.socket.if_open(|client| client.status()) {
+            None => "closed",
+            Some(ClientStatus::Disconnected) => "disconnected",
+            Some(ClientStatus::Connecting) => "connecting",
+            Some(ClientStatus::Handshaking) => "handshaking",
+            Some(ClientStatus::Connected) => "connected",
         }
     }
 }
@@ -499,7 +576,7 @@ client_stat_field!(AckedKbpsField, acked_kbps);
 struct ConnectedField;
 impl DirectField<UdpClient> for ConnectedField {
     fn get(client: &UdpClient) -> FieldValue {
-        FieldValue::Boolean(client.inner.borrow().status() == ClientStatus::Connected)
+        FieldValue::Boolean(client.socket.if_open(|client| client.status()) == Some(ClientStatus::Connected))
     }
 }
 
@@ -510,17 +587,24 @@ impl DirectField<UdpClient> for ConnectedField {
 /// The `dream.udp` extension: in every runtime plan, added by the planner (the id is reserved).
 pub struct UdpExtension {
     clock: Clock,
+    max_sockets: u32,
 }
 
 impl UdpExtension {
     /// With a monotonic clock started now.
     pub fn new() -> Self {
-        UdpExtension { clock: monotonic_clock() }
+        UdpExtension::with_clock(monotonic_clock())
     }
 
     /// With the plan's clock (`RuntimePlanBuilder::network_clock`).
     pub(crate) fn with_clock(clock: Clock) -> Self {
-        UdpExtension { clock }
+        UdpExtension { clock, max_sockets: DEFAULT_MAX_SOCKETS }
+    }
+
+    /// With the plan's maximum (`RuntimePlanBuilder::max_udp_sockets`).
+    pub(crate) fn max_sockets(mut self, max: u32) -> Self {
+        self.max_sockets = max;
+        self
     }
 }
 
@@ -567,7 +651,8 @@ impl Extension for UdpExtension {
     /// `udp.client{}` and `udp.server{}` depend on runtime capabilities, so their declared members bind here.
     fn install(&self, cx: &mut InstallContext<'_>) -> Result<()> {
         let transport_allowed = cx.has_capability(TRANSPORT_CAPABILITY)?;
-        let clock = Rc::clone(&self.clock);
+        let sockets = Sockets { open: Rc::new(Cell::new(0)), max: self.max_sockets };
+        let (clock, shared) = (Rc::clone(&self.clock), sockets.clone());
         cx.module(MODULE)?.function("client", move |call: &Call, options: ValueView| -> Result<Owned<UdpClient>> {
             if !transport_allowed {
                 return Err(Error::denied("dream.udp.client", TRANSPORT_CAPABILITY));
@@ -585,8 +670,10 @@ impl Extension for UdpExtension {
             })?;
             let bind_address = bind.parse().map_err(|e| Error::runtime(format!("udp.client.bind: {e}")))?;
             let config = ClientConfig { bind_address, transport: TransportConfig::default() };
+            let place = shared.place(call, "dream.udp.client")?;
             let client = Client::new(config, schema, clock()).map_err(config_error)?;
-            Ok(Owned(UdpClient::new(client, Rc::clone(&clock))))
+            let socket = Socket::new(UdpClient::NAME, client, Some(place));
+            Ok(Owned(UdpClient { socket, clock: Rc::clone(&clock) }))
         })?;
         let clock = Rc::clone(&self.clock);
         cx.module(MODULE)?.function("server", move |call: &Call, options: ValueView| -> Result<Owned<Server>> {
@@ -612,6 +699,7 @@ impl Extension for UdpExtension {
                 Ok((address, protocol_id, max_clients, schema))
             })?;
             let address = address.parse().map_err(|e| Error::runtime(format!("udp.server.address: {e}")))?;
+            let place = sockets.place(call, "dream.udp.server")?;
             let key = dream_net::generate_key();
             let config = ServerConfig {
                 public_address: address,
@@ -627,7 +715,7 @@ impl Extension for UdpExtension {
             // The smallest maximum keeps the floor out of the way.
             let server =
                 dream_net::Server::with_max_token_lifetime(config, &key, schema, clock(), 1).map_err(config_error)?;
-            Ok(Owned(Server::new_from_luau(server, Rc::clone(&clock), key, protocol_id)))
+            Ok(Owned(Server::new_from_luau(server, Rc::clone(&clock), TokenIssuer { key, protocol_id }, place)))
         })?;
         Ok(())
     }
@@ -680,7 +768,7 @@ fn describe_server(d: &mut ExtensionDescriptor) {
     server
         .method("update", |server: &Server| {
             let now = (server.clock)();
-            server.inner.borrow_mut().update(now);
+            server.socket.with(|server| server.update(now))
         })
         .signature("(self)");
     server
@@ -690,15 +778,17 @@ fn describe_server(d: &mut ExtensionDescriptor) {
                 let issuer = server.token_issuer.as_ref().ok_or_else(|| {
                     Error::runtime("dream.udp.Server.connectToken: this host-created server has no token issuer")
                 })?;
-                let expires_in = expires_in.map_or(300, |n| n.0);
+                let expires_in = expires_in.map_or(DEFAULT_TOKEN_SECONDS, |n| n.0);
                 let timeout = timeout.map_or(30, |n| n.0);
-                if !(1..=86_400).contains(&expires_in) {
-                    return Err(Error::runtime("dream.udp.Server.connectToken expiresInSeconds must be in [1, 86400]"));
+                if !(1..=MAX_TOKEN_SECONDS).contains(&expires_in) {
+                    return Err(Error::runtime(format!(
+                        "dream.udp.Server.connectToken expiresInSeconds must be in [1, {MAX_TOKEN_SECONDS}]"
+                    )));
                 }
                 if !(1..=300).contains(&timeout) {
                     return Err(Error::runtime("dream.udp.Server.connectToken timeoutSeconds must be in [1, 300]"));
                 }
-                let address = server.inner.borrow().address();
+                let address = server.socket.with(|server| server.address())?;
                 let user_data = [0; dream_net::USER_DATA_BYTES];
                 let token = dream_net::generate_connect_token(
                     &[address],
@@ -715,7 +805,7 @@ fn describe_server(d: &mut ExtensionDescriptor) {
             },
         )
         .signature("(self, clientId: Bits64, expiresInSeconds: number?, timeoutSeconds: number?): buffer")
-        .doc("Mints an authenticated connect token; private key material is never returned.");
+        .doc("Mints an authenticated connect token, for a player to connect with within expiresInSeconds: 60 unless given, 300 at most. It holds the session's keys, so send it to that player alone, over an encrypted connection. The server's private key is never returned.");
     server
         .method("pollInto", |server: &Server, buffer: BufferView| server.poll_into(buffer))
         .signature("(self, buffer: buffer): (string?, number, ...any)");
@@ -729,10 +819,10 @@ fn describe_server(d: &mut ExtensionDescriptor) {
              offset: Option<Exact<i64>>,
              length: Option<Exact<i64>>| {
                 let event = event_from_int(event)?;
-                payload_range(payload, offset, length, |bytes| {
-                    server.inner.borrow_mut().send(peer_from_int(peer), event, bytes)
-                })?
-                .map_err(send_error)
+                let send = |server: &mut dream_net::Server| {
+                    payload_range(payload, offset, length, |bytes| server.send(peer_from_int(peer), event, bytes))
+                };
+                server.socket.with(send)??.map_err(send_error)
             },
         )
         .signature("(self, peer: number, eventId: number, payload: buffer | string, offset: number?, length: number?)");
@@ -745,8 +835,10 @@ fn describe_server(d: &mut ExtensionDescriptor) {
              offset: Option<Exact<i64>>,
              length: Option<Exact<i64>>| {
                 let event = event_from_int(event)?;
-                payload_range(payload, offset, length, |bytes| server.inner.borrow_mut().broadcast(event, bytes))?
-                    .map_err(send_error)
+                let send = |server: &mut dream_net::Server| {
+                    payload_range(payload, offset, length, |bytes| server.broadcast(event, bytes))
+                };
+                server.socket.with(send)??.map_err(send_error)
             },
         )
         .signature("(self, eventId: number, payload: buffer | string, offset: number?, length: number?): number");
@@ -760,25 +852,34 @@ fn describe_server(d: &mut ExtensionDescriptor) {
              offset: Option<Exact<i64>>,
              length: Option<Exact<i64>>| {
                 let event = event_from_int(event)?;
-                payload_range(payload, offset, length, |bytes| {
-                    server.inner.borrow_mut().broadcast_except(Some(peer_from_int(peer)), event, bytes)
-                })?
-                .map_err(send_error)
+                let send = |server: &mut dream_net::Server| {
+                    payload_range(payload, offset, length, |bytes| {
+                        server.broadcast_except(Some(peer_from_int(peer)), event, bytes)
+                    })
+                };
+                server.socket.with(send)??.map_err(send_error)
             },
         )
         .signature(
             "(self, peer: number, eventId: number, payload: buffer | string, offset: number?, length: number?): number",
         );
-    server.method("flush", |server: &Server| server.inner.borrow_mut().flush()).signature("(self)");
+    server.method("flush", |server: &Server| server.socket.with(|server| server.flush())).signature("(self)");
     server
         .method("disconnect", |server: &Server, peer: Exact<u64>| {
-            server.inner.borrow_mut().disconnect(peer_from_int(peer));
+            server.socket.with(|server| server.disconnect(peer_from_int(peer)))
         })
         .signature("(self, peer: number)");
-    server.method("disconnectAll", |server: &Server| server.inner.borrow_mut().disconnect_all()).signature("(self)");
+    server
+        .method("disconnectAll", |server: &Server| server.socket.with(|server| server.disconnect_all()))
+        .signature("(self)");
+    server
+        .method("close", |server: &Server| server.socket.close())
+        .signature("(self)")
+        .doc("Disconnects every client and closes the socket now instead of when the server is collected. Any other method then raises. Closing twice does nothing.");
+    server.getter("closed", |server: &Server| server.socket.is_closed()).signature("boolean");
     server
         .method("peers", |server: &Server, call: &Call| {
-            let peers: Vec<PeerId> = server.inner.borrow().peers().collect();
+            let peers: Vec<PeerId> = server.socket.with(|server| server.peers().collect())?;
             let table = Table::new(call, peers.len(), 0)?;
             call.with_frame(|frame| {
                 let view = table.push_to(frame)?;
@@ -793,12 +894,12 @@ fn describe_server(d: &mut ExtensionDescriptor) {
         .signature("(self): { number }");
     server
         .method("clientId", |server: &Server, peer: Exact<u64>| {
-            server.inner.borrow().client_id(peer_from_int(peer)).map(Bits64)
+            server.socket.with(|server| server.client_id(peer_from_int(peer)).map(Bits64))
         })
         .signature("(self, peer: number): Bits64?");
     server
         .method("clientAddress", |server: &Server, peer: Exact<u64>| {
-            server.inner.borrow().client_address(peer_from_int(peer)).map(|a| a.to_string())
+            server.socket.with(|server| server.client_address(peer_from_int(peer)).map(|a| a.to_string()))
         })
         .signature("(self, peer: number): string?");
     server
@@ -821,21 +922,31 @@ fn describe_server(d: &mut ExtensionDescriptor) {
         .signature("(self, peer: number): number?");
     server
         .method("counters", |server: &Server, call: &Call, peer: Exact<u64>| -> Result<Option<Table>> {
-            match server.inner.borrow().counters(peer_from_int(peer)) {
+            match server.socket.with(|server| server.counters(peer_from_int(peer)))? {
                 Some(counters) => counters_table(call, &counters).map(Some),
                 None => Ok(None),
             }
         })
         .signature("(self, peer: number): { [string]: number }?");
     server
-        .method("memoryUsage", |server: &Server, call: &Call| memory_table(call, &server.inner.borrow().memory_usage()))
+        .method("memoryUsage", |server: &Server, call: &Call| {
+            memory_table(call, &server.socket.with(|server| server.memory_usage())?)
+        })
         .signature("(self): { [string]: number }");
-    server.getter("numConnected", |server: &Server| server.inner.borrow().num_connected() as i64).signature("number");
-    server.getter("maxClients", |server: &Server| server.inner.borrow().max_clients() as i64).signature("number");
-    server.getter("address", |server: &Server| server.inner.borrow().address().to_string()).signature("string");
+    server
+        .getter("numConnected", |server: &Server| server.socket.with(|server| server.num_connected() as i64))
+        .signature("number");
+    server
+        .getter("maxClients", |server: &Server| server.socket.with(|server| server.max_clients() as i64))
+        .signature("number");
+    server
+        .getter("address", |server: &Server| server.socket.with(|server| server.address().to_string()))
+        .signature("string");
     server.metamethod("__tostring", |server: &Server| {
-        let inner = server.inner.borrow();
-        format!("dream.udp.Server({}, {} connected)", inner.address(), inner.num_connected())
+        server
+            .socket
+            .if_open(|server| format!("dream.udp.Server({}, {} connected)", server.address(), server.num_connected()))
+            .unwrap_or_else(|| "dream.udp.Server(closed)".to_owned())
     });
 }
 
@@ -850,14 +961,21 @@ fn describe_client(d: &mut ExtensionDescriptor) {
             }
             token.read(0, &mut bytes)?;
             let token = bytes;
-            client.inner.borrow_mut().connect(&token).map_err(config_error)
+            client.socket.with(|client| client.connect(&token))?.map_err(config_error)
         })
         .signature("(self, token: buffer | string)");
-    client.method("disconnect", |client: &UdpClient| client.inner.borrow_mut().disconnect()).signature("(self)");
+    client
+        .method("disconnect", |client: &UdpClient| client.socket.with(|client| client.disconnect()))
+        .signature("(self)");
+    client
+        .method("close", |client: &UdpClient| client.socket.close())
+        .signature("(self)")
+        .doc("Disconnects and closes the socket now instead of when the client is collected. Any other method then raises. Closing twice does nothing.");
+    client.getter("closed", |client: &UdpClient| client.socket.is_closed()).signature("boolean");
     client
         .method("update", |client: &UdpClient| {
             let now = (client.clock)();
-            client.inner.borrow_mut().update(now);
+            client.socket.with(|client| client.update(now))
         })
         .signature("(self)");
     client
@@ -872,15 +990,16 @@ fn describe_client(d: &mut ExtensionDescriptor) {
              offset: Option<Exact<i64>>,
              length: Option<Exact<i64>>| {
                 let event = event_from_int(event)?;
-                payload_range(payload, offset, length, |bytes| client.inner.borrow_mut().send(event, bytes))?
-                    .map_err(send_error)
+                let send =
+                    |client: &mut Client| payload_range(payload, offset, length, |bytes| client.send(event, bytes));
+                client.socket.with(send)??.map_err(send_error)
             },
         )
         .signature("(self, eventId: number, payload: buffer | string, offset: number?, length: number?)");
-    client.method("flush", |client: &UdpClient| client.inner.borrow_mut().flush()).signature("(self)");
+    client.method("flush", |client: &UdpClient| client.socket.with(|client| client.flush())).signature("(self)");
     client
         .method("counters", |client: &UdpClient, call: &Call| -> Result<Option<Table>> {
-            match client.inner.borrow().counters() {
+            match client.socket.with(|client| client.counters())? {
                 Some(counters) => counters_table(call, &counters).map(Some),
                 None => Ok(None),
             }
@@ -888,13 +1007,17 @@ fn describe_client(d: &mut ExtensionDescriptor) {
         .signature("(self): { [string]: number }?");
     client
         .method("memoryUsage", |client: &UdpClient, call: &Call| {
-            memory_table(call, &client.inner.borrow().memory_usage())
+            memory_table(call, &client.socket.with(|client| client.memory_usage())?)
         })
         .signature("(self): { [string]: number }");
     client.getter("status", |client: &UdpClient| client.status_name()).signature("string");
-    client.getter("port", |client: &UdpClient| i64::from(client.inner.borrow().port())).signature("number");
     client
-        .getter("serverAddress", |client: &UdpClient| client.inner.borrow().server_address().map(|a| a.to_string()))
+        .getter("port", |client: &UdpClient| client.socket.with(|client| i64::from(client.port())))
+        .signature("number");
+    client
+        .getter("serverAddress", |client: &UdpClient| {
+            client.socket.with(|client| client.server_address().map(|a| a.to_string()))
+        })
         .signature("string?");
     client.field::<ConnectedField>("connected").signature("boolean");
     client.field::<RttField>("rtt").signature("number?");

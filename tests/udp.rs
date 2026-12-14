@@ -90,7 +90,7 @@ fn events_flow_both_ways_over_localhost() {
         ))
         .unwrap();
     let error = runtime.exec("S.server:connectToken(bits64.fromNumber(77), 0)").unwrap_err().to_string();
-    assert!(error.contains("expiresInSeconds must be in [1, 86400]"), "{error}");
+    assert!(error.contains("expiresInSeconds must be in [1, 300]"), "{error}");
 
     runtime
         .exec(
@@ -215,5 +215,68 @@ fn the_plan_supplies_the_transport_clock() {
         .load_function("return function(client) client:update() end")
         .unwrap()
         .invoke::<(), _>(&runtime.stack(), (&client,))
+        .unwrap();
+}
+
+#[test]
+fn a_runtime_opens_only_so_many_transports_and_close_gives_the_place_back() {
+    let policy = RuntimePolicy::new()
+        .compat_global("@dream/udp", "udp")
+        .compat_global("@dream/bits64", "bits64")
+        .capability(udp::TRANSPORT_CAPABILITY);
+    let plan = RuntimePlan::builder().policy(policy).max_udp_sockets(2).finalize().unwrap();
+    let runtime = Runtime::from_plan(&plan).unwrap();
+    runtime.initialize(SCHEMA).unwrap();
+    runtime
+        .exec(
+            r"
+            local function refused(f)
+                local ok, err = pcall(f)
+                assert(not ok, 'was not refused')
+                return tostring(err)
+            end
+            local server = udp.server{ schema = schema, address = '127.0.0.1:0', protocolId = bits64.fromNumber(1) }
+            local client = udp.client{ schema = schema }
+            assert(refused(function() udp.client{ schema = schema } end):find('2 servers and clients are open'))
+            local token = server:connectToken(bits64.fromNumber(1))
+
+            client:close()
+            client:close()
+            assert(client.closed and client.status == 'closed' and not client.connected and client.rtt == nil)
+            local payload = buffer.create(64)
+            local ping = schema:eventId('Ping')
+            for name, call in {
+                connect = function() client:connect(token) end,
+                disconnect = function() client:disconnect() end,
+                update = function() client:update() end,
+                pollInto = function() client:pollInto(payload) end,
+                sendEvent = function() client:sendEvent(ping, 'ping') end,
+                flush = function() client:flush() end,
+                port = function() return client.port end,
+            } do
+                assert(refused(call):find('dream.udp.Client: this transport is closed', 1, true), name)
+            end
+
+            -- The place is free at once, and the server was never touched.
+            local second = udp.client{ schema = schema }
+            assert(not server.closed and server.numConnected == 0)
+            server:close()
+            server:close()
+            assert(server.closed and tostring(server) == 'dream.udp.Server(closed)')
+            for name, call in {
+                update = function() server:update() end,
+                pollInto = function() server:pollInto(payload) end,
+                broadcast = function() server:broadcast(ping, 'ping') end,
+                connectToken = function() server:connectToken(bits64.fromNumber(1)) end,
+                peers = function() server:peers() end,
+                address = function() return server.address end,
+            } do
+                assert(refused(call):find('dream.udp.Server: this transport is closed', 1, true), name)
+            end
+            second:close()
+            -- One that was only dropped waits for the collector, which the maximum runs.
+            for _ = 1, 10 do udp.client{ schema = schema } end
+            ",
+        )
         .unwrap();
 }

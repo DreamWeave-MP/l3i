@@ -93,7 +93,8 @@ server userdata.
 **A connect token is a secret.** It holds the session's encryption keys, so whoever reads one can read
 and forge that player's traffic, or connect in their place. Send each token only to the player it was
 made for, over an encrypted and authenticated connection such as [`dream.tls`](#dream-tls). Never log,
-store or broadcast one. Give tokens a short life and limit how often an account can ask for one: the
+store or broadcast one. A token is for connecting at once: it lives 60 seconds unless
+`connectToken` is told otherwise, and 300 at most. Limit how often an account can ask for one too. The
 server remembers each token until it expires, and refuses new ones once 2048 are remembered.
 
 ```luau
@@ -104,7 +105,7 @@ local server = udp.server{
     protocolId = bits64.fromHex("0000000012345678"),
     maxClients = 4,
 }
-local token = server:connectToken(bits64.fromNumber(1)) -- buffer; expires after 300 seconds by default
+local token = server:connectToken(bits64.fromNumber(1)) -- buffer; expires after 60 seconds by default
 ```
 
 `dream_udp_Schema` is untagged: getters `version`, `fingerprint` (32 hex digits), `eventCount`,
@@ -138,6 +139,11 @@ nil before statistics exist). The server adds `broadcast`, `broadcastExcept(peer
 return the number of peers refused), `disconnect(peer)`, `disconnectAll()`, `peers()`,
 `clientId(peer)`, `clientAddress(peer)`, `peerRtt(peer)` and the other per-peer statistics,
 `counters(peer)`, `memoryUsage()`, and the getters `numConnected`, `maxClients`, `address`.
+
+Both have `close()` and the getter `closed`. Closing tells the peers and frees the socket at once,
+where dropping the handle leaves that to the collector. Afterwards `status` is `closed`, `connected` is
+false, the statistics are nil and everything else raises. A runtime's scripts may have 64 servers and
+clients open together, or what the host sets with `RuntimePlanBuilder::max_udp_sockets`.
 
 ```luau
 local buf = buffer.create(64)
