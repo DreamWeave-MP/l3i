@@ -186,6 +186,9 @@ pub const LUAU_ANALYSIS_FLAGS: &[&str] = &[
     // An intersection of functions keeps their results, where two that take the same arguments passed
     // for a function that returns nothing.
     "LuauFixNormalizeFunctionIntersections",
+    // Luau 0.750: a value assigned to an element of `{ string } | { number }` has to fit both, where
+    // it was not checked.
+    "LuauAssignIndexHandlesUnions",
 ];
 
 static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();

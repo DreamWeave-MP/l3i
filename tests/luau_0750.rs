@@ -279,4 +279,15 @@ print(fits, wrong)
         assert_eq!(found.len(), 1, "{found:?}");
         assert!(found[0].0 == 2 && found[0].1.contains("() -> ()"), "{found:?}");
     }
+
+    /// `LuauAssignIndexHandlesUnions`: an element of one of several array types could be set to
+    /// anything.
+    #[test]
+    fn an_element_of_a_union_of_arrays_has_to_fit_each() {
+        let found = errors(
+            "local list: { string } | { number } = { 'a' }\nlist[1] = 2\nlocal same: { string } | { string } = { 'a' }\nsame[1] = 'b'\nprint(list, same)\n",
+        );
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].0 == 1 && found[0].1.contains("incompatible types"), "{found:?}");
+    }
 }
