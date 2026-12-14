@@ -20,7 +20,7 @@ const MAX_SEALED: u64 = 1 << 32;
 /// `dream.crypto.Key`: a key that seals and opens messages.
 pub struct Key {
     cipher: Cipher,
-    key: CipherKey,
+    sealer: CipherKey,
     secret: Zeroizing<Vec<u8>>,
     sealed: Cell<u64>,
     #[allow(dead_code, reason = "held for its Drop, which gives the runtime's place back")]
@@ -35,10 +35,10 @@ unsafe impl Userdata for Key {
 impl Key {
     /// The key `secret` is, which must be [`KEY_BYTES`] long.
     pub(super) fn new(what: &str, cipher: Cipher, secret: Zeroizing<Vec<u8>>, place: Place) -> Result<Key> {
-        let key = CipherKey::new(cipher, &secret).ok_or_else(|| {
+        let sealer = CipherKey::new(cipher, &secret).ok_or_else(|| {
             Error::runtime(format!("{what}: {} takes a key of {KEY_BYTES} bytes, got {}", cipher.name(), secret.len()))
         })?;
-        Ok(Key { cipher, key, secret, sealed: Cell::new(0), place })
+        Ok(Key { cipher, sealer, secret, sealed: Cell::new(0), place })
     }
 
     fn seal(&self, plaintext: &[u8], associated: &[u8]) -> Result<Vec<u8>> {
@@ -49,12 +49,12 @@ impl Key {
         let mut nonce = [0; NONCE_BYTES];
         fill_random(&mut nonce, WHAT)?;
         self.sealed.set(self.sealed.get() + 1);
-        self.key.seal(nonce, associated, plaintext, &nonce).ok_or_else(|| too_long(WHAT))
+        self.sealer.seal(nonce, associated, plaintext, &nonce).ok_or_else(|| too_long(WHAT))
     }
 
     fn open(&self, sealed: &[u8], associated: &[u8]) -> Option<SecretBuffer> {
         let (nonce, sealed) = sealed.split_first_chunk::<NONCE_BYTES>()?;
-        self.key.open(*nonce, associated, sealed).map(SecretBuffer)
+        self.sealer.open(*nonce, associated, sealed).map(SecretBuffer)
     }
 }
 
@@ -97,7 +97,7 @@ pub(super) fn describe(d: &mut ExtensionDescriptor) {
             let given = nonce(WHAT, unsafe { bytes(&given) })?;
             // SAFETY: as above.
             let (plaintext, associated) = unsafe { (bytes(&plaintext), optional_bytes(associated.as_ref())) };
-            key.key.seal(given, associated, plaintext, &[]).map(NewBuffer).ok_or_else(|| too_long(WHAT))
+            key.sealer.seal(given, associated, plaintext, &[]).map(NewBuffer).ok_or_else(|| too_long(WHAT))
         },
     )
     .signature("(self, nonce: buffer | string, plaintext: buffer | string, associatedData: (buffer | string)?): buffer")
@@ -109,7 +109,7 @@ pub(super) fn describe(d: &mut ExtensionDescriptor) {
             let given = nonce("dream.crypto.Key:openWithNonce", unsafe { bytes(&given) })?;
             // SAFETY: as above.
             let (sealed, associated) = unsafe { (bytes(&sealed), optional_bytes(associated.as_ref())) };
-            Ok::<_, Error>(key.key.open(given, associated, sealed).map(SecretBuffer))
+            Ok::<_, Error>(key.sealer.open(given, associated, sealed).map(SecretBuffer))
         },
     )
     .signature("(self, nonce: buffer | string, sealed: buffer | string, associatedData: (buffer | string)?): buffer?")
