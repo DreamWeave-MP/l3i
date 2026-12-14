@@ -374,7 +374,7 @@ int main()
                  "function f(xs): number end local n = f into(out)[for x in xs => x]"})
         {
             const auto sink = parseSurface(s);
-            assert(sink.errors.empty() && sink.comprehensions.size() == 1 && sink.comprehensions[0].sinkStatement);
+            assert(sink.errors.empty() && sink.comprehensions.size() == 1 && sink.comprehensions[0].statement);
         }
         for (std::string_view s : {"function f(xs) into(out)[for x in xs => x] end", "function f(xs): number into(out)[for x in xs => x] end",
                  "local function f<T>(xs: {T}): (number, {T}?) into(out)[for x in xs => x] end",
@@ -385,7 +385,7 @@ int main()
                  "if ready then into(out)[for x in xs => x] end", "into(out)[for x in xs => x]"})
         {
             const auto sink = parseSurface(s);
-            assert(sink.errors.empty() && sink.comprehensions.size() == 1 && !sink.comprehensions[0].sinkStatement);
+            assert(sink.errors.empty() && sink.comprehensions.size() == 1 && !sink.comprehensions[0].statement);
         }
         for (const auto& [s, statement] : {std::pair<std::string_view, bool>{"local before = print grid[2:3][1][1] = 5", true},
                  {"function f(grid) local n = 1 grid[2:3][1][1] = n end", true}, {"function f(grid) grid[2:3][1][1] = 5 end", false},

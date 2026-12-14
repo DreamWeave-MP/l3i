@@ -529,7 +529,7 @@ char* compileImpl(const char* source, size_t size, lua_CompileOptions* options, 
         if (!parsed.result.errors.empty())
             throw parsed.result.errors.front();
         if (!parsed.lowered.map.empty())
-            L3i::Surface::orderLocalReads(parsed.result);
+            L3i::Surface::orderLocalReads(parsed.result, allocator);
         if (!summaries.empty() && used)
             *used = L3i::Exports::splice(parsed.result, names, allocator, summaries);
         ErasePackedTypes erase(names, erased);
@@ -829,6 +829,13 @@ std::string dumpImpl(std::string_view source, bool recovery, bool fuseLength, bo
                     out += "\n--slot";
                     dumpPattern(out, pattern);
                 }
+        }
+        if (!site.sink.empty())
+        {
+            out += "\n--sink";
+            dumpRange(out, "destination", site.sink);
+            if (!site.sinkOffset.empty())
+                dumpRange(out, "offset", site.sinkOffset);
         }
     }
     for (size_t k = 0; k < lowered.localSites.size(); ++k)
