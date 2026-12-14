@@ -334,4 +334,14 @@ print(fits, wrong)
         let found = analysis.autocomplete("script", 1, 22).unwrap();
         assert!(found.entries.iter().any(|entry| entry.name == "something"), "{found:?}");
     }
+
+    /// `LuauUseExplicitTypeArgsInGenerics`: the callback was offered as `(T) -> T`.
+    #[test]
+    fn a_callback_completes_with_the_explicit_type_arguments() {
+        let source = "local lib = {}\nfunction lib:each<T>(f: (value: T) -> T) f(nil :: any) end\nlib:each<<string>>(function() end)\n";
+        let analysis = Analysis::new(Script(source), AnalysisOptions::default()).unwrap();
+        let _ = analysis.check("script", true);
+        let found = analysis.autocomplete("script", 2, 28).unwrap();
+        assert!(found.entries.iter().any(|entry| entry.type_text == "(string) -> string"), "{found:?}");
+    }
 }

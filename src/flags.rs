@@ -191,6 +191,9 @@ pub const LUAU_ANALYSIS_FLAGS: &[&str] = &[
     "LuauAssignIndexHandlesUnions",
     // The name of a function being declared completes, where nothing was offered.
     "LuauRefactorAutocompleteAncestry",
+    // A callback in a method call with explicit type arguments completes with their types, where it
+    // had the method's generic ones.
+    "LuauUseExplicitTypeArgsInGenerics",
 ];
 
 static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();

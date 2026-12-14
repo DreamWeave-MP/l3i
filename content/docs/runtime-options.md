@@ -254,7 +254,8 @@ everything". Every flag on it is there for a stated reason, in the source next t
     `LuauSupportNegationOfIntersectionType`, `LuauAlwaysFillInSelectCall`,
     `LuauSaturateMissingPackWithSharedEmptyPack` and `LuauInfiniteTypeFinderSaturatesArguments`
     check code the checker failed or gave up on.
-  - `LuauRefactorAutocompleteAncestry` completes the name of a function being declared.
+  - `LuauRefactorAutocompleteAncestry` completes the name of a function being declared, and
+    `LuauUseExplicitTypeArgsInGenerics` a callback in `object:method<<string>>(..)` with its types.
 
 These of 0.750's flags are off, each for its reason:
 
@@ -282,12 +283,14 @@ These of 0.750's flags are off, each for its reason:
   warning: a feature, not a fix. `LuauExportedTypesParticipateInScc` is unfinished: a module of types
   alone returns a table, and the checker still refuses to `require` it.
 - `LuauReduceTypeFunctionToSyntheticError` only shortens how a failed type function is printed.
-  `LuauUseExplicitTypeArgsInGenerics` ranks completions, which l3i does not report, and
   `LuauAutocompleteTypesGlobals` and `LuauAutocompleteIfSlurpsCond` are for completing a fragment of
   a file, which l3i does not use. `LuauKnowsTheDataModel4` is for Roblox's own types.
+- `LuauAddRecursionCounterToNonStrictTypeChecker` stops checking nested nonstrict code at 300 levels.
+  Without it the parser's limit applies, and l3i's stack tests check nonstrict code that deep in a
+  browser's stack.
 - These changed nothing in the scripts tried here: `LuauTraverseScopeToFunction`,
   `LuauEqualityConstraintBinds`, `LuauEZAddBuiltins` and `LuauNarrowSelectSignature`, which needs it,
-  `LuauErrorSuppressionForIndexers`, `LuauAddRecursionCounterToNonStrictTypeChecker`,
+  `LuauErrorSuppressionForIndexers`,
   `LuauNormalizerBuildsUnionsWithUnionBuilder`, `LuauSubtypingSharedIterationCount`,
   `LuauSubtypingSkipUnreadReasoning`, `LuauSkipUnusedTypeTraversals` and
   `LuauOrderedDenseHashMapConstFindDedup`.
