@@ -563,7 +563,7 @@ private:
     bool endsStatement(std::vector<Edit>::const_iterator closer) const
     {
         const auto next = closer + 1;
-        if (next != edits.end() && next->begin == closer->end && (next->rewrite == closer->rewrite || next->extract)) return false;
+        if (next != edits.end() && next->begin == closer->end && (next->rewrite == closer->rewrite || writesReads(*next))) return false;
         const size_t at = code(closer->end);
         if (at >= source.size()) return false;
         if (source[at] == '(') return true;
@@ -575,16 +575,25 @@ private:
         const bool starts = construct->begin == at || (!node.reducerPrefix.empty() && node.reducerPrefix.begin == at);
         return starts && !node.statement;
     }
-    // Ends the statement before a construct that begins one at `begin`: Luau would call its result.
-    // A pattern's reads already did, and Luau has no empty statement.
-    void separate(Text& out, size_t begin) const
+    // A pattern without fields has none to write.
+    bool writesReads(const Edit& edit) const
     {
+        return edit.extract && (recovery || edit.parameter || !document.locals[edit.index].pattern.fields.empty());
+    }
+    // Ends the statement before construct `k`, which begins one at `begin`: Luau would call its
+    // result. A pattern's reads already did, or the slice around `k` that begins there too, as
+    // both of `t[1:2][1:1]` do; and Luau has no empty statement.
+    void separate(Text& out, size_t begin, size_t k) const
+    {
+        const auto first = std::lower_bound(constructs.begin(), constructs.begin() + ptrdiff_t(k), begin,
+            [](const Construct& construct, size_t at) { return construct.begin < at; });
+        if (first != constructs.begin() + ptrdiff_t(k) && first->begin == begin) return;
         for (auto it = std::upper_bound(edits.begin(), edits.end(), begin, [](size_t at, const Edit& edit) { return at < edit.begin; });
              it != edits.begin();)
         {
             --it;
             if (code(it->end) != begin) break;
-            if (it->extract && (recovery || it->parameter || !document.locals[it->index].pattern.fields.empty())) return;
+            if (writesReads(*it)) return;
         }
         out += ";";
     }
@@ -1059,7 +1068,7 @@ private:
         out.anchor = node.range;
         SliceSite site;
         site.slice = index;
-        if (node.statement) separate(out, node.range.begin);
+        if (node.statement) separate(out, node.range.begin, k);
         const size_t callBegin = out.size();
         out += std::string(node.varargs ? "(function(...)" : "(function()") + " local " + prefix + "_src = ";
         site.source = expression(out, node.source, "({} :: {any})");
@@ -2143,7 +2152,7 @@ private:
         out.anchor = {sink ? node.sinkPrefix.begin : reducer != Reducer::None ? node.reducerPrefix.begin : count ? node.lengthPrefix.begin : node.range.begin, node.range.end};
         if (node.postfix)
             out += "["; // Recovery-only index fence; strict compilation rejects the document.
-        if (node.statement) separate(out, out.anchor.begin);
+        if (node.statement) separate(out, out.anchor.begin, k);
         const size_t callBegin = out.size();
         // Analysis gives the result the type of the local it initializes, so the projection is
         // checked against its element type, as the loop the comprehension stands for would be.

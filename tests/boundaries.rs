@@ -138,6 +138,8 @@ fn a_construct_may_begin_the_statement_after_any_other() {
         ("local {m: {n}} = o[1]", "inner"),
         ("local {n, m: {n: k}} = o[1]", "inner"),
         ("local {} = o[1]", "outer"),
+        ("local {} = a ?? o[1]", "outer"),
+        ("local {} = a ?? {}", "outer"),
         ("local {n} = o[1] :: any", "inner"),
         ("local {n} = a ?? o[1]", "inner"),
         ("local {n} = o[1:1][1]", "inner"),
@@ -150,6 +152,10 @@ fn a_construct_may_begin_the_statement_after_any_other() {
         "o[1:1][1].k = first[for y in o => y.run(n) or 1]",
         "first[for y in o => y].run(n)",
         "o[1:1][1].run(n)",
+        "o[1:1][1:1][1].run(n)",
+        "first[for y in {o} => y][1:1][1:1][1].run(n)",
+        "into({})[for y in o => y][1:1][1].run(n)",
+        "o[1:1][1:1][1]?.run(n)",
         "o[1:1][1]?.run(n)",
         "o?[1].run(n)",
         "(o[1] ?? a).run(n)",
@@ -177,7 +183,7 @@ fn a_construct_may_begin_the_statement_after_any_other() {
         "local function g<T>({n}: any): (T?) -> number",
         "if n then",
     ] {
-        for second in &after[..6] {
+        for second in after.iter().filter(|second| !second.starts_with('(')) {
             let (call, name) = if header.starts_with("if") { ("", "outer") } else { (" g(o[1])", "inner") };
             check(&format!("{setup}{header} {second} end{call}"), &format!("ran {name}"));
         }
