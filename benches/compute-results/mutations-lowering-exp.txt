@@ -1,0 +1,40 @@
+# Planted bugs for exponentials and logarithms in generated Luau (scripts/compute_mutate.jsl): the 22
+# labels from "lowering: 2^k is one power too many" to "lowering: an approximation is Luau's own". No
+# test binary died on a bug without naming a test.
+#
+# The run, at e7e5967: of 22, 20 were caught by an assertion and two survived. Both changed the order a
+# sum in f64 goes in: one total instead of four lanes, and the lanes added last first. No row the tests
+# gave made that order show at f32. A row of 8 with 1e20 in lane 0, -1e20 in lane 1 and 1 in lane 2 has
+# a mean of an eighth in lane order and 0 in either wrong one; with it (a011c12, second run below), both
+# are caught.
+#
+1 [control: comment only, must survive] control survived, as it must
+2 [lowering: 2^k is one power too many] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+3 [lowering: the exponential's series stops at the fifth power] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+4 [lowering: the exponential's reduction drops the low part of ln 2] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+5 [lowering: the exponential's cutoff is at half its place] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+6 [lowering: the logarithm never doubles its fraction] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+7 [lowering: the logarithm's exponent loses the low part of ln 2] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+8 [lowering: the logarithm of infinity is computed] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+9 [lowering: the logarithm of zero is NaN] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+10 [lowering: tanh of a zero is computed] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+11 [lowering: silu far below zero is +0] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+12 [lowering: gelu's cubic is a square] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+13 [lowering: sigmoid's argument is not negated] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+14 [lowering: a sum in lanes is one total] SURVIVED
+15 [lowering: lanes are added last first] SURVIVED
+16 [lowering: a softmax of infinities gives each one all] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+17 [lowering: a softmax overlooks a NaN] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+18 [lowering: a softmax works out the first row only] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+19 [lowering: a norm forgets its epsilon] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+20 [lowering: rmsNorm centers and layerNorm does not] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+21 [lowering: a log of a sum of exponentials works out an infinity] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+22 [lowering: a softmax carries no exponential] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+23 [lowering: an approximation is Luau's own] asserted: lowering_takes_these_operations_and_the_shader_names_what_it_refuses
+of 23: 20 asserted, 0 rejected at compilation, 0 crashed, 2 survived, 1 control
+
+# Run again at a011c12, the two survivors alone:
+1 [control: comment only, must survive] control survived, as it must
+2 [lowering: a sum in lanes is one total] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+3 [lowering: lanes are added last first] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+of 3: 2 asserted, 0 rejected at compilation, 0 crashed, 0 survived, 1 control

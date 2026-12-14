@@ -1,0 +1,19 @@
+# Planted bugs for the refusal of a row number that names no row where it was added after the kernels:
+# a program of several outputs that writes an output before a row-number step (labels starting
+# "outputs: a program that writes an output before a row number" and "outputs: only a gather after an
+# output"), and the generated Luau's check (eight labels from "lowering: a number of a part of a row is
+# a row" to "lowering: a refusal does not say why"). Run at 4977552, the head of the spectral branch
+# once the rule was merged forward: of 10, 10 were caught by an assertion and none survived.
+#
+1 [control: comment only, must survive] control survived, as it must
+2 [lowering: a number of a part of a row is a row] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+3 [lowering: a number past the rows is a row] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+4 [lowering: a negative number is a row] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+5 [lowering: a gather checks against its own rows] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+6 [lowering: a gather does not check its numbers] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+7 [lowering: a scatter does not check its numbers] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+8 [lowering: a check leaves its last number] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+9 [lowering: a refusal does not say why] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+10 [outputs: a program that writes an output before a row number keeps its stages] asserted: a_row_number_that_names_no_row_writes_no_output
+11 [outputs: only a gather after an output leaves a program's stages] asserted: a_row_number_that_names_no_row_writes_no_output
+of 11: 10 asserted, 0 rejected at compilation, 0 crashed, 0 survived, 1 control

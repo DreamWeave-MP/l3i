@@ -20,6 +20,7 @@ that requires its module type checks against the plan's definitions.
 | `dream.raster` | `@dream/raster` | `l3i::raster::RasterExtension` | always |
 | `dream.soft_render` | `@dream/soft-render` | `l3i::soft_render::SoftRenderExtension` | `soft-render` |
 | `dream.bytes` | `@dream/bytes` | `l3i::bytes::BytesExtension` | `bytes` |
+| `dream.compute` | `@dream/compute` | `l3i::compute::script::ComputeExtension` | `compute` |
 | `dream.data` | `@dream/data` | `l3i::data::DataExtension` | `data` (native loops need `jit`) |
 | `dream.intern` | `@dream/intern` | `l3i::intern::InternExtension` | `intern` |
 | `dream.intl` | `@dream/intl` | `l3i::intl::IntlExtension` | `intl` |
@@ -1081,6 +1082,631 @@ field), `argsort` through caller scratch (a spatial-index builder otherwise hand
 stable merge), buffer sinks (a spatial query writes a filtered index list into a caller buffer
 with a capacity), and thresholds held in locals (every comparison in those loops is against a
 local). Nothing on the original list remains deferred.
+
+## dream.compute
+
+Feature `compute`; module `@dream/compute`, `l3i::compute::script::ComputeExtension`. Typed f32
+matrix computations compiled once and run on precompiled native kernels, with no runtime code
+generation. The same program runs with or without `jit`.
+
+The feature is off by default. A host turns it on in its own manifest (`l3i = { version = "3", features = ["compute"] }`)
+and registers `ComputeExtension`; until it does, `require("@dream/compute")` finds no module.
+
+```luau
+local compute = require("@dream/compute")
+local x, y = compute.slot(0, 1, n), compute.slot(1, 1, n)
+local program = x:add(y):add(compute.constant(2)):relu():compile()
+
+program:runInto(out, a, b)          -- Buffers, borrowed for this call: no copy, no result object.
+local r = program:run(ta, tb)       -- Immutable tensors, giving a new immutable tensor.
+program:runTensorsInto(out, ta, tb) -- Immutable tensors in, a borrowed buffer out: no result object.
+local bytes = r:read()              -- An explicit copy into a new buffer.
+```
+
+An expression holds structure and shapes, never data, so one program runs on any inputs of its
+slots' shapes and retains none of them. Expressions have the elementwise operations, the row
+reductions, the operations on whole rows and the batched products and distances below, and `matmul`,
+`softmax`, `transpose`, `rmsNorm` and `layerNorm`.
+
+`compile` gives one defined result, the same bits on every CPU, NaN included: separately rounded f32
+arithmetic in a defined order. `compileFast` may fuse multiply-add and add the terms of a long dot
+product in lanes rather than in order, so its results depend on the CPU.
+
+Both are held to the exact result, not to each other. For finite inputs, an element of a matrix
+product over `k` terms, with `A` the exact `sum(|a[i] * b[i]|)` and `g = k * 2^-24 / (1 - k * 2^-24)`,
+is within `g * A + (1 + g) * k * 2^-150` of it, provided `(1 + g) * (A + k * 2^-150)` is a finite f32.
+That is an absolute error, and cancellation can make it large next to the result. The last term is for
+products too small for f32. Where partial sums can overflow there is no bound, and the two modes can
+disagree completely: 64 terms of alternating `±f32::MAX` add to `0` in order and can be NaN in lanes.
+
+[The numbers of @dream/compute](@/docs/compute-numerics.md) is the whole specification: every
+operation's formula, rounding and order, NaN, zeros, infinities and subnormals, and the accuracy of
+softmax and normalization.
+
+A tensor is immutable. `tensor:view(rows, cols, offset, rowStride, colStride)` shares elements
+without copying and can only address elements its parent holds. `prepareRight` and `prepareLeft`
+pack weights ahead of time for repeated matrix products.
+
+`runTensorsInto(out, tensors...)` is `runInto` for tensors, for a program of one output: one per slot in order, the result written
+to `out`, nothing allocated for it. It is the call that uses a prepared tensor's packing without
+making a result tensor, so it suits weights that stay and outputs that are read at once. It raises
+if `out` overlaps a tensor's elements, and a call that raises leaves `out` as it was.
+
+The operation names are shared with Jess's `@jess/tensor`, whose GPU `chain` spells its steps `add`,
+`sub`, `mul`, `scale`, `relu`, `silu`, `sigmoid`, `tanh` and `gelu`: an operation both have has one
+name and one meaning. This module has all nine, and its `gelu` is the tanh approximation, as Jess's is.
+
+### Elementwise operations
+
+Each works on one element at a time. An operation of two expressions broadcasts a dimension of one
+against the other's, and `where` broadcasts its three together.
+
+| Method | Each element | Special values |
+|---|---|---|
+| `a:add(b)`, `a:sub(b)`, `a:mul(b)`, `a:div(b)` | The IEEE sum, difference, product or quotient, rounded once | `x / 0` is an infinity and `0 / 0` is NaN |
+| `a:scale(k)` | `a:mul(compute.constant(k))` | |
+| `a:min(b)`, `a:max(b)` | The lesser or the greater | NaN if either is. Of the two zeros `min` gives `-0` and `max` gives `+0`, in either order |
+| `a:clamp(least, most)` | `min(max(x, least), most)`, the bounds being numbers | `most` where the bounds cross. NaN for a NaN element or bound |
+| `a:relu()` | `x`, or `+0` where `x <= 0` | `-0` gives `+0`. NaN stays NaN |
+| `a:abs()` | `x` with its sign bit cleared | `-0` gives `+0`. NaN stays NaN |
+| `a:sqrt()` | The IEEE square root | NaN below zero. `-0` gives `-0` |
+| `a:rsqrt()` | `1 / sqrt(x)`, the root and the quotient each rounded | `+inf` at `+0`, `-inf` at `-0`, NaN below zero |
+| `a:where(c, b)` | `a` where `c > 0`, and `b` elsewhere | A `c` of `+0`, `-0` or NaN takes `b` |
+| `a:exp()` | `e^x` | `+0` below about -103.98, `+inf` above about 88.72 |
+| `a:log()` | The natural logarithm | `-inf` at either zero, NaN below zero |
+| `a:sigmoid()` | `1 / (1 + e^-x)` | `+0` below about -103.98, one above about 17.33 |
+| `a:tanh()` | The hyperbolic tangent | A zero gives itself. One or minus one beyond about 9.01 |
+| `a:silu()` | `x * sigmoid(x)` | `-0` at `-0`, at `-inf` and below about -108.7 |
+| `a:gelu()` | `0.5 x (1 + tanh(sqrt(2 / pi) (x + 0.044715 x^3)))`, the tanh approximation | `-0` at `-0`, at `-inf` and below about -10.8 |
+
+`a > b` as a condition is `a:sub(b)`: a difference is greater than zero exactly where `a` is greater
+than `b`. These give the same bits on every CPU, NaN included, whose bits are `0x7fc00000` whatever
+came in. `compileFast` changes one of them: the subtraction of a constant from a product may fuse with
+it, as an addition would. [The numbers of @dream/compute](@/docs/compute-numerics.md) has every formula
+step by step.
+
+The last six are approximations, and they are the only ones here. Each is computed in f64 by one fixed
+sequence of IEEE operations and rounded to f32 once, never by the platform's math library, whose
+results differ between hosts. The result is within 0.500001 of an f32 ulp of the exact value, where
+0.5 is the nearest f32 there is: it is that nearest value unless the exact one lies within a few parts
+in 2^29 of the midpoint between two. `gelu`'s bound is against the formula in the table, not against
+the error function it approximates. A NaN gives NaN in all six. Another implementation of the same
+function, `@jess/tensor`'s on a GPU among them, agrees with these to its own error bound and not to
+the bit.
+
+`div`, `min`, `max`, `clamp`, `abs`, `sqrt`, `rsqrt`, `where`, the six approximations, and `sub` of
+anything but a constant each run as a loop of their own. A chain through one of them does not fuse with the `add`, `mul` and
+`relu` on either side of it into one loop, as a chain of those three does: it makes one more pass,
+over a temporary.
+
+### Row reductions
+
+Each reduces every row of a matrix by itself, and gives a matrix of as many rows and one column, or
+for `topRows` as many columns as it is asked to keep.
+
+| Method | Each row gives | Special values |
+|---|---|---|
+| `a:sumRows()` | Its sum, added in column order from `+0`, each addition rounded | `+0` for a row of no columns |
+| `a:meanRows()` | That sum, divided by the number of columns and rounded once more | NaN where the sum is, as for opposite infinities. The sum can overflow where the mean would not |
+| `a:maxRows()`, `a:minRows()` | Its greatest or its least element | NaN if the row has one. Of the two zeros `maxRows` gives `+0` and `minRows` gives `-0` |
+| `a:argmaxRows()`, `a:argminRows()` | The column, counted from 0, of its first greatest or first least element | The column of the first NaN if the row has one. The two zeros are equal, so the first of either |
+| `a:topRows(k)` | Its `k` greatest elements, the greatest first | NaNs come first. NaNs, and equal elements, the two zeros among them, stay in column order |
+| `a:logSumExpRows()` | The logarithm of the sum of `e` to each element | NaN if the row has one, `+inf` if it has one, `-inf` for a row of nothing else |
+
+All but `sumRows` need a row of at least one column, and refuse a matrix with none when the
+expression is made. `topRows` takes a `k` from one to the number of columns. A column's number is an
+f32 like every other element, so `argmaxRows`, `argminRows` and `meanRows` take rows of at most
+16,777,216 columns, every one of which an f32 counts exactly.
+
+`logSumExpRows` is the one approximation: the row's greatest element, plus the logarithm of the sum
+of `e` to each element's difference from it, so that neither a large element overflows nor a
+small one is lost. The sum is at least one. It is computed in f64 by one fixed sequence of IEEE
+operations, in the order `softmax` adds its own, and the result is rounded to f32 once, so it has the
+same bits on every CPU. It is within 0.500001 of an f32 ulp of the exact value, or within a few parts
+in 2^52 of the row's greatest magnitude where that is more: a row whose greatest element and whose
+logarithm nearly cancel, as two elements near `-0.6931` do, has a result near zero that keeps that
+absolute error. The others are exact: an element of the row, a column's number, or IEEE operations
+in a fixed order. A NaN any of them gives is the one NaN, whichever the row held.
+[The numbers of @dream/compute](@/docs/compute-numerics.md) has every step.
+
+Each runs as a stage of its own between the loops on either side of it, and none takes scratch
+memory or allocates.
+
+### Whole rows
+
+These move rows without arithmetic, bits and all, but for the additions of `scatterAdd`. A row number is an f32
+like every other element, counted from 0, so `argmaxRows` gives one and an input slot holds a column
+of them.
+
+| Method | Gives | Special values |
+|---|---|---|
+| `table:gather(numbers)` | For a column of `n` row numbers, the `n` rows of `table` they name, in the column's order | A number that names no row fails the run |
+| `updates:scatterAdd(numbers, rows)` | A matrix of `rows` rows: each row of `updates` added to the row its number names | A number that names no row fails the run. A row nothing is added to is `+0` |
+| `a:concatRows(b)` | `a`'s rows and then `b`'s | |
+| `a:sliceRows(first, count)` | `count` of `a`'s rows from the row numbered `first` | |
+
+A number names a row if it is a whole number from 0 to one less than the number of rows. `-0` names
+row 0. A NaN, a fraction, a negative number, an infinity and a number past the last row name none.
+A number that names no row fails the run with "a row number names no row". Both operations check every
+number before they write anything, so `runInto`'s output is left as it was, and a run that fails
+partway charges nothing. A NaN result would flow on into a loss, its gradient and a training step,
+and be written into the weights where nothing reports it; a refusal says where the mistake is. Wrap
+a run whose numbers come from outside in `pcall`. A result of no elements is no work, so its numbers
+are not read.
+
+`scatterAdd` adds each row's updates from `+0` in the order `updates` has them, each addition
+rounded, so it gives the same bits on every CPU and a row named many times has one defined sum. It is
+the gradient of `gather` with respect to its table: scattering what was gathered, by the same
+numbers, adds each table row once for each time it was named.
+
+`numbers` is a matrix of one column, and for `scatterAdd` has a row for each row of `updates`.
+`concatRows` takes matrices of as many columns as each other, and `sliceRows` takes rows the matrix
+has, with a `count` of 0 allowed. A table gathered from, and a matrix `scatterAdd` makes, has at most
+16,777,216 rows, each of which an f32 numbers exactly. These are refused when the expression is made.
+
+Each is a stage of its own and none takes scratch memory or allocates: `gather` and `sliceRows` copy
+the rows they give, and `concatRows` copies both its operands. Columns are joined and sliced by way
+of `transpose`.
+
+### Many products and distances
+
+| Method | Gives |
+|---|---|
+| `a:matmulEach(b, count)` | `count` products, one above another |
+| `x:squaredDistances(y)` | The squared distance from each row of `x` to each row of `y` |
+
+`matmulEach` is for products whose two sides both differ from one item to the next, such as each
+entity's transform applied to its own points. `a` is `count` left matrices one above another and `b`
+is `count` right matrices one above another: `count * m` rows of `k` columns and `count * k` rows of
+`n`. The result is the products one above another, `count * m` rows of `n` columns, the first left
+matrix by the first right. Each is the product `matmul` gives of its pair, to the bit under `compile`.
+The rows of each side must divide evenly among the products, and a `count` of 0 is refused. A right
+side every item shares needs none of this: `count * m` rows by one `k x n` matrix is a `matmul`.
+
+`sliceRows` takes one item's rows out of a batch, `concatRows` builds a batch, and `gather` picks an
+item's matrix rows by number.
+
+`squaredDistances` gives a row for each row of `x` and a column for each row of `y`, which has as
+many columns as `x`. A distance is the sum over the columns, in order from `+0`, of the square of the
+difference of the two rows' elements, with the difference, the square and each addition rounded to
+f32. Those are the bits `x:sub(y)`, `mul` by itself and `sumRows` give of the two rows, on every CPU
+and under `compile` and `compileFast` alike. A distance is never negative and is `+0` between equal
+rows. It is NaN if either row has a NaN, or where two infinities of one sign meet, and `+inf` where
+a square is too great for f32.
+
+A distance between finite rows is within a small relative error of the exact one, which
+[the specification](@/docs/compute-numerics.md) gives.
+
+It is not computed as the squared lengths less twice the product. That form rounds at the size of the
+lengths however near the rows are, so it can call two different rows the same, or give a negative
+distance, where this one gives the distance. `x:squaredDistances(y):argminRows()` is each row's
+nearest row of `y`, and `:minRows()` how far that is.
+
+Both count `rows * columns * terms` of their result against the domain's work limit, as `matmul`
+does. Each is a stage of its own and neither allocates in a small program.
+
+### Several outputs
+
+```luau
+local hidden = x:matmul(w):add(b):relu()
+local program = compute.compile(hidden, hidden:argmaxRows())
+
+program:runInto(outHidden, outBest, input, weights, bias)  -- A buffer for each output, then one for each slot.
+local h, best = program:run(tx, tw, tb)                    -- A tensor for each output.
+```
+
+`compute.compile(...)` and `compute.compileFast(...)` take any number of expressions and give one
+program whose outputs are their values, in the order given. What the expressions share is computed
+once: above, the layer is one product and one loop, and both outputs come of it. An expression may
+be given more than once, and an input or a constant may be an output. `expression:compile()` is
+`compute.compile(expression)`.
+
+`runInto` takes a buffer for each output, in order, before the buffers for the slots, and `run`
+returns a tensor for each. `runTensorsInto` takes a program of one output.
+
+Under `compile` each output holds the bits its expression's own program gives. Under `compileFast`
+an output is rounded where it is given, and what reads it reads the rounded value: a product asked
+for beside the sum it goes into is not fused into that sum.
+
+A call that raises leaves every output as it was. `runInto` raises if an output overlaps an input or
+another output, if a buffer is missing or left over, or if one is the wrong size, before anything
+runs. For a small program, everything a run holds is charged before its first stage starts. A larger
+one holds each output but the last in a temporary until nothing more can fail and then copies it to
+its buffer, so those outputs count twice against the domain's memory for the length of the call.
+
+Each stage counts once toward the work limit however many outputs read it, and an output asked for
+twice is computed once.
+
+### Gradients
+
+```luau
+local x, t = compute.slot(0, 8, 4), compute.slot(1, 8, 3)
+local w, b = compute.slot(2, 4, 3), compute.slot(3, 1, 3)
+local scores = x:matmul(w):add(b)
+local loss = scores:logSumExpRows():sub(t:mul(scores):sumRows()):transpose():meanRows()
+
+local gw, gb = loss:gradient(w, b)                  -- An expression for each, in its shape.
+local step = compute.compile(loss, w:sub(gw:scale(0.1)), b:sub(gb:scale(0.1)))
+step:runInto(outLoss, nextW, nextB, input, targets, weights, bias)
+```
+
+`value:gradient(...)` gives the derivative of an expression of one element with respect to each
+expression named, in order, as expressions. A gradient is built from the operations above and is an
+expression like any other: it composes, compiles, rounds and counts toward the limits as one, it
+has a gradient of its own, and under `compile` it is the same bits on every CPU. Compiled beside
+the value, or beside each other, what they share is computed once, so one program gives a loss and
+every weight's next value, as above.
+
+Anything may be named: a slot, a constant, or an expression between. What the value is not made of
+gets zeros. The gradient for a matrix has its shape; the gradient for a scalar is a matrix of one
+element. A program reads every slot it has, so a gradient that does not read one, as the gradient
+of `x:add(y)` reads neither, is compiled beside something that does.
+
+`value:gradientFrom(seed, ...)` is for a value of any shape. The seed is the derivative of some
+further quantity with respect to the value, in the value's shape or repeating to it, and the
+gradients continue from it: each element of the value weighed by its seed.
+
+Where an operation has a slope the gradient is that slope, worked in f32 by the formula for it.
+Where it has a corner, the rule picks a side:
+
+| Operation | At its corner |
+|---|---|
+| `relu`, `abs` | nothing at zero |
+| `min`, `max` of two | to the second operand where the two are equal |
+| `clamp` | passes at its bounds |
+| `maxRows`, `minRows` | equal shares to equal elements |
+| `where` | to whichever was taken; nothing to the condition |
+| `argmaxRows`, `argminRows`, the numbers of `gather` and `scatterAdd` | nothing: a row's number has no slope |
+| `topRows` | no gradient: asking for one through it raises |
+
+`gather` passes each row's part back to the row it came from, by `scatterAdd`, and `scatterAdd`
+passes back by `gather`; a number that names no row fails the run, as it fails a run of the
+value itself. `rmsNorm` and `layerNorm` pass back through the f32 nearest to their epsilon. Where an
+operand is a NaN or an infinity, the gradient is whatever the formula's arithmetic gives.
+
+[The specification](@/docs/compute-numerics.md) has every rule, and every loss and step below, as the
+operations it is made of.
+
+### Losses and optimizer steps
+
+```luau
+local scores = x:matmul(w):add(b)
+local loss = scores:crossEntropy(t)
+local gw, gb = loss:gradient(w, b)
+
+local step, rate = compute.slot(8, 1, 1), compute.constant(0.001)
+local nextW, nextMw, nextSw = w:adamw(gw, mw, sw, step, rate)
+local nextB, nextMb, nextSb = b:adamw(gb, mb, sb, step, rate)
+local train = compute.compile(loss, nextW, nextMw, nextSw, nextB, nextMb, nextSb)
+```
+
+A loss or a step is an expression written from the operations above, so it fuses, has a gradient and,
+under `compile`, is the same bits on every CPU. Nothing is held between steps: a step takes the weight
+and what its optimizer remembers as expressions and gives the next of each. One program gives them
+all as outputs, and the caller gives them back as inputs the next time, in two sets of buffers that
+take turns, since an output may not overlap an input.
+
+| Call | Gives |
+|---|---|
+| `scores:crossEntropy(targets)` | the mean over rows of each row's cross-entropy, one element |
+| `scores:logisticLoss(labels)` | the mean over every element of `softplus(score) - score * label`, one element |
+| `values:meanSquaredError(targets)` | the mean over every element of the squared difference, one element |
+| `x:softplus()` | `log(1 + e^x)` of each element |
+| `weight:sgd(gradient, rate)` | `weight - rate * gradient` |
+| `weight:momentum(gradient, velocity, rate, momentum)` | the next weight and the next velocity |
+| `weight:adamw(gradient, first, second, step, rate, decay?, beta1?, beta2?, epsilon?)` | the next weight and the next two means |
+
+Each loss takes its second operand in the shape of its first, and each step its gradient and what it
+remembers in the shape of the weight. A mean over every element is the mean of each row, then the
+mean of those.
+
+A row's cross-entropy is the sum over its columns of the target times what the score is short of
+the log of the sum of e to the row's scores. A row of targets that sum to one, a class or chances,
+is weighed whole; a row of zeros counts for nothing, though it is still one of the rows the mean is
+over; a row may be weighed more or less by scaling its targets.
+
+`softplus` is worked as `x / 2 + |x| / 2 + log(1 + e^-|x|)`. It does not overflow for a large score.
+Far below zero, where the answer is less than an f32's rounding of one, it gives zero. Its gradient
+is the sigmoid everywhere, the half at zero included. `logisticLoss` is the loss of Bradley and Terry's
+model when the score is the difference of two strengths and the label says which won:
+
+```luau
+local strengths = compute.slot(0, players, 1)
+local loss = strengths:gather(first):sub(strengths:gather(second)):logisticLoss(firstWon)
+local next, mean, square = strengths:adamw(loss:gradient(strengths), m, s, step, rate, 0)
+```
+
+The rate is an expression of one element: `compute.constant(0.05)`, or a slot of one element for a
+rate that changes without compiling again. The steps are these, in f32 as written:
+
+```
+momentum   velocity' = momentum * velocity + gradient
+           weight'   = weight - rate * velocity'
+
+adamw      first'  = beta1 * first  + (1 - beta1) * gradient
+           second' = beta2 * second + (1 - beta2) * gradient^2
+           weight' = weight - rate * ((first' / (1 - beta1^step))
+                                      / (sqrt(second' / (1 - beta2^step)) + epsilon)
+                                      + decay * weight)
+```
+
+`step` is an expression of one element holding the number of this step, counted from one, which an
+f32 holds exactly to 16,777,216. The means begin at zero. `decay` is 0.01, `beta1` 0.9, `beta2`
+0.999 and `epsilon` 1e-8 unless given, and a `nil` among them is the usual one. `1 - beta^step` is
+worked from a hyperbolic tangent, `-2 t / (1 - t)` for `t = tanh(step * log(beta) / 2)`, so that it
+does not cancel in the first steps, where `beta^step` is near one. With nothing of either mean kept,
+both betas zero, the step's number is not read and the program has no slot for it.
+
+There is no schedule, no gradient clipping beyond `clamp`, and no optimizer but these.
+
+### Random fills
+
+Two functions fill a buffer of f32 with random values that are a function of a seed and a counter and
+of nothing else. There is no generator to create, to pass about or to share between threads, and the
+same call gives the same bytes on every machine.
+
+```luau
+local weights = buffer.create(12 * 12 * 4)
+local after = compute.normal(weights, seed, 0, 0, math.sqrt(2 / 12))   -- mean 0, deviation sqrt(2 / 12)
+
+local mask = buffer.create(8 * 12 * 4)
+compute.uniform(mask, seed, after + step * 24)                         -- from 0 up to 1, anew each step
+```
+
+| Call | Fills with | Gives |
+|---|---|---|
+| `compute.uniform(out, seed, counter, least?, most?)` | values spread evenly from `least`, 0 unless given, up to `most`, 1 unless given | the counter after the fill |
+| `compute.normal(out, seed, counter, mean?, deviation?)` | values from the normal distribution of this `mean`, 0 unless given, and standard `deviation`, 1 unless given | the counter after the fill |
+
+The generator is Philox4x32-10, from Salmon, Moraes, Dror and Shaw's "Parallel random numbers: as easy
+as 1, 2, 3", and its blocks are Random123's, checked against that library's published answers. The seed
+is its key. A counter names a block of four elements, so a fill of `n` elements reads the blocks from
+`counter` up to `counter + ceil(n / 4)`, which is the number it gives back: begin the next fill there
+and the two do not overlap. Element `i` depends only on the seed, on the block `counter + i // 4` and on
+its place in that block. Fills of whole blocks laid end to end are therefore one fill, whichever thread
+or runtime made each and in whatever order, and a part of a long fill can be made again alone.
+
+A seed and a counter are whole numbers that are not negative. A fill whose next counter would pass
+2^53, the last whole number a Luau number holds exactly, is refused, so a counter given back is always
+exact. A fill of one seed and counter is the same values every time: to draw anew, move the counter, as
+the mask above does with its step.
+
+`uniform` takes the top 24 bits of each 32-bit word, `u` from 0 up to but never 1 in steps of 2^-24, and
+gives `least + (most - least) * u` worked in f64 and rounded once. With the usual bounds every element
+is exact. No element is below `least` or above `most`; rounding can make one `most` itself where the
+bounds are far from zero for how far apart they are.
+
+`normal` gives `mean + deviation * z`, worked in f64 and rounded once, where `z` is the standard
+normal's quantile at the word's place among the 2^32, `(word + 0.5) / 2^32`. One word makes one element,
+so there is nothing to reject and no pair to keep. No `z` is further out than 6.338 either way, which is
+where the first and last words fall. The quantile is Wichura's algorithm AS 241 to sixteen digits. Its
+logarithm is this module's own, a fixed sequence of f64 operations, because a platform's `log` is not
+promised to round the same way everywhere. A `uniform` and a `normal` fill of the same seed and counter
+read different blocks, and are unrelated.
+
+Dropout is a mask filled for each step and read as an input:
+
+```luau
+local kept = x:where(compute.constant(keep):sub(mask), compute.constant(0)):scale(1 / keep)
+```
+
+Both functions refuse, with nothing written, a buffer that is not whole f32 elements, bounds that are
+out of order or not finite, and a deviation that is negative or not finite. From Rust they are
+`l3i::compute::random::{uniform, normal}` over bytes, with `philox` for a block itself; there a seed and
+a counter are each all 64 bits.
+
+There are no other distributions, no integers, no shuffle and no fill of a tensor: a tensor is made from
+the buffer once it is filled. This is not a source of secrets: use `bytes-crypto`'s `random` for keys.
+
+### Checkpoints
+
+A checkpoint is a set of tensors under names, as one buffer, with a hash of its content that a record
+of where a model came from can cite.
+
+```luau
+local bytes, hash = compute.save({ weights = w, bias = b })   -- a buffer and 64 hexadecimal digits
+fs.writeFile(path, bytes)
+
+local tensors, same = compute.load(fs.readFile(path))         -- { weights = Tensor, bias = Tensor }, the hash
+```
+
+| Call | Gives |
+|---|---|
+| `compute.save(tensors)` | the checkpoint of a table of tensors by name, as a new buffer, and its hash |
+| `compute.load(bytes)` | a table of new tensors by name and the checkpoint's hash, or an error |
+
+The hash is the SHA-256 of every byte of the checkpoint before it, and is the checkpoint's last 32
+bytes. The same names, shapes and elements are the same bytes and so the same hash, in whatever order
+the table gives them and on whatever machine: entries are written in the order of their names' bytes,
+there is no padding, and no name is there twice. Elements are kept bit for bit, a NaN's payload and a
+zero's sign among them. A shape is part of the content: the same elements as 2x3 and as 3x2 are
+different checkpoints. `save` writes into the buffer it gives, which Luau's memory limit counts, and
+makes no other copy. It raises before it makes one if the checkpoint is past 1 GiB, the most a buffer
+holds.
+
+`load` reads nothing it has not checked. It raises, having made no tensor, unless the bytes begin with
+the format's name, the hash is of the bytes before it, and the layout holds to the last byte: every
+count, name and matrix within the bytes, names in order, nothing left over. The hash finds damage. It
+is not a signature, since whoever can write a checkpoint can write its hash, so the layout is checked
+as if the writer were hostile. Each tensor loaded is a copy, charged to the domain until it is
+collected like any other, and a checkpoint that does not fit the budget is refused.
+
+The format is this module's own and binary. Structured text is the layer above's: a record that cites
+a hash, or that lists what a checkpoint is for, is written there.
+
+| Bytes | What |
+|---|---|
+| 8 | `L3ICKPT1`, the format and its version |
+| 4 | how many entries, u32 |
+| for each entry | the length of its name, u16, from 1; the name, UTF-8; rows, u32; columns, u32; the elements, f32, row by row |
+| 32 | SHA-256 of all the bytes before |
+
+Every integer and every element is little-endian. From Rust, `l3i::compute::checkpoint::{save, load}`
+work over bytes, and `load` copies nothing: each entry is a view of the bytes it was read from, which a
+program can run on where it lies.
+
+A scalar comes back as a matrix of one element. There is no compression, no other element type, no
+partial load and no appending: a checkpoint is written whole.
+
+### Integer kernels
+
+A layer whose weights and input have been quantized to signed bytes, or to four bits a weight, is a
+matrix times a vector in whole numbers, with one rounding at the end. These calls are over buffers,
+like the random fills: there is no integer tensor and no graph operation. Only a prepared matrix
+allocates, and it is charged like a tensor.
+
+```luau
+-- 8 rows of 12 weights, an input of 12, a scale for each row: out is 8 f32.
+compute.matvecInt8(out, weights, input, scales, inputScale)
+-- The same with four bits a weight, six bytes a row, and one scale for every four rows.
+compute.matvecInt4(out, packed, input, groupScales, 4, inputScale)
+
+-- Weights that stay the same from call to call: prepare them once, and each product costs less.
+local layer = compute.prepareInt8(weights, 12, scales)
+layer:matvecInto(out, input, inputScale)
+```
+
+| Call | Gives |
+|---|---|
+| `compute.dotInt8(left, right)` | the exact sum of the products of two buffers of signed bytes of one length |
+| `compute.dotInt4(packed, input)` | the same for four-bit weights and signed bytes |
+| `compute.matvecInt8(out, weights, input, scales, inputScale)` | each row of `weights` times `input`, scaled, into `out` |
+| `compute.matvecInt4(out, weights, input, scales, groupRows, inputScale)` | the same for four-bit weights, a scale for every `groupRows` rows |
+| `compute.prepareInt8(weights, cols, scales)` | a prepared copy of a matrix of signed bytes, `cols` to a row |
+| `compute.prepareInt4(weights, cols, scales, groupRows)` | the same for four-bit weights |
+| `matrix:matvecInto(out, input, inputScale)` | a prepared matrix times `input`, into `out`: the bits `matvecInt8` or `matvecInt4` gives |
+
+- **Weights and inputs are signed and their zero is zero.** A byte is from -128 to 127 and a four-bit
+  weight from -8 to 7. Four-bit weights lie two to a byte, the low half first, and every row begins a
+  byte: a row of `n` weights is `ceil(n / 2)` bytes, and the half byte left over by an odd row is not
+  read.
+- **Sizes come from the buffers.** `input` is as long as a row is wide, `out` holds four bytes for
+  each row, and `weights` is rows times a row's bytes. `scales` is a buffer of f64, eight bytes each,
+  as `buffer.writef64` writes them: one for each row, or for `matvecInt4` one for each group of
+  `groupRows` rows, the last group as short as the rows leave it.
+- **Each output is rounded once.** A row's sum is exact, whatever its length. It is multiplied in f64
+  by the row's scale times `inputScale` and rounded to f32, so the same buffers give the same bits on
+  every machine and from every instruction set.
+- **A call that raises has written nothing.** That is a size that does not agree, a scale or an
+  `inputScale` that is not positive and finite, a product of the two that is not finite, a
+  `groupRows` that is not a whole number of at least one, or an `out` that shares a byte with an
+  operand.
+
+Rows of fewer than sixteen weights, a game's layer, go eight at a time with their sums kept in
+registers. For one 8x12 layer from Luau, `matvecInt8` costs a little less than a `matmul` program's
+`runInto` and `matvecInt4` a little more; the f32 product reads four or eight times the weight memory.
+
+**Prepare a matrix you use again and again,** as a model's layers are. Preparing checks the scales and copies the weights
+with eight rows interleaved, so that a vector of them adds to eight rows' sums at once. For one 8x12 layer
+a prepared product takes about a third of the cycles from Rust, and half those of the f32 product. It
+stays about twice as fast as `matvecInt8` up to the largest size measured, 4096x1024. The exception is a
+matrix of one or two long rows, where most of the eight lanes are empty: `matvecInt8` is faster there.
+Preparing costs about ten products' savings for an 8x12 layer, about 50 for a 1024x1024 one of int8 and
+a few hundred for int4 at that size, so do it once, when the weights are loaded.
+
+- A prepared matrix is a copy: writing to the buffers later does not change it.
+- It holds a byte a weight, or two for int8 matrices of up to 64 KiB that way, and twelve bytes a row,
+  with rows filled out to a multiple of eight. Packed four-bit weights double in size. All of it is
+  charged until the matrix is collected.
+- It has from 1 to 65,536 columns. Anything `matvecInt8` refuses, preparing or the product refuses.
+
+From Rust this is `l3i::compute::quantized::Matrix`.
+
+How weights are quantized is the script's: which scale a row takes, whether to clip, how an input is
+scaled. Nothing here quantizes, and nothing says how well a model survives it. For weights from a
+row's greatest magnitude and an input within one either way:
+
+```luau
+local scale = greatest / 127
+buffer.writef64(scales, row * 8, scale)
+buffer.writei8(weights, row * cols + col, math.round(w / scale))
+buffer.writei8(input, col, math.round(x * 127))        -- and inputScale is 1 / 127
+```
+
+### Spectra
+
+The spectrum of a series of samples: which frequencies it is made of, and how strongly. A row of
+samples is any series taken at even steps, of time or of distance, and each row of a buffer is a
+transform of its own. Like the integer kernels, these are over buffers, and nothing is charged or
+kept. This is arithmetic only: reading or playing sound is the host's.
+
+```luau
+-- 4 rows of 1024 samples: 4 rows of 513 complex bins, then 4 rows of 513 magnitudes.
+local bins = buffer.create(4 * 513 * 8)
+compute.rfft(bins, samples, 1024)
+local levels = buffer.create(4 * 513 * 4)
+compute.magnitudes(levels, bins)
+```
+
+| Call | Gives |
+|---|---|
+| `compute.rfft(out, samples, n?)` | each row of `n` samples (all of them if `n` is left out) as `n/2 + 1` complex bins, real and imaginary parts interleaved |
+| `compute.magnitudes(out, spectrum)` | the magnitude of each complex bin |
+
+- `n` is a power of two from 2 to 2^20. A row of `n` gives `n/2 + 1` bins, from 0 to Nyquist, each
+  its own.
+- The transform is unnormalized, with `e^(-2πi·k·t/n)`. An impulse is 1 in every bin, a constant
+  `c` is `n·c` at bin 0, a cosine on bin `k` is `n/2` there, and alternating signs are `n` at Nyquist.
+  These are the conventions of `@jess/tensor`'s GPU spectrum, which gives the magnitudes alone, so
+  the two agree within that one's bound.
+- There is no window: multiply the samples by one before the transform.
+- The same samples give the same bits on every machine. The transform is worked in f64, its sines
+  and cosines are this module's own fixed polynomials, and each output is rounded once to f32. A bin
+  is within about `(log2 n + 2)` units of f64 rounding of the exact transform, times the sum of the
+  row's magnitudes, and then rounded. [The specification](@/docs/compute-numerics.md) has every step.
+- A row with a NaN or an infinity among its samples is NaN in every bin, since none of them is known.
+  The other rows are as they would be without it.
+- A magnitude is `sqrt(re² + im²)` worked in f64 and rounded once, so an impulse of any size, `1e20` or
+  `1e-30`, comes back as itself.
+- A call raises, having written nothing, unless the sizes agree and the output shares no byte with the
+  input. A call keeps scratch of `24·n` bytes while it runs (`32·n` past 4,096 samples),
+  which is not charged.
+
+### What is not bound
+
+- **Lowering.** `Program::native_source` and `Program::shader_source` give generated Luau and Jess
+  shader source for a program of one output, from Rust; neither is bound to Luau.
+  - The Luau source is a function of the input buffers and an output buffer. For an elementwise
+    program over slots of one shape it is one loop. For any other it is a loop for each step,
+    each writing its whole value before the next: `matmul`, `matmulEach`, `squaredDistances`,
+    `sumRows`, `maxRows`, `minRows`, `meanRows`, `argmaxRows`, `argminRows`, `topRows`,
+    `transpose`, `sliceRows`, `concatRows`, `gather`, `scatterAdd`, `softmax`, `logSumExpRows`,
+    `rmsNorm`, `layerNorm` and every elementwise operation, a smaller value repeating as it does in
+    the kernels. Its output is the strict result to the bit, NaN included: sums go in order with
+    one rounding to f32 after each product and each sum. An exponential or a logarithm is worked in
+    f64 by the same fixed polynomials
+    and the same order of operations as the kernels, written into the source, and never by Luau's
+    `math.exp` or `math.log`, whose bits are the host's. The buffers between steps are made when
+    the source is loaded, so the function is not to be called again from within itself.
+  - The shader's exact mode is for elementwise programs over slots of one shape. It has `add`,
+    `sub`, `mul` and `relu`, and refuses the others by name.
+  - A backend with kernels of its own takes a program as data instead: `Program::steps` gives each
+    step's `Instruction`, whose `name` is the method a script calls and the name `@jess/tensor`
+    gives the same operation, whose `operands` are the earlier steps it reads, and the shape it
+    makes, row-major f32; `Program::roots` gives the step each output is, and
+    `Program::signature` the slots' shapes. What such a backend has no kernel for it refuses by
+    that name. Nothing promises it the strict bits.
+
+### Limits
+
+Native tensors are invisible to Luau's memory limit, so the host bounds them. By default each runtime
+gets its own domain of 64 MiB, 4096 expression nodes, 512 programs, 1,048,576 elements per tensor and
+67,108,864 scalar operations per run; `ComputeExtension::new` takes other limits, and `ComputeExtension::shared` charges every runtime from a plan to one domain the
+host holds. A call the budget refuses collects garbage once and retries, then raises an ordinary
+error, and the runtime stays usable; `runInto` leaves its outputs as they were. A size or work limit
+raises at once, since collecting cannot help. `compute.used()` and `compute.limit()` report the domain's bytes.
+
+`ComputeExtension::with_executor` lends a host's workers to large matrix products and elementwise
+stages, with the same result to the bit and no threads of the engine's own. An executor that skips a
+task gets an error, and is the one case where `runInto` can raise with its output partly written.
+
+A program's scratch, temporaries and results all count; the scratch of `compute.rfft` does not. Memory returns when its tensor is collected or its
+runtime closes.
+
+### What it costs
+
+Measurements, comparisons against CubeCL, matrixmultiply and OpenBLAS, and how to reproduce them are
+in [`benches/compute-results.md`](https://github.com/DreamWeave-MP/l3i/blob/main/benches/compute-results.md).
 
 ## dream.intern
 
