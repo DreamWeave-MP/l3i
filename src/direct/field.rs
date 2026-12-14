@@ -193,16 +193,25 @@ impl<M: MemberType> MemberType for Cell<M> {
 }
 
 /// The member `$field` of `$type`, for [`FieldRead::Member`](crate::direct::field::FieldRead).
+///
+/// A union's field cannot be one, since reading it is unsafe:
+///
+/// ```compile_fail,E0133
+/// union Bits {
+///     byte: u8,
+///     flag: bool,
+/// }
+/// let flag = l3i::member!(Bits, flag);
+/// ```
 #[macro_export]
 macro_rules! member {
-    ($type:ty, $field:ident) => {
+    ($type:ty, $field:ident) => {{
+        // Outside the `unsafe` block, so that nothing the caller wrote is in it.
+        let offset = ::core::mem::offset_of!($type, $field);
+        let project: fn(&$type) -> &_ = |value| &value.$field;
         // SAFETY: the offset and the type are both those of `$field`.
-        unsafe {
-            $crate::direct::field::Member::<$type>::new(::core::mem::offset_of!($type, $field), |value: &$type| {
-                &value.$field
-            })
-        }
-    };
+        unsafe { $crate::direct::field::Member::new(offset, project) }
+    }};
 }
 
 /// The Luau callback for `(T, H)`.
