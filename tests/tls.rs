@@ -901,6 +901,92 @@ fn key_exchange_is_a_hybrid_or_p384() {
     }
 }
 
+/// `requireHybrid` refuses a peer that could only agree P-384, both ways and in TLS 1.2, and a
+/// session says which group it agreed.
+#[test]
+fn a_configuration_can_require_a_hybrid() {
+    use rustls::NamedGroup;
+    use rustls::crypto::aws_lc_rs::kx_group::{SECP384R1, SECP384R1MLKEM1024, X25519MLKEM768};
+    use rustls::version::{TLS12, TLS13};
+    let runtime = runtime();
+    runtime
+        .exec(
+            r"
+            function S.agree(stream)
+                local done, why, what
+                for _ = 1, 400 do
+                    done, why, what = stream:handshake()
+                    if done ~= false then break end
+                    local p = tcp.poller() p:watch(stream, 1, 'read') p:wait(25) p:close()
+                end
+                local group = stream.keyExchangeGroup
+                stream:close()
+                assert(stream.keyExchangeGroup == nil, 'kept after close')
+                return `{done} {group or what}`
+            end
+            S.LISTENER = assert(tcp.listen('127.0.0.1:0'))
+            for _, make in {
+                function(versions) return tls.clientConfig({ platform = false, roots = PKI.ca, requireHybrid = true, versions = versions }) end,
+                function(versions) return tls.serverConfig({ certChain = PKI.leaf.chain, privateKey = PKI.leaf.key, requireHybrid = true, versions = versions }) end,
+            } do
+                assert(make(nil) and make({ '1.3' }))
+                local ok, err = pcall(make, { '1.2', '1.3' })
+                assert(not ok and tostring(err):find('TLS 1.2 has no hybrid groups'), tostring(err))
+            end
+            ",
+        )
+        .unwrap();
+
+    // The Luau server.
+    let address: String = runtime.eval("return S.LISTENER.localAddress").unwrap();
+    let serve = |require: bool| -> String {
+        runtime
+            .eval(&format!(
+                "return S.agree(assert(tls.server(acceptOne(S.LISTENER), assert(tls.serverConfig({{ \
+                 certChain = PKI.leaf.chain, privateKey = PKI.leaf.key, requireHybrid = {require} }})))))"
+            ))
+            .unwrap()
+    };
+    let connect = |version, groups: Vec<Group>| {
+        let address = address.clone();
+        std::thread::spawn(move || plain_client_handshake(&address, version, &groups))
+    };
+    let client = connect(&TLS13, vec![SECP384R1, SECP384R1MLKEM1024]);
+    assert_eq!(serve(true), "true secp384r1MLKEM1024");
+    assert_eq!(client.join().unwrap(), Ok(NamedGroup::secp384r1MLKEM1024));
+    let client = connect(&TLS13, vec![SECP384R1]);
+    assert_eq!(serve(false), "true secp384r1");
+    assert_eq!(client.join().unwrap(), Ok(NamedGroup::secp384r1));
+    for version in [&TLS13, &TLS12] {
+        let client = connect(version, vec![SECP384R1]);
+        assert_eq!(serve(true), "nil tlsIncompatible", "{version:?}");
+        assert!(client.join().unwrap().is_err(), "{version:?}");
+    }
+
+    // The Luau client.
+    for (groups, agreed) in
+        [(vec![X25519MLKEM768, SECP384R1], "true X25519MLKEM768"), (vec![SECP384R1 as Group], "nil tlsAlert")]
+    {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let config = plain_server_config(&groups);
+        let peer = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut connection = rustls::ServerConnection::new(config).unwrap();
+            while connection.complete_io(&mut socket).is_ok_and(|(read, _)| read > 0) {}
+        });
+        let connected: String = runtime
+            .eval(&format!(
+                "local raw = assert(tcp.connect('{address}')) assert(settle(raw) == true) \
+                 local config = assert(tls.clientConfig({{ platform = false, roots = PKI.ca, requireHybrid = true }})) \
+                 return S.agree(assert(tls.client(raw, {{ serverName = 'localhost', config = config }})))"
+            ))
+            .unwrap();
+        assert_eq!(connected, agreed);
+        peer.join().unwrap();
+    }
+}
+
 /// A write to a peer that has gone fails as an outcome and raises no SIGPIPE, which would
 /// kill a host that has not ignored it. The test harness ignores SIGPIPE, so this thread
 /// blocks it instead: Linux keeps a blocked signal pending even while it is ignored, so

@@ -19,11 +19,11 @@ deliberate change that re-audits the hand-declared C API and the flag list.
 
 - **Rust 1.95** or newer, declared as `rust-version` and checked in CI. Edition 2024.
 - `unsafe` is used, at the FFI boundary and in the value-layout reads; every block states the invariant it relies on (see [Safety](@/docs/safety.md)).
-- Optional features, all off by default: `jit`, `analysis`, `soft-render`, `bytes` with `bytes-codecs`, `bytes-digests`, `bytes-text` and `bytes-regex`, `intern`, `intl`, `syntax`, `tcp`, `dns` and `tls` (see [Building](@/docs/building.md)).
+- Optional features, all off by default: `jit`, `analysis`, `soft-render`, `bytes` with `bytes-codecs`, `bytes-digests`, `bytes-text`, `bytes-regex` and `bytes-crypto`, `crypto`, `intern`, `intl`, `syntax`, `tcp`, `dns` and `tls` (see [Building](@/docs/building.md)).
 
 | Dependency | Version | For |
 |---|---|---|
-| `dream-net` | `=2.1.0` | The `dream.udp` bridge every plan carries; compiles Más Bandwidth's C netcode and reliable with clang |
+| `dream-net` | `=3.0.0` | The `dream.udp` bridge every plan carries; compiles Más Bandwidth's C netcode and reliable with clang |
 | `dream-soft-render` | `=2.0.0`, optional (`soft-render`) | The `dream.soft_render` extension |
 | `memchr`, `miniz_oxide`, `lz4_flex`, `ruzstd`, `lzma-rs`, `crc32fast`, `adler2`, `xxhash-rust`, `md-5`, `sha1`, `sha2`, `blake3`, `encoding_rs`, `regex` | Optional, behind `bytes` and its `bytes-*` features (`ruzstd` from `0.9.1`) | `@dream/bytes`'s searches, codecs, digests, text encodings and regular expressions |
 | `aws-lc-rs`, `getrandom`, `zeroize` | `1.20`, `0.4`, `1.8`, optional, behind `bytes-crypto` and `crypto` | `@dream/bytes`'s random bytes, HMAC and signatures, and most of `@dream/crypto` |

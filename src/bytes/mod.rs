@@ -433,11 +433,20 @@ fn from_base64(text: BytesView<'_>) -> Result<NewBuffer> {
 /// The decoding behind `fromBase64`, for Rust callers holding bytes; `what` names the caller in
 /// errors.
 pub(crate) fn decode_base64(text: &[u8], what: &str) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    decode_base64_into(text, what, &mut out)?;
+    Ok(out)
+}
+
+/// [`decode_base64`] into an empty `out`, which keeps what was decoded before an error. A caller
+/// decoding a secret gives one that wipes itself.
+pub(crate) fn decode_base64_into(text: &[u8], what: &str, out: &mut Vec<u8>) -> Result<()> {
     if !text.len().is_multiple_of(4) {
         return Err(Error::runtime(format!("{what}: {} characters is not a multiple of four", text.len())));
     }
     let padding = text.iter().rev().take(2).take_while(|byte| **byte == b'=').count();
-    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    // Reserved whole, so growing never leaves a copy behind.
+    out.reserve_exact(text.len() / 4 * 3);
     let value = |at: usize| -> Result<u32> {
         let byte = text[at];
         let digit = match byte {
@@ -457,7 +466,7 @@ pub(crate) fn decode_base64(text: &[u8], what: &str) -> Result<Vec<u8>> {
         out.extend_from_slice(&[(n >> 16) as u8, (n >> 8) as u8, n as u8]);
     }
     out.truncate(out.len() - padding);
-    Ok(out)
+    Ok(())
 }
 
 /// `toBase64(source, offset?, length?)`: base64 of `length` bytes from `offset`, the whole of the

@@ -258,6 +258,7 @@ Collects extensions, services and policy. `Default`.
 | `fn policy(self, policy: RuntimePolicy) -> Self` | |
 | `fn service<S: 'static>(self, service: S) -> Self` | A host service extensions may look up by type at install time |
 | `fn pin_tag(self, key: &str, tag: RuntimeTag) -> Self` | Pins the type with stable `key` to `tag` in every runtime from this plan |
+| `fn max_udp_sockets(self, max: u32) -> Self` | How many `@dream/udp` servers and clients scripts may have open per runtime: 1 to 4096, default 64 |
 | `fn network_clock(self, clock: udp::Clock) -> Self` | The transport clock the network bridge reads instead of a monotonic clock started at creation; scripts never see or set it |
 | `fn extension(self, extension: impl Extension) -> Self`, `fn boxed_extension(self, extension: Box<dyn Extension>) -> Self` | |
 | `fn finalize(self) -> Result<Rc<RuntimePlan>>` | Adds l3i's `dream.udp` bridge and `dream.bits64`, runs every `describe`, resolves and freezes |
@@ -632,7 +633,7 @@ key never reaches Luau; nothing calls into Luau from inside dream-net.
 |---|---|
 | `EXTENSION_ID: &str` | `dream.udp` |
 | `MODULE: &str` | `@dream/udp` |
-| `TRANSPORT_CAPABILITY: &str` | `network.transport`: lets scripts create transport objects with `udp.client` |
+| `TRANSPORT_CAPABILITY: &str` | `network.transport`: lets scripts create transport objects with `udp.client` and `udp.server` |
 
 {{ api_signature(value="type Clock = Rc<dyn Fn() -> f64>") }}
 
@@ -647,7 +648,8 @@ The extension, added by the planner. `fn new() -> Self` (a monotonic clock start
 with_clock(clock: Clock) -> Self`, `Default`. The module declares `schema(options)` (a strict
 option table: `version`, `maxMessagesPerPacket?`, `channels`, `events`), the constants
 `CONNECT_TOKEN_BYTES`, `MAX_EVENT_PAYLOAD`, `MAX_CHANNELS`, and the installed `client{ schema,
-bind? }`, which raises `Error::Permission` unless the policy grants `network.transport`.
+bind? }` and `server{ schema, address, bind?, protocolId, maxClients? }`, which raise
+`Error::Permission` unless the policy grants `network.transport`.
 
 {{ api_signature(value="struct UdpSchema(pub Schema)") }}
 
@@ -656,8 +658,8 @@ methods `eventId(name)`, `channelId(name)`, `eventName(id)`, `channelName(id)`.
 
 {{ api_signature(value="struct Server") }}
 
-`dream.udp.Server`: a dream-net server as scripts see it. Created by the host in Rust, which
-keeps the private key. Scripts get `update()`, `pollInto(buffer)` returning `kind, peer, a, b,
+`dream.udp.Server`: a dream-net server as scripts see it. Created by the host in Rust or by
+`server{}`; either way the private key stays in Rust. Scripts get `update()`, `pollInto(buffer)` returning `kind, peer, a, b,
 c` with one payload copy and no allocation, `sendEvent(peer, eventId, bytes, offset?, length?)`,
 `flush()`, and the per-peer statistics methods.
 
@@ -665,13 +667,13 @@ c` with one payload copy and no allocation, `sendEvent(peer, eventId, bytes, off
 |---|---|
 | `fn new(server: dream_net::Server, clock: Clock) -> Server` | Wraps a server the host created, with the clock its `update()` reads |
 | `fn push<'s>(scope: &'s impl Scope, server: dream_net::Server, clock: Clock) -> Result<ValueView<'s>>` | Pushes a server handle; the extension must be installed |
-| `fn with(&self, body: impl FnOnce(&mut dream_net::Server))` | Runs `body` with the wrapped server borrowed mutably, for host code |
+| `fn with<R>(&self, body: impl FnOnce(&mut dream_net::Server) -> R) -> Option<R>` | `body`'s result over the wrapped server, for host code; `None` once a script closed it |
 
 {{ api_signature(value="struct UdpClient") }}
 
 `dream.udp.Client`, with `fn new(client: Client, clock: Clock) -> UdpClient`, `fn push<'s>(scope:
-&'s impl Scope, client: Client, clock: Clock) -> Result<ValueView<'s>>` and `fn with(&self, body:
-impl FnOnce(&mut Client))`. Connection statistics are direct fields on the client.
+&'s impl Scope, client: Client, clock: Clock) -> Result<ValueView<'s>>` and `fn with<R>(&self,
+body: impl FnOnce(&mut Client) -> R) -> Option<R>`. Connection statistics are direct fields on the client.
 
 {{ api_signature(value="fn delivery_name(delivery: Delivery) -> &'static str") }}
 

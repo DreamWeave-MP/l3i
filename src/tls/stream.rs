@@ -872,13 +872,19 @@ pub(crate) fn describe(d: &mut ExtensionDescriptor) {
         })
         .signature("string?");
     stream
+        .getter("keyExchangeGroup", |s: &TlsStream| {
+            s.conn.borrow().as_ref()?.negotiated_key_exchange_group().and_then(|group| group.name().as_str())
+        })
+        .signature("string?")
+        .doc("X25519MLKEM768 or secp384r1MLKEM1024, the post-quantum hybrids, or secp384r1, which is not post-quantum. Pass requireHybrid to a configuration to refuse the last.");
+    stream
         .getter("serverName", |s: &TlsStream| match &*s.conn.borrow() {
             Some(rustls::Connection::Server(server)) => server.server_name().map(str::to_owned),
             // A client's identity is its own; a closed server session has forgotten the SNI.
             Some(rustls::Connection::Client(_)) | None => s.server_name.clone(),
         })
         .signature("string?")
-        .doc("A client's: the identity it verifies. A server's: the name the client asked for (SNI), if any, until it is closed. The negotiated values (alpn, protocolVersion, cipherSuite) are nil once closed.");
+        .doc("A client's: the identity it verifies. A server's: the name the client asked for (SNI), if any, until it is closed. The negotiated values (alpn, protocolVersion, cipherSuite, keyExchangeGroup) are nil once closed.");
     stream.getter("peerAddress", |s: &TlsStream| s.peer.to_string()).signature("string");
     stream.getter("localAddress", |s: &TlsStream| s.local.map(|a| a.to_string())).signature("string?");
     stream.metamethod("__tostring", |s: &TlsStream| format!("dream.tls.Stream({}, {})", s.peer, s.state().name()));

@@ -9,7 +9,8 @@
 use argon2::{Algorithm, Argon2, Block, Params, Version};
 use zeroize::Zeroizing;
 
-use super::provider::{KEY_BYTES, same};
+use super::aead::COMMITMENT_BYTES;
+use super::provider::{self, Cipher, HkdfHash, KEY_BYTES, same};
 use super::{Key, Keys, MODULE, aead, bytes};
 use crate::bind::Call;
 use crate::bytes::crypto::fill_random;
@@ -106,6 +107,13 @@ fn derive(
     Ok(out)
 }
 
+/// What Argon2id gave for a password key, as a key for `cipher` and the commitment that ties its
+/// messages to it. Both depend on the cipher, so one password makes unrelated keys for the two.
+fn expand(cipher: Cipher, derived: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
+    let info = [b"dream.crypto.passwordKey v1 ", cipher.name().as_bytes()].concat();
+    provider::hkdf(HkdfHash::named("sha384")?, derived, &[], &info, KEY_BYTES + COMMITMENT_BYTES)
+}
+
 /// A hash as the reference implementation writes it, `$argon2id$v=19$m=..,t=..,p=..$salt$hash`.
 #[derive(Debug, PartialEq, Eq)]
 struct Stored {
@@ -120,6 +128,15 @@ impl Stored {
         let (salt, hash) = (to_base64(&self.salt), to_base64(&self.hash));
         let (salt, hash) = (salt.trim_end_matches('='), hash.trim_end_matches('='));
         format!("$argon2id$v=19$m={memory_kib},t={passes},p={lanes}${salt}${hash}")
+    }
+
+    /// Whether guessing its password costs less than a new hash of `wanted` would. Lanes only say
+    /// how the work is split.
+    fn weaker_than(&self, wanted: Cost) -> bool {
+        self.cost.memory_kib < wanted.memory_kib
+            || self.cost.passes < wanted.passes
+            || self.salt.len() < SALT_BYTES
+            || self.hash.len() < HASH_BYTES
     }
 
     /// `None` for anything but an Argon2id version 19 hash with nothing added.
@@ -187,9 +204,12 @@ pub(super) fn describe(d: &mut ExtensionDescriptor) {
         .installed("verifyPassword")
         .signature("(password: buffer | string, hash: string) -> boolean")
         .doc("Whether hash, from hashPassword or another Argon2id implementation, is password's. Raises when it is not such a hash, or costs more than the host allows.")
+        .installed("needsRehash")
+        .signature("(hash: string, options: dream_crypto_PasswordOptions?) -> boolean")
+        .doc("Whether hash costs less to guess than one hashPassword would make now with options: less memory or fewer passes, or a shorter salt or hash. After verifyPassword says true, hash the password again and store that.")
         .installed("passwordKey")
         .signature("(password: buffer | string, salt: buffer | string, options: dream_crypto_PasswordKeyOptions) -> dream_crypto_Key")
-        .doc("The key Argon2id derives from password, for a password-protected file. Store salt, at least 16 random bytes made for that file, and the options next to it: the same three give the same key.");
+        .doc("The key Argon2id derives from password, for a password-protected file. Store salt, at least 16 random bytes made for that file, and the options next to it: the same three give the same key. What it seals opens under no other password. It has no export and no given nonces.");
 }
 
 pub(super) fn install(module: &mut ModuleInstaller<'_>, keys: &Keys, maximum: usize) -> Result<()> {
@@ -221,6 +241,20 @@ pub(super) fn install(module: &mut ModuleInstaller<'_>, keys: &Keys, maximum: us
             Ok(same(&made, &stored.hash))
         },
     )?;
+    module.function(
+        "needsRehash",
+        |call: &Call<'_>, hash: BytesView<'_>, options: Option<ValueView<'_>>| -> Result<bool> {
+            const WHAT: &str = "dream.crypto.needsRehash";
+            let wanted = match options.filter(|options| !options.is_nil()) {
+                Some(options) => Options::read(call, options, WHAT, cost)?,
+                None => DEFAULT,
+            };
+            // SAFETY: reading the hash calls nothing, and copies what it keeps.
+            let stored = Stored::read(unsafe { bytes(&hash) })
+                .ok_or_else(|| Error::runtime(format!("{WHAT}: the stored hash is not an Argon2id version 19 hash")))?;
+            Ok(stored.weaker_than(wanted))
+        },
+    )?;
     let shared = keys.clone();
     module.function(
         "passwordKey",
@@ -249,7 +283,9 @@ pub(super) fn install(module: &mut ModuleInstaller<'_>, keys: &Keys, maximum: us
                 unsafe { bytes(&salt) },
                 KEY_BYTES,
             )?;
-            Key::new(WHAT, cipher, secret, place).map(Owned)
+            let derived =
+                expand(cipher, &secret).ok_or_else(|| Error::runtime(format!("{WHAT}: deriving the key failed")))?;
+            Key::committed(WHAT, cipher, &derived, place).map(Owned)
         },
     )?;
     Ok(())
@@ -314,6 +350,21 @@ mod tests {
             let made = derive("test", PLENTY, cost, password.as_bytes(), salt.as_bytes(), 32).unwrap();
             assert_eq!(made[..], hex(expected), "{cost:?}");
         }
+    }
+
+    /// The second of those, put through `openssl kdf -keylen 64 -kdfopt digest:SHA384 -kdfopt hexkey:S
+    /// -kdfopt 'info:dream.crypto.passwordKey v1 aes-256-gcm' HKDF`: what opens files already sealed.
+    #[test]
+    fn a_password_keys_bytes_are_openssls_and_the_ciphers_own() {
+        let derived = hex("32c308c1b133bc9be1a13cc2764ad45ee0f8f64efa001c46aa8607cddd33a010");
+        let expanded = expand(Cipher::Aes256Gcm, &derived).unwrap();
+        assert_eq!(
+            expanded[..],
+            hex("d3d4daa30cd83700d97ea0b5bc25c8d3c19559339690e43f9fcd4c0177828873\
+                 7142df56d07d238af996a283311cf67aae48309a6aa042a82832eda77a90ba0b")
+        );
+        let other = expand(Cipher::ChaCha20Poly1305, &derived).unwrap();
+        assert!(expanded[..KEY_BYTES] != other[..KEY_BYTES] && expanded[KEY_BYTES..] != other[KEY_BYTES..]);
     }
 
     #[test]

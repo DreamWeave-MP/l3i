@@ -5,8 +5,10 @@
 //! message into the same secret. The secret stays safe while either half does.
 //!
 //! The draft's private key is a 32-byte seed both halves grow from. aws-lc-rs cannot make an ML-KEM
-//! key from a seed, so a private key here is its two halves, as section 5.2 of
-//! draft-irtf-cfrg-hybrid-kems allows. Public keys, messages and secrets are the draft's.
+//! key from a seed, so a private key here is its two halves. Section 5.2 of
+//! draft-irtf-cfrg-hybrid-kems allows that form only for keys that never leave, because a key that
+//! was put together can share a secret with another. These do leave, so `SharedSecret` adds what the
+//! combiner omits to every key it derives. Public keys, messages and secrets are the draft's.
 
 use aws_lc_rs::agreement::{self, ECDH_P384, PrivateKey, UnparsedPublicKey};
 use aws_lc_rs::digest::{self, SHA3_256};

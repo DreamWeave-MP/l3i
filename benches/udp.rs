@@ -41,6 +41,7 @@ fn connected_runtime() -> (Runtime, Function) {
     let key = dream_net::generate_key();
     let config = dream_net::ServerConfig {
         public_address: "127.0.0.1:0".parse().unwrap(),
+        bind_address: None,
         protocol_id: PROTOCOL,
         max_clients: 2,
         transport: dream_net::TransportConfig::default(),

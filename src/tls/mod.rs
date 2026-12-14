@@ -49,7 +49,8 @@ pub use stream::{
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
 
-use rustls::crypto::CryptoProvider;
+use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
+use rustls::crypto::{CryptoProvider, SupportedKxGroup};
 
 use crate::bind::Call;
 use crate::error::Result;
@@ -69,15 +70,24 @@ pub const MODULE: &str = "@dream/tls";
 /// allowed inside one. On their own X25519 and P-256 are left out since the December 2026
 /// advisories on classical cryptanalysis, and a peer with none of the three cannot connect.
 pub(crate) fn provider() -> Arc<CryptoProvider> {
-    use rustls::crypto::aws_lc_rs::{default_provider, kx_group};
-
     static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
-    Arc::clone(PROVIDER.get_or_init(|| {
-        Arc::new(CryptoProvider {
-            kx_groups: vec![kx_group::X25519MLKEM768, kx_group::SECP384R1MLKEM1024, kx_group::SECP384R1],
-            ..default_provider()
-        })
-    }))
+    Arc::clone(PROVIDER.get_or_init(|| with_groups([&HYBRIDS[..], &[kx_group::SECP384R1]].concat())))
+}
+
+/// The post-quantum groups, most preferred first.
+const HYBRIDS: [&dyn SupportedKxGroup; 2] = [kx_group::X25519MLKEM768, kx_group::SECP384R1MLKEM1024];
+
+fn with_groups(kx_groups: Vec<&'static dyn SupportedKxGroup>) -> Arc<CryptoProvider> {
+    Arc::new(CryptoProvider { kx_groups, ..default_provider() })
+}
+
+/// [`provider`], or with `hybrid` one that offers and accepts [`HYBRIDS`] alone.
+pub(crate) fn provider_for(hybrid: bool) -> Arc<CryptoProvider> {
+    static HYBRID: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
+    if !hybrid {
+        return provider();
+    }
+    Arc::clone(HYBRID.get_or_init(|| with_groups(HYBRIDS.to_vec())))
 }
 
 /// The kinds a TLS call reports beyond the socket's own.
@@ -126,11 +136,11 @@ impl Extension for TlsExtension {
         d.type_alias("dream_tls_State", "\"handshaking\" | \"open\" | \"failed\" | \"closed\"");
         d.type_alias(
             "dream_tls_ClientConfigOptions",
-            "{ roots: (string | buffer | { string | buffer })?, platform: boolean?, alpn: { string }?, versions: { string }? }",
+            "{ roots: (string | buffer | { string | buffer })?, platform: boolean?, alpn: { string }?, versions: { string }?, requireHybrid: boolean? }",
         );
         d.type_alias(
             "dream_tls_ServerConfigOptions",
-            "{ certChain: string | buffer | { string | buffer }, privateKey: string | buffer, alpn: { string }?, versions: { string }? }",
+            "{ certChain: string | buffer | { string | buffer }, privateKey: string | buffer, alpn: { string }?, versions: { string }?, requireHybrid: boolean? }",
         );
         d.type_alias(
             "dream_tls_ClientOptions",

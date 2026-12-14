@@ -37,7 +37,7 @@ Nothing here is a catalogue: tags, atoms, type names and debug-name roots are ho
 
 ```toml
 [dependencies]
-l3i = { version = "3", features = ["jit"] }   # jit, analysis, soft-render, bytes(-codecs, -crypto, -digests, -text, -regex), data, intern, intl, syntax, fs, process, tcp, dns, tls are optional
+l3i = { version = "3", features = ["jit"] }   # jit, analysis, soft-render, bytes(-codecs, -crypto, -digests, -text, -regex), crypto, data, intern, intl, syntax, fs, process, tcp, dns, tls are optional
 ```
 
 l3i builds only with **clang, lld and cross-language thin LTO**, and Cargo does not inherit a

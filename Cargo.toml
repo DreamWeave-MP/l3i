@@ -64,7 +64,7 @@ include = [
 # The game transport is runtime infrastructure, not a feature: l3i owns the Luau bridge to
 # dream-net. (Raw TCP is the optional `tcp` feature below.)
 # Pinned exactly: the transport's wire behaviour is part of what a runtime promises.
-dream-net = "=2.1.0"
+dream-net = "=3.0.0"
 # The CPU rasterizer is a domain extension, behind the `soft-render` feature.
 dream-soft-render = { version = "=2.0.0", optional = true }
 
@@ -142,6 +142,7 @@ libc = "0.2"
 
 # Project Wycheproof's vectors, for `@dream/crypto`.
 wycheproof = { version = "0.7", default-features = false, features = ["aead", "ecdsa", "eddsa", "hkdf", "mldsa_sign", "mldsa_verify", "rsa_sig"] }
+
 # The comparison benches' competitors, on only under `--cfg l3i_compare` (`scripts/compute_compare.sh`).
 # Not a feature: `--all-features` builds would compile CubeCL's graphics stack and download its LLVM,
 # and this crate builds offline.
