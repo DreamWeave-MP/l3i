@@ -45,6 +45,9 @@ comprehensions, slices and record patterns compile to the loops you would have w
 - **The network is not optional.** Every plan carries the `dream.udp` bridge; the policy's
   capabilities decide what a script may do with it. Nothing calls into Luau from inside the
   transport.
+- **Cryptography with keys as handles.** With `crypto`, scripts encrypt, sign, hash
+  passwords and agree on keys, and a key's bytes leave only through one plainly named call. Key agreement pairs
+  a post-quantum algorithm with a classical one, and `tls` prefers the same kind of pairing.
 - **Sandboxes the engine can account for.** A sandbox prelude, per-script instances cloned from
   compiled templates, a watchdog on time and heap, memory categories, call scopes with self-time
   accounting, and a sampling profiler.
