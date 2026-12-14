@@ -482,7 +482,7 @@ fn generated_holders_never_capture_or_shadow_source_names() {
 #[test]
 fn incomplete_patterns_are_rejected_before_anything_runs() {
     let runtime = Runtime::new().unwrap();
-    runtime.exec("effects = 0 function effect() effects += 1 end").unwrap();
+    runtime.initialize("effects = { count = 0 } function effect() effects.count += 1 end").unwrap();
     for prefix in [
         "local {",
         "local {x",
@@ -509,7 +509,7 @@ fn incomplete_patterns_are_rejected_before_anything_runs() {
         let error = runtime.exec(&source).expect_err(&source).to_string();
         assert!(error.contains(":2:"), "{prefix}: the error is on the pattern's line: {error}");
     }
-    runtime.exec("assert(effects == 0, 'a rejected chunk ran ' .. effects .. ' effects')").unwrap();
+    runtime.exec("assert(effects.count == 0, 'a rejected chunk ran ' .. effects.count .. ' effects')").unwrap();
 }
 
 #[test]
@@ -567,7 +567,7 @@ impl RuntimeHooks for InstructionCounter {
 fn executed_instructions(body: &str, items: u32) -> u64 {
     let runtime = Runtime::new().unwrap();
     runtime
-        .exec(&format!(
+        .initialize(&format!(
             "values = table.create({items}) for i = 1, {items} do values[i] = {{ x = i, y = i * 2, z = i * 3, pos = {{ x = i }} }} end"
         ))
         .unwrap();
@@ -724,7 +724,7 @@ fn the_exit_program_runs() {
             position: Position,
         }
 
-        function projectedIds(entities: {Entity})
+        local function projectedIds(entities: {Entity})
             return [
                 for {id, active, position: {z}} in entities
                 if active and z > 0
@@ -831,4 +831,48 @@ fn data_plane_availability_never_changes_a_pattern_pipeline() {
     assert_eq!(run(true), plain);
     let lowered = lowering_snapshot("return sum[for {x} in buf[1:n] => x]", LoweringMode::Compile).unwrap();
     assert!(!lowered.contains("_data"), "a record slot must not reach the data plane:\n{lowered}");
+}
+
+/// Each comprehension clause finds its own `for {` among the patterns once: many independent
+/// pattern comprehensions, nested ones, and statement loops beside them compile in linear time.
+#[test]
+fn many_loop_patterns_compile_in_linear_time() {
+    // Each in a block of its own: thousands of locals shadowing each other in one scope, each
+    // followed by a loop, compile in quadratic time in Luau's own compiler (plain Luau does too),
+    // which would be measured instead of the frontend.
+    for (name, line) in [
+        ("pattern comprehensions", "do local a = [for {x} in t => x] end\n"),
+        ("nested pattern comprehensions", "do local a = [for {x} in t => [for {y} in x => y]] end\n"),
+        (
+            "pattern comprehensions beside statement loops",
+            "do local a = [for {x} in t => x] end\nfor {y} in t do end\n",
+        ),
+    ] {
+        crate::dialect::compiles_in_linear_time(name, &line.repeat(500), &line.repeat(4_000));
+    }
+}
+
+/// A `;` inside many open braces of a clause: whether one is open is a count, not a search.
+#[test]
+fn semicolons_deep_in_a_clause_compile_in_linear_time() {
+    // The brace is the last bracket opened, so a search from the first one passes every other.
+    let source = |n: usize| format!("local a = [for v in t => {}{{{}]\n", "(".repeat(n), "1;".repeat(n));
+    crate::dialect::compiles_in_linear_time("semicolons in braces", &source(1_000), &source(8_000));
+}
+
+/// Record patterns nested to just under the limit are read and bound without recursion, in a
+/// declaration, a parameter and a comprehension clause.
+#[test]
+fn patterns_nested_to_the_limit_bind_through_every_level() {
+    let depth = 127;
+    let pattern = format!("{}x{}", "{n: ".repeat(depth), "}".repeat(depth));
+    let value = format!("{}7{}", "{n = ".repeat(depth), "}".repeat(depth));
+    let runtime = Runtime::new().unwrap();
+    for (form, source) in [
+        ("declaration", format!("local {pattern} = {value} return x")),
+        ("parameter", format!("local function f({pattern}) return x end return f({value})")),
+        ("clause", format!("return [for {pattern} in {{{value}}} => x][1]")),
+    ] {
+        assert_eq!(runtime.eval::<f64>(&source).unwrap_or_else(|error| panic!("{form}: {error}")), 7.0, "{form}");
+    }
 }

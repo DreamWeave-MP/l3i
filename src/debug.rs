@@ -201,8 +201,20 @@ pub trait DebugScope: Scope + Sized {
     }
 
     /// Pops the top value into upvalue `n` of the function at `function`; returns its name.
+    /// `None` (value still popped) when there is no such upvalue, or when the function is one an
+    /// importer's copies were checked against ([`crate::exports`]): the copies keep what was
+    /// verified, so the original's upvalues stay as they were too.
     fn set_upvalue(&self, function: ValueView<'_>, n: c_int) -> Option<String> {
-        unsafe { text(ffi::lua_setupvalue(self.state(), function.index(), n)) }
+        let state = self.state();
+        // SAFETY: the value to set is on top; the check uses two slots and leaves the stack as it
+        // was.
+        unsafe {
+            if crate::exports::is_verified(state, function.index()) {
+                ffi::lua_pop(state, 1);
+                return None;
+            }
+            text(ffi::lua_setupvalue(state, function.index(), n))
+        }
     }
 
     /// Enables or disables single stepping on this thread; each instruction then reaches
