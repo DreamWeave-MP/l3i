@@ -11,6 +11,7 @@ pub(crate) mod ffi;
 pub mod hooks;
 pub mod ir;
 pub mod packed_ir;
+pub(crate) mod typed_fields;
 pub mod vector_buffer;
 
 use std::cell::RefCell;
@@ -297,6 +298,8 @@ impl NativeCodeGen {
         let mut userdata_type_pointers: Vec<*const std::ffi::c_char> =
             userdata_types.iter().map(|name| name.as_ptr()).collect();
         userdata_type_pointers.push(std::ptr::null());
+        let mut hooks = options.hooks;
+        hooks.push(Box::new(typed_fields::TypedFields));
         let mut generator = NativeCodeGen {
             mode: options.mode,
             record_counters: options.record_counters,
@@ -305,7 +308,7 @@ impl NativeCodeGen {
             context: std::ptr::null_mut(),
             userdata_types,
             userdata_type_pointers,
-            hooks: Box::new(HookChain { hooks: options.hooks }),
+            hooks: Box::new(HookChain { hooks }),
             modules: RefCell::new(HashMap::new()),
             allocation_failures: RefCell::new(HashSet::new()),
         };

@@ -170,6 +170,8 @@ mod tls;
 mod type_surface;
 #[cfg(all(feature = "analysis", feature = "soft-render"))]
 mod typed_definitions;
+#[cfg(feature = "jit")]
+mod typed_fields;
 mod udp;
 mod untagged;
 mod vector_writer;

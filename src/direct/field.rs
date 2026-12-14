@@ -6,7 +6,9 @@
 //! that needs no allocation for it (a boxed one would have to allocate inside the getter, so on
 //! those targets the variant does not exist and a getter that wants it fails to build).
 
+use std::cell::Cell;
 use std::ffi::{CString, c_int, c_void};
+use std::marker::PhantomData;
 
 use crate::convert::Vector3;
 use crate::error::{Error, Result};
@@ -29,7 +31,178 @@ pub enum FieldValue {
 /// A direct field getter for `T`: a unit type, so the getter is a plain function pointer with
 /// no context.
 pub trait DirectField<T: Userdata>: 'static {
+    /// How native code can read the field, set only by a [`TypedField`].
+    #[doc(hidden)]
+    const READ: Option<FieldRead<T>> = None;
+
     fn get(value: &T) -> FieldValue;
+}
+
+/// A field whose values all have one type, so natively compiled code (`jit`) reads it without going
+/// through Luau's handler table. A [`DirectField`] too, and registered like one:
+///
+/// ```
+/// # use std::cell::Cell;
+/// # use l3i::userdata::Userdata;
+/// use l3i::direct::field::{FieldRead, TypedField};
+///
+/// struct Vec3 {
+///     x: Cell<f32>,
+///     y: f32,
+/// }
+/// # unsafe impl Userdata for Vec3 {
+/// #     const NAME: &'static str = "dreamweave.Vec3";
+/// # }
+///
+/// struct X;
+/// impl TypedField<Vec3> for X {
+///     const READ: FieldRead<Vec3> = FieldRead::Member(l3i::member!(Vec3, x));
+/// }
+///
+/// struct Double;
+/// impl TypedField<Vec3> for Double {
+///     const READ: FieldRead<Vec3> = FieldRead::Number(|v| f64::from(v.y) * 2.0);
+/// }
+/// ```
+pub trait TypedField<T: Userdata>: 'static {
+    const READ: FieldRead<T>;
+}
+
+/// How a [`TypedField`] is read. Native code may read a field once for several accesses that have no
+/// call between them, so a function here must have no side effects.
+pub enum FieldRead<T> {
+    /// A member of `T`, which native code loads with no call: [`member!`](crate::member) names it.
+    Member(Member<T>),
+    /// Computes a number.
+    Number(fn(&T) -> f64),
+    /// Computes a boolean.
+    Boolean(fn(&T) -> bool),
+    /// Computes a vector.
+    Vector(fn(&T) -> Vector3),
+}
+
+impl<T> Clone for FieldRead<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for FieldRead<T> {}
+
+impl<T: Userdata, F: TypedField<T>> DirectField<T> for F {
+    const READ: Option<FieldRead<T>> = Some(<F as TypedField<T>>::READ);
+
+    fn get(value: &T) -> FieldValue {
+        match <F as TypedField<T>>::READ {
+            FieldRead::Member(member) => member.read(value),
+            FieldRead::Number(read) => FieldValue::Number(read(value)),
+            FieldRead::Boolean(read) => FieldValue::Boolean(read(value)),
+            FieldRead::Vector(read) => FieldValue::Vector(read(value)),
+        }
+    }
+}
+
+/// A member of `T` and its type, made by [`member!`](crate::member).
+pub struct Member<T> {
+    pub(crate) offset: usize,
+    pub(crate) kind: MemberKind,
+    of: PhantomData<fn(&T)>,
+}
+
+impl<T> Clone for Member<T> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<T> Copy for Member<T> {}
+
+impl<T> Member<T> {
+    /// # Safety
+    /// `T` has an `M` at `offset`. [`member!`](crate::member) checks that.
+    #[doc(hidden)]
+    pub const unsafe fn new<M: MemberType>(offset: usize, _: fn(&T) -> &M) -> Self {
+        Member { offset, kind: M::KIND, of: PhantomData }
+    }
+
+    fn read(self, value: &T) -> FieldValue {
+        // SAFETY: `new`'s contract: an initialized member of this kind is at `offset`.
+        unsafe {
+            let at = std::ptr::from_ref(value).byte_add(self.offset);
+            FieldValue::Number(match self.kind {
+                MemberKind::F64 => at.cast::<f64>().read(),
+                MemberKind::F32 => f64::from(at.cast::<f32>().read()),
+                MemberKind::I32 => f64::from(at.cast::<i32>().read()),
+                MemberKind::U32 => f64::from(at.cast::<u32>().read()),
+                MemberKind::I16 => f64::from(at.cast::<i16>().read()),
+                MemberKind::U16 => f64::from(at.cast::<u16>().read()),
+                MemberKind::I8 => f64::from(at.cast::<i8>().read()),
+                MemberKind::U8 => f64::from(at.cast::<u8>().read()),
+                MemberKind::Bool => return FieldValue::Boolean(at.cast::<bool>().read()),
+                MemberKind::Vector => return FieldValue::Vector(at.cast::<Vector3>().read()),
+            })
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[doc(hidden)]
+pub enum MemberKind {
+    F64,
+    F32,
+    I32,
+    U32,
+    I16,
+    U16,
+    I8,
+    U8,
+    Bool,
+    Vector,
+}
+
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// The types a [`Member`] can have: every number that converts to `f64` exactly, `bool`,
+/// [`Vector3`], and a [`Cell`] of one of them.
+pub trait MemberType: sealed::Sealed {
+    #[doc(hidden)]
+    const KIND: MemberKind;
+}
+
+macro_rules! member_types {
+    ($($type:ty => $kind:ident),* $(,)?) => {
+        $(
+            impl sealed::Sealed for $type {}
+            impl MemberType for $type {
+                const KIND: MemberKind = MemberKind::$kind;
+            }
+        )*
+    };
+}
+
+member_types! {
+    f64 => F64, f32 => F32, i32 => I32, u32 => U32, i16 => I16, u16 => U16, i8 => I8, u8 => U8,
+    bool => Bool, Vector3 => Vector,
+}
+
+impl<M: MemberType> sealed::Sealed for Cell<M> {}
+impl<M: MemberType> MemberType for Cell<M> {
+    const KIND: MemberKind = M::KIND;
+}
+
+/// The member `$field` of `$type`, for [`FieldRead::Member`](crate::direct::field::FieldRead).
+#[macro_export]
+macro_rules! member {
+    ($type:ty, $field:ident) => {
+        // SAFETY: the offset and the type are both those of `$field`.
+        unsafe {
+            $crate::direct::field::Member::<$type>::new(::core::mem::offset_of!($type, $field), |value: &$type| {
+                &value.$field
+            })
+        }
+    };
 }
 
 /// The Luau callback for `(T, H)`.
@@ -79,6 +252,10 @@ pub fn register<T: Userdata, H: DirectField<T>>(runtime: &Runtime, field: &str) 
             }
             ffi::lua_pop(state, 1);
             ffi::lua_registeruserdatadirectfieldget(state, c_int::from(tag), name.as_ptr(), field_thunk::<T, H>);
+        }
+        #[cfg(feature = "jit")]
+        if let Some(read) = crate::native_code::typed_fields::NativeRead::of::<T, H>() {
+            runtime.shared().add_native_field::<T>(field, read);
         }
         Ok(())
     })

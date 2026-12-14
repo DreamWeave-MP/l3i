@@ -155,6 +155,9 @@ pub(crate) struct Shared {
     /// type list (`TAGGED_USERDATA_BASE + index`), for native lowering hooks.
     #[cfg(feature = "jit")]
     userdata_types: RefCell<HashMap<TypeId, u8, BuildHasherDefault<TypeIdHasher>>>,
+    /// The typed direct fields registered here, which native code reads itself.
+    #[cfg(feature = "jit")]
+    native_fields: RefCell<Vec<(TypeId, Box<str>, crate::native_code::typed_fields::NativeRead)>>,
     /// The memory category initialization work (sandboxes, templates) is charged to.
     initialization_category: MemoryCategory,
     /// The registry reference of the protected-call thunk (`raw::protect`), made once at build.
@@ -262,6 +265,8 @@ impl Shared {
             slot_table: std::cell::OnceCell::new(),
             #[cfg(feature = "jit")]
             userdata_types: RefCell::new(HashMap::default()),
+            #[cfg(feature = "jit")]
+            native_fields: RefCell::new(Vec::new()),
         }
     }
 
@@ -385,6 +390,29 @@ impl Shared {
     #[cfg(feature = "jit")]
     pub(crate) fn set_userdata_type(&self, id: TypeId, bytecode_type: u8) {
         self.userdata_types.borrow_mut().insert(id, bytecode_type);
+    }
+
+    #[cfg(feature = "jit")]
+    pub(crate) fn add_native_field<T: crate::userdata::Userdata>(
+        &self,
+        name: &str,
+        read: crate::native_code::typed_fields::NativeRead,
+    ) {
+        self.native_fields.borrow_mut().push((TypeId::of::<T>(), name.into(), read));
+    }
+
+    /// The typed field `name` of the type the compiler calls `userdata_type`, and that type's tag.
+    #[cfg(feature = "jit")]
+    pub(crate) fn native_field(
+        &self,
+        userdata_type: u8,
+        name: &str,
+    ) -> Option<(RuntimeTag, crate::native_code::typed_fields::NativeRead)> {
+        let fields = self.native_fields.borrow();
+        let (owner, _, read) = fields
+            .iter()
+            .find(|(owner, field, _)| &**field == name && self.userdata_type_of(*owner) == Some(userdata_type))?;
+        Some((self.tag_of_type(*owner)?, *read))
     }
 
     pub(crate) fn require_modules(&self) -> &RefCell<Vec<String>> {

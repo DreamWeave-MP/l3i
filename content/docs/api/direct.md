@@ -215,6 +215,17 @@ the canonical property. `Clone`, `Copy`, `Debug`, `PartialEq`.
 A direct field getter for `T`: a unit type, so the getter is a plain function pointer with no
 context.
 
+{{ api_signature(value="trait TypedField<T: Userdata>: 'static { const READ: FieldRead<T>; }") }}
+
+A field whose values all have one type, which natively compiled code reads itself. Every `TypedField`
+is a `DirectField`.
+
+{{ api_signature(value="enum FieldRead<T> { Member(Member<T>), Number(fn(&T) -> f64), Boolean(fn(&T) -> bool), Vector(fn(&T) -> Vector3) }") }}
+
+How it is read. `l3i::member!(T, name)` makes a `Member`, of a type that implements the sealed
+`MemberType`: `f64`, `f32`, `i32`, `u32`, `i16`, `u16`, `i8`, `u8`, `bool`, `Vector3`, or a `Cell` of
+one. The functions must have no side effects.
+
 {{ api_signature(value="fn register<T: Userdata, H: DirectField<T>>(runtime: &Runtime, field: &str) -> Result<()>") }}
 
 Registers `H` as the direct getter for `field` on `T`, which must be a registered tagged type
