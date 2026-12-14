@@ -370,8 +370,9 @@ int db_ir_in_terminated_block(db_ir_builder* build)
 }
 
 // The generic path of the NAMECALL at `pcpos` and the CALL after it, emitted into the current
-// block exactly as Luau translates the pair when no hook lowers it (translateInstNamecall's
-// FALLBACK_NAMECALL, then IrBuilder's LOP_CALL case). A userdata namecall hook that lowers a
+// block exactly as Luau translates the pair when no hook lowers it: one INVOKE_NAMECALL for a
+// NAMECALLUDATA, as under LuauCodegenUserdataDirect, and otherwise translateInstNamecall's
+// FALLBACK_NAMECALL, then IrBuilder's LOP_CALL case. A userdata namecall hook that lowers a
 // fast path emits this on its slow path and rejoins: the hook returning true skips both
 // instructions, so the call has to be in the hook's IR or it never happens.
 void db_ir_namecall_call(db_ir_builder* build, uint32_t pcpos)
@@ -381,8 +382,15 @@ void db_ir_namecall_call(db_ir_builder* build, uint32_t pcpos)
     LuauOpcode namecall = LuauOpcode(LUAU_INSN_OP(*pc));
     int ra = LUAU_INSN_A(*pc);
     int rb = LUAU_INSN_B(*pc);
-    uint32_t aux = namecall == LOP_NAMECALLUDATA ? LUAU_INSN_AUX_KV16(pc[1]) : pc[1];
-    b.inst(CG::IrCmd::FALLBACK_NAMECALL, b.constUint(pcpos), b.vmReg(ra), b.vmReg(rb), b.vmConst(aux));
+    if (namecall == LOP_NAMECALLUDATA)
+    {
+        const Instruction* call = pc + Luau::getOpLength(namecall);
+        b.inst(CG::IrCmd::INTERRUPT, b.constUint(pcpos));
+        b.inst(CG::IrCmd::INVOKE_NAMECALL, b.constUint(pcpos), b.vmReg(ra), b.vmReg(rb), b.constInt(LUAU_INSN_B(*call) - 1),
+            b.constInt(LUAU_INSN_C(*call) - 1));
+        return;
+    }
+    b.inst(CG::IrCmd::FALLBACK_NAMECALL, b.constUint(pcpos), b.vmReg(ra), b.vmReg(rb), b.vmConst(pc[1]));
 
     uint32_t callpos = pcpos + Luau::getOpLength(namecall);
     const Instruction* call = b.function.proto->code + callpos;

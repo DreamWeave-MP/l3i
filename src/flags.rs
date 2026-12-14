@@ -105,7 +105,7 @@ pub const LUAU_FLAGS: &[&str] = &[
 /// `LuauCodegenLimitVersionsExtra`; 0.747 graduated `LuauCodegenPropagateFallbackTags` and removed
 /// the integer type with its three flags here (`LuauCodegenInteger3`, `LuauCodegenIntegerCompare`,
 /// `LuauCodegenBufferInteger`). 0.747's runtime recompilation (`LuauCodegenRuntimeFeedback`),
-/// native direct userdata access (`LuauCodegenUserdataDirect`), the frozen-metatable cache
+/// the frozen-metatable cache
 /// (`LuauCodegenMetatableCache`), multi-lane dot products (`LuauCodegenMultiLaneDot`) and split-store
 /// forwarding (`LuauCodegenForwardSplitStore`) are features, not fixes, and stay off until each is
 /// measured on its own. 0.748 graduated `LuauCodegenA64ForgLoopArray`,
@@ -133,6 +133,10 @@ pub const LUAU_CODEGEN_FLAGS: &[&str] = &[
     // registers the call never wrote a type.
     "LuauCodegenExitSyncExpectedTag",
     "LuauCodegenFastcallAnalysisLimit",
+    // Native code reaches a tagged userdata's direct handlers as the interpreter does, through the
+    // slot cached at the access, and looks a method up and calls it in one step. Measured here: a
+    // method call takes 9 to 13% fewer instructions and a getter 26% fewer.
+    "LuauCodegenUserdataDirect",
 ];
 
 /// The flags defined in Luau's Analysis component, which only the `analysis` feature compiles.

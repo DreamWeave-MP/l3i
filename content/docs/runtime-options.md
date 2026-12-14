@@ -222,6 +222,9 @@ everything". Every flag on it is there for a stated reason, in the source next t
   binder exposes; both are inert until a host installs the callback.
 - `LuauPromoteProto`, so functions the inliner rebuilt run as rebuilt. Every script call checks for
   one even with the inliner off: 3 more instructions, 0.8 to 0.9% on the filter benchmarks.
+- Under `jit`, `LuauCodegenUserdataDirect`, so native code reaches a userdata's direct handlers
+  through the slot the interpreter caches: a method call takes 9 to 13% fewer instructions and a
+  getter 26% fewer.
 - `LuauDeclarationFixCrashOnBadUnicode`, a parser crash fix, and, under `analysis`,
   `LuauBanGlobalsInTypeFunctions`, which keeps a type function's globals apart from its module's.
 - `LuauExportValueSyntax`, so `export local`, `export const` and `export function` parse: the module
