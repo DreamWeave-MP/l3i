@@ -87,6 +87,8 @@ pub const LUAU_FLAGS: &[&str] = &[
     // Luau 0.750: `@noinline` on a function keeps the compiler and the inliner from copying it into
     // its callers.
     "LuauNoInline",
+    // Luau 0.750: `(A | B)` in `G<(A | B)?>` has a span that includes its parentheses.
+    "LuauTypeGroupInTypeArgumentsLocation",
 ];
 
 /// The rest of the policy, defined in Luau's CodeGen component. CodeGen is compiled only

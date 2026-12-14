@@ -107,3 +107,15 @@ fn the_parser_names_the_noinline_attribute() {
     let source = r#"return luau.parse("@noinline local function f() end").root.body[1].func.attributes[1].type"#;
     assert_eq!(parser().eval::<String>(source).unwrap(), "noinline");
 }
+
+/// `LuauTypeGroupInTypeArgumentsLocation`: the group's span stopped at what is inside it.
+#[cfg(feature = "syntax")]
+#[test]
+fn a_group_in_type_arguments_includes_its_parentheses() {
+    let source = r#"
+        local tree = luau.parse("type T = G<(A | B)?>")
+        local group = tree.root.body[1].type.parameters[1].types[1]
+        return `{group.kind} {group.column} {group.endColumn}`
+    "#;
+    assert_eq!(parser().eval::<String>(source).unwrap(), "TypeGroup 12 18");
+}
