@@ -163,6 +163,9 @@ pub const LUAU_ANALYSIS_FLAGS: &[&str] = &[
     // `(assert)(x)` narrows `x` and `(error)(..)` ends its block, as they do without the
     // parentheses.
     "LuauDoesCallErrorUnwrapsGroups",
+    // A global used in its own first assignment, as `x = setmetatable(x, f())`, is checked, where it
+    // failed one of Luau's assertions.
+    "LuauFillInUninitializedGlobals",
 ];
 
 static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();

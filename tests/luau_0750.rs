@@ -164,3 +164,34 @@ fn native_code_discards_a_long_chain_of_values_on_a_small_stack() {
     let small = std::thread::Builder::new().stack_size(512 * 1024).spawn(compile).unwrap();
     assert_eq!(small.join().unwrap(), 0.0);
 }
+
+#[cfg(feature = "analysis")]
+mod checker {
+    use l3i::analysis::{Analysis, AnalysisOptions, Mode, ModuleConfig, SourceCode, SourceProvider};
+
+    struct Script(&'static str);
+
+    impl SourceProvider for Script {
+        fn read_source(&self, _: &str) -> Option<SourceCode> {
+            Some(SourceCode { text: self.0.to_owned(), is_script: true })
+        }
+        fn module_config(&self, _: &str) -> ModuleConfig {
+            ModuleConfig { mode: Mode::Strict, ..ModuleConfig::default() }
+        }
+    }
+
+    /// What strict mode reports, each with its 0-based line.
+    fn errors(source: &'static str) -> Vec<(u32, String)> {
+        let analysis = Analysis::new(Script(source), AnalysisOptions::default()).unwrap();
+        let report = analysis.check("script", false);
+        report.diagnostics.iter().map(|d| (d.span.begin_line, d.text.clone())).collect()
+    }
+
+    /// `LuauFillInUninitializedGlobals`: a global used in its own first assignment failed one of
+    /// Luau's assertions.
+    #[test]
+    fn a_global_can_appear_in_its_own_first_assignment() {
+        let found = errors("x = setmetatable(x, f())\n");
+        assert!(found.iter().any(|(_, text)| text.contains("Unknown global 'x'")), "{found:?}");
+    }
+}
