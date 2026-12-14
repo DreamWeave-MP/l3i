@@ -35,7 +35,7 @@ several has the bits its expression's own program gives.
 `compileFast` (`Numeric::Fast`) may do two more things, and no others:
 
 1. **Fuse.** `a * b + c`, between elements or inside a matrix product, may round once, as
-   `fma(a, b, c)`. `a:mul(b):sub(constant(c))` may too, as `fma(a, b, -c)`. No other subtraction may.
+   `fma(a, b, c)`. `a:mul(b):sub(constant(c))` may too, as `fma(a, b, -c)`, for a constant or an operand that folds to one. No other subtraction may.
 2. **Reorder a long dot product.** An element of a matrix product whose inner dimension is at least
    64 may add its terms in another fixed order.
 
@@ -188,7 +188,8 @@ last number to the first, each operation adds a part to the adjoint of each oper
 the table. An adjoint is the first part it is given, and then `adjoint:add(part)` for each part after.
 
 In the table `y` is the operation and `g` its adjoint, repeated to the shape of `y` wherever a row
-needs whole rows. Arithmetic groups from the left unless it is written otherwise. `0` and `1` are
+needs whole rows: in `matmul`, `matmulEach` and `squaredDistances`, and where rows are moved. Anywhere
+else an adjoint of one column is used as it is, so in `layerNorm` its mean is that column. Arithmetic groups from the left unless it is written otherwise. `0` and `1` are
 constants.
 
 | Operation | Part given to each operand |
@@ -225,6 +226,7 @@ constants.
 | `a:concatRows(b)` | the rows of `g` that each had |
 | `x:sliceRows(f, c)` | `g`, with rows of `+0` above and below it |
 | `argmaxRows`, `argminRows`, and any row number | nothing |
+| `topRows` | refused: it has no gradient |
 
 An elementwise operand that was repeated to the shape of `y` is given the sum of its part over what
 was repeated, as `sumRows` adds: over the columns first, and then over the rows. What the value is not
