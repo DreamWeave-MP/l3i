@@ -371,6 +371,16 @@ impl<'a> View<'a> {
             + if cols == 1 { 0 } else { col * self.strides[1] };
         f32::from_le_bytes(self.bytes[index..index + 4].try_into().expect("validated view"))
     }
+    /// A row's elements where they lie, if it has any and they lie side by side.
+    #[inline]
+    pub(crate) fn row(&self, row: usize) -> Option<&'a [[u8; 4]]> {
+        let (rows, cols) = self.shape.dims();
+        if cols == 0 || (cols != 1 && self.strides[1] != 4) {
+            return None;
+        }
+        let start = self.offset + if rows == 1 { 0 } else { row * self.strides[0] };
+        Some(self.bytes[start..start + cols * 4].as_chunks::<4>().0)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
