@@ -473,6 +473,18 @@ fn a_host_can_lend_workers_to_what_scripts_run() {
         24,
         "three products, each packed and multiplied in four shares"
     );
+    // Programs that keep how they run on one thread still go to the workers when they are large.
+    for script in [
+        "local x = compute.slot(0, 512, 512)
+         local bytes = buffer.create(512 * 512 * 4)
+         x:add(compute.slot(1, 512, 512)):compile():runInto(buffer.create(512 * 512 * 4), bytes, bytes)",
+        "local x = compute.slot(0, 1024, 1024):matmul(compute.slot(1, 1024, 1)):compile()
+         x:runInto(buffer.create(4096), buffer.create(1024 * 1024 * 4), buffer.create(4096))",
+    ] {
+        let before = counting.0.load(std::sync::atomic::Ordering::Relaxed);
+        lent.exec(script).unwrap();
+        assert!(counting.0.load(std::sync::atomic::Ordering::Relaxed) > before, "ran on one thread: {script}");
+    }
 }
 
 /// A host's storage is its own business, even bytes it shares with a buffer: this checks them anyway.
