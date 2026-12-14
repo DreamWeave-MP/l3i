@@ -151,8 +151,14 @@ pub const LUAU_CODEGEN_FLAGS: &[&str] = &[
 /// finishes, keeps a type function's globals apart from its module's. The linker keeps the file that defines it
 /// only in a binary that uses the type checker, so a binary that doesn't has no such flag, and
 /// none of its checks to apply it to.
-pub const LUAU_ANALYSIS_FLAGS: &[&str] =
-    &["LuauExperimentalWhileLocalAnalysis", "LuauBanGlobalsInTypeFunctions", "LuauExportValueTypecheck"];
+pub const LUAU_ANALYSIS_FLAGS: &[&str] = &[
+    "LuauExperimentalWhileLocalAnalysis",
+    "LuauBanGlobalsInTypeFunctions",
+    "LuauExportValueTypecheck",
+    // Types the `if local` binding the parser flag lets through; without it the checker stops on an
+    // internal error at the first one.
+    "LuauExperimentalIfLocalAnalysis",
+];
 
 static INITIALIZED: OnceLock<std::result::Result<(), String>> = OnceLock::new();
 

@@ -213,8 +213,8 @@ everything". Every flag on it is there for a stated reason, in the source next t
   measurements as an enormous allocation rate, and the 0.746 and 0.747 fixes to `require`
   inlining, the loader's GC pause, string interning, x64 register conflicts, negative zero in
   unrolled loops, exit synchronisation and fastcall analysis.
-- `LuauExperimentalIfLocalSyntax`, so `if local x = f() then .. end` parses. The C++ binder
-  leaves it off.
+- `LuauExperimentalIfLocalSyntax`, so `if local x = f() then .. end` parses, and, under `analysis`,
+  `LuauExperimentalIfLocalAnalysis` to type it. The C++ binder leaves it off.
 - `LuauExperimentalWhileLocalSyntax`, so `while local x = f() do .. end` parses, with `while const`, and,
   under `analysis`, `LuauExperimentalWhileLocalAnalysis` (`flags::LUAU_ANALYSIS_FLAGS`) to type it. Luau
   still calls this syntax experimental, so it can change with a Luau release.

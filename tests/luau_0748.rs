@@ -179,6 +179,44 @@ mod checker {
         );
     }
 
+    /// What strict mode reports for the script `main`, each with its 0-based line. A module's name
+    /// is the last part of the path that requires it.
+    fn errors(modules: &'static [(&'static str, &'static str)]) -> Vec<(u32, String)> {
+        let analysis = Analysis::new(Modules(modules), AnalysisOptions::default()).unwrap();
+        let report = analysis.check("main", false);
+        report.diagnostics.iter().map(|d| (d.span.begin_line, d.text.clone())).collect()
+    }
+
+    struct Modules(&'static [(&'static str, &'static str)]);
+
+    impl SourceProvider for Modules {
+        fn read_source(&self, name: &str) -> Option<SourceCode> {
+            let (_, text) = self.0.iter().find(|(module, _)| *module == name)?;
+            Some(SourceCode { text: (*text).to_owned(), is_script: name == "main" })
+        }
+        fn resolve_module(&self, _: &str, required: &str) -> Option<String> {
+            Some(required.trim_start_matches("./").to_owned())
+        }
+        fn module_config(&self, _: &str) -> ModuleConfig {
+            ModuleConfig { mode: Mode::Strict, ..ModuleConfig::default() }
+        }
+        fn human_name(&self, name: &str) -> Option<String> {
+            Some(name.to_owned())
+        }
+    }
+
+    /// `LuauExperimentalIfLocalAnalysis`: the parser accepted `if local`, and the checker did not
+    /// know the name it binds.
+    #[test]
+    fn if_local_binds_the_value_without_its_nil() {
+        let found = errors(&[(
+            "main",
+            "local function find(): number? return 1 end\nif local x = find() then\n    local n: number = x\n    local s: string = x\n    print(n, s)\nend\n",
+        )]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].0 == 3 && found[0].1.contains("number") && found[0].1.contains("string"), "{found:?}");
+    }
+
     /// `LuauDeclarationFixCrashOnBadUnicode`: the parser compared names it did not have.
     #[test]
     fn bad_unicode_in_a_declaration_is_an_error() {
