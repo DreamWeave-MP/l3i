@@ -14,7 +14,7 @@ use crate::compute::{
     AdamW, Budget, Domain, Executor, Expr, Limits, Map, Numeric, Pair, Program, Reduce, Shape, Tensor, View,
     checkpoint, random,
 };
-use crate::convert::{BufferView, Exact, FromView, NewBuffer};
+use crate::convert::{BufferView, Exact, FromView, NewBuffer, new_buffer};
 use crate::error::{Error, Result};
 use crate::extension::{Extension, ExtensionDescriptor, InstallContext, TagPolicy, UserdataBuilder};
 use crate::stack::{Scope, ValueView};
@@ -277,29 +277,38 @@ fn run_buffers_into(
         program.run_into(&views, out.bytes_mut_unchecked())
     }
 }
+/// The most bytes a Luau buffer has (`MAX_BUFFER_SIZE`).
+const LARGEST_BUFFER: usize = 1 << 30;
+
 /// `compute.save(tensors)`: the checkpoint of a table of tensors by name, as a new buffer, and its hash
-/// as the hexadecimal digits a record cites.
+/// as the hexadecimal digits a record cites. The elements are written where the buffer lies and copied
+/// nowhere else, so all of this is memory Luau counts: one tensor can be under any number of names.
 fn save_tensors(call: &Call<'_>, tensors: ValueView<'_>) -> Result<StackResults> {
     let table = tensors.as_table()?;
     let mut frame = call.frame();
-    let mut held: Vec<(String, usize, usize, Vec<u8>)> = Vec::new();
+    // To hold a tensor is to copy none of it.
+    let mut held: Vec<(String, Tensor)> = Vec::new();
     table.for_each(&frame, |_, name, tensor| {
         // A key that is not a string is refused as it is: nothing here converts it where it lies.
         let name = <&str>::from_view(name).map_err(|_| Error::runtime("save takes a table of tensors by name"))?;
         let tensor = <&ScriptTensor as ParamItem>::read_slot(tensor)?;
-        let (rows, cols) = tensor.tensor.shape().dims();
-        held.push((name.to_owned(), rows, cols, tensor.tensor.readback()?));
+        held.push((name.to_owned(), tensor.tensor.clone()));
         Ok(())
     })?;
-    let entries: Vec<checkpoint::Entry<'_>> = held
-        .iter()
-        .map(|(name, rows, cols, bytes)| checkpoint::Entry { name, rows: *rows, cols: *cols, bytes })
-        .collect();
-    let bytes = checkpoint::save(&entries)?;
-    // What was written ends with its hash. Reading the checkpoint back for it would work the hash again.
-    let hash =
-        *bytes.last_chunk::<{ checkpoint::HASH_BYTES }>().ok_or_else(|| Error::runtime("a checkpoint is cut short"))?;
-    frame.push(&NewBuffer(bytes))?;
+    let mut unsaved = Vec::with_capacity(held.len());
+    for (name, tensor) in &held {
+        let (rows, cols) = tensor.shape().dims();
+        let size = tensor.shape().elements()? * 4;
+        let elements = move |out: &mut [u8]| tensor.copy_to(out);
+        unsaved.push(checkpoint::Unsaved { name, rows, cols, size, elements });
+    }
+    let size = checkpoint::measure(&mut unsaved)?;
+    if size > LARGEST_BUFFER {
+        return Err(Error::runtime("a checkpoint is larger than a buffer can be"));
+    }
+    let mut buffer = new_buffer(&frame, size)?;
+    // SAFETY: this call has just made the buffer, and nothing else has a view of it.
+    let hash = checkpoint::write(&unsaved, unsafe { buffer.bytes_mut_unchecked() });
     frame.push(checkpoint::hex(&hash).as_str())?;
     frame.release();
     Ok(StackResults)

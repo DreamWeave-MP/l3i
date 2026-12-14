@@ -605,7 +605,11 @@ impl Tensor {
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(count * 4).map_err(|_| error("readback allocation failed"))?;
         bytes.resize(count * 4, 0);
-        crate::compute::kernels::Source::bind(self.borrow(), self.shape).materialize(&mut bytes);
+        self.copy_to(&mut bytes);
         Ok(bytes)
+    }
+    /// Copies the elements, row by row, to `out`, which is as many bytes as they are.
+    pub(crate) fn copy_to(&self, out: &mut [u8]) {
+        crate::compute::kernels::Source::bind(self.borrow(), self.shape).materialize(out);
     }
 }
