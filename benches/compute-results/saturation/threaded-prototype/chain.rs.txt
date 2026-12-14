@@ -1,0 +1,54 @@
+use std::arch::x86_64::*;
+use std::hint::black_box;
+#[repr(C)] struct Op { f: F, p: *const f32, c: f32 }
+type F = unsafe extern "sysv64" fn(*const Op, usize, *mut f32, __m256, __m256, __m256, __m256);
+#[inline(always)] unsafe fn relu(v: __m256) -> __m256 { _mm256_and_ps(_mm256_cmp_ps::<_CMP_NLE_UQ>(v, _mm256_setzero_ps()), v) }
+#[inline(always)] unsafe fn ld(p: *const f32, i: usize, k: usize) -> __m256 { _mm256_loadu_ps(p.add(i + 8 * k)) }
+macro_rules! op { ($n:ident, |$v:ident, $o:ident, $i:ident, $k:ident| $e:expr) => {
+#[target_feature(enable = "avx2,fma")]
+unsafe extern "sysv64" fn $n($o: *const Op, $i: usize, d: *mut f32, a: __m256, b: __m256, c: __m256, e: __m256) {
+    let g = |$k: usize, $v: __m256| $e; let r = [g(0,a), g(1,b), g(2,c), g(3,e)]; let n = $o.add(1);
+    ((*n).f)(n, $i, d, r[0], r[1], r[2], r[3]) } } }
+op!(load, |_v, o, i, k| ld((*o).p, i, k));
+op!(add, |v, o, i, k| _mm256_add_ps(v, ld((*o).p, i, k)));
+op!(mavs, |v, o, i, k| _mm256_fmadd_ps(v, _mm256_set1_ps((*o).c), ld((*o).p, i, k)));
+op!(re, |v, _o, i, k| relu(v));
+op!(mavsre, |v, o, i, k| relu(_mm256_fmadd_ps(v, _mm256_set1_ps((*o).c), ld((*o).p, i, k))));
+#[target_feature(enable = "avx2,fma")]
+unsafe extern "sysv64" fn store(_o: *const Op, i: usize, d: *mut f32, a: __m256, b: __m256, c: __m256, e: __m256) { for (k, v) in [a,b,c,e].into_iter().enumerate() { _mm256_storeu_ps(d.add(i + 8*k), v); } }
+#[target_feature(enable = "avx2,fma")]
+#[inline(never)] unsafe fn threaded(ops: &[Op], n: usize, d: *mut f32) { let z = _mm256_setzero_ps(); let mut i = 0; while i < n { (ops[0].f)(ops.as_ptr(), i, d, z, z, z, z); i += 32; } }
+// Tiles as L3i cuts them: three steps each, a multiply-add counting once.
+#[target_feature(enable = "avx2,fma")]
+#[inline(never)] unsafe fn ta(x: *const f32, y: *const f32, o: *const f32, c: f32, d: *mut f32, n: usize) { let c = _mm256_set1_ps(c); let mut i = 0; while i < n { for k in 0..4 { _mm256_storeu_ps(d.add(i+8*k), relu(_mm256_fmadd_ps(_mm256_add_ps(ld(x,i,k), ld(y,i,k)), c, ld(o,i,k)))); } i += 32; } }
+#[target_feature(enable = "avx2,fma")]
+#[inline(never)] unsafe fn tb(s: *const f32, o1: *const f32, o2: *const f32, c: f32, d: *mut f32, n: usize) { let c = _mm256_set1_ps(c); let mut i = 0; while i < n { for k in 0..4 { _mm256_storeu_ps(d.add(i+8*k), _mm256_fmadd_ps(relu(_mm256_fmadd_ps(ld(s,i,k), c, ld(o1,i,k))), c, ld(o2,i,k))); } i += 32; } }
+#[target_feature(enable = "avx2,fma")]
+#[inline(never)] unsafe fn tc(s: *const f32, o1: *const f32, c: f32, d: *mut f32, n: usize) { let c = _mm256_set1_ps(c); let mut i = 0; while i < n { for k in 0..4 { _mm256_storeu_ps(d.add(i+8*k), relu(_mm256_fmadd_ps(relu(ld(s,i,k)), c, ld(o1,i,k)))); } i += 32; } }
+#[target_feature(enable = "avx2,fma")]
+#[inline(never)] unsafe fn fused(x: *const f32, y: *const f32, c: f32, d: *mut f32, n: usize) { let c = _mm256_set1_ps(c); let mut i = 0; while i < n { for k in 0..4 { let (a, b) = (ld(x,i,k), ld(y,i,k)); let mut v = _mm256_add_ps(a, b); for s in 0..5 { v = relu(_mm256_fmadd_ps(v, c, if s % 2 == 0 { a } else { b })); } _mm256_storeu_ps(d.add(i+8*k), v); } i += 32; } }
+#[repr(align(64))] #[derive(Clone, Copy)] struct L([f32; 16]);
+fn main() { unsafe {
+    let (mut hh, mut rr) = (vec![L([0.0;16]); 64], vec![L([0.0;16]); 64]);
+    for n in [1024usize, 4096, 16384, 65536, 1 << 20] {
+        let mk = |q: f32| (0..n/16).map(|i| L([(i as f32 * q).sin(); 16])).collect::<Vec<_>>();
+        let (x, y) = (mk(0.7), mk(1.3)); let mut outs = vec![vec![L([0.0;16]); n/16]; 4];
+        let (xp, yp): (*const f32, *const f32) = (x.as_ptr().cast(), y.as_ptr().cast());
+        let o = |f: F, p, c| Op { f, p, c };
+        let mut one = vec![o(load, xp, 0.), o(add, yp, 0.)]; let mut two = vec![o(load, xp, 0.), o(add, yp, 0.)];
+        for s in 0..5 { let q = if s % 2 == 0 { xp } else { yp }; one.push(o(mavs, q, 0.3)); one.push(o(re, q, 0.)); two.push(o(mavsre, q, 0.3)); }
+        one.push(o(store, xp, 0.)); two.push(o(store, xp, 0.)); let (one, two) = (black_box(one), black_box(two));
+        let (h, r): (*mut f32, *mut f32) = (hh.as_mut_ptr().cast(), rr.as_mut_ptr().cast());
+        let mut best = [u64::MAX; 4]; let reps = ((1usize << 22) / n).max(4);
+        for _ in 0..25 { for v in 0..4 { let d: *mut f32 = outs[v].as_mut_ptr().cast();
+            let t = _rdtsc();
+            for _ in 0..reps { match v {
+                0 => { let mut i = 0; while i < n { let (a, b) = (xp.add(i), yp.add(i)); ta(a, b, a, 0.3, h, 1024); tb(h, b, a, 0.3, r, 1024); tc(r, b, 0.3, h, 1024); ({ let c = 0.3; let mut j = 0; let c = black_box(c); tb2(h, a, c, d.add(i)); let _ = &mut j; }); i += 1024; } }
+                1 => threaded(&one, n, d), 2 => threaded(&two, n, d), _ => fused(xp, yp, black_box(0.3), d, n) } black_box(d); }
+            best[v] = best[v].min((_rdtsc() - t) / reps as u64); } }
+        for v in 1..4 { for (a, b) in outs[0].iter().zip(&outs[v]) { assert!(a.0.iter().zip(&b.0).all(|(a, b)| a.to_bits() == b.to_bits()), "{v}"); } }
+        let q = |v: usize| best[v] as f64 / best[0] as f64;
+        println!("{n} pieces={} one_op={:.2} two_op={:.2} oneloop={:.2}", best[0], q(1), q(2), q(3));
+    } } }
+#[target_feature(enable = "avx2,fma")]
+#[inline(never)] unsafe fn tb2(s: *const f32, o: *const f32, c: f32, d: *mut f32) { let c = _mm256_set1_ps(c); let mut i = 0; while i < 1024 { for k in 0..4 { _mm256_storeu_ps(d.add(i+8*k), relu(_mm256_fmadd_ps(ld(s,i,k), c, ld(o,i,k)))); } i += 32; } }

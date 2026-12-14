@@ -373,7 +373,7 @@ impl<'v> TableView<'v> {
         self.value.exists() && unsafe { ffi::lua_getreadonly(self.value.state(), self.index()) != 0 }
     }
 
-    /// Freezes the table or thaws it. A table a seal froze ([`crate::seal`]) stays frozen: thawing
+    /// Freezes the table or thaws it. A table a seal froze (`crate::seal`) stays frozen: thawing
     /// one is an error.
     pub fn set_read_only(&self, read_only: bool) -> Result<()> {
         if !self.value.exists() {

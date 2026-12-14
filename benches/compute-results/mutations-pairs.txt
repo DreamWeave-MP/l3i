@@ -1,0 +1,66 @@
+# Planted bugs for many products in one stage and the squared distances (matmulEach, squaredDistances), their
+# kernels, kept stages, limits, the reference's and the binding's rules for them
+# (scripts/compute_mutate.jsl): labels containing "pairs: ". No test binary died on a bug without naming a
+# test.
+#
+# The run, at 25508fe: of 44, 42 were caught by an assertion and two survived.
+#
+# "pairs: distances are not a stage of their own" took the distances out of what is given a stage before an
+# elementwise stage reads it. Every test read them with a row reduction, which asks for its operand's stage
+# itself, or gave them as the result. The test of pairs between other stages now takes the distances'
+# roots. Planted by hand after that, the bug fails that test where the root's plan looks for the stage.
+#
+# "pairs: no bytes are cut into pieces of none" let a batch of products of no rows or no columns be cut
+# into pieces of no bytes. No program reaches it: a stage whose result has no elements reads nothing and
+# is not run. The test of many products now asks what cuts the bytes itself, for no rows and for no
+# columns. Planted by hand after that, the bug fails that test at the cut.
+#
+# Neither was run again through the script.
+#
+1 [control: comment only, must survive] control survived, as it must
+2 [pairs: a lone distance is a sum of differences] asserted: squared_distances_are_ordered_sums_of_squared_differences
+3 [pairs: a turned group's distances are sums of differences] asserted: pairs_between_other_stages_keep_a_small_programs_route squared_distances_are_ordered_sums_of_squared_differences squared_distances_keep_their_rules_for_special_values
+4 [pairs: a wide group's distances are sums of differences] asserted: squared_distances_are_ordered_sums_of_squared_differences
+5 [pairs: rows of no columns leave their distances as they were] asserted: squared_distances_are_ordered_sums_of_squared_differences
+6 [pairs: the last group's lanes run past the last row] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order pairs_between_other_stages_keep_a_small_programs_route pairs_count_their_work_and_charge_only_for_what_they_copy squared_distances_are_ordered_sums_of_squared_differences squared_distances_keep_their_rules_for_special_values
+7 [pairs: a group is turned into its first lane alone] asserted: pairs_between_other_stages_keep_a_small_programs_route squared_distances_keep_their_rules_for_special_values squared_distances_are_ordered_sums_of_squared_differences
+8 [pairs: every turned group is the first] asserted: squared_distances_are_ordered_sums_of_squared_differences
+9 [pairs: every group's distances are written over the first's] asserted: squared_distances_are_ordered_sums_of_squared_differences a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order
+10 [pairs: every row's distances are written over the first row's] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order pairs_between_other_stages_keep_a_small_programs_route squared_distances_are_ordered_sums_of_squared_differences squared_distances_keep_their_rules_for_special_values
+11 [pairs: rows too wide to turn are turned] asserted: squared_distances_are_ordered_sums_of_squared_differences
+12 [pairs: a wide row's groups are all the first] asserted: squared_distances_are_ordered_sums_of_squared_differences
+13 [pairs: a wide row's last distances are to the first row] asserted: squared_distances_are_ordered_sums_of_squared_differences
+14 [pairs: the reference's distance is a sum of differences] asserted: pairs_between_other_stages_keep_a_small_programs_route squared_distances_are_ordered_sums_of_squared_differences squared_distances_keep_their_rules_for_special_values
+15 [pairs: the reference's distance adds its columns last to first] asserted: squared_distances_are_ordered_sums_of_squared_differences
+16 [pairs: the reference pairs every left matrix with the first right one] asserted: many_products_in_one_stage_are_each_the_product_of_its_pair pairs_between_other_stages_keep_a_small_programs_route
+17 [pairs: the reference's batched product adds its terms last to first] asserted: many_products_in_one_stage_are_each_the_product_of_its_pair pairs_between_other_stages_keep_a_small_programs_route
+18 [pairs: matmulEach is not asked for a product] asserted: pairs_are_refused_where_their_shapes_do_not_pair
+19 [pairs: matmulEach takes left rows that do not divide] asserted: pairs_are_refused_where_their_shapes_do_not_pair
+20 [pairs: matmulEach takes right rows that do not divide] asserted: pairs_are_refused_where_their_shapes_do_not_pair
+21 [pairs: matmulEach pairs any inner dimensions] asserted: pairs_are_refused_where_their_shapes_do_not_pair
+22 [pairs: matmulEach makes a column for each term] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order many_products_in_one_stage_are_each_the_product_of_its_pair pairs_are_refused_where_their_shapes_do_not_pair pairs_count_their_work_and_charge_only_for_what_they_copy
+23 [pairs: matmulEach counts no terms against the work limit] asserted: pairs_are_refused_where_their_shapes_do_not_pair
+24 [pairs: squaredDistances pairs rows of different widths] asserted: pairs_are_refused_where_their_shapes_do_not_pair
+25 [pairs: squaredDistances makes a column for each of its own rows] asserted: pairs_are_refused_where_their_shapes_do_not_pair pairs_between_other_stages_keep_a_small_programs_route pairs_count_their_work_and_charge_only_for_what_they_copy squared_distances_are_ordered_sums_of_squared_differences squared_distances_keep_their_rules_for_special_values
+26 [pairs: squaredDistances counts no columns against the work limit] asserted: pairs_are_refused_where_their_shapes_do_not_pair
+27 [pairs: a distance's two sides are exchanged when it is compiled] asserted: pairs_between_other_stages_keep_a_small_programs_route pairs_count_their_work_and_charge_only_for_what_they_copy squared_distances_are_ordered_sums_of_squared_differences squared_distances_keep_their_rules_for_special_values
+28 [pairs: a batch's operands are not made first] asserted: pairs_between_other_stages_keep_a_small_programs_route
+29 [pairs: a distance's operands are not made first] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order
+30 [pairs: a batch is not a stage of its own] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order pairs_between_other_stages_keep_a_small_programs_route
+31 [pairs: distances are not a stage of their own] SURVIVED
+32 [pairs: the kept route gives each product the whole batch's rows] asserted: many_products_in_one_stage_are_each_the_product_of_its_pair pairs_between_other_stages_keep_a_small_programs_route pairs_count_their_work_and_charge_only_for_what_they_copy
+33 [pairs: the general path gives each product the whole batch's rows] asserted: many_products_in_one_stage_are_each_the_product_of_its_pair pairs_between_other_stages_keep_a_small_programs_route pairs_count_their_work_and_charge_only_for_what_they_copy
+34 [pairs: every product reads the first left matrix] asserted: many_products_in_one_stage_are_each_the_product_of_its_pair pairs_between_other_stages_keep_a_small_programs_route
+35 [pairs: every product reads the first right matrix] asserted: many_products_in_one_stage_are_each_the_product_of_its_pair pairs_between_other_stages_keep_a_small_programs_route
+36 [pairs: products of no terms are left as they were] asserted: many_products_in_one_stage_are_each_the_product_of_its_pair
+37 [pairs: a product of no terms is asked of a kernel] asserted: many_products_in_one_stage_are_each_the_product_of_its_pair
+38 [pairs: no bytes are cut into pieces of none] SURVIVED
+39 [pairs: a batch's terms are not counted as work] asserted: pairs_count_their_work_and_charge_only_for_what_they_copy
+40 [pairs: a distance's columns are not counted as work] asserted: pairs_count_their_work_and_charge_only_for_what_they_copy
+41 [pairs: the kept distances measure the rows from themselves] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order pairs_between_other_stages_keep_a_small_programs_route pairs_count_their_work_and_charge_only_for_what_they_copy squared_distances_are_ordered_sums_of_squared_differences squared_distances_keep_their_rules_for_special_values
+42 [pairs: the general distances measure the rows from themselves] asserted: a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_order pairs_count_their_work_and_charge_only_for_what_they_copy pairs_between_other_stages_keep_a_small_programs_route squared_distances_keep_their_rules_for_special_values squared_distances_are_ordered_sums_of_squared_differences
+43 [pairs: generated source goes on past a batch and a distance] asserted: pairs_are_refused_where_their_shapes_do_not_pair
+44 [pairs: matmulEach by script makes one product more] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+45 [pairs: squaredDistances by script measures the other way] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+of 45: 42 asserted, 0 rejected at compilation, 0 crashed, 2 survived, 1 control
+exit 0

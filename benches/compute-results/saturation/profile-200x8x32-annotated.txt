@@ -1,0 +1,476 @@
+ Percent |	Source code & Disassembly of w0 for cycles:u (23182 samples, percent: local period)
+---------------------------------------------------------------------------------------------------
+         : 0       0x56cf080 <l3i::compute::kernels::fused_block8::<6, 2, false, true>>:
+    0.00 :   56cf080:        pushq   %rbp
+    0.03 :   56cf081:        pushq   %r15
+    0.02 :   56cf083:        pushq   %r14
+    0.00 :   56cf085:        pushq   %r13
+    0.02 :   56cf087:        pushq   %r12
+    0.01 :   56cf089:        pushq   %rbx
+    0.00 :   56cf08a:        subq    $0xc8, %rsp
+    0.00 :   56cf091:        cmpq    $0x8, 0x18(%rdi)
+    0.00 :   56cf096:        jne     0x56cf8f7 <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x877>
+    0.01 :   56cf09c:        movq    %rdx, %r12
+    0.00 :   56cf09f:        movq    0x10(%r8), %rdx
+    0.00 :   56cf0a3:        movq    %rdx, 0x8(%rsp)
+    0.03 :   56cf0a8:        leaq    -0x9(%rdx), %rax
+    0.00 :   56cf0ac:        cmpq    $0x8, %rax
+    0.00 :   56cf0b0:        jae     0x56cf8de <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x85e>
+    0.00 :   56cf0b6:        movq    0x20(%rdi), %r14
+    0.00 :   56cf0ba:        testq   %r14, %r14
+    0.00 :   56cf0bd:        je      0x56cf910 <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x890>
+    0.01 :   56cf0c3:        movl    $0x6, %edx
+    0.00 :   56cf0c8:        movq    %r14, %rax
+    0.00 :   56cf0cb:        mulq    %rdx
+    0.02 :   56cf0ce:        jo      0x56cf929 <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x8a9>
+    0.00 :   56cf0d4:        leaq    -0x1(%rax), %r10
+    0.00 :   56cf0d8:        movq    0x10(%rdi), %rdx
+    0.00 :   56cf0dc:        movq    %r10, %rax
+    0.02 :   56cf0df:        movq    %rdx, 0x40(%rsp)
+    0.00 :   56cf0e4:        mulq    %rdx
+    0.00 :   56cf0e7:        jo      0x56cf935 <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x8b5>
+    0.00 :   56cf0ed:        addq    $0x8, %rax
+    0.01 :   56cf0f1:        movq    $-0x1, %rdx
+    0.00 :   56cf0f8:        cmovaeq %rax, %rdx
+    0.00 :   56cf0fc:        cmpq    0x8(%rdi), %rdx
+    0.01 :   56cf100:        ja      0x56cf946 <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x8c6>
+    0.01 :   56cf106:        movq    0x18(%rsi), %r15
+    0.00 :   56cf10a:        movq    0x20(%rsi), %rax
+    0.00 :   56cf10e:        movq    %rax, 0x38(%rsp)
+    0.00 :   56cf113:        movq    (%rdi), %rax
+    0.02 :   56cf116:        movq    %rax, 0x88(%rsp)
+    0.00 :   56cf11e:        cmpq    $0x1, %r15
+    0.00 :   56cf122:        je      0x56cf139 <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0xb9>
+    0.00 :   56cf124:        cmpq    $0x10, 0x8(%rsp)
+    0.01 :   56cf12a:        jne     0x56cf95f <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x8df>
+    0.00 :   56cf130:        testq   %r15, %r15
+    0.00 :   56cf133:        je      0x56cf95f <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x8df>
+    0.00 :   56cf139:        leaq    -0x1(%r15), %rbx
+    0.01 :   56cf13d:        movq    0x10(%rsi), %r9
+    0.01 :   56cf141:        movq    %rbx, %rax
+    0.01 :   56cf144:        mulq    0x38(%rsp)
+    0.03 :   56cf149:        jo      0x56cf978 <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x8f8>
+    0.00 :   56cf14f:        leaq    (,%r9,8), %rdx
+    0.02 :   56cf157:        subq    %r9, %rdx
+    0.00 :   56cf15a:        addq    $0x10, %rdx
+    0.02 :   56cf15e:        addq    %rdx, %rax
+    0.00 :   56cf161:        movq    $-0x1, %rdx
+    0.01 :   56cf168:        cmovaeq %rax, %rdx
+    0.00 :   56cf16c:        cmpq    0x8(%rsi), %rdx
+    0.00 :   56cf170:        ja      0x56cf989 <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x909>
+    0.01 :   56cf176:        movq    %rbx, %rax
+    0.00 :   56cf179:        shrq    $0x3c, %rax
+    0.03 :   56cf17d:        setne   %bpl
+    0.00 :   56cf181:        shlq    $0x4, %rbx
+    0.02 :   56cf185:        movq    0x8(%r8), %r11
+    0.00 :   56cf189:        movq    %r10, %rax
+    0.01 :   56cf18c:        mulq    %r11
+    0.02 :   56cf18f:        movq    (%r8), %rdi
+    0.00 :   56cf192:        seto    %dl
+    0.00 :   56cf195:        addq    %rbx, %rax
+    0.00 :   56cf198:        movq    $-0x1, %r10
+    0.00 :   56cf19f:        cmovbq  %r10, %rax
+    0.00 :   56cf1a3:        orb     %bpl, %dl
+    0.01 :   56cf1a6:        movq    0x8(%rsp), %rbx
+    0.00 :   56cf1ab:        addq    %rdi, %rbx
+    0.00 :   56cf1ae:        addq    %rbx, %rax
+    0.01 :   56cf1b1:        cmovbq  %r10, %rax
+    0.06 :   56cf1b5:        cmpq    %rcx, %rax
+    0.04 :   56cf1b8:        seta    %al
+    0.05 :   56cf1bb:        testb   %dl, %dl
+    0.00 :   56cf1bd:        jne     0x56cf9a2 <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x922>
+    0.00 :   56cf1c3:        testb   %al, %al
+    0.00 :   56cf1c5:        jne     0x56cf9ac <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x92c>
+    0.00 :   56cf1cb:        cmpq    %rcx, %rdi
+    0.00 :   56cf1ce:        ja      0x56cf9c5 <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x945>
+    0.00 :   56cf1d4:        movq    %r15, 0x78(%rsp)
+    0.00 :   56cf1d9:        movl    $0x10, %eax
+    0.02 :   56cf1de:        subl    0x8(%rsp), %eax
+    0.02 :   56cf1e2:        shll    $0x2, %eax
+    0.00 :   56cf1e5:        leaq    -0x42167d8(%rip), %rcx  # 0x14b8a14
+    0.00 :   56cf1ec:        vmovups (%rax,%rcx), %ymm0
+    0.09 :   56cf1f1:        vmovups %ymm0, 0xa0(%rsp)
+    0.09 :   56cf1fa:        leaq    (%r12,%rdi,4), %rdi
+    0.00 :   56cf1fe:        movzbl  0x18(%r8), %eax
+    0.00 :   56cf203:        movb    %al, 0x7(%rsp)
+    0.00 :   56cf207:        movq    (%rsi), %rax
+    0.04 :   56cf20a:        movq    %rax, 0x70(%rsp)
+    0.00 :   56cf20f:        movq    0x40(%rsp), %rcx
+    0.00 :   56cf214:        leaq    (,%rcx,8), %rax
+    0.00 :   56cf21c:        movq    %rax, 0x68(%rsp)
+    0.04 :   56cf221:        leaq    (,%rcx,4), %rax
+    0.00 :   56cf229:        leaq    (%rax,%rax,2), %rdx
+    0.00 :   56cf22d:        movq    %rdx, 0x60(%rsp)
+    0.00 :   56cf232:        shlq    $0x4, %rcx
+    0.03 :   56cf236:        movq    %rcx, 0x58(%rsp)
+    0.00 :   56cf23b:        leaq    (%rax,%rax,4), %rax
+    0.00 :   56cf23f:        movq    %rax, 0x50(%rsp)
+    0.00 :   56cf244:        leaq    (,%r11,8), %rax
+    0.01 :   56cf24c:        leaq    (%r11,%r11,2), %rcx
+    0.00 :   56cf250:        movq    %r11, %rsi
+    0.00 :   56cf253:        shlq    $0x4, %rsi
+    0.00 :   56cf257:        leaq    (%r11,%r11,4), %rdx
+    0.03 :   56cf25b:        shlq    $0x2, 0x38(%rsp)
+    0.00 :   56cf261:        leaq    0x20(,%rdx,4), %rdx
+    0.03 :   56cf269:        movq    %rdx, 0x28(%rsp)
+    0.00 :   56cf26e:        leaq    (%rax,%rax,2), %rax
+    0.00 :   56cf272:        movq    %rax, 0x48(%rsp)
+    0.00 :   56cf277:        addq    $0x20, %rsi
+    0.03 :   56cf27b:        movq    %rsi, 0x30(%rsp)
+    0.00 :   56cf280:        leaq    0x20(,%rcx,4), %rax
+    0.00 :   56cf288:        movq    %rax, 0x20(%rsp)
+    0.00 :   56cf28d:        leaq    0x20(,%r11,8), %rax
+    0.03 :   56cf295:        movq    %rax, 0x18(%rsp)
+    0.00 :   56cf29a:        leaq    0x20(,%r11,4), %rax
+    0.00 :   56cf2a2:        movq    %rax, 0x10(%rsp)
+    0.00 :   56cf2a7:        leaq    (,%r9,4), %rdx
+    0.01 :   56cf2af:        xorl    %eax, %eax
+    0.00 :   56cf2b1:        movq    %r14, 0x80(%rsp)
+    0.00 :   56cf2b9:        jmp     0x56cf2e9 <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x269>
+    0.00 :   56cf2bb:        nopl    (%rax,%rax)
+    0.12 :   56cf2c0:        movq    0x90(%rsp), %rax
+    0.47 :   56cf2c8:        incq    %rax
+    0.03 :   56cf2cb:        movq    0x98(%rsp), %rdi
+    0.31 :   56cf2d3:        addq    0x48(%rsp), %rdi
+    0.10 :   56cf2d8:        movq    0x80(%rsp), %r14
+    0.39 :   56cf2e0:        cmpq    %r14, %rax
+    0.00 :   56cf2e3:        je      0x56cf8c9 <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x849>
+    0.08 :   56cf2e9:        movq    %rax, 0x90(%rsp)
+    0.35 :   56cf2f1:        movq    0x40(%rsp), %rcx
+    0.09 :   56cf2f6:        imulq   %rcx, %rax
+    0.47 :   56cf2fa:        leaq    (%rax,%rax,2), %rax
+    0.03 :   56cf2fe:        movq    0x88(%rsp), %rsi
+    0.28 :   56cf306:        leaq    (%rsi,%rax,8), %r11
+    0.08 :   56cf30a:        movq    %r11, %r8
+    0.36 :   56cf30d:        leaq    (%r11,%rcx,4), %r15
+    0.07 :   56cf311:        movq    0x68(%rsp), %rax
+    0.24 :   56cf316:        addq    %r11, %rax
+    0.08 :   56cf319:        movq    %rdi, %rcx
+    0.44 :   56cf31c:        movq    0x60(%rsp), %rsi
+    0.03 :   56cf321:        leaq    (%r11,%rsi), %r10
+    0.26 :   56cf325:        movq    0x58(%rsp), %rsi
+    0.08 :   56cf32a:        leaq    (%r11,%rsi), %r13
+    0.39 :   56cf32e:        addq    0x50(%rsp), %r11
+    0.03 :   56cf333:        movq    %rdi, 0x98(%rsp)
+    0.22 :   56cf33b:        movq    0x78(%rsp), %r14
+    0.11 :   56cf340:        movq    0x70(%rsp), %rsi
+    0.42 :   56cf345:        jmp     0x56cf3bb <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x33b>
+    0.00 :   56cf347:        nopw    (%rax,%rax)
+    0.31 :   56cf350:        vmovups %ymm6, (%rcx)
+    0.09 :   56cf354:        vmovups %ymm5, 0x20(%rcx)
+    1.01 :   56cf359:        movq    0x10(%rsp), %rdi
+    0.36 :   56cf35e:        vmovups %ymm4, -0x20(%rcx,%rdi)
+    0.28 :   56cf364:        vmovups %ymm3, (%rcx,%rdi)
+    0.13 :   56cf369:        movq    0x18(%rsp), %rdi
+    0.83 :   56cf36e:        vmovups %ymm2, -0x20(%rcx,%rdi)
+    0.46 :   56cf374:        vmovups %ymm1, (%rcx,%rdi)
+    0.30 :   56cf379:        movq    0x20(%rsp), %rdi
+    0.11 :   56cf37e:        vmovups %ymm7, -0x20(%rcx,%rdi)
+    0.87 :   56cf384:        vmovups %ymm8, (%rcx,%rdi)
+    0.64 :   56cf389:        movq    0x30(%rsp), %rdi
+    0.31 :   56cf38e:        vmovups %ymm9, -0x20(%rcx,%rdi)
+    0.66 :   56cf394:        vmovups %ymm10, (%rcx,%rdi)
+    0.86 :   56cf399:        movq    0x28(%rsp), %rdi
+    0.52 :   56cf39e:        vmovups %ymm11, -0x20(%rcx,%rdi)
+    1.35 :   56cf3a4:        vmovups %ymm12, (%rcx,%rdi)
+    1.28 :   56cf3a9:        addq    0x38(%rsp), %rsi
+    0.05 :   56cf3ae:        addq    $0x40, %rcx
+    0.28 :   56cf3b2:        decq    %r14
+    0.00 :   56cf3b5:        je      0x56cf2c0 <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x240>
+    0.13 :   56cf3bb:        vxorps  %xmm1, %xmm1, %xmm1
+    1.05 :   56cf3bf:        vxorps  %xmm2, %xmm2, %xmm2
+    0.14 :   56cf3c3:        vxorps  %xmm3, %xmm3, %xmm3
+    0.49 :   56cf3c7:        vxorps  %xmm4, %xmm4, %xmm4
+    0.20 :   56cf3cb:        vxorps  %xmm5, %xmm5, %xmm5
+    1.01 :   56cf3cf:        vxorps  %xmm6, %xmm6, %xmm6
+    0.10 :   56cf3d3:        vxorps  %xmm7, %xmm7, %xmm7
+    0.49 :   56cf3d7:        vxorps  %xmm8, %xmm8, %xmm8
+    0.17 :   56cf3dc:        vxorps  %xmm9, %xmm9, %xmm9
+    1.01 :   56cf3e1:        vxorps  %xmm10, %xmm10, %xmm10
+    0.08 :   56cf3e6:        vxorps  %xmm11, %xmm11, %xmm11
+    0.46 :   56cf3eb:        vxorps  %xmm12, %xmm12, %xmm12
+    0.17 :   56cf3f0:        cmpb    $0x0, 0x7(%rsp)
+    0.90 :   56cf3f5:        jne     0x56cf4c8 <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x448>
+    0.00 :   56cf3fb:        cmpq    $0x10, 0x8(%rsp)
+    0.00 :   56cf401:        jne     0x56cf460 <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x3e0>
+    0.00 :   56cf403:        vmovups (%rcx), %ymm6
+    0.00 :   56cf407:        vmovups 0x20(%rcx), %ymm5
+    0.00 :   56cf40c:        movq    0x10(%rsp), %rdi
+    0.00 :   56cf411:        vmovups -0x20(%rcx,%rdi), %ymm4
+    0.00 :   56cf417:        vmovups (%rcx,%rdi), %ymm3
+    0.00 :   56cf41c:        movq    0x18(%rsp), %rdi
+    0.00 :   56cf421:        vmovups -0x20(%rcx,%rdi), %ymm2
+    0.00 :   56cf427:        vmovups (%rcx,%rdi), %ymm1
+    0.00 :   56cf42c:        movq    0x20(%rsp), %rdi
+    0.00 :   56cf431:        vmovups -0x20(%rcx,%rdi), %ymm7
+    0.00 :   56cf437:        vmovups (%rcx,%rdi), %ymm8
+    0.00 :   56cf43c:        movq    0x30(%rsp), %rdi
+    0.00 :   56cf441:        vmovups -0x20(%rcx,%rdi), %ymm9
+    0.00 :   56cf447:        vmovups (%rcx,%rdi), %ymm10
+    0.00 :   56cf44c:        movq    0x28(%rsp), %rdi
+    0.00 :   56cf451:        vmovups -0x20(%rcx,%rdi), %ymm11
+    0.00 :   56cf457:        vmovups (%rcx,%rdi), %ymm12
+    0.00 :   56cf45c:        jmp     0x56cf4c8 <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x448>
+    0.00 :   56cf45e:        nop
+    0.00 :   56cf460:        vmovups (%rcx), %ymm6
+    0.00 :   56cf464:        vmovups 0xa0(%rsp), %ymm0
+    0.00 :   56cf46d:        vmaskmovps      0x20(%rcx), %ymm0, %ymm5
+    0.00 :   56cf473:        movq    0x10(%rsp), %rdi
+    0.00 :   56cf478:        vmovups -0x20(%rcx,%rdi), %ymm4
+    0.00 :   56cf47e:        vmaskmovps      (%rcx,%rdi), %ymm0, %ymm3
+    0.00 :   56cf484:        movq    0x18(%rsp), %rdi
+    0.00 :   56cf489:        vmovups -0x20(%rcx,%rdi), %ymm2
+    0.00 :   56cf48f:        vmaskmovps      (%rcx,%rdi), %ymm0, %ymm1
+    0.00 :   56cf495:        movq    0x20(%rsp), %rdi
+    0.00 :   56cf49a:        vmovups -0x20(%rcx,%rdi), %ymm7
+    0.00 :   56cf4a0:        vmaskmovps      (%rcx,%rdi), %ymm0, %ymm8
+    0.00 :   56cf4a6:        movq    0x30(%rsp), %rdi
+    0.00 :   56cf4ab:        vmovups -0x20(%rcx,%rdi), %ymm9
+    0.00 :   56cf4b1:        vmaskmovps      (%rcx,%rdi), %ymm0, %ymm10
+    0.00 :   56cf4b7:        movq    0x28(%rsp), %rdi
+    0.00 :   56cf4bc:        vmovups -0x20(%rcx,%rdi), %ymm11
+    0.00 :   56cf4c2:        vmaskmovps      (%rcx,%rdi), %ymm0, %ymm12
+    0.12 :   56cf4c8:        leaq    (%rsi,%rdx), %rdi
+    0.48 :   56cf4cc:        addq    %rdx, %rdi
+    0.11 :   56cf4cf:        leaq    (%rdi,%rdx), %r12
+    0.92 :   56cf4d3:        leaq    (%r12,%rdx), %rbp
+    0.16 :   56cf4d7:        leaq    (%rdx,%rbp), %rbx
+    0.48 :   56cf4db:        vmovups (%rsi), %ymm13
+    0.31 :   56cf4df:        vmovups 0x20(%rsi), %ymm14
+    0.99 :   56cf4e4:        vbroadcastss    (%r8), %ymm15
+    0.22 :   56cf4e9:        vfmadd231ps     %ymm13, %ymm15, %ymm6
+    0.96 :   56cf4ee:        vfmadd231ps     %ymm15, %ymm14, %ymm5
+    0.22 :   56cf4f3:        vbroadcastss    (%r15), %ymm15
+    0.86 :   56cf4f8:        vfmadd231ps     %ymm13, %ymm15, %ymm4
+    0.41 :   56cf4fd:        vfmadd231ps     %ymm15, %ymm14, %ymm3
+    0.37 :   56cf502:        vbroadcastss    (%rax), %ymm15
+    0.21 :   56cf507:        vfmadd231ps     %ymm13, %ymm15, %ymm2
+    1.10 :   56cf50c:        vfmadd231ps     %ymm15, %ymm14, %ymm1
+    0.19 :   56cf511:        vbroadcastss    (%r10), %ymm15
+    0.34 :   56cf516:        vfmadd231ps     %ymm13, %ymm15, %ymm7
+    0.33 :   56cf51b:        vfmadd231ps     %ymm15, %ymm14, %ymm8
+    0.91 :   56cf520:        vbroadcastss    (%r13), %ymm15
+    0.24 :   56cf526:        vfmadd231ps     %ymm13, %ymm15, %ymm9
+    0.52 :   56cf52b:        vfmadd231ps     %ymm15, %ymm14, %ymm10
+    0.21 :   56cf530:        vbroadcastss    (%r11), %ymm15
+    0.83 :   56cf535:        vfmadd231ps     %ymm13, %ymm15, %ymm11
+    0.28 :   56cf53a:        vfmadd231ps     %ymm14, %ymm15, %ymm12
+    0.30 :   56cf53f:        vmovups (%rsi,%r9,4), %ymm13
+    0.19 :   56cf545:        vmovups 0x20(%rsi,%r9,4), %ymm14
+    0.91 :   56cf54c:        vbroadcastss    0x4(%r8), %ymm15
+    0.16 :   56cf552:        vfmadd231ps     %ymm13, %ymm15, %ymm6
+    0.36 :   56cf557:        vfmadd231ps     %ymm15, %ymm14, %ymm5
+    0.22 :   56cf55c:        vbroadcastss    0x4(%r15), %ymm15
+    0.88 :   56cf562:        vfmadd231ps     %ymm13, %ymm15, %ymm4
+    0.28 :   56cf567:        vfmadd231ps     %ymm15, %ymm14, %ymm3
+    0.43 :   56cf56c:        vbroadcastss    0x4(%rax), %ymm15
+    0.18 :   56cf572:        vfmadd231ps     %ymm13, %ymm15, %ymm2
+    0.96 :   56cf577:        vfmadd231ps     %ymm15, %ymm14, %ymm1
+    0.20 :   56cf57c:        vbroadcastss    0x4(%r10), %ymm15
+    0.32 :   56cf582:        vfmadd231ps     %ymm13, %ymm15, %ymm7
+    0.30 :   56cf587:        vfmadd231ps     %ymm15, %ymm14, %ymm8
+    0.79 :   56cf58c:        vbroadcastss    0x4(%r13), %ymm15
+    0.19 :   56cf592:        vfmadd231ps     %ymm13, %ymm15, %ymm9
+    0.39 :   56cf597:        vfmadd231ps     %ymm15, %ymm14, %ymm10
+    0.20 :   56cf59c:        vbroadcastss    0x4(%r11), %ymm15
+    0.90 :   56cf5a2:        vfmadd231ps     %ymm13, %ymm15, %ymm11
+    0.25 :   56cf5a7:        vfmadd231ps     %ymm14, %ymm15, %ymm12
+    0.36 :   56cf5ac:        vmovups (%rsi,%r9,8), %ymm13
+    0.25 :   56cf5b2:        vmovups 0x20(%rsi,%r9,8), %ymm14
+    0.90 :   56cf5b9:        vbroadcastss    0x8(%r8), %ymm15
+    0.26 :   56cf5bf:        vfmadd231ps     %ymm13, %ymm15, %ymm6
+    0.38 :   56cf5c4:        vfmadd231ps     %ymm15, %ymm14, %ymm5
+    0.26 :   56cf5c9:        vbroadcastss    0x8(%r15), %ymm15
+    0.87 :   56cf5cf:        vfmadd231ps     %ymm13, %ymm15, %ymm4
+    0.29 :   56cf5d4:        vfmadd231ps     %ymm15, %ymm14, %ymm3
+    0.54 :   56cf5d9:        vbroadcastss    0x8(%rax), %ymm15
+    0.21 :   56cf5df:        vfmadd231ps     %ymm13, %ymm15, %ymm2
+    0.90 :   56cf5e4:        vfmadd231ps     %ymm15, %ymm14, %ymm1
+    0.20 :   56cf5e9:        vbroadcastss    0x8(%r10), %ymm15
+    0.39 :   56cf5ef:        vfmadd231ps     %ymm13, %ymm15, %ymm7
+    0.27 :   56cf5f4:        vfmadd231ps     %ymm15, %ymm14, %ymm8
+    0.86 :   56cf5f9:        vbroadcastss    0x8(%r13), %ymm15
+    0.15 :   56cf5ff:        vfmadd231ps     %ymm13, %ymm15, %ymm9
+    0.50 :   56cf604:        vfmadd231ps     %ymm15, %ymm14, %ymm10
+    0.27 :   56cf609:        vbroadcastss    0x8(%r11), %ymm15
+    0.82 :   56cf60f:        vfmadd231ps     %ymm13, %ymm15, %ymm11
+    0.35 :   56cf614:        vfmadd231ps     %ymm14, %ymm15, %ymm12
+    0.27 :   56cf619:        vmovups (%rdi,%r9,4), %ymm13
+    0.22 :   56cf61f:        vmovups 0x20(%rdi,%r9,4), %ymm14
+    0.79 :   56cf626:        vbroadcastss    0xc(%r8), %ymm15
+    0.30 :   56cf62c:        vfmadd231ps     %ymm13, %ymm15, %ymm6
+    0.36 :   56cf631:        vfmadd231ps     %ymm15, %ymm14, %ymm5
+    0.30 :   56cf636:        vbroadcastss    0xc(%r15), %ymm15
+    0.83 :   56cf63c:        vfmadd231ps     %ymm13, %ymm15, %ymm4
+    0.30 :   56cf641:        vfmadd231ps     %ymm15, %ymm14, %ymm3
+    0.29 :   56cf646:        vbroadcastss    0xc(%rax), %ymm15
+    0.22 :   56cf64c:        vfmadd231ps     %ymm13, %ymm15, %ymm2
+    0.87 :   56cf651:        vfmadd231ps     %ymm15, %ymm14, %ymm1
+    0.34 :   56cf656:        vbroadcastss    0xc(%r10), %ymm15
+    0.28 :   56cf65c:        vfmadd231ps     %ymm13, %ymm15, %ymm7
+    0.38 :   56cf661:        vfmadd231ps     %ymm15, %ymm14, %ymm8
+    0.72 :   56cf666:        vbroadcastss    0xc(%r13), %ymm15
+    0.16 :   56cf66c:        vfmadd231ps     %ymm13, %ymm15, %ymm9
+    0.44 :   56cf671:        vfmadd231ps     %ymm15, %ymm14, %ymm10
+    0.34 :   56cf676:        vbroadcastss    0xc(%r11), %ymm15
+    0.81 :   56cf67c:        vfmadd231ps     %ymm13, %ymm15, %ymm11
+    0.38 :   56cf681:        vfmadd231ps     %ymm14, %ymm15, %ymm12
+    0.22 :   56cf686:        vmovups (%rdi,%r9,8), %ymm13
+    0.22 :   56cf68c:        vmovups 0x20(%rdi,%r9,8), %ymm14
+    0.84 :   56cf693:        vbroadcastss    0x10(%r8), %ymm15
+    0.32 :   56cf699:        vfmadd231ps     %ymm13, %ymm15, %ymm6
+    0.30 :   56cf69e:        vfmadd231ps     %ymm15, %ymm14, %ymm5
+    0.30 :   56cf6a3:        vbroadcastss    0x10(%r15), %ymm15
+    0.68 :   56cf6a9:        vfmadd231ps     %ymm13, %ymm15, %ymm4
+    0.28 :   56cf6ae:        vfmadd231ps     %ymm15, %ymm14, %ymm3
+    0.36 :   56cf6b3:        vbroadcastss    0x10(%rax), %ymm15
+    0.29 :   56cf6b9:        vfmadd231ps     %ymm13, %ymm15, %ymm2
+    0.81 :   56cf6be:        vfmadd231ps     %ymm15, %ymm14, %ymm1
+    0.32 :   56cf6c3:        vbroadcastss    0x10(%r10), %ymm15
+    0.25 :   56cf6c9:        vfmadd231ps     %ymm13, %ymm15, %ymm7
+    0.36 :   56cf6ce:        vfmadd231ps     %ymm15, %ymm14, %ymm8
+    0.81 :   56cf6d3:        vbroadcastss    0x10(%r13), %ymm15
+    0.24 :   56cf6d9:        vfmadd231ps     %ymm13, %ymm15, %ymm9
+    0.41 :   56cf6de:        vfmadd231ps     %ymm15, %ymm14, %ymm10
+    0.31 :   56cf6e3:        vbroadcastss    0x10(%r11), %ymm15
+    0.73 :   56cf6e9:        vfmadd231ps     %ymm13, %ymm15, %ymm11
+    0.49 :   56cf6ee:        vfmadd231ps     %ymm14, %ymm15, %ymm12
+    0.21 :   56cf6f3:        vmovups (%rbp,%r9,4), %ymm13
+    0.26 :   56cf6fa:        vmovups 0x20(%r12,%r9,8), %ymm14
+    0.71 :   56cf701:        vbroadcastss    0x14(%r8), %ymm15
+    0.47 :   56cf707:        vfmadd231ps     %ymm13, %ymm15, %ymm6
+    0.32 :   56cf70c:        vfmadd231ps     %ymm15, %ymm14, %ymm5
+    0.30 :   56cf711:        vbroadcastss    0x14(%r15), %ymm15
+    0.71 :   56cf717:        vfmadd231ps     %ymm13, %ymm15, %ymm4
+    0.41 :   56cf71c:        vfmadd231ps     %ymm15, %ymm14, %ymm3
+    0.33 :   56cf721:        vbroadcastss    0x14(%rax), %ymm15
+    0.25 :   56cf727:        vfmadd231ps     %ymm13, %ymm15, %ymm2
+    0.95 :   56cf72c:        vfmadd231ps     %ymm15, %ymm14, %ymm1
+    0.36 :   56cf731:        vbroadcastss    0x14(%r10), %ymm15
+    0.26 :   56cf737:        vfmadd231ps     %ymm13, %ymm15, %ymm7
+    0.57 :   56cf73c:        vfmadd231ps     %ymm15, %ymm14, %ymm8
+    0.69 :   56cf741:        vbroadcastss    0x14(%r13), %ymm15
+    0.19 :   56cf747:        vfmadd231ps     %ymm13, %ymm15, %ymm9
+    0.61 :   56cf74c:        vfmadd231ps     %ymm15, %ymm14, %ymm10
+    0.35 :   56cf751:        vbroadcastss    0x14(%r11), %ymm15
+    0.66 :   56cf757:        vfmadd231ps     %ymm13, %ymm15, %ymm11
+    0.54 :   56cf75c:        vfmadd231ps     %ymm14, %ymm15, %ymm12
+    0.19 :   56cf761:        leaq    (%rbx,%r9,4), %rdi
+    0.26 :   56cf765:        vmovups (%rbx,%r9,4), %ymm13
+    0.70 :   56cf76b:        vmovups 0x20(%rbp,%r9,8), %ymm14
+    0.56 :   56cf772:        vbroadcastss    0x18(%r8), %ymm15
+    0.16 :   56cf778:        vfmadd231ps     %ymm13, %ymm15, %ymm6
+    0.29 :   56cf77d:        vfmadd231ps     %ymm15, %ymm14, %ymm5
+    0.72 :   56cf782:        vbroadcastss    0x18(%r15), %ymm15
+    0.51 :   56cf788:        vfmadd231ps     %ymm13, %ymm15, %ymm4
+    0.24 :   56cf78d:        vfmadd231ps     %ymm15, %ymm14, %ymm3
+    0.36 :   56cf792:        vbroadcastss    0x18(%rax), %ymm15
+    0.68 :   56cf798:        vfmadd231ps     %ymm13, %ymm15, %ymm2
+    0.35 :   56cf79d:        vfmadd231ps     %ymm15, %ymm14, %ymm1
+    0.26 :   56cf7a2:        vbroadcastss    0x18(%r10), %ymm15
+    0.25 :   56cf7a8:        vfmadd231ps     %ymm13, %ymm15, %ymm7
+    1.03 :   56cf7ad:        vfmadd231ps     %ymm15, %ymm14, %ymm8
+    0.36 :   56cf7b2:        vbroadcastss    0x18(%r13), %ymm15
+    0.24 :   56cf7b8:        vfmadd231ps     %ymm13, %ymm15, %ymm9
+    0.63 :   56cf7bd:        vfmadd231ps     %ymm15, %ymm14, %ymm10
+    0.65 :   56cf7c2:        vbroadcastss    0x18(%r11), %ymm15
+    0.20 :   56cf7c8:        vfmadd231ps     %ymm13, %ymm15, %ymm11
+    0.57 :   56cf7cd:        vfmadd231ps     %ymm14, %ymm15, %ymm12
+    0.28 :   56cf7d2:        vmovups (%rdx,%rdi), %ymm13
+    0.69 :   56cf7d7:        vbroadcastss    0x1c(%r8), %ymm15
+    0.15 :   56cf7dd:        vmovups 0x20(%rbx,%r9,8), %ymm14
+    0.59 :   56cf7e4:        vfmadd231ps     %ymm13, %ymm15, %ymm6
+    0.50 :   56cf7e9:        vbroadcastss    0x1c(%r15), %ymm0
+    0.69 :   56cf7ef:        vfmadd231ps     %ymm15, %ymm14, %ymm5
+    0.62 :   56cf7f4:        vfmadd231ps     %ymm13, %ymm0, %ymm4
+    0.16 :   56cf7f9:        vbroadcastss    0x1c(%rax), %ymm15
+    0.29 :   56cf7ff:        vfmadd231ps     %ymm0, %ymm14, %ymm3
+    0.63 :   56cf804:        vfmadd231ps     %ymm13, %ymm15, %ymm2
+    0.81 :   56cf809:        vbroadcastss    0x1c(%r10), %ymm0
+    0.12 :   56cf80f:        vfmadd231ps     %ymm15, %ymm14, %ymm1
+    0.80 :   56cf814:        vfmadd231ps     %ymm13, %ymm0, %ymm7
+    0.41 :   56cf819:        vbroadcastss    0x1c(%r13), %ymm15
+    0.30 :   56cf81f:        vfmadd231ps     %ymm0, %ymm14, %ymm8
+    0.15 :   56cf824:        vfmadd231ps     %ymm13, %ymm15, %ymm9
+    1.02 :   56cf829:        vbroadcastss    0x1c(%r11), %ymm0
+    0.42 :   56cf82f:        vfmadd231ps     %ymm15, %ymm14, %ymm10
+    0.99 :   56cf834:        vfmadd231ps     %ymm13, %ymm0, %ymm11
+    0.13 :   56cf839:        vfmadd231ps     %ymm14, %ymm0, %ymm12
+    1.04 :   56cf83e:        cmpq    $0x10, 0x8(%rsp)
+    0.43 :   56cf844:        je      0x56cf350 <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x2d0>
+    0.00 :   56cf84a:        vmovups %ymm6, (%rcx)
+    0.00 :   56cf84e:        vmovups 0xa0(%rsp), %ymm0
+    0.00 :   56cf857:        vmaskmovps      %ymm5, %ymm0, 0x20(%rcx)
+    0.00 :   56cf85d:        movq    0x10(%rsp), %rdi
+    0.00 :   56cf862:        vmovups %ymm4, -0x20(%rcx,%rdi)
+    0.00 :   56cf868:        vmaskmovps      %ymm3, %ymm0, (%rcx,%rdi)
+    0.00 :   56cf86e:        movq    0x18(%rsp), %rdi
+    0.00 :   56cf873:        vmovups %ymm2, -0x20(%rcx,%rdi)
+    0.00 :   56cf879:        vmaskmovps      %ymm1, %ymm0, (%rcx,%rdi)
+    0.00 :   56cf87f:        movq    0x20(%rsp), %rdi
+    0.00 :   56cf884:        vmovups %ymm7, -0x20(%rcx,%rdi)
+    0.00 :   56cf88a:        vmaskmovps      %ymm8, %ymm0, (%rcx,%rdi)
+    0.00 :   56cf890:        movq    0x30(%rsp), %rdi
+    0.00 :   56cf895:        vmovups %ymm9, -0x20(%rcx,%rdi)
+    0.00 :   56cf89b:        vmaskmovps      %ymm10, %ymm0, (%rcx,%rdi)
+    0.00 :   56cf8a1:        movq    0x28(%rsp), %rdi
+    0.00 :   56cf8a6:        vmovups %ymm11, -0x20(%rcx,%rdi)
+    0.00 :   56cf8ac:        vmaskmovps      %ymm12, %ymm0, (%rcx,%rdi)
+    0.00 :   56cf8b2:        addq    0x38(%rsp), %rsi
+    0.00 :   56cf8b7:        addq    $0x40, %rcx
+    0.00 :   56cf8bb:        decq    %r14
+    0.00 :   56cf8be:        jne     0x56cf3bb <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x33b>
+    0.00 :   56cf8c4:        jmp     0x56cf2c0 <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x240>
+    0.00 :   56cf8c9:        addq    $0xc8, %rsp
+    0.07 :   56cf8d0:        popq    %rbx
+    0.14 :   56cf8d1:        popq    %r12
+    0.01 :   56cf8d3:        popq    %r13
+    0.02 :   56cf8d5:        popq    %r14
+    0.01 :   56cf8d7:        popq    %r15
+    0.00 :   56cf8d9:        popq    %rbp
+    0.00 :   56cf8da:        vzeroupper
+    0.03 :   56cf8dd:        retq
+    0.00 :   56cf8de:        leaq    -0x4217455(%rip), %rdi  # 0x14b8490
+    0.00 :   56cf8e5:        leaq    0xbe870c(%rip), %rdx  # 0x62b7ff8
+    0.00 :   56cf8ec:        movl    $0x39, %esi
+    0.00 :   56cf8f1:        addr32          callq   0x470e690 <core::panicking::panic>
+    0.00 :   56cf8f7:        leaq    -0x4217493(%rip), %rdi  # 0x14b846b
+    0.00 :   56cf8fe:        leaq    0xbe86f3(%rip), %rdx  # 0x62b7ff8
+    0.00 :   56cf905:        movl    $0x25, %esi
+    0.00 :   56cf90a:        addr32          callq   0x470e690 <core::panicking::panic>
+    0.00 :   56cf910:        leaq    -0x421744e(%rip), %rdi  # 0x14b84c9
+    0.00 :   56cf917:        leaq    0xbe86da(%rip), %rdx  # 0x62b7ff8
+    0.00 :   56cf91e:        movl    $0x1d, %esi
+    0.00 :   56cf923:        addr32          callq   0x470e690 <core::panicking::panic>
+    0.00 :   56cf929:        movq    $-0x2, %r10
+    0.00 :   56cf930:        jmp     0x56cf0d8 <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x58>
+    0.00 :   56cf935:        movq    $-0x1, %rdx
+    0.00 :   56cf93c:        cmpq    0x8(%rdi), %rdx
+    0.00 :   56cf940:        jbe     0x56cf106 <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x86>
+    0.00 :   56cf946:        leaq    -0x4217467(%rip), %rdi  # 0x14b84e6
+    0.00 :   56cf94d:        leaq    0xbe86a4(%rip), %rdx  # 0x62b7ff8
+    0.00 :   56cf954:        movl    $0x65, %esi
+    0.00 :   56cf959:        addr32          callq   0x470e690 <core::panicking::panic>
+    0.00 :   56cf95f:        leaq    -0x421741b(%rip), %rdi  # 0x14b854b
+    0.00 :   56cf966:        leaq    0xbe868b(%rip), %rdx  # 0x62b7ff8
+    0.00 :   56cf96d:        movl    $0x41, %esi
+    0.00 :   56cf972:        addr32          callq   0x470e690 <core::panicking::panic>
+    0.00 :   56cf978:        movq    $-0x1, %rdx
+    0.00 :   56cf97f:        cmpq    0x8(%rsi), %rdx
+    0.00 :   56cf983:        jbe     0x56cf176 <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0xf6>
+    0.00 :   56cf989:        leaq    -0x4217404(%rip), %rdi  # 0x14b858c
+    0.00 :   56cf990:        leaq    0xbe8661(%rip), %rdx  # 0x62b7ff8
+    0.00 :   56cf997:        movl    $0x7a, %esi
+    0.00 :   56cf99c:        addr32          callq   0x470e690 <core::panicking::panic>
+    0.00 :   56cf9a2:        movb    $0x1, %al
+    0.00 :   56cf9a4:        testb   %al, %al
+    0.00 :   56cf9a6:        je      0x56cf1cb <l3i::compute::kernels::fused_block8::<6, 2, false, true>+0x14b>
+    0.00 :   56cf9ac:        leaq    -0x42173ad(%rip), %rdi  # 0x14b8606
+    0.00 :   56cf9b3:        leaq    0xbe863e(%rip), %rdx  # 0x62b7ff8
+    0.00 :   56cf9ba:        movl    $0xb7, %esi
+    0.00 :   56cf9bf:        addr32          callq   0x470e690 <core::panicking::panic>
+    0.00 :   56cf9c5:        leaq    0xbe862c(%rip), %rax  # 0x62b7ff8
+    0.00 :   56cf9cc:        movq    %rcx, %rsi
+    0.00 :   56cf9cf:        movq    %rcx, %rdx
+    0.00 :   56cf9d2:        movq    %rax, %rcx
+    0.00 :   56cf9d5:        addr32          callq   0x470ef70 <core::slice::index::slice_index_fail>

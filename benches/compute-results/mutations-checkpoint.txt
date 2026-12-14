@@ -1,0 +1,70 @@
+# Planted bugs for checkpoints: the layout written and read, each refusal, the hash and its digits, what a
+# count may ask for, and the binding (scripts/compute_mutate.jsl): labels containing "checkpoint: ".
+#
+# The run, at d372830: of 57, 55 were caught by an assertion, one crashed and none survived, the other
+# being the control.
+#
+# The crash is "checkpoint: a name of any bytes is read", which reads a name with from_utf8_unchecked.
+# The tests that give a name that is not UTF-8 reach it, and the standard library's check of that
+# function's precondition in a debug build aborts the library's test binary before a test can fail. The
+# bug is caught; it is only not caught by an assertion, and a release build would have read the name.
+#
+# --- at d372830 ---
+1 [control: comment only, must survive] control survived, as it must
+2 [checkpoint: the format's name is another] asserted: a_checkpoint_is_its_layout_and_comes_back_as_it_went a_sealed_checkpoint_that_lies_is_refused_without_reading_past_it the_hash_is_sha_256_and_its_hex_is_what_a_record_cites
+3 [checkpoint: the least entry is a byte more] asserted: a_sealed_checkpoint_that_lies_is_refused_without_reading_past_it
+4 [checkpoint: the least entry has no rows or columns] asserted: a_sealed_checkpoint_that_lies_is_refused_without_reading_past_it
+5 [checkpoint: a matrix's bytes are its elements] asserted: a_checkpoint_cut_short_anywhere_is_refused a_checkpoint_is_its_layout_and_comes_back_as_it_went a_count_asks_for_no_more_memory_than_its_bytes_could_fill a_sealed_checkpoint_that_lies_is_refused_without_reading_past_it every_damaged_byte_is_found what_cannot_be_saved_is_refused
+6 [checkpoint: a matrix's elements are its rows and its columns] asserted: a_checkpoint_cut_short_anywhere_is_refused a_checkpoint_is_its_layout_and_comes_back_as_it_went a_count_asks_for_no_more_memory_than_its_bytes_could_fill a_sealed_checkpoint_that_lies_is_refused_without_reading_past_it what_cannot_be_saved_is_refused
+7 [checkpoint: a matrix's size wraps] asserted: a_sealed_checkpoint_that_lies_is_refused_without_reading_past_it
+8 [checkpoint: the hash is of half the bytes] asserted: a_checkpoint_is_its_layout_and_comes_back_as_it_went every_damaged_byte_is_found the_hash_is_sha_256_and_its_hex_is_what_a_record_cites
+9 [checkpoint: entries are written in the order given] asserted: a_checkpoint_cut_short_anywhere_is_refused a_checkpoint_is_its_layout_and_comes_back_as_it_went what_cannot_be_saved_is_refused
+10 [checkpoint: entries are written last name first] asserted: a_checkpoint_cut_short_anywhere_is_refused a_checkpoint_is_its_layout_and_comes_back_as_it_went
+11 [checkpoint: a name may be saved twice] asserted: what_cannot_be_saved_is_refused
+12 [checkpoint: a name of nothing may be saved] asserted: what_cannot_be_saved_is_refused
+13 [checkpoint: a name of any length may be saved] asserted: what_cannot_be_saved_is_refused
+14 [checkpoint: rows past 32 bits may be saved] asserted: what_cannot_be_saved_is_refused
+15 [checkpoint: columns past 32 bits may be saved] asserted: what_cannot_be_saved_is_refused
+16 [checkpoint: bytes that are not the shape's may be saved] asserted: what_cannot_be_saved_is_refused
+17 [checkpoint: what is saved is sized a byte short for each entry] asserted: a_count_asks_for_no_more_memory_than_its_bytes_could_fill
+18 [checkpoint: what is saved is not asked for] asserted: a_count_asks_for_no_more_memory_than_its_bytes_could_fill
+19 [checkpoint: the count is written one more] asserted: a_checkpoint_cut_short_anywhere_is_refused a_checkpoint_is_its_layout_and_comes_back_as_it_went a_count_asks_for_no_more_memory_than_its_bytes_could_fill the_hash_is_sha_256_and_its_hex_is_what_a_record_cites
+20 [checkpoint: the count is written high byte first] asserted: a_checkpoint_cut_short_anywhere_is_refused a_checkpoint_is_its_layout_and_comes_back_as_it_went a_count_asks_for_no_more_memory_than_its_bytes_could_fill
+21 [checkpoint: a name's length is written high byte first] asserted: a_checkpoint_cut_short_anywhere_is_refused a_checkpoint_is_its_layout_and_comes_back_as_it_went a_count_asks_for_no_more_memory_than_its_bytes_could_fill
+22 [checkpoint: rows are written high byte first] asserted: a_checkpoint_cut_short_anywhere_is_refused a_checkpoint_is_its_layout_and_comes_back_as_it_went a_count_asks_for_no_more_memory_than_its_bytes_could_fill
+23 [checkpoint: columns are written high byte first] asserted: a_checkpoint_cut_short_anywhere_is_refused a_checkpoint_is_its_layout_and_comes_back_as_it_went a_count_asks_for_no_more_memory_than_its_bytes_could_fill
+24 [checkpoint: columns are written before rows] asserted: a_checkpoint_is_its_layout_and_comes_back_as_it_went a_count_asks_for_no_more_memory_than_its_bytes_could_fill
+25 [checkpoint: the hash is left off] asserted: a_checkpoint_cut_short_anywhere_is_refused a_checkpoint_is_its_layout_and_comes_back_as_it_went a_count_asks_for_no_more_memory_than_its_bytes_could_fill every_damaged_byte_is_found the_hash_is_sha_256_and_its_hex_is_what_a_record_cites
+26 [checkpoint: the hash written is of the format's name alone] asserted: a_checkpoint_is_its_layout_and_comes_back_as_it_went a_count_asks_for_no_more_memory_than_its_bytes_could_fill the_hash_is_sha_256_and_its_hex_is_what_a_record_cites
+27 [checkpoint: an entry's shape is turned] asserted: a_checkpoint_is_its_layout_and_comes_back_as_it_went
+28 [checkpoint: get finds the entry after] asserted: a_checkpoint_is_its_layout_and_comes_back_as_it_went
+29 [checkpoint: get finds a name's beginning] asserted: a_checkpoint_is_its_layout_and_comes_back_as_it_went
+30 [checkpoint: a hash's digits are its low half first] asserted: the_hash_is_sha_256_and_its_hex_is_what_a_record_cites
+31 [checkpoint: a hash's digits are capitals] asserted: the_hash_is_sha_256_and_its_hex_is_what_a_record_cites
+32 [checkpoint: what is taken is taken again] asserted: a_checkpoint_cut_short_anywhere_is_refused a_checkpoint_is_its_layout_and_comes_back_as_it_went a_count_asks_for_no_more_memory_than_its_bytes_could_fill a_sealed_checkpoint_that_lies_is_refused_without_reading_past_it the_hash_is_sha_256_and_its_hex_is_what_a_record_cites
+33 [checkpoint: a name's length is read high byte first] asserted: a_checkpoint_cut_short_anywhere_is_refused a_checkpoint_is_its_layout_and_comes_back_as_it_went a_sealed_checkpoint_that_lies_is_refused_without_reading_past_it
+34 [checkpoint: a count is read high byte first] asserted: a_checkpoint_cut_short_anywhere_is_refused a_checkpoint_is_its_layout_and_comes_back_as_it_went a_count_asks_for_no_more_memory_than_its_bytes_could_fill a_sealed_checkpoint_that_lies_is_refused_without_reading_past_it
+35 [checkpoint: bytes too few for a header are read] asserted: a_checkpoint_cut_short_anywhere_is_refused
+36 [checkpoint: the format's name is not read] asserted: a_sealed_checkpoint_that_lies_is_refused_without_reading_past_it every_damaged_byte_is_found
+37 [checkpoint: the hash is not compared] asserted: every_damaged_byte_is_found a_sealed_checkpoint_that_lies_is_refused_without_reading_past_it
+38 [checkpoint: the hash is compared in its first byte] asserted: every_damaged_byte_is_found
+39 [checkpoint: a count is believed] asserted: a_count_asks_for_no_more_memory_than_its_bytes_could_fill a_sealed_checkpoint_that_lies_is_refused_without_reading_past_it
+40 [checkpoint: a count one past what fits is believed] asserted: a_count_asks_for_no_more_memory_than_its_bytes_could_fill a_sealed_checkpoint_that_lies_is_refused_without_reading_past_it
+41 [checkpoint: a count is not asked for] asserted: a_count_asks_for_no_more_memory_than_its_bytes_could_fill
+42 [checkpoint: a name of nothing is read] asserted: a_sealed_checkpoint_that_lies_is_refused_without_reading_past_it
+43 [checkpoint: a name of any bytes is read] CRASHED: error: test failed, to rerun pass `--lib`
+44 [checkpoint: names are read in any order] asserted: a_sealed_checkpoint_that_lies_is_refused_without_reading_past_it
+45 [checkpoint: a name is read twice] asserted: a_sealed_checkpoint_that_lies_is_refused_without_reading_past_it
+46 [checkpoint: columns are read before rows] asserted: a_checkpoint_is_its_layout_and_comes_back_as_it_went a_sealed_checkpoint_that_lies_is_refused_without_reading_past_it
+47 [checkpoint: a size that is no number is none] asserted: a_sealed_checkpoint_that_lies_is_refused_without_reading_past_it
+48 [checkpoint: bytes after the last entry are let be] asserted: a_checkpoint_cut_short_anywhere_is_refused a_sealed_checkpoint_that_lies_is_refused_without_reading_past_it
+49 [checkpoint: the hash given back is the one that was given] asserted: a_checkpoint_is_its_layout_and_comes_back_as_it_went the_hash_is_sha_256_and_its_hex_is_what_a_record_cites
+50 [checkpoint: save by script names every tensor alike] asserted: a_checkpoint_is_loaded_within_the_budget_or_not_at_all jsl_programs_and_teardown no_jit_maps_no_executable_memory
+51 [checkpoint: save by script turns each shape] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+52 [checkpoint: save by script gives no hash] asserted: jsl_programs_and_teardown no_jit_maps_no_executable_memory
+53 [checkpoint: save by script gives its hash first] asserted: a_checkpoint_is_loaded_within_the_budget_or_not_at_all no_jit_maps_no_executable_memory jsl_programs_and_teardown
+54 [checkpoint: load by script gives no hash] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+55 [checkpoint: load by script names every tensor alike] asserted: a_checkpoint_is_loaded_within_the_budget_or_not_at_all jsl_programs_and_teardown no_jit_maps_no_executable_memory
+56 [checkpoint: load by script turns each shape] asserted: no_jit_maps_no_executable_memory jsl_programs_and_teardown
+57 [checkpoint: load by script does not ask again once it has collected] asserted: a_checkpoint_is_loaded_within_the_budget_or_not_at_all
+of 57: 55 asserted, 0 rejected at compilation, 1 crashed, 0 survived, 1 control
