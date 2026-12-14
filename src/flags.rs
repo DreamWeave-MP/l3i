@@ -24,24 +24,18 @@ use crate::raw::ffi;
 /// `LuauIntegerFastcalls`, `LuauIntegerBufferFastcalls`, `LuauIntegerLibrary`). 0.748 graduated
 /// `LuauCompileConcatTargetTop`, `LuauCompileMoveElisionFix`, `LuauCompileReuseLocalRegs`,
 /// `LuauCompileReuseLowersLimit`, `LuauLoadRemapOptionalUserdata` and `LuauTableFindImprovement`.
+/// 0.750 graduated `LuauCompileLoopUnrollNegativeZero`, `LuauCompileCapturedCallTarget`,
+/// `LuauCompileTableFoldFix`, `LuauPcallErrorContinuationReentry`, `LuauCoroutineFinally`,
+/// `LuauPromoteProto`, `LuauCageSplitData` and `LuauLoadExplicitGcDisable`.
 ///
 /// `LuauBytecodeFold`, which folds constants in the code the inliner builds, stays off: it turns
 /// `0.5 * x` into `x * 0.5`, so a metamethod gets its operands the wrong way round. It is also
 /// absent from a binary that never uses the inliner, so it could not be on this list.
 pub const LUAU_FLAGS: &[&str] = &[
     // Compiler side
-    // Luau 0.747: an unrolled loop's first iteration binds the loop variable to `from` exactly,
-    // where it used to compute `from + 0 * step`, which turned a -0 start into +0.
-    "LuauCompileLoopUnrollNegativeZero",
-    // Luau 0.748: an inlined call whose result goes to a captured local is made in a fresh
-    // register, where it used to run in the local's own, which the called function could clear.
-    "LuauCompileCapturedCallTarget",
     // Luau 0.748: a bad character in a `declare extern type` definition is a parse error, where
     // the parser used to compare a name it did not have.
     "LuauDeclarationFixCrashOnBadUnicode",
-    // Luau 0.742's fix for a miscompile: table constant folding, which no flag gates, kept folding
-    // `t.a` after `t` had been an operand whose metamethod could write to it.
-    "LuauCompileTableFoldFix",
     // `if local x = f() then ... end` syntax. The C++ binder leaves this off.
     "LuauExperimentalIfLocalSyntax",
     // Luau 0.745: `while local x = f() do ... end`, the condition re-evaluated and rebound every
@@ -58,13 +52,6 @@ pub const LUAU_FLAGS: &[&str] = &[
     // Runtime side
     "LuauOptimizeStringSplit",
     "FixMathNoisePrecision",
-    // Luau 0.742: a protected call an error continuation starts inside a resumed coroutine is
-    // resumed, where it used to be dropped.
-    "LuauPcallErrorContinuationReentry",
-    // Coroutine finalizers: `coroutine.finally` for scripts, and the host's through
-    // `Thread::add_finalizer`. A VM has to open its coroutine library and collect its threads under
-    // the value it runs with, so it is on for every runtime or for none.
-    "LuauCoroutineFinally",
     // Luau 0.742: `string.gsub` with a pattern that has no special characters searches for the
     // text directly, 1.9 to 6.9 times faster on literal patterns measured here. A dynamic flag,
     // off upstream by default.
@@ -72,13 +59,6 @@ pub const LUAU_FLAGS: &[&str] = &[
     // Luau 0.744: `table.create` and `table.clear` compile to fastcalls, 14 to 34% faster for
     // create and about 4 ns off a clear, measured here.
     "LuauCompileTableBuiltinsCreateClear",
-    // A function the inliner has rebuilt runs as the rebuilt version; without this flag
-    // `Runtime::set_jit_inliner` builds inlined versions that never run. With the inliner on, hot
-    // interpreted calls to one function were 12 to 33% faster, measured here. Every script call
-    // checks for a rebuilt version even with the inliner off: 3 more instructions, 0.8 to 0.9% on
-    // the filter benchmarks. It is not raised by `set_jit_inliner`: the flag is process-wide, and
-    // other threads may be running VMs that read it.
-    "LuauPromoteProto",
     // Luau 0.748: a breakpoint lands in the code the inliner built, so the next call stops at it,
     // where it used to go into the code that had been replaced; and the inliner leaves a function
     // that has one alone. A call already running the replaced code goes on without stopping.
@@ -88,17 +68,9 @@ pub const LUAU_FLAGS: &[&str] = &[
     // callback.
     "LuauGcTraceUdata",
     "LuauBufferCage",
-    // Luau 0.745: a caged buffer page keeps its header in ordinary memory and only its data in
-    // the cage, so memory corruption inside the cage cannot reach the allocator's bookkeeping.
-    // Inert until a host installs a cage.
-    "LuauCageSplitData",
     // Luau 0.741's fix for GC pacing, which read a heap that shrank between measurements as an
     // enormous allocation rate. A dynamic flag, off upstream by default.
     "LuauGcHeapShrinkFix",
-    // Luau 0.746: loading bytecode turns the collector off with its own switch, where it used to
-    // raise the threshold, and a `collectgarbage` step or full collection requested while it is
-    // off does nothing, so a collection cannot run on a half-loaded chunk.
-    "LuauLoadExplicitGcDisable",
     // Luau 0.746: the string interning table hashes with a salt derived from the pointer
     // encoding key, so a script cannot choose strings that all land in one bucket. Inert in a
     // runtime with pointer encoding off.
@@ -117,40 +89,20 @@ pub const LUAU_FLAGS: &[&str] = &[
 /// `LuauCodegenLimitVersionsExtra`; 0.747 graduated `LuauCodegenPropagateFallbackTags` and removed
 /// the integer type with its three flags here (`LuauCodegenInteger3`, `LuauCodegenIntegerCompare`,
 /// `LuauCodegenBufferInteger`). 0.747's runtime recompilation (`LuauCodegenRuntimeFeedback`)
-/// is a feature and stays off until it is measured on its own. Split-store forwarding
-/// (`LuauCodegenForwardSplitStore`) was measured and changed nothing, and multi-lane dot products
+/// is a feature and stays off until it is measured on its own, and multi-lane dot products
 /// (`LuauCodegenMultiLaneDot`) apply to nothing l3i lowers. 0.748 graduated
 /// `LuauCodegenA64ForgLoopArray`, `LuauCodegenA64BitlrotateSelf`, `LuauCodegenUpdateSafeEnvList`,
-/// `LuauCodegenImprovedExitSync` and `LuauCodegenDseTrackTagInvalidation`.
+/// `LuauCodegenImprovedExitSync` and `LuauCodegenDseTrackTagInvalidation`; 0.750
+/// `LuauCodegenCmpAnySideEffecting`, `LuauCodegenMarkUsed`, `LuauCodeGenFastpcall`,
+/// `LuauCodegenIntelMacUnwind`, `LuauCodegenA64ReloadLargeConstOffset`,
+/// `LuauCodegenX64ConflictCheck`, `LuauCodegenUserdataDirect` and `LuauCodegenMetatableCache`.
 pub const LUAU_CODEGEN_FLAGS: &[&str] = &[
-    // Luau 0.745's fixes. A comparison can run `__eq`, but one whose result went unused was
-    // deleted with its metamethod; and a store removed from a register marked dead left the
-    // register dead at a VM exit that still read it.
-    "LuauCodegenCmpAnySideEffecting",
-    "LuauCodegenMarkUsed",
-    "LuauCodeGenFastpcall",
-    // Luau 0.744's fix: code with a libunwind unwinder registers each FDE where it used to
-    // register the whole frame, which Intel macOS needs.
-    "LuauCodegenIntelMacUnwind",
-    // Luau 0.744's A64 fix: a function with more than 256 constants reloads one past the
-    // immediate offset instead of crashing.
-    "LuauCodegenA64ReloadLargeConstOffset",
-    // Luau 0.746: the final x64 pass folds a tag or integer load into the check that uses it only
-    // when nothing between the two writes the register it reads.
-    "LuauCodegenX64ConflictCheck",
     // Luau 0.747's fixes. A VM exit that restores a register stored in part (the value without the
     // tag) restores it under the tag the code expected there; and a fastcall's argument registers
     // get types only when the call's argument count is fixed, where a variable count used to give
     // registers the call never wrote a type.
     "LuauCodegenExitSyncExpectedTag",
     "LuauCodegenFastcallAnalysisLimit",
-    // Native code reaches a tagged userdata's direct handlers as the interpreter does, through the
-    // slot cached at the access, and looks a method up and calls it in one step. Measured here: a
-    // method call takes 9 to 13% fewer instructions and a getter 26% fewer.
-    "LuauCodegenUserdataDirect",
-    // A native method call on a table reads `__index` from the cache `table.freeze` gives its
-    // metatable, without a call of its own. Measured here: 10% fewer instructions.
-    "LuauCodegenMetatableCache",
 ];
 
 /// The flags defined in Luau's Analysis component, which only the `analysis` feature compiles.
@@ -163,8 +115,6 @@ pub const LUAU_ANALYSIS_FLAGS: &[&str] = &[
     "LuauExperimentalWhileLocalAnalysis",
     "LuauBanGlobalsInTypeFunctions",
     "LuauExportValueTypecheck",
-    // Types `coroutine.finally`.
-    "LuauCoroutineFinallyAnalysis",
     // Types the `if local` binding the parser flag lets through; without it the checker stops on an
     // internal error at the first one.
     "LuauExperimentalIfLocalAnalysis",

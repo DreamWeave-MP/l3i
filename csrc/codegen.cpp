@@ -144,7 +144,7 @@ namespace
         return g_hooks->userdata_namecall_type(g_hooks->context, type, member, length);
     }
     bool userdataAccess(CG::IrBuilder& build, uint8_t type, const char* member, size_t length, int resultReg,
-        int sourceReg, int pcpos)
+        int sourceReg, int pcpos, int)
     {
         return g_hooks->userdata_access(
             g_hooks->context, wrap(build), type, member, length, resultReg, sourceReg, pcpos);
@@ -371,8 +371,8 @@ int db_ir_in_terminated_block(db_ir_builder* build)
 
 // The generic path of the NAMECALL at `pcpos` and the CALL after it, emitted into the current
 // block exactly as Luau translates the pair when no hook lowers it: one INVOKE_NAMECALL for a
-// NAMECALLUDATA, as under LuauCodegenUserdataDirect, and otherwise translateInstNamecall's
-// FALLBACK_NAMECALL, then IrBuilder's LOP_CALL case. A userdata namecall hook that lowers a
+// NAMECALLUDATA, and otherwise translateInstNamecall's FALLBACK_NAMECALL, then IrBuilder's LOP_CALL
+// case. A userdata namecall hook that lowers a
 // fast path emits this on its slow path and rejoins: the hook returning true skips both
 // instructions, so the call has to be in the hook's IR or it never happens.
 void db_ir_namecall_call(db_ir_builder* build, uint32_t pcpos)

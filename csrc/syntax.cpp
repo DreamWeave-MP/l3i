@@ -1178,7 +1178,7 @@ public:
         case AstAttr::Type::Deprecated:
             type = SDeprecated;
             break;
-        case AstAttr::Type::DebugNoinline:
+        case AstAttr::Type::NoInline:
             type = SDebugNoinline;
             break;
         default:
