@@ -486,13 +486,15 @@ enum Place {
     Slot(u16),
     Arena(usize),
 }
-/// An operand of a small program's loop that is one row or one element for every row or element of
-/// the output: copied `unit` bytes at a time from `from` over `bytes` of the arena at `at`, where the
-/// loop then reads it whole.
+/// An operand of a small program's loop that is one row, one column or one element for every row,
+/// column or element of the output: copied from the `unit` bytes at `from` over `bytes` of the arena
+/// at `at`, where the loop then reads it whole. A row or an element is copied whole, time after time;
+/// a column has each of its elements copied `each` times, once for each column of the output.
 #[derive(Clone, Copy, Debug)]
 struct Tiled {
     from: Place,
     unit: usize,
+    each: usize,
     at: usize,
 }
 impl Tiled {
@@ -501,7 +503,7 @@ impl Tiled {
     /// # Safety
     ///
     /// `source` is valid for reading `unit` bytes and `to` for writing `count` elements, a multiple of as
-    /// many, neither in the other.
+    /// many and `each` times that where `each` is not one, neither in the other.
     #[inline(always)]
     unsafe fn fill(&self, source: *const Element, to: *mut Element, count: usize) {
         let unit = self.unit / 4;
@@ -511,6 +513,15 @@ impl Tiled {
                 let value = *source;
                 for at in 0..count {
                     *to.add(at) = value;
+                }
+                return;
+            }
+            if self.each != 1 {
+                for nth in 0..unit {
+                    let value = *source.add(nth);
+                    for at in 0..self.each {
+                        *to.add(nth * self.each + at) = value;
+                    }
                 }
                 return;
             }
@@ -768,20 +779,24 @@ impl Small {
                     for value in &e.sources {
                         let from = place(*value)?;
                         let shape = shape_of(*value);
-                        let unit = if shape == e.shape {
+                        let (unit, each) = if shape == e.shape {
                             sources.push(reading(from, bytes));
                             continue;
                         } else if shape.elements().ok()? == 1 {
-                            4
+                            (4, 1)
                         } else if shape.dims() == (1, cols) && rows > 1 {
                             // What `execute` walks into scratch a chunk at a time, and charges for.
                             room += (rows * cols).min(CHUNK) * 4;
-                            cols * 4
+                            (cols * 4, 1)
+                        } else if shape.dims() == (rows, 1) && cols > 1 {
+                            // Walked and charged for as a row is.
+                            room += (rows * cols).min(CHUNK) * 4;
+                            (rows * 4, cols)
                         } else {
                             return None;
                         };
                         let at = layout.place(bytes, index, index);
-                        tiled.push(Tiled { from: reading(from, unit), unit, at });
+                        tiled.push(Tiled { from: reading(from, unit), unit, each, at });
                         writes.push((at, bytes));
                         sources.push(Place::Arena(at));
                     }

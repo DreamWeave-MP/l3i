@@ -45,6 +45,8 @@ mod edges;
 #[cfg(all(test, feature = "compute-testing"))]
 mod elementwise;
 #[cfg(all(test, feature = "compute-testing"))]
+mod gradients;
+#[cfg(all(test, feature = "compute-testing"))]
 mod outputs;
 #[cfg(all(test, feature = "compute-testing"))]
 mod parallel;
