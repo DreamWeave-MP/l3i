@@ -2937,8 +2937,10 @@ most preferred first:
 | P-384 with ML-KEM-1024 (`SecP384r1MLKEM1024`) | TLS 1.3 |
 | P-384 | TLS 1.3 with a peer that has neither hybrid, and TLS 1.2, which has no hybrids |
 
-A hybrid stays secure while either of its halves does, so a recorded session that used one is safe from a later
-quantum computer. Plain X25519 and P-256 are left out since the December 2026 advisories on
+A hybrid stays secure while either of its halves does, so a recorded session that used one is safe
+from a later quantum computer. One that fell back to P-384 is not. `keyExchangeGroup` says which a
+session agreed (`X25519MLKEM768`, `secp384r1MLKEM1024` or `secp384r1`), and `requireHybrid = true` in a
+configuration refuses peers without a hybrid, and TLS 1.2 with them. Plain X25519 and P-256 are left out since the December 2026 advisories on
 classical cryptanalysis. A peer with none of the three cannot connect: a client sees `"tlsAlert"`,
 a server `"tlsIncompatible"`. A client sends its key share for the first group only, so a TLS 1.3
 server without it costs one more round trip. Certificates are still classical: no public authority
@@ -2957,8 +2959,8 @@ local count = secure:readInto(buffer.create(65536))  -- 0 only after close_notif
 
 | Member | Does |
 |---|---|
-| `clientConfig(options?)` | Client trust and protocols, built once and shared: `roots` (PEM or DER strings or buffers, or an array of them), `platform` (default `true`), `alpn`, `versions` (`{ "1.2", "1.3" }` by default). `nil, message, kind` for unusable roots (`"invalidCertificate"`) or an unusable platform store (`"trustStoreUnavailable"`) |
-| `serverConfig(options)` | `certChain` (PEM or DER), `privateKey` (PKCS #8, PKCS #1 or SEC1, PEM or DER), `alpn`, `versions`. The key is checked against the leaf certificate (`"keyMismatch"`); malformed input is `"invalidCertificate"` or `"invalidKey"` |
+| `clientConfig(options?)` | Client trust and protocols, built once and shared: `roots` (PEM or DER strings or buffers, or an array of them), `platform` (default `true`), `alpn`, `versions` (`{ "1.2", "1.3" }` by default), `requireHybrid` (default `false`). `nil, message, kind` for unusable roots (`"invalidCertificate"`) or an unusable platform store (`"trustStoreUnavailable"`) |
+| `serverConfig(options)` | `certChain` (PEM or DER), `privateKey` (PKCS #8, PKCS #1 or SEC1, PEM or DER), `alpn`, `versions`, `requireHybrid`. The key is checked against the leaf certificate (`"keyMismatch"`); malformed input is `"invalidCertificate"` or `"invalidKey"` |
 | `client(stream, options)` | Takes a connected, unwatched TCP stream for a client session: `serverName` (required), `config` (default: the platform store, built once per runtime), `alpn`, `bufferLimit`, `handshakeTimeoutMs` |
 | `server(stream, config, options?)` | Takes an accepted, unwatched TCP stream for a server session under `config`: `bufferLimit`, `handshakeTimeoutMs` |
 
@@ -2973,7 +2975,7 @@ local count = secure:readInto(buffer.create(65536))  -- 0 only after close_notif
 | `state`, `handshaking`, `closed` | `"handshaking"`, `"open"`, `"failed"` or `"closed"`; `close()` always leaves it `"closed"` |
 | `failure`, `failureKind` | Why the session failed, if it did, kept after `close` |
 | `wantsRead`, `wantsWrite` | Whether the session needs the peer's bytes, or has ciphertext waiting |
-| `alpn`, `protocolVersion`, `cipherSuite`, `serverName` | The negotiated protocol, `"1.3"` or `"1.2"`, the suite; a client's identity, or the name a client asked a server for (SNI) |
+| `alpn`, `protocolVersion`, `cipherSuite`, `keyExchangeGroup`, `serverName` | The negotiated protocol, `"1.3"` or `"1.2"`, the suite, the group; a client's identity, or the name a client asked a server for (SNI) |
 | `peerAddress`, `localAddress` | As the TCP stream's |
 
 A call that has to finish the handshake first does it, and answers `"wouldBlock"` while it is
