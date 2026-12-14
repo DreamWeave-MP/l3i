@@ -55,6 +55,15 @@ impl<'a> Entry<'a> {
     }
 }
 
+/// A matrix to save: an [`Entry`] whose elements `elements` writes into the `size` bytes it is given.
+pub(crate) struct Unsaved<'a, W> {
+    pub(crate) name: &'a str,
+    pub(crate) rows: usize,
+    pub(crate) cols: usize,
+    pub(crate) size: usize,
+    pub(crate) elements: W,
+}
+
 /// How many bytes `rows` by `cols` f32 elements are, if that is a number.
 fn sized(rows: usize, cols: usize) -> Option<usize> {
     rows.checked_mul(cols)?.checked_mul(4)
@@ -72,45 +81,78 @@ fn hash_of(bytes: &[u8]) -> [u8; HASH_BYTES] {
 /// columns than 32 bits count, or whose bytes are not its rows times its columns of f32; more
 /// entries than 32 bits count; and a checkpoint that memory cannot be had for.
 pub fn save(entries: &[Entry<'_>]) -> Result<Vec<u8>> {
-    let mut ordered: Vec<&Entry<'_>> = entries.iter().collect();
+    let mut ordered = Vec::with_capacity(entries.len());
+    for Entry { name, rows, cols, bytes } in entries {
+        let elements = move |out: &mut [u8]| out.copy_from_slice(bytes);
+        ordered.push(Unsaved { name, rows: *rows, cols: *cols, size: bytes.len(), elements });
+    }
+    let size = measure(&mut ordered)?;
+    let mut out = Vec::new();
+    if !may_allocate(size) || out.try_reserve_exact(size).is_err() {
+        return Err(error("checkpoint allocation failed"));
+    }
+    out.resize(size, 0);
+    write(&ordered, &mut out);
+    Ok(out)
+}
+
+/// Puts the matrices in a checkpoint's order, and says how many bytes it is. Refused: what [`save`]
+/// refuses of them.
+pub(crate) fn measure<W>(ordered: &mut [Unsaved<'_, W>]) -> Result<usize> {
     ordered.sort_unstable_by(|a, b| a.name.as_bytes().cmp(b.name.as_bytes()));
     if ordered.windows(2).any(|pair| pair[0].name == pair[1].name) {
         return Err(error("a checkpoint names each tensor once"));
     }
-    let count = u32::try_from(ordered.len()).map_err(|_| error("a checkpoint holds too many tensors"))?;
+    if u32::try_from(ordered.len()).is_err() {
+        return Err(error("a checkpoint holds too many tensors"));
+    }
     let mut size = Some(HEADER + HASH_BYTES);
-    for entry in &ordered {
+    for entry in &*ordered {
         if entry.name.is_empty() || u16::try_from(entry.name.len()).is_err() {
             return Err(error("a checkpoint's names are from 1 to 65,535 bytes"));
         }
         if u32::try_from(entry.rows).is_err() || u32::try_from(entry.cols).is_err() {
             return Err(error("a checkpoint's tensor has too many rows or columns"));
         }
-        if sized(entry.rows, entry.cols) != Some(entry.bytes.len()) {
+        if sized(entry.rows, entry.cols) != Some(entry.size) {
             return Err(error("a checkpoint's tensor is its rows times its columns of f32"));
         }
-        size = size.and_then(|size| size.checked_add(2 + entry.name.len() + 8)?.checked_add(entry.bytes.len()));
+        size = size.and_then(|size| size.checked_add(2 + entry.name.len() + 8)?.checked_add(entry.size));
     }
-    let size = size.ok_or_else(|| error("a checkpoint is too large"))?;
-    let mut out = Vec::new();
-    if !may_allocate(size) || out.try_reserve_exact(size).is_err() {
-        return Err(error("checkpoint allocation failed"));
-    }
-    out.extend_from_slice(&MAGIC);
-    out.extend_from_slice(&count.to_le_bytes());
+    size.ok_or_else(|| error("a checkpoint is too large"))
+}
+
+/// Writes the checkpoint of the matrices [`measure`] put in order into `out`, the bytes it said, and
+/// gives its hash. Nothing else holds a copy of an element, so what this takes is `out`.
+#[allow(clippy::cast_possible_truncation)] // `measure` refused every number that does not fit.
+pub(crate) fn write<W: Fn(&mut [u8])>(ordered: &[Unsaved<'_, W>], out: &mut [u8]) -> [u8; HASH_BYTES] {
+    let (body, end) = out.split_at_mut(out.len() - HASH_BYTES);
+    let mut rest = Rest(body);
+    rest.put(&MAGIC);
+    rest.put(&(ordered.len() as u32).to_le_bytes());
     for entry in ordered {
-        #[allow(clippy::cast_possible_truncation)] // Each fits: checked above.
         let (name, rows, cols) = (entry.name.len() as u16, entry.rows as u32, entry.cols as u32);
-        out.extend_from_slice(&name.to_le_bytes());
-        out.extend_from_slice(entry.name.as_bytes());
-        out.extend_from_slice(&rows.to_le_bytes());
-        out.extend_from_slice(&cols.to_le_bytes());
-        out.extend_from_slice(entry.bytes);
+        rest.put(&name.to_le_bytes());
+        rest.put(entry.name.as_bytes());
+        rest.put(&rows.to_le_bytes());
+        rest.put(&cols.to_le_bytes());
+        (entry.elements)(rest.room(entry.size));
     }
-    let hash = hash_of(&out);
-    out.extend_from_slice(&hash);
-    debug_assert_eq!(out.len(), size);
-    Ok(out)
+    debug_assert_eq!(rest.0.len(), 0);
+    let hash = hash_of(body);
+    end.copy_from_slice(&hash);
+    hash
+}
+/// The bytes of a checkpoint not written yet.
+struct Rest<'a>(&'a mut [u8]);
+impl Rest<'_> {
+    /// The next `count` of them, which are then no longer among them.
+    fn room(&mut self, count: usize) -> &mut [u8] {
+        self.0.split_off_mut(..count).expect("as many bytes as were measured")
+    }
+    fn put(&mut self, bytes: &[u8]) {
+        self.room(bytes.len()).copy_from_slice(bytes);
+    }
 }
 
 /// A checkpoint that was read: its entries lie in the bytes it was read from.
