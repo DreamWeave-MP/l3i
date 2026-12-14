@@ -19,5 +19,7 @@ if command -v ccache >/dev/null 2>&1; then
     # Paths under the checkout are hashed relative to it, so another worktree's object is a hit.
     CCACHE_BASEDIR="$(cd "$(dirname "$0")/.." && pwd)"
     export CCACHE_BASEDIR CCACHE_NOHASHDIR=1 CCACHE_FILECLONE=1
+    # An image-based system gives every version of clang the same modification time.
+    export CCACHE_COMPILERCHECK="${CCACHE_COMPILERCHECK:-content}"
 fi
 exec cargo "$@"
