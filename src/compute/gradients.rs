@@ -368,20 +368,6 @@ fn a_gradient_has_the_bits_of_the_operations_the_specification_names() {
                 over(&less(&inner, &g.reduce(Reduce::Mean)?)?, &s)
             },
         ),
-        // The adjoint is one column here, and its mean is taken as it is.
-        (
-            "layerNorm of one column's adjoint",
-            |s| s[0].normalize(1.0e-5, true)?.sum_rows()?.mul(&s[1]),
-            0,
-            |[a, b, g]| {
-                let g = g.mul(b)?.sum_rows()?;
-                let y = a.normalize(1.0e-5, true)?;
-                let d = less(a, &a.reduce(Reduce::Mean)?)?;
-                let s = d.mul(&d)?.reduce(Reduce::Mean)?.add(&one(a).scale(1.0e-5)?)?.map(Map::Sqrt)?;
-                let inner = less(&g, &y.mul(&g.mul(&y)?.reduce(Reduce::Mean)?)?)?;
-                over(&less(&inner, &g.reduce(Reduce::Mean)?)?, &s)
-            },
-        ),
         (
             "matmul",
             |s| s[0].matmul(&s[1].transpose()?)?.matmul(&s[1]),
@@ -689,6 +675,20 @@ fn a_gradient_is_the_answer_worked_by_hand_for_inputs_and_for_what_lies_between(
     let seeded = y.gradients(&[&w], Some(&alike)).unwrap();
     let ran = floats_of(&[&y, &seeded[0]], &[inputs[0], inputs[1], inputs[2], (&[10.0], 1, 1)]);
     assert_eq!(ran[1], [40.0, 60.0]);
+}
+
+/// The mean layerNorm takes of an adjoint of one column is that column. Three of this one added in order
+/// and divided by three round to the next f32, so a mean of it repeated leaves something over. The rows
+/// are even about zero, so the rest of the rule leaves the adjoint as it is.
+#[test]
+fn the_mean_of_an_adjoint_of_one_column_is_that_column() {
+    let domain = domain();
+    let (x, seed) = (slot(0, 2, 3, &domain), slot(1, 2, 1, &domain));
+    let gradient = x.normalize(1.0e-5, true).unwrap().gradients(&[&x], Some(&seed)).unwrap().pop().unwrap();
+    let g = f32::from_bits(0x3fc0_0002);
+    assert_eq!(((g + g + g) / 3.0).to_bits(), 0x3fc0_0003, "or this shows nothing");
+    let ran = floats_of(&[&gradient], &[(&[-1.0, 0.0, 1.0, -2.0, 0.0, 2.0], 2, 3), (&[g, g], 2, 1)]);
+    assert_eq!(ran[0], [0.0; 6]);
 }
 
 #[test]

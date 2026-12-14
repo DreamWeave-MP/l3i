@@ -188,9 +188,10 @@ last number to the first, each operation adds a part to the adjoint of each oper
 the table. An adjoint is the first part it is given, and then `adjoint:add(part)` for each part after.
 
 In the table `y` is the operation and `g` its adjoint, repeated to the shape of `y` wherever a row
-needs whole rows: in `matmul`, `matmulEach` and `squaredDistances`, and where rows are moved. Anywhere
-else an adjoint of one column is used as it is, so in `layerNorm` its mean is that column. Arithmetic groups from the left unless it is written otherwise. `0` and `1` are
-constants.
+needs whole rows: in `matmul`, `matmulEach` and `squaredDistances`, and where rows are moved. The part
+of an elementwise operand that was itself repeated is repeated the same way before it is summed, as
+below the table. Anywhere else an adjoint of one column is used as it is, so in `layerNorm` its mean is
+that column. Arithmetic groups from the left unless it is written otherwise. `0` and `1` are constants.
 
 | Operation | Part given to each operand |
 |---|---|
