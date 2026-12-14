@@ -522,7 +522,8 @@ fn the_full_size_kernels_at_their_smallest_stay_inside_what_they_were_given() {
 }
 
 /// Products of every kind, and how a strict and a fused program of each computes it by a kept route, on
-/// a host with the explicit kernels and the fused instruction: the loops compiled for a size, one pass of
+/// a host with the explicit kernels and the fused instruction: the loops compiled for a size, those for a few
+/// columns that keep their sums in registers where they were measured soonest, one pass of
 /// the block kernels over `b` where it lies, their planned calls, and [`kernels::matmul`] with nothing to
 /// pack into, for the textbook loop, one row, one column and products too deep or too wide for one pass.
 /// A product that has to pack `b` keeps none.
@@ -530,12 +531,12 @@ type Kept = Option<&'static str>;
 const LONE: [((usize, usize, usize), Kept, Kept); 33] = [
     ((2, 2, 2), Some("fixed"), Some("fixed")),
     ((4, 4, 4), Some("fixed"), Some("fixed")),
-    ((8, 8, 8), Some("in place"), Some("fixed")),
-    ((4, 5, 4), Some("in place"), Some("in place")),
-    ((8, 12, 4), Some("in place"), Some("in place")),
-    ((17, 2, 8), Some("in place"), Some("in place")),
+    ((8, 8, 8), Some("narrow"), Some("fixed")),
+    ((4, 5, 4), Some("narrow"), Some("narrow")),
+    ((8, 12, 4), Some("narrow"), Some("narrow")),
+    ((17, 2, 8), Some("narrow"), Some("narrow")),
     ((1, 1, 1), Some("vector"), Some("vector")),
-    ((2, 1, 8), Some("unpacked"), Some("unpacked")),
+    ((2, 1, 8), Some("narrow"), Some("narrow")),
     ((8, 12, 1), Some("vector"), Some("vector")),
     ((8, 8, 1), Some("vector"), Some("vector")),
     ((32, 32, 1), Some("vector"), Some("vector")),
@@ -549,19 +550,25 @@ const LONE: [((usize, usize, usize), Kept, Kept); 33] = [
     ((100, 64, 256), None, None),
     ((300, 64, 300), None, None),
     ((64, 64, 200), Some("in place"), Some("planned")),
-    ((2, 2, 8), Some("in place"), Some("planned")),
+    ((2, 2, 8), Some("narrow"), Some("narrow")),
     ((2, 2, 32), Some("in place"), Some("planned")),
-    ((3, 5, 17), Some("in place"), Some("planned")),
-    ((6, 3, 16), Some("in place"), Some("planned")),
-    ((7, 4, 16), Some("in place"), Some("planned")),
+    ((3, 5, 17), Some("narrow"), Some("narrow")),
+    ((6, 3, 16), Some("in place"), Some("narrow")),
+    ((7, 4, 16), Some("narrow"), Some("planned")),
     ((9, 8, 32), Some("in place"), Some("planned")),
     ((5, 16, 40), Some("in place"), Some("planned")),
     ((8, 8, 64), Some("in place"), Some("planned")),
     ((12, 4, 56), Some("in place"), Some("planned")),
-    ((24, 24, 24), Some("in place"), Some("planned")),
+    ((24, 24, 24), Some("narrow"), Some("planned")),
     ((13, 2, 33), Some("in place"), Some("planned")),
     ((4, 200, 40), Some("in place"), Some("planned")),
 ];
+/// Whether a view is what a kept route is for: its elements in row-major order with nothing between them, and
+/// nothing packed ahead for them. A dimension of one takes no step, whatever its stride says.
+fn lies_whole(view: &View<'_>) -> bool {
+    let (rows, cols) = view.shape.dims();
+    (rows == 1 || view.strides[0] == cols * 4) && (cols == 1 || view.strides[1] == 4) && view.prepared.is_none()
+}
 /// A program that is one product keeps its route, and takes it only for operands lying whole and in
 /// order: the general path's bits either way, its refusals unchanged, nothing written outside the output
 /// and nothing written at all when a run is refused.
@@ -622,8 +629,10 @@ fn a_lone_product_takes_its_kept_route_only_for_what_it_was_made_for() {
                 out.assert_guards(&label);
                 assert_eq!(bits(out.out()), general(&views), "{label} with other operands");
                 let mut untouched = vec![0xa5u8; m * n * 4];
-                assert!(!program.runs_by_its_route(&views, &mut untouched), "{label} with other operands");
-                assert!(untouched.iter().all(|byte| *byte == 0xa5), "{label}: a route not taken wrote");
+                let ran = program.runs_by_its_route(&views, &mut untouched);
+                assert_eq!(ran, kept && views.iter().all(lies_whole), "{label} with other operands");
+                assert!(!ran || bits(&untouched) == general(&views), "{label} with other operands by its route");
+                assert!(ran || untouched.iter().all(|byte| *byte == 0xa5), "{label}: a route not taken wrote");
             }
             // What every run refuses, without a byte written.
             let taller = shifted(&values((m + 1) * k, 2), m + 1, k, 0);
@@ -686,16 +695,16 @@ const PLANNED: [((usize, usize, usize), bool); 48] = [
     ((3, 4, 40), true),
     ((7, 4, 40), true),
     ((7, 8, 16), true),
-    ((3, 5, 16), true),
+    ((3, 5, 16), false),
     ((7, 8, 24), true),
-    ((2, 2, 8), true),
+    ((2, 2, 8), false),
     ((2, 1, 8), false),
     ((8, 8, 8), false),
     ((2, 2, 7), false),
-    ((16, 3, 8), true),
+    ((16, 3, 8), false),
     ((17, 3, 8), false),
     ((17, 4, 8), true),
-    ((12, 3, 16), true),
+    ((12, 3, 16), false),
     ((13, 3, 16), false),
     ((13, 4, 16), true),
     ((8, 3, 24), true),
@@ -703,19 +712,19 @@ const PLANNED: [((usize, usize, usize), bool); 48] = [
     ((20, 4, 24), true),
     ((21, 4, 24), false),
     ((21, 5, 24), true),
-    ((6, 6, 12), true),
+    ((6, 6, 12), false),
     ((6, 7, 12), false),
-    ((7, 48, 9), true),
-    ((8, 48, 12), true),
+    ((7, 48, 9), false),
+    ((8, 48, 12), false),
     ((8, 49, 12), false),
-    ((9, 16, 15), true),
+    ((9, 16, 15), false),
     ((9, 17, 9), false),
-    ((100, 16, 12), true),
+    ((100, 16, 12), false),
     ((100, 17, 12), false),
-    ((3, 15, 20), true),
+    ((3, 15, 20), false),
     ((3, 16, 20), false),
     ((4, 64, 20), true),
-    ((9, 31, 23), true),
+    ((9, 31, 23), false),
     ((9, 32, 17), false),
     ((10, 64, 17), true),
     ((3, 64, 25), true),
@@ -725,6 +734,7 @@ const PLANNED: [((usize, usize, usize), bool); 48] = [
 /// its refusals unchanged, nothing written outside the output and nothing written at all when a run is
 /// refused.
 #[test]
+#[allow(clippy::too_many_lines)] // One program after another, each checked the same way.
 fn a_lone_loop_takes_its_kept_route_only_for_inputs_lying_whole_and_in_order() {
     let budget = Budget::new(1 << 24);
     let values = |count: usize, seed: usize| -> Vec<f32> {
@@ -788,6 +798,8 @@ fn a_lone_loop_takes_its_kept_route_only_for_inputs_lying_whole_and_in_order() {
                 out.assert_guards(&label);
                 assert_eq!(bits(out.out()), want, "{label}");
                 let mut routed = Guarded::new(size, 3);
+                // Several loops, or an operand repeated for every row or element, are kept as stages are.
+                let kept = kept || program.keeps_its_stages().is_some();
                 assert_eq!(program.runs_by_its_route(&views, routed.out()), kept, "{label}");
                 routed.assert_guards(&label);
                 assert!(!kept || bits(routed.out()) == want, "{label} by its route");
@@ -806,8 +818,10 @@ fn a_lone_loop_takes_its_kept_route_only_for_inputs_lying_whole_and_in_order() {
                         out.assert_guards(&label);
                         assert_eq!(bits(out.out()), want, "{label} with input {other} laid out otherwise");
                         let mut untouched = vec![0xa5u8; size];
-                        assert!(!program.runs_by_its_route(&views, &mut untouched), "{label} with input {other}");
-                        assert!(untouched.iter().all(|byte| *byte == 0xa5), "{label}: a route not taken wrote");
+                        let ran = program.runs_by_its_route(&views, &mut untouched);
+                        assert_eq!(ran, kept && views.iter().all(lies_whole), "{label} with input {other}");
+                        assert!(!ran || bits(&untouched) == want, "{label} with input {other} by its route");
+                        assert!(ran || untouched.iter().all(|byte| *byte == 0xa5), "{label}: a route not taken wrote");
                     }
                 }
                 // What every run refuses, without a byte written.
@@ -942,12 +956,12 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
             ("a normalization", x.normalize(1e-3, false).unwrap(), vec![mk], true),
             ("rows summed", x.sum_rows().unwrap(), vec![mk], true),
             ("a transposition", x.transpose().unwrap(), vec![mk], true),
-            // A lone loop keeps its own route or none: here an operand would be copied for every element.
+            // A row added to a row is an operand of the output's shape, and a loop alone a shorter route.
             (
                 "a loop with a row",
                 x.add(&matrix(1, 1, k)).unwrap().relu().unwrap(),
                 vec![mk, Shape::Matrix(1, k)],
-                false,
+                m != 1,
             ),
             // A stage of several loops keeps each, and a register for what one leaves for the next.
             ("a layer and a sigmoid", layer.map(Map::Sigmoid).unwrap(), vec![mk, kn, row], true),
@@ -1100,7 +1114,8 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
             let made = program.run(&inputs.iter().collect::<Vec<_>>(), &budget).unwrap();
             let made = made.borrow();
             assert!(same(&made.bytes[made.offset..made.offset + size], &want), "{label} into a new tensor");
-            // Each input in turn spread apart: only one element lies whole wherever it is.
+            let routed = kept.is_some() || program.keeps_its_loop();
+            // Each input in turn spread apart, which one row or one column may be and still lie whole.
             for other in 0..inputs.len() {
                 let Shape::Matrix(rows, cols) = slots[other] else { continue };
                 let spread = laid_out(&filled(other, slots[other]), rows, cols, 2, false);
@@ -1112,7 +1127,8 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
                 assert!(same(out.out(), &general(&views, &roomy).unwrap()), "{label} with input {other} spread");
                 let mut refused = vec![0xa5u8; size];
                 let ran = program.runs_by_its_route(&views, &mut refused);
-                assert_eq!(ran, kept.is_some() && rows * cols == 1, "{label} with input {other} spread");
+                assert_eq!(ran, routed && views.iter().all(lies_whole), "{label} with input {other} spread");
+                assert!(!ran || same(&refused, &general(&views, &roomy).unwrap()), "{label}: spread, by its route");
                 assert!(ran || untouched(&refused), "{label}: stages not taken wrote");
                 // Packed ahead of time, for the kernels that read it packed.
                 let packed = [inputs[other].prepare_left(&roomy), inputs[other].prepare_right(&roomy)];
@@ -1124,10 +1140,8 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
                     out.assert_guards(&label);
                     assert!(same(out.out(), &general(&views, &roomy).unwrap()), "{label} with input {other} packed");
                     let mut refused = vec![0xa5u8; size];
-                    // A lone loop reads the elements themselves, however else they are also held.
-                    let ran = program.runs_by_its_route(&views, &mut refused);
-                    assert_eq!(ran, program.keeps_its_loop(), "{label} with input {other} packed");
-                    assert!(ran || untouched(&refused), "{label}: stages not taken wrote");
+                    assert!(!program.runs_by_its_route(&views, &mut refused), "{label} with input {other} packed");
+                    assert!(untouched(&refused), "{label}: stages not taken wrote");
                 }
             }
             // What every run refuses, without a byte written.
@@ -1153,7 +1167,7 @@ fn a_small_program_takes_its_kept_stages_only_for_inputs_lying_whole_and_in_orde
         }
     }
     if every_product_kept {
-        assert_eq!((kept_once, charged_once), (3 * (10 * 36 + 3 + 1 + 1), 3 * (10 * 32 + 3 + 1 + 1)));
+        assert_eq!((kept_once, charged_once), (3 * (10 * 36 + 3 + 8 + 1 + 1), 3 * (10 * 32 + 3 + 8 + 1 + 1)));
     }
 }
 
@@ -1366,6 +1380,7 @@ fn planned_tilings_match_the_textbook_at_every_width_and_row_count() {
                     .matmul(&Expr::slot(1, Shape::Matrix(k, n), domain.clone()).unwrap())
                     .unwrap();
                 let program = product.compile_with(Numeric::Fast).unwrap();
+                let narrow = n <= 24 && super::narrow::soonest(m, k, n, Isa::Fma);
                 // The textbook loop takes the smallest, and a loop of its own size 8x8x8. The general
                 // path is sooner where few rows leave a block's pass waiting on its own sums.
                 let held = match n {
@@ -1385,7 +1400,7 @@ fn planned_tilings_match_the_textbook_at_every_width_and_row_count() {
                     || (17..24).contains(&n) && (m == 3 && k >= 16 || m == 9 && k >= 32);
                 let tiled = m * k * n > 16 && (m, k, n) != (8, 8, 8);
                 let name = format!("{m}x{k}x{n}");
-                assert_eq!(program.plans_its_calls(), tiled && !held && !ragged, "{name}");
+                assert_eq!(program.plans_its_calls(), tiled && !narrow && !held && !ragged, "{name}");
                 let want: Vec<u32> = (0..m * n)
                     .map(|at| {
                         let (i, j) = (at / n, at % n);

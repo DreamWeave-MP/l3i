@@ -107,9 +107,7 @@ fn runtime(mode: NativeCodeMode) -> Runtime {
         .hooks(PointFields)
         .userdata_types(["Point"]);
     let options = NativeCodeOptions { record_counters: true, ..options };
-    let runtime = Runtime::builder().native_code(options).build().unwrap();
-    runtime.install_vector_buffer_writer().unwrap();
-    runtime
+    Runtime::builder().native_code(options).build().unwrap()
 }
 
 fn compile_options() -> CompileOptions {
@@ -136,6 +134,9 @@ fn writef32x3_is_lowered_to_native_stores_and_stays_exact() {
              assert(buffer.tostring(a) == buffer.tostring(b), 'native stores match the library')\n\
              local ok, err = pcall(function() v:writef32x3(a, 5) end)\n\
              assert(not ok and err:find('buffer access out of bounds'), 'guard exits to the interpreter shim')\n\
+             local kept = buffer.tostring(a)\n\
+             for i = 1, 3 do assert(not pcall(function() v:writef32x3(a, 8) end)) end\n\
+             assert(buffer.tostring(a) == kept, 'a write that does not fit writes nothing')\n\
              return 1",
         )
         .unwrap();
@@ -264,6 +265,8 @@ fn assembly_dumps_and_the_perf_log_describe_compiled_code() {
     l3i::native_code::set_perf_log(move |entry| sink.lock().unwrap().push(entry));
     let runtime = runtime(NativeCodeMode::Eager);
     let generator = runtime.native_code().unwrap();
+    // A sandbox is prepared before the first chunk seals the globals.
+    let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
     let function =
         runtime.load_function("return function(n) local s = 0 for i = 1, n do s += i end return s end").unwrap();
     let text = runtime
@@ -287,7 +290,6 @@ fn assembly_dumps_and_the_perf_log_describe_compiled_code() {
         .unwrap();
     assert!(!cross.is_empty(), "cross-target assembly is generated without installing it");
     // Compiling for real reports the functions to the perf log.
-    let sandbox = runtime.sandbox(|_| {}, SandboxOptions::default()).unwrap();
     sandbox.load_template(&runtime, "perf.lua", "local s = 0 for i = 1, 100 do s += i end return s").unwrap();
     assert!(!seen.lock().unwrap().is_empty(), "perf log entries");
     assert!(seen.lock().unwrap().iter().all(|entry| entry.size > 0));

@@ -2,6 +2,7 @@
 #include "Luau/BytecodeBuilder.h"
 #include "Luau/Compiler.h"
 #include "Luau/Parser.h"
+#include "export_inlining.h"
 #include "luacode.h"
 #include "source_locations.h"
 #include "surface_syntax.h"
@@ -12,76 +13,107 @@
 #include <exception>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace
 {
-Luau::Position positionAt(std::string_view text, size_t offset)
+class Positions
 {
-    Luau::Position result(0, 0);
-    for (size_t i = 0; i < std::min(offset, text.size()); ++i)
-        if (text[i] == '\n') result = Luau::Position(result.line + 1, 0);
-        else ++result.column;
-    return result;
-}
-
-struct ExpressionAt final : Luau::AstVisitor
-{
-    Luau::Location target;
-    Luau::AstExpr* result = nullptr;
-    explicit ExpressionAt(Luau::Location target) : target(target) {}
-    bool visit(Luau::AstExpr* expression) override
+public:
+    explicit Positions(std::string_view text)
     {
-        if (expression->location == target) result = expression;
-        return result == nullptr;
+        for (size_t i = 0; i < text.size(); ++i)
+            if (text[i] == '\n') starts.push_back(i + 1);
+    }
+    Luau::Position at(size_t offset) const
+    {
+        const size_t line = size_t(std::upper_bound(starts.begin(), starts.end(), offset) - starts.begin()) - 1;
+        return Luau::Position(unsigned(line), unsigned(offset - starts[line]));
+    }
+
+private:
+    std::vector<size_t> starts{0};
+};
+
+// The binary expressions at the wanted places, in one walk.
+struct BinariesAt final : Luau::AstVisitor
+{
+    std::unordered_map<uint64_t, std::pair<Luau::Position, Luau::AstExprBinary*>> wanted; // By begin; the end.
+    static uint64_t key(Luau::Position position) { return uint64_t(position.line) << 32 | position.column; }
+    bool visit(Luau::AstExprBinary* node) override
+    {
+        const auto it = wanted.find(key(node->location.begin));
+        if (it != wanted.end() && node->location.end == it->second.first) it->second.second = node;
+        return true;
     }
 };
 
-// The compile-path lowering. A recognized pipeline whose filter compares the binding against
-// an identifier is lowered as a scalar loop first; the parsed lowering then tells whether that
-// identifier is a local (or upvalue) declared outside the comprehension, in which case reading
-// it once is indistinguishable from reading it per element and the pipeline is lowered again
-// as a data operation. Globals, and anything the parse cannot resolve, keep the loop.
-L3i::Surface::LoweredSource lowerForCompile(std::string_view source, bool estimated)
-{
-    auto lowered = L3i::Surface::lower(source, false, true, {}, true, {}, estimated);
-    if (lowered.pendingLocalFilters.empty() || !lowered.document.errors.empty())
-        return lowered;
-    Luau::Allocator allocator;
-    Luau::AstNameTable names(allocator);
-    Luau::ParseResult parsed = Luau::Parser::parse(lowered.source.data(), lowered.source.size(), names, allocator);
-    if (!parsed.root || !parsed.errors.empty())
-        return lowered;
-    std::vector<size_t> verified;
-    for (const size_t index : lowered.pendingLocalFilters)
-    {
-        const auto site = std::find_if(lowered.sites.begin(), lowered.sites.end(),
-            [&](const L3i::Surface::ComprehensionSite& site) { return site.comprehension == index; });
-        if (site == lowered.sites.end()) continue;
-        // A reduction's threshold sits in its filter clause; any/all compare in the projection.
-        const auto range = site->clauses.size() >= 2 ? site->clauses[1].expression : site->projection;
-        ExpressionAt finder({positionAt(lowered.source, range.begin), positionAt(lowered.source, range.end)});
-        parsed.root->visit(&finder);
-        const auto* binary = finder.result ? finder.result->as<Luau::AstExprBinary>() : nullptr;
-        const auto* local = binary ? binary->right->as<Luau::AstExprLocal>() : nullptr;
-        if (!local) continue;
-        // Declared before the generated call begins: an outer local, not a loop binding.
-        if (local->local->location.begin < positionAt(lowered.source, site->call.begin))
-            verified.push_back(index);
-    }
-    if (verified.empty())
-        return lowered;
-    return L3i::Surface::lower(source, false, true, {}, true, verified, estimated);
-}
+// The compile lowering and Luau's parse of it.
 
-// The compile lowering and Luau's parse of it, in one parse when the frontend's record pattern
-// boundaries are confirmed by that parse; otherwise the boundaries are located and it is parsed
-// again. Structural errors are thrown before parsing.
 struct Parsed
 {
     L3i::Surface::LoweredSource lowered;
     Luau::ParseResult result;
 };
+
+// The compile-path lowering. A recognized pipeline whose filter compares the binding against
+// an identifier is lowered as a data operation when the source seems to declare that name. The
+// parse then tells whether the identifier is a local (or upvalue) declared outside the
+// comprehension, in which case reading it once is indistinguishable from reading it per element.
+// Where the guess was wrong the source is lowered and parsed again with what the parse said:
+// globals, and anything it cannot resolve, keep the scalar loop. Not parsed with structural errors.
+Parsed lowerForCompile(std::string_view source, bool estimated, Luau::AstNameTable& names, Luau::Allocator& allocator, const L3i::Surface::Bindings& bindings,
+    bool constructs = false)
+{
+    Parsed parsed;
+    const auto lower = [&](const std::vector<size_t>& locals) {
+        parsed.lowered = L3i::Surface::lower(source, false, true, {}, true, locals, estimated, constructs, bindings);
+        if (constructs && !parsed.lowered.constructs) return; // There are none: nothing was lowered.
+        if (parsed.lowered.document.errors.empty())
+            parsed.result = Luau::Parser::parse(parsed.lowered.source.data(), parsed.lowered.source.size(), names, allocator);
+    };
+    lower(L3i::Surface::assumeLocalFilters);
+    const auto& lowered = parsed.lowered;
+    if (lowered.pendingLocalFilters.empty() || !lowered.document.errors.empty())
+        return parsed;
+    std::vector<size_t> verified;
+    if (parsed.result.root && parsed.result.errors.empty())
+    {
+        const Positions positions(lowered.source);
+        std::unordered_map<size_t, const L3i::Surface::ComprehensionSite*> sites;
+        for (const auto& site : lowered.sites) sites.emplace(site.comprehension, &site);
+        BinariesAt binaries;
+        // A reduction's threshold sits in its filter clause; any/all compare in the projection.
+        const auto range = [](const L3i::Surface::ComprehensionSite& site) {
+            return site.clauses.size() >= 2 ? site.clauses[1].expression : site.projection;
+        };
+        for (const size_t index : lowered.pendingLocalFilters)
+            if (const auto site = sites.find(index); site != sites.end())
+                binaries.wanted.insert_or_assign(BinariesAt::key(positions.at(range(*site->second).begin)),
+                    std::pair<Luau::Position, Luau::AstExprBinary*>(positions.at(range(*site->second).end), nullptr));
+        parsed.result.root->visit(&binaries);
+        for (const size_t index : lowered.pendingLocalFilters)
+        {
+            const auto site = sites.find(index);
+            if (site == sites.end()) continue;
+            const auto* binary = binaries.wanted.find(BinariesAt::key(positions.at(range(*site->second).begin)))->second.second;
+            if (!binary) continue;
+            // Declared before the generated call begins: an outer local, not a loop binding. One
+            // side of a scaling is that binding, declared after it; a comparison's name is on the right.
+            const Luau::Position call = positions.at(site->second->call.begin);
+            const auto outer = [&](const Luau::AstExpr* side) {
+                const auto* local = side->as<Luau::AstExprLocal>();
+                return local && local->local->location.begin < call;
+            };
+            if (outer(binary->right) || (binary->op == Luau::AstExprBinary::Mul && outer(binary->left)))
+                verified.push_back(index);
+        }
+    }
+    if (verified != lowered.assumedLocalFilters)
+        lower(verified);
+    return parsed;
+}
 
 void throwStructural(const L3i::Surface::LoweredSource& lowered, std::string_view source)
 {
@@ -103,16 +135,30 @@ void throwStructural(const L3i::Surface::LoweredSource& lowered, std::string_vie
     throw Luau::ParseError(Luau::Location(begin, end), error.message);
 }
 
-Parsed parseForCompile(std::string_view source, Luau::AstNameTable& names, Luau::Allocator& allocator)
+Parsed parseForCompile(std::string_view source, Luau::AstNameTable& names, Luau::Allocator& allocator, const L3i::Surface::Bindings& bindings = {})
 {
-    Parsed parsed{lowerForCompile(source, true), {}};
+    if (L3i::Surface::surelyConstructs(source))
+    {
+        Parsed sure = lowerForCompile(source, false, names, allocator, bindings, true);
+        throwStructural(sure.lowered, source);
+        return sure;
+    }
+    // One parse when it confirms the frontend's record pattern boundaries; otherwise the boundaries
+    // are located and it is parsed again.
+    Parsed parsed = lowerForCompile(source, true, names, allocator, bindings);
+
+    // Not stock Luau with the older constructs: perhaps with the ones that only then exist.
+    if ((!parsed.lowered.document.errors.empty() || !parsed.result.errors.empty()) && L3i::Surface::mayHaveConstructs(source))
+        if (Parsed other = lowerForCompile(source, false, names, allocator, bindings, true); other.lowered.constructs)
+        {
+            throwStructural(other.lowered, source);
+            return other;
+        }
     throwStructural(parsed.lowered, source);
-    parsed.result = Luau::Parser::parse(parsed.lowered.source.data(), parsed.lowered.source.size(), names, allocator);
     if (L3i::Surface::boundariesHold(parsed.lowered, parsed.result))
         return parsed;
-    parsed.lowered = lowerForCompile(source, false);
+    parsed = lowerForCompile(source, false, names, allocator, bindings);
     throwStructural(parsed.lowered, source);
-    parsed.result = Luau::Parser::parse(parsed.lowered.source.data(), parsed.lowered.source.size(), names, allocator);
     return parsed;
 }
 
@@ -453,7 +499,8 @@ std::string lintImpl(const char* source, size_t size, const lua_CompileOptions* 
     }
 }
 
-char* compileImpl(const char* source, size_t size, lua_CompileOptions* options, const char* const* erased, size_t* outsize, bool dump)
+char* compileImpl(const char* source, size_t size, lua_CompileOptions* options, const char* const* erased, size_t* outsize, bool dump,
+    const L3i::Surface::Bindings& bindings, std::string_view summaries = {}, std::string* used = nullptr)
 {
 
     if (!outsize)
@@ -477,12 +524,14 @@ char* compileImpl(const char* source, size_t size, lua_CompileOptions* options, 
         }
         Luau::Allocator allocator;
         Luau::AstNameTable names(allocator);
-        Parsed parsed = parseForCompile(std::string_view(source, size), names, allocator);
+        Parsed parsed = parseForCompile(std::string_view(source, size), names, allocator, bindings);
         L3i::Surface::remapLocations(parsed.result, parsed.lowered.map);
         if (!parsed.result.errors.empty())
             throw parsed.result.errors.front();
         if (!parsed.lowered.map.empty())
             L3i::Surface::orderLocalReads(parsed.result);
+        if (!summaries.empty() && used)
+            *used = L3i::Exports::splice(parsed.result, names, allocator, summaries);
         ErasePackedTypes erase(names, erased);
         if (erase.active())
             parsed.result.root->visit(&erase);
@@ -517,14 +566,15 @@ char* compileImpl(const char* source, size_t size, lua_CompileOptions* options, 
     return result;
 }
 
-char* compile(const char* source, size_t size, lua_CompileOptions* options, const char* const* erased, size_t* outsize, bool dump) noexcept
+char* compile(const char* source, size_t size, lua_CompileOptions* options, const char* const* erased, size_t* outsize, bool dump,
+    const L3i::Surface::Bindings& bindings = {}, std::string_view summaries = {}, std::string* used = nullptr) noexcept
 {
     if (!outsize)
         return nullptr;
     *outsize = 0;
     try
     {
-        return compileImpl(source, size, options, erased, outsize, dump);
+        return compileImpl(source, size, options, erased, outsize, dump, bindings, summaries, used);
     }
     catch (...)
     {
@@ -552,6 +602,93 @@ extern "C" char* l3i_luau_compile_erasing(
 )
 {
     return compile(source, size, options, erased, outsize, false);
+}
+
+// The compile (`dump` 0) or disassembly (`dump` 1) of the entries above, for a chunk that runs in
+// a sealed environment (`sealed` 1) holding the Luau libraries `libraries` has a bit set for, as
+// L3i::Surface::libraryNames orders them, or (`sealed` 0, `libraries` ignored) in host
+// initialization's unsealed one (L3i::Surface::Bindings). The entries above assume a sealed
+// environment with Luau's standard libraries.
+extern "C" char* l3i_luau_compile_for(const char* source, size_t size, lua_CompileOptions* options, const char* const* erased,
+    size_t* outsize, int dump, int sealed, unsigned libraries)
+{
+    return compile(source, size, options, erased, outsize, dump != 0, {sealed != 0, libraries});
+}
+
+// `l3i_luau_compile_for` with the export summaries `summaries` (`src/exports.rs`): sets `*used`
+// to a malloc'd list of the specifiers it copied from, hex-encoded, one per line, `*usedSize`
+// bytes, or to null where it copied nothing.
+extern "C" char* l3i_luau_compile_exports(const char* source, size_t size, lua_CompileOptions* options, const char* const* erased,
+    const char* summaries, size_t summariesSize, int dump, int sealed, unsigned libraries, char** used, size_t* usedSize, size_t* outsize)
+{
+    *used = nullptr;
+    *usedSize = 0;
+    std::string specifiers;
+    char* bytecode;
+    try
+    {
+        bytecode = compile(source, size, options, erased, outsize, dump != 0, {sealed != 0, libraries},
+            std::string_view(summaries, summariesSize), &specifiers);
+    }
+    catch (...)
+    {
+        return nullptr;
+    }
+    if (bytecode && !specifiers.empty())
+    {
+        *used = static_cast<char*>(std::malloc(specifiers.size()));
+        if (!*used)
+        {
+            std::free(bytecode);
+            return nullptr;
+        }
+        std::memcpy(*used, specifiers.data(), specifiers.size());
+        *usedSize = specifiers.size();
+    }
+    return bytecode;
+}
+
+// What of the module `source`, lowered for the environment `l3i_luau_compile_for` describes with
+// `sealed` and `libraries`, may be copied (`L3i::Exports::candidates`), malloc'd, `*outsize`
+// bytes; a leading NUL and a message where it does not compile, null where even that fails.
+extern "C" char* l3i_export_candidates(const char* source, size_t size, int sealed, unsigned libraries, size_t* outsize)
+{
+    if (!outsize)
+        return nullptr;
+    *outsize = 0;
+    try
+    {
+        std::string out;
+        try
+        {
+            Luau::Allocator allocator;
+            Luau::AstNameTable names(allocator);
+            Parsed parsed = parseForCompile(std::string_view(source, size), names, allocator, {sealed != 0, libraries});
+            if (!parsed.result.errors.empty())
+                throw parsed.result.errors.front();
+            out = L3i::Exports::candidates(parsed.result, parsed.lowered.source, [&] {
+                L3i::Surface::remapLocations(parsed.result, parsed.lowered.map);
+            });
+        }
+        catch (const Luau::ParseError& error)
+        {
+            out = std::string(1, '\0') + ":" + std::to_string(error.getLocation().begin.line + 1) + ": " + error.what();
+        }
+        catch (const std::exception& error)
+        {
+            out = std::string(1, '\0') + error.what();
+        }
+        char* result = static_cast<char*>(std::malloc(out.size() + 1));
+        if (!result)
+            return nullptr;
+        std::memcpy(result, out.data(), out.size());
+        *outsize = out.size();
+        return result;
+    }
+    catch (...)
+    {
+        return nullptr;
+    }
 }
 
 // The native annotation lint (NativeAnnotationLint) over `source` compiled with `options` and
@@ -637,11 +774,19 @@ std::string dumpImpl(std::string_view source, bool recovery, bool fuseLength, bo
         }
         catch (const Luau::ParseError&)
         {
-            lowered = lowerForCompile(source, false); // Structural errors: the snapshot records them.
+            lowered = L3i::Surface::lower(source, false, true, {}, true); // Structural errors: the snapshot records them.
+            if (L3i::Surface::mayHaveConstructs(source))
+                if (auto other = L3i::Surface::lower(source, false, true, {}, true, {}, false, true); other.constructs)
+                    lowered = std::move(other);
         }
     }
     else
+    {
         lowered = L3i::Surface::lower(source, recovery, fuseLength, buffers, dynamic);
+        if (L3i::Surface::constructsNeeded(lowered, source))
+            if (auto other = L3i::Surface::lower(source, recovery, fuseLength, buffers, dynamic, {}, false, true); other.constructs)
+                lowered = std::move(other);
+    }
     std::string out = lowered.source;
     out += "\n--prelude ";
     out += std::to_string(lowered.preludeStatements);
@@ -656,6 +801,8 @@ std::string dumpImpl(std::string_view source, bool recovery, bool fuseLength, bo
         out += "\n--site " + std::to_string(site.comprehension);
         dumpRange(out, "call", site.call);
         dumpRange(out, "projection", site.projection);
+        if (!site.key.empty())
+            dumpRange(out, "key", site.key);
         for (const auto& clause : site.clauses)
         {
             out += "\n--clause";

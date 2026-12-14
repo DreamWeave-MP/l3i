@@ -6,9 +6,11 @@
 //! `Send + Sync`, and can run concurrently against any compatible inputs.
 use crate::Result;
 use crate::compute::graph::{Instruction, Lease, Map, Pair, Reduce, Step};
-use crate::compute::kernels::{self, CHUNK, Element, Isa, Rows, Source};
+#[cfg(test)]
+use crate::compute::kernels::How;
+use crate::compute::kernels::{self, CHUNK, Element, Isa, Read, Rows, Source};
 use crate::compute::storage::{Aligned, Unwritten};
-use crate::compute::storage::{Allocation, PreparedSide};
+use crate::compute::storage::{Allocation, PreparedSide, ShapeKey};
 use crate::compute::{Budget, Executor, Shape, Tensor, View, distance, error, gather, math, reduction};
 use std::fmt::Write;
 use std::sync::{Arc, Mutex};
@@ -306,23 +308,6 @@ struct Stage {
     settles: bool,
 }
 
-/// How a lone product is computed, chosen when its program is compiled.
-#[derive(Debug)]
-enum How {
-    /// By the loop compiled for its size.
-    Fixed(kernels::FixedLoop),
-    /// By its kernels' calls, planned.
-    #[cfg(target_arch = "x86_64")]
-    Planned(kernels::Planned),
-    /// By one pass of the block kernels over `b` where it lies.
-    #[cfg(target_arch = "x86_64")]
-    InPlace,
-    /// By the kernel for one row or one column.
-    Vector(kernels::VectorLoop),
-    /// By [`kernels::matmul`] with nothing to pack into: the textbook loop, or passes over a `b` small
-    /// enough to read where it lies.
-    Unpacked,
-}
 /// A program that is one product of its inputs, with nothing to pack: what [`Program::lone_product`]
 /// works out from the shapes on every run, worked out once. A small product's arithmetic costs less than
 /// that working out does.
@@ -330,13 +315,13 @@ enum How {
 struct Lone {
     a: u16,
     b: u16,
-    m: usize,
-    k: usize,
-    n: usize,
-    isa: Isa,
-    how: How,
-    /// How many inputs the program has: one, if the product is of an input with itself.
+    /// How many inputs the program has: one, if the product is of an input with itself. `a` and `b` are
+    /// among them.
     slots: usize,
+    /// The operands' shapes, and the bytes of each and of the product.
+    keys: [ShapeKey; 2],
+    bytes: [usize; 3],
+    product: kernels::Product,
 }
 impl Lone {
     #[allow(clippy::many_single_char_names)] // The matmul names are the mathematics'.
@@ -349,79 +334,49 @@ impl Lone {
         if !(0..slots.len()).all(read) || !work.reads_inputs() {
             return None;
         }
-        let (Shape::Matrix(m, k), Shape::Matrix(_, n)) = (slots[*a as usize], slots[*b as usize]) else { return None };
+        let shapes = [slots[*a as usize], slots[*b as usize]];
+        let [Shape::Matrix(m, k), Shape::Matrix(_, n)] = shapes else { return None };
         // What `run_into` executes with, on this host for as long as the program lasts.
         let isa = match numeric {
             Numeric::Strict => Isa::detect(),
             Numeric::Fast => Isa::detect_fast(),
         };
-        let how = Self::how(m, k, n, isa)?;
-        Some(Self { a: *a, b: *b, m, k, n, isa, how, slots: slots.len() })
-    }
-
-    /// How [`Program::lone_product`] would compute this product, in its order, if it packs nothing.
-    #[allow(clippy::many_single_char_names)] // The matmul names are the mathematics'.
-    fn how(m: usize, k: usize, n: usize, isa: Isa) -> Option<How> {
-        if let Some(fixed) = kernels::fixed_loop(m, k, n, isa) {
-            return Some(How::Fixed(fixed));
-        }
-        #[cfg(target_arch = "x86_64")]
-        if kernels::lone_in_place(m, k, n, isa) {
-            let planned = if isa == Isa::Fma { kernels::Planned::new(m, k, n) } else { None };
-            return Some(planned.map_or(How::InPlace, How::Planned));
-        }
-        if kernels::matmul_scratch(m, k, n, isa) != 0 {
-            return None;
-        }
-        Some(kernels::vector_loop(m, k, n, isa).map_or(How::Unpacked, How::Vector))
+        let product = kernels::Product::new(m, k, n, isa)?;
+        let keys = [ShapeKey::of(shapes[0])?, ShapeKey::of(shapes[1])?];
+        Some(Self { a: *a, b: *b, slots: slots.len(), keys, bytes: product.bytes(), product })
     }
 
     /// Runs the product if `inputs` and `out` are what it reads and writes, each lying whole and in
     /// order, and says whether it did. Anything else is for [`Program::execute`] to run or to refuse.
     #[inline(always)]
-    #[allow(clippy::many_single_char_names)] // The matmul names are the mathematics'.
     fn run(&self, inputs: &[View<'_>], out: &mut [u8]) -> bool {
-        let &Self { m, k, n, isa, ref how, .. } = self;
-        let (Some(a), Some(b)) = (inputs.get(self.a as usize), inputs.get(self.b as usize)) else { return false };
-        if inputs.len() != self.slots
-            || a.shape != Shape::Matrix(m, k)
-            || b.shape != Shape::Matrix(k, n)
-            || a.strides != [k * 4, 4]
-            || b.strides != [n * 4, 4]
-            || a.prepared.is_some()
-            || b.prepared.is_some()
-            || out.len() != m * n * 4
-        {
+        if inputs.len() != self.slots || out.len() != self.bytes[2] {
             return false;
         }
-        let a = a.bytes[a.offset..a.offset + m * k * 4].as_chunks::<4>().0;
-        let b = b.bytes[b.offset..b.offset + k * n * 4].as_chunks::<4>().0;
-        how.product(isa, a, b, (m, k, n), out);
-        kernels::settle(out.as_chunks_mut::<4>().0);
+        // SAFETY: `of` found both slots among the `slots` inputs there are.
+        let (a, b) = unsafe { (inputs.get_unchecked(self.a as usize), inputs.get_unchecked(self.b as usize)) };
+        let (Some(a), Some(b)) = (a.whole(self.keys[0]), b.whole(self.keys[1])) else { return false };
+        // SAFETY: `whole` gives what all the elements of each key's shape can be read from, which are the
+        // product's operands, and `out` has just been found to be as long as the product. It is borrowed
+        // mutably, so no input shares a byte with it.
+        unsafe { self.product.run(a, b, out.as_mut_ptr().cast()) };
         true
     }
-}
-impl How {
-    /// `a @ b` into `out`, each the whole of its `m x k`, `k x n` and `m x n` elements, by this kernel,
-    /// which was chosen for those sizes and `isa`.
+    /// [`Program::run_whole`] for this product.
     #[inline(always)]
-    #[allow(clippy::many_single_char_names)]
-    // The matmul names are the mathematics'.
-    // Only the kernel computing in place takes the row count, and it is x86-64's.
-    #[cfg_attr(not(target_arch = "x86_64"), allow(unused_variables))]
-    fn product(&self, isa: Isa, a: &[Element], b: &[Element], (m, k, n): (usize, usize, usize), out: &mut [u8]) {
-        match self {
-            Self::Fixed(product) => product(a, b, out.as_chunks_mut::<4>().0),
-            #[cfg(target_arch = "x86_64")]
-            Self::Planned(planned) => planned.run(a, b, out),
-            #[cfg(target_arch = "x86_64")]
-            Self::InPlace => kernels::run_lone_in_place(a, b, (m, k, n), out, isa == Isa::Fma),
-            Self::Vector(product) => product(a, b, (k, n), out.as_chunks_mut::<4>().0),
-            Self::Unpacked => {
-                let operands = kernels::Operands { a, b, k, n, stride: n, left: None, right: None };
-                kernels::matmul(&operands, out, &mut [], isa);
-            }
+    fn run_whole(&self, inputs: &[&[u8]], out: &mut [u8]) -> bool {
+        if inputs.len() != self.slots || out.len() != self.bytes[2] {
+            return false;
         }
+        // SAFETY: as in `run`.
+        let (a, b) = unsafe { (inputs.get_unchecked(self.a as usize), inputs.get_unchecked(self.b as usize)) };
+        if a.len() != self.bytes[0] || b.len() != self.bytes[1] {
+            return false;
+        }
+        // SAFETY: all three have just been found to be as long as the product's, and `out` is borrowed
+        // mutably.
+        unsafe { self.product.run(a.as_ptr().cast(), b.as_ptr().cast(), out.as_mut_ptr().cast()) };
+        true
     }
 }
 /// A program that is one elementwise loop over its inputs, each of the output's shape: what
@@ -431,12 +386,14 @@ impl How {
 #[derive(Debug)]
 struct Direct {
     looped: kernels::DirectLoop,
-    shape: Shape,
-    strides: [usize; 2],
+    /// [`Elementwise::settles`].
+    settles: bool,
+    /// The output's, and so every input's.
+    key: ShapeKey,
     bytes: usize,
     /// The slot each of the loop's slice operands reads, in the order it asks for them.
     reads: [u16; TILE_SOURCES],
-    /// How many inputs the program has: the loop reads every one.
+    /// How many inputs the program has: the loop reads every one. Each of `reads` is one of them.
     slots: usize,
 }
 impl Direct {
@@ -450,6 +407,7 @@ impl Direct {
         let fused = isa == Isa::Fma && !e.fast.is_empty();
         let [tile] = (if fused { &e.fast } else { &e.tiles }).as_slice() else { return None };
         let bytes = e.shape.elements().ok()? * 4;
+        let key = ShapeKey::of(e.shape)?;
         if tile.dst != Dst::Output || e.sources.len() > TILE_SOURCES || bytes == 0 {
             return None;
         }
@@ -462,21 +420,16 @@ impl Direct {
             }
             *slot = source;
         }
-        let looped = kernels::DirectLoop::new(tile, fused, isa, e.settles);
+        let looped = kernels::DirectLoop::new(tile, fused, isa);
         let mut reads = [0; TILE_SOURCES];
         for (read, source) in reads.iter_mut().zip(looped.reads()) {
-            *read = of_source[source];
+            let Read::Source(source) = source else { return None };
+            *read = of_source[*source as usize];
         }
         // A run checks the views the loop reads and no others, so the loop has to read every input.
-        let read = |slot: usize| looped.reads().any(|source| of_source[source] as usize == slot);
-        (0..slots.len()).all(read).then_some(Self {
-            looped,
-            shape: e.shape,
-            strides: [e.shape.dims().1 * 4, 4],
-            bytes,
-            reads,
-            slots: slots.len(),
-        })
+        let read = |slot: usize| reads[..looped.reads().len()].iter().any(|read| *read as usize == slot);
+        let settles = e.settles;
+        (0..slots.len()).all(read).then_some(Self { looped, settles, key, bytes, reads, slots: slots.len() })
     }
 
     /// Runs the loop if `inputs` and `out` are what it reads and writes, each lying whole and in order,
@@ -487,14 +440,41 @@ impl Direct {
             return false;
         }
         let source = |read: usize| {
-            let view = &inputs[self.reads[read] as usize];
-            if view.shape != self.shape || view.strides != self.strides {
-                return None;
-            }
-            let bytes = view.bytes.get(view.offset..view.offset.checked_add(self.bytes)?)?;
-            Some(bytes.as_chunks::<4>().0)
+            // SAFETY: `of` kept only slots below `self.slots`, which `inputs` has just been found to have.
+            let view = unsafe { inputs.get_unchecked(self.reads[read] as usize) };
+            view.whole(self.key)
         };
-        self.looped.run(source, out, CHUNK)
+        // SAFETY: `whole` gives what all the elements of the key's shape can be read from.
+        unsafe { self.run_from(source, out) }
+    }
+    /// The loop over what `source` gives for each of its operands, with `out` as long as the output.
+    ///
+    /// # Safety
+    ///
+    /// All that `source` gives is valid for reading as many bytes as `out` has.
+    #[inline(always)]
+    unsafe fn run_from(&self, source: impl Fn(usize) -> Option<*const Element>, out: &mut [u8]) -> bool {
+        let (out, _) = out.as_chunks_mut::<4>();
+        // SAFETY: the caller's, and `out` is borrowed mutably, so no source shares a byte with it.
+        let Some(found) = (unsafe { self.looped.run(source, out.as_mut_ptr(), out.len()) }) else { return false };
+        if found != 0 && self.settles {
+            kernels::settle_each(out);
+        }
+        true
+    }
+    /// [`Program::run_whole`] for this loop.
+    #[inline(always)]
+    fn run_whole(&self, inputs: &[&[u8]], out: &mut [u8]) -> bool {
+        if inputs.len() != self.slots || out.len() != self.bytes {
+            return false;
+        }
+        let source = |read: usize| {
+            // SAFETY: as in `run`.
+            let bytes = unsafe { inputs.get_unchecked(self.reads[read] as usize) };
+            (bytes.len() == self.bytes).then_some(bytes.as_ptr().cast::<Element>())
+        };
+        // SAFETY: every source it gives has been found to be `bytes` long, and so has `out`.
+        unsafe { self.run_from(source, out) }
     }
 }
 /// Where a stage of a small program reads or writes: an input, lying whole and in order, or bytes of
@@ -513,96 +493,104 @@ struct Tiled {
     unit: usize,
     at: usize,
 }
-/// One loop of a small program's elementwise stage: what each of its operands reads, in the order
-/// [`kernels::DirectLoop::run`] asks, and the arena offset of the register it writes, or `None` for
-/// the stage's result.
-#[derive(Clone, Copy, Debug)]
-struct OneLoop {
+impl Tiled {
+    /// `count` elements of it, from `source` on.
+    ///
+    /// # Safety
+    ///
+    /// `source` is valid for reading `unit` bytes and `to` for writing `count` elements, a multiple of as
+    /// many, neither in the other.
+    #[inline(always)]
+    unsafe fn fill(&self, source: *const Element, to: *mut Element, count: usize) {
+        let unit = self.unit / 4;
+        // SAFETY: the caller's. Each copy is of whole elements inside one unit and one row.
+        unsafe {
+            if unit == 1 {
+                let value = *source;
+                for at in 0..count {
+                    *to.add(at) = value;
+                }
+                return;
+            }
+            let mut row = 0;
+            while row < count {
+                // By hand: the rows of a small layer are shorter than a call to copy one.
+                let mut at = 0;
+                while unit - at >= 8 {
+                    to.add(row + at).cast::<[u8; 32]>().write(source.add(at).cast::<[u8; 32]>().read());
+                    at += 8;
+                }
+                if unit - at >= 4 {
+                    to.add(row + at).cast::<[u8; 16]>().write(source.add(at).cast::<[u8; 16]>().read());
+                    at += 4;
+                }
+                while at < unit {
+                    *to.add(row + at) = *source.add(at);
+                    at += 1;
+                }
+                row += unit;
+            }
+        }
+    }
+}
+/// One loop of an elementwise stage: what it reads, and where it writes unless that is the stage's result.
+#[derive(Debug)]
+struct Link {
     looped: kernels::DirectLoop,
     reads: [Place; TILE_SOURCES],
-    into: Option<usize>,
+    /// Which of `reads` are registers: each chunk uses the same one, and not the next of it.
+    held: [bool; TILE_SOURCES],
+    to: Option<usize>,
+}
+/// A stage that takes its operands a row at a time, by number or against another's rows.
+#[derive(Debug)]
+enum Moved {
+    /// The rows that `count` indices name of a table of `rows` rows of `cols` columns.
+    Gather { table: Place, indices: Place, count: usize, rows: usize, cols: usize },
+    /// `count` updates of `cols` columns added to the rows their indices name, of `rows`, with any NaN in the
+    /// sums the one NaN if `settles`.
+    Scatter { updates: Place, indices: Place, count: usize, rows: usize, cols: usize, settles: bool },
+    /// `split` bytes of `above` and then the rest from `below`.
+    Stacked { above: Place, below: Place, split: usize },
+    /// The source's `all` bytes from `skip` on, as many as the stage's result has.
+    Part { source: Place, skip: usize, all: usize },
+    /// The squared distances from `rows` rows to `others`, each of `cols` columns, with any NaN the one NaN if
+    /// `settles`.
+    Apart { x: Place, y: Place, rows: usize, others: usize, cols: usize, isa: Isa, settles: bool },
 }
 /// What one stage of a small program does.
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)] // A few to a program, read in order on every run, which a box would scatter.
 enum Does {
+    /// A product, with `bias` added to each of its rows if there is one.
     Product {
         a: Place,
         b: Place,
-        sizes: (usize, usize, usize),
-        how: How,
+        bias: Option<Place>,
+        product: kernels::Product,
     },
-    /// The stage's loops in order, after each of `tiled` is copied out.
-    Loop {
-        loops: Vec<OneLoop>,
-        tiled: Vec<Tiled>,
-    },
-    /// Each of the source's `rows` of `cols` columns summed.
-    Sum {
-        source: Place,
-        rows: usize,
-        cols: usize,
-    },
-    /// Each of the source's `rows` of `cols` columns reduced.
-    Reduce {
-        operation: Reduce,
-        source: Place,
-        rows: usize,
-        cols: usize,
-    },
-    /// The rows that `count` indices name of a table of `rows` rows of `cols` columns.
-    Gather {
-        table: Place,
-        indices: Place,
-        count: usize,
-        rows: usize,
-        cols: usize,
-    },
-    /// `count` updates of `cols` columns added to the rows their indices name, of `rows`.
-    Scatter {
-        updates: Place,
-        indices: Place,
-        count: usize,
-        rows: usize,
-        cols: usize,
-    },
-    /// `split` bytes of `above` and then the rest from `below`.
-    Stacked {
-        above: Place,
-        below: Place,
-        split: usize,
-    },
-    /// The source's `all` bytes from `skip` on, as many as the stage's result has.
-    Part {
-        source: Place,
-        skip: usize,
-        all: usize,
-    },
-    /// `count` products of `sizes`, one after another in each place.
+    /// `count` products, one after another in each place.
     Products {
         a: Place,
         b: Place,
-        sizes: (usize, usize, usize),
-        how: How,
+        product: kernels::Product,
         count: usize,
     },
-    /// The squared distances from `rows` rows to `others`, each of `cols` columns.
-    Apart {
-        x: Place,
-        y: Place,
-        rows: usize,
-        others: usize,
-        cols: usize,
+    /// Each of `links` in turn over `chunk` elements at a time, after `tiled` is laid out.
+    Loop {
+        links: Vec<Link>,
+        tiled: Vec<Tiled>,
+        chunk: usize,
+        /// [`Elementwise::settles`].
+        settles: bool,
     },
-    /// Each row of `cols` columns through `operation`, with `scratch` bytes of the arena at `at` for a
-    /// row's own arithmetic.
+    /// Each row of the source summed or reduced, or mapped with scratch at `at` in the arena.
     Rows {
         source: Place,
-        cols: usize,
-        operation: RowMap,
+        rows: reduction::Rows,
         at: usize,
-        scratch: usize,
     },
+    Moved(Moved),
     /// The source's rows as the columns of `shape`.
     Turned {
         source: Place,
@@ -615,8 +603,18 @@ struct Staged {
     does: Does,
     to: Option<usize>,
     bytes: usize,
-    /// [`Stage::settles`], unless the stage's own loop does it.
-    settles: bool,
+}
+impl Staged {
+    /// Whether this is a product or a row operation of inputs alone, into the output.
+    fn stays_out_of_the_arena(&self) -> bool {
+        let from_input = |place: &Place| matches!(place, Place::Slot(_));
+        self.to.is_none()
+            && match &self.does {
+                Does::Product { a, b, bias, .. } => [a, b].into_iter().chain(bias).all(from_input),
+                Does::Rows { source, rows, .. } => from_input(source) && rows.room() == 0,
+                Does::Products { .. } | Does::Loop { .. } | Does::Turned { .. } | Does::Moved(_) => false,
+            }
+    }
 }
 /// Bytes of an arena given out stage by stage, each range for the stages it is alive in: the lowest
 /// offset no range still alive holds, on a cache line.
@@ -647,7 +645,7 @@ impl Layout {
     }
 }
 /// A program of stages that each read their operands whole and in order (a product nothing is packed
-/// for, one elementwise loop, rows summed, mapped or turned), whose temporaries all fit a few thousand
+/// for, elementwise loops, rows summed, mapped or turned), whose temporaries all fit a few thousand
 /// bytes: what [`Program::execute`] works out, allocates and binds for every stage of
 /// every run, worked out once. A run charges the most its stages hold at once, as `execute` would
 /// have by the time it held it, lays the temporaries out on the stack and calls each stage's kernel.
@@ -655,24 +653,20 @@ impl Layout {
 #[derive(Debug)]
 struct Small {
     steps: Vec<Staged>,
-    /// Each input's shape, strides and bytes when it lies whole and in order.
-    inputs: Vec<(Shape, [usize; 2], usize)>,
+    /// Whether the only step is one that [`Staged::stays_out_of_the_arena`].
+    alone: bool,
+    /// Each input's shape and bytes.
+    inputs: Vec<(ShapeKey, usize)>,
     /// The output's bytes.
     bytes: usize,
     /// Bytes of the arena, and the most `execute` would have charged at once.
     arena: usize,
     peak: usize,
-    isa: Isa,
 }
 impl Small {
     #[allow(clippy::too_many_lines)] // One pass over the stages, with what each kind needs beside it.
     #[allow(clippy::many_single_char_names)] // The matmul names are the mathematics'.
     fn of(slots: &[Shape], stages: &[Stage], numeric: Numeric) -> Option<Self> {
-        // A lone loop that `Direct` did not keep has an operand to copy for every element of its output,
-        // which `lone_elementwise` reads where it lies.
-        if let [Stage { work: Work::Elementwise(_), .. }] = stages {
-            return None;
-        }
         // What `run_into` executes with, on this host for as long as the program lasts.
         let isa = match numeric {
             Numeric::Strict => Isa::detect(),
@@ -724,15 +718,19 @@ impl Small {
             let does = match &stage.work {
                 Work::MatMul { a, b, .. } => {
                     let (Shape::Matrix(m, k), Shape::Matrix(_, n)) = (shape_of(*a), shape_of(*b)) else { return None };
-                    let how = Lone::how(m, k, n, isa)?;
+                    let product = kernels::Product::new(m, k, n, isa)?;
                     let (a, b) = (reading(place(*a)?, m * k * 4), reading(place(*b)?, k * n * 4));
-                    Does::Product { a, b, sizes: (m, k, n), how }
+                    Does::Product { a, b, bias: None, product }
                 }
                 Work::Elementwise(e) => {
                     let fused = isa == Isa::Fma && !e.fast.is_empty();
                     let tiles = if fused { &e.fast } else { &e.tiles };
+                    // The last writes the stage's result, and every other a register some later one reads.
+                    if tiles.last()?.dst != Dst::Output {
+                        return None;
+                    }
                     let (rows, cols) = e.shape.dims();
-                    let mut sources = Vec::with_capacity(e.sources.len());
+                    let mut sources = Vec::new();
                     let mut tiled = Vec::new();
                     for value in &e.sources {
                         let from = place(*value)?;
@@ -754,58 +752,36 @@ impl Small {
                         writes.push((at, bytes));
                         sources.push(Place::Arena(at));
                     }
-                    // A register for each value one loop leaves for a later one, the output's elements
-                    // long. `execute` holds a chunk's worth of each, and charges for that.
-                    let registers: Vec<usize> = (0..e.registers).map(|_| layout.place(bytes, index, index)).collect();
-                    writes.extend(registers.iter().map(|at| (*at, bytes)));
-                    room += e.registers * (rows * cols).min(CHUNK) * 4;
-                    let mut loops = Vec::with_capacity(tiles.len());
-                    for (nth, tile) in tiles.iter().enumerate() {
-                        // Every loop but the last leaves its value in a register, and the last is the stage's.
-                        let into = match tile.dst {
-                            Dst::Output if nth + 1 == tiles.len() => None,
-                            Dst::Register(register) if nth + 1 < tiles.len() => {
-                                Some(*registers.get(register as usize)?)
-                            }
-                            _ => return None,
-                        };
-                        // A loop is bound to what it reads by number, in the order it first reads each.
-                        let mut read: Vec<Place> = Vec::with_capacity(TILE_SOURCES);
-                        let mut bound = *tile;
-                        let operands = std::iter::once(&mut bound.start)
-                            .chain(bound.steps.iter_mut().flat_map(|step| [&mut step.x, &mut step.y]));
-                        for operand in operands {
-                            let from = match *operand {
-                                Operand::Constant(_) => continue,
-                                Operand::Source(source) => *sources.get(source as usize)?,
-                                Operand::Register(register) => Place::Arena(*registers.get(register as usize)?),
+                    // A chunk at a time if there are registers to fill, as `execute` does and charges for.
+                    let chunk = if e.registers == 0 { bytes / 4 } else { (bytes / 4).min(CHUNK) };
+                    room += e.registers * chunk * 4;
+                    let registers: Vec<usize> =
+                        (0..e.registers).map(|_| layout.place(chunk * 4, index, index)).collect();
+                    writes.extend(registers.iter().map(|at| (*at, chunk * 4)));
+                    let link = |tile: &Tile| {
+                        let looped = kernels::DirectLoop::new(tile, fused, isa);
+                        let (mut reads, mut held) = ([Place::Arena(0); TILE_SOURCES], [false; TILE_SOURCES]);
+                        for (nth, read) in looped.reads().iter().enumerate() {
+                            (reads[nth], held[nth]) = match *read {
+                                Read::Source(source) => (sources[source as usize], false),
+                                Read::Register(register) => (Place::Arena(registers[register as usize]), true),
                             };
-                            // `stages` borrows what a loop writes and what it reads at once: the planner
-                            // never makes them one register, and this holds it to that.
-                            if matches!(from, Place::Arena(at) if Some(at) == into) {
-                                return None;
-                            }
-                            let number = read.iter().position(|held| *held == from).unwrap_or_else(|| {
-                                read.push(from);
-                                read.len() - 1
-                            });
-                            *operand = Operand::Source(u16::try_from(number).ok()?);
                         }
-                        let looped = kernels::DirectLoop::new(&bound, fused, isa, e.settles && into.is_none());
-                        let mut places = [Place::Arena(0); TILE_SOURCES];
-                        for (place, number) in places.iter_mut().zip(looped.reads()) {
-                            *place = read[number];
-                        }
-                        loops.push(OneLoop { looped, reads: places, into });
-                    }
-                    Does::Loop { loops, tiled }
+                        let to = match tile.dst {
+                            Dst::Register(register) => Some(registers[register as usize]),
+                            Dst::Output => None,
+                        };
+                        Link { looped, reads, held, to }
+                    };
+                    Does::Loop { links: tiles.iter().map(link).collect(), tiled, chunk, settles: e.settles }
                 }
                 Work::SumRows { source, columns, .. } => {
                     let (rows, cols) = shape_of(*source).dims();
                     if cols != *columns {
                         return None;
                     }
-                    Does::Sum { source: reading(place(*source)?, rows * cols * 4), rows, cols }
+                    let source = reading(place(*source)?, rows * cols * 4);
+                    Does::Rows { source, rows: reduction::Rows::sums(rows, cols, isa), at: 0 }
                 }
                 Work::Reduce { source, operation, columns, .. } => {
                     let (rows, cols) = shape_of(*source).dims();
@@ -813,57 +789,67 @@ impl Small {
                         return None;
                     }
                     let source = reading(place(*source)?, rows * cols * 4);
-                    Does::Reduce { operation: *operation, source, rows, cols }
+                    Does::Rows { source, rows: reduction::Rows::reduced(*operation, rows, cols, isa), at: 0 }
                 }
                 Work::Gather { table, indices, shape, rows } => {
                     let (count, cols) = shape.dims();
                     let table = reading(place(*table)?, rows * cols * 4);
                     let indices = reading(place(*indices)?, count * 4);
-                    Does::Gather { table, indices, count, rows: *rows, cols }
+                    Does::Moved(Moved::Gather { table, indices, count, rows: *rows, cols })
                 }
                 Work::Scatter { updates, indices, shape, count } => {
                     let (rows, cols) = shape.dims();
                     let updates = reading(place(*updates)?, count * cols * 4);
                     let indices = reading(place(*indices)?, count * 4);
-                    Does::Scatter { updates, indices, count: *count, rows, cols }
+                    let settles = stage.settles;
+                    Does::Moved(Moved::Scatter { updates, indices, count: *count, rows, cols, settles })
                 }
                 Work::Stack { above, below, over, .. } => {
                     let split = over * shape_of(*above).dims().1 * 4;
                     let above = reading(place(*above)?, split);
-                    Does::Stacked { above, below: reading(place(*below)?, bytes - split), split }
+                    Does::Moved(Moved::Stacked { above, below: reading(place(*below)?, bytes - split), split })
                 }
                 Work::Slice { source, shape, first, from } => {
                     let row = shape.dims().1 * 4;
                     let all = from * row;
-                    Does::Part { source: reading(place(*source)?, all), skip: first * row, all }
+                    Does::Moved(Moved::Part { source: reading(place(*source)?, all), skip: first * row, all })
                 }
                 Work::Each { a, b, shape, inner, count } => {
                     let (rows, n) = shape.dims();
                     let (m, k) = (rows / count, *inner);
-                    let how = Lone::how(m, k, n, isa)?;
+                    // Sums of no terms, which `execute` fills in: no kernel is asked for them.
+                    if k == 0 {
+                        return None;
+                    }
+                    let product = kernels::Product::new(m, k, n, isa)?;
                     let (a, b) = (reading(place(*a)?, rows * k * 4), reading(place(*b)?, count * k * n * 4));
-                    Does::Products { a, b, sizes: (m, k, n), how, count: *count }
+                    Does::Products { a, b, product, count: *count }
                 }
                 Work::Distances { x, y, shape, cols } => {
                     let (rows, others) = shape.dims();
                     let (x, y) = (reading(place(*x)?, rows * cols * 4), reading(place(*y)?, others * cols * 4));
-                    Does::Apart { x, y, rows, others, cols: *cols }
+                    Does::Moved(Moved::Apart { x, y, rows, others, cols: *cols, isa, settles: stage.settles })
                 }
                 Work::RowMap { source, shape, operation } => {
-                    let cols = shape.dims().1;
+                    let (rows, cols) = shape.dims();
+                    let rows = match *operation {
+                        RowMap::Softmax => reduction::Rows::softmax(rows, cols, isa),
+                        RowMap::Normalize { epsilon, center } => {
+                            reduction::Rows::normalized(rows, cols, (epsilon, center), isa)
+                        }
+                    };
                     // An f64 for each of a softmax row's columns, as `execute` holds and charges.
-                    let scratch =
-                        if matches!(operation, RowMap::Softmax) { reduction::softmax_scratch(cols) * 8 } else { 0 };
+                    room += rows.scratch();
+                    let scratch = rows.room();
                     let at = if scratch == 0 { 0 } else { layout.place(scratch, index, index) };
                     writes.extend((scratch != 0).then_some((at, scratch)));
-                    room += scratch;
-                    Does::Rows { source: reading(place(*source)?, bytes), cols, operation: *operation, at, scratch }
+                    Does::Rows { source: reading(place(*source)?, bytes), rows, at }
                 }
                 Work::Transpose { source, shape } => {
                     Does::Turned { source: reading(place(*source)?, bytes), shape: *shape }
                 }
             };
-            // What `stages` relies on to borrow the arena: no range a stage writes shares a byte with
+            // What `stages` relies on to write the arena: no range a stage writes shares a byte with
             // another it writes or with one it only reads. The layout gives that, and this holds it to it.
             // A register is among those written, and the loops that read it are held apart from the one
             // that writes it where they are bound.
@@ -878,171 +864,341 @@ impl Small {
             // Every temporary alive in this stage, its own among them, and its scratch.
             let alive = (0..=index).filter(|temp| until[*temp] >= index).filter_map(|temp| held[temp]);
             peak = peak.max(alive.map(|(_, bytes)| bytes).sum::<usize>() + room);
-            let settles = stage.settles && !matches!(does, Does::Loop { .. });
-            steps.push(Staged { does, to, bytes, settles });
+            // What `stages` takes its pointers into the arena from.
+            assert!(reads.iter().chain(&writes).all(|(at, bytes)| at + bytes <= layout.bytes));
+            let step = Staged { does, to, bytes };
+            // A bias and a rectifier right after the product they are for are one step with it.
+            let layer = match (&stage.work, steps.last()) {
+                (Work::Elementwise(e), Some(before)) if index > 0 && until[index - 1] == index => {
+                    let temp = u16::try_from(index - 1).ok()?;
+                    Self::layer(e, temp, before, &step, &shape_of, &place, isa)
+                }
+                _ => None,
+            };
+            if let Some(layer) = layer {
+                steps.pop();
+                steps.push(layer);
+            } else {
+                steps.push(step);
+            }
         }
         let bytes = steps.last()?.bytes;
         if layout.bytes > kernels::STACK_SCRATCH {
             return None;
         }
-        let whole = |shape: &Shape| Some((*shape, [shape.dims().1 * 4, 4], shape.elements().ok()? * 4));
+        let whole = |shape: &Shape| Some((ShapeKey::of(*shape)?, shape.elements().ok()? * 4));
         let inputs = slots.iter().map(whole).collect::<Option<Vec<_>>>()?;
-        Some(Self { steps, inputs, bytes, arena: layout.bytes, peak, isa })
+        // A layer made into one step leaves the room it was laid out unused.
+        let alone = matches!(steps.as_slice(), [step] if step.stays_out_of_the_arena());
+        let arena = if alone { 0 } else { layout.bytes };
+        Some(Self { steps, alone, inputs, bytes, arena, peak })
+    }
+
+    /// `before`, the product whose result is temporary `temp`, and `after`, the stage `e` that alone reads
+    /// it, as one step, if all `e` does is add a row to each of its rows, rectify it or both.
+    fn layer(
+        e: &Elementwise,
+        temp: u16,
+        before: &Staged,
+        after: &Staged,
+        shape_of: &impl Fn(Value) -> Shape,
+        place: &impl Fn(Value) -> Option<Place>,
+        isa: Isa,
+    ) -> Option<Staged> {
+        let Does::Product { a, b, bias: None, product } = &before.does else { return None };
+        let [tile] = (if e.fast.is_empty() { &e.tiles } else { &e.fast }).as_slice() else { return None };
+        let source = |operand: Operand| match operand {
+            Operand::Source(source) => Some(e.sources[source as usize]),
+            _ => None,
+        };
+        let is_product = |value: Value| matches!(value, Value::Temp(read) if read == temp);
+        let [first, second, third] = tile.steps;
+        let start = source(tile.start)?;
+        // The row added, if one is, and what is done after that.
+        let (added, then, rest) = match first.op {
+            Op::Add => {
+                let other = source(first.x)?;
+                let row = if is_product(start) { other } else { start };
+                if !is_product(if is_product(start) { start } else { other }) || is_product(row) {
+                    return None;
+                }
+                let columns = e.shape.dims().1;
+                if shape_of(row).dims() != (1, columns) {
+                    return None;
+                }
+                (Some(place(row)?), second.op, third.op)
+            }
+            Op::Relu if is_product(start) => (None, Op::Relu, second.op),
+            _ => return None,
+        };
+        let rectified = match (then, rest) {
+            (Op::Relu, Op::None) => true,
+            (Op::None, Op::None) => false,
+            _ => return None,
+        };
+        // The operands were only promised to lie still until the product was made, and the result's place
+        // only to be free of what `e` reads.
+        let [scales, factors, _] = product.bytes();
+        let apart = |place: &Place, bytes: usize| match (place, after.to) {
+            (Place::Arena(at), Some(to)) => at + bytes <= to || to + after.bytes <= *at,
+            _ => true,
+        };
+        if !apart(a, scales) || !apart(b, factors) {
+            return None;
+        }
+        let product = product.layer(rectified, isa)?;
+        Some(Staged { does: Does::Product { a: *a, b: *b, bias: added, product }, to: after.to, bytes: after.bytes })
     }
 
     /// Runs the stages if `inputs` and `out` are what they read and write, each lying whole and in
     /// order, and says how that went. `None` is for [`Program::execute`] to run or to refuse; an error
     /// is the one it would give, with `out` as it was: nothing is written before the charge.
-    #[inline(always)]
+    #[inline(never)]
     fn run(&self, inputs: &[View<'_>], out: &mut [u8], budget: &Budget) -> Option<Result<()>> {
         if inputs.len() != self.inputs.len() || out.len() != self.bytes {
             return None;
         }
-        for (view, (shape, strides, bytes)) in inputs.iter().zip(&self.inputs) {
-            let fits = view.offset.checked_add(*bytes).is_some_and(|end| end <= view.bytes.len());
-            // One element lies whole and in order wherever it is, whatever its strides say. Weights
-            // packed ahead of time are for the kernels that read them packed, which `execute` chooses.
-            let laid = view.strides == *strides || *bytes == 4;
-            if view.shape != *shape || !laid || !fits || view.prepared.is_some() {
-                return None;
-            }
+        // Weights packed ahead of time are for the kernels that read them packed, which `execute` chooses.
+        if inputs.iter().zip(&self.inputs).any(|(view, (key, _))| view.whole(*key).is_none()) {
+            return None;
         }
-        let charged = match charge(budget, self.peak) {
-            Ok(charged) => charged,
-            Err(refused) => return Some(Err(refused)),
+        // SAFETY: the stages read slots of `self.inputs`, which are as many as `inputs`.
+        let head = |slot: usize| unsafe { inputs.get_unchecked(slot) }.start();
+        // SAFETY: each input was just found whole, so all the elements of its shape can be read from its start,
+        // and `out` is borrowed mutably, so no input shares a byte with it.
+        Some(unsafe { self.run_from(head, out, budget) })
+    }
+    /// [`Program::run_whole`] for these stages.
+    #[inline(never)]
+    fn run_whole(&self, inputs: &[&[u8]], out: &mut [u8], budget: &Budget) -> Option<Result<()>> {
+        if inputs.len() != self.inputs.len() || out.len() != self.bytes {
+            return None;
+        }
+        if inputs.iter().zip(&self.inputs).any(|(input, (_, bytes))| input.len() != *bytes) {
+            return None;
+        }
+        // SAFETY: as in `run`.
+        let head = |slot: usize| unsafe { inputs.get_unchecked(slot) }.as_ptr().cast::<Element>();
+        // SAFETY: each input has just been found to be as long as its shape, and `out` is borrowed mutably.
+        Some(unsafe { self.run_from(head, out, budget) })
+    }
+    /// The stages over inputs that each begin where `head` says, with `out` as long as the output.
+    ///
+    /// # Safety
+    ///
+    /// What `head` gives for an input is valid for reading its bytes, none of which is in `out`.
+    #[inline(always)]
+    unsafe fn run_from(&self, head: impl Fn(usize) -> *const Element, out: &mut [u8], budget: &Budget) -> Result<()> {
+        let charged = charge(budget, self.peak)?;
+        let out: *mut Element = out.as_mut_ptr().cast();
+        let ran = if self.alone {
+            // SAFETY: the caller's, for a program that has no arena.
+            unsafe { Self::step(&self.steps[0], &head, out, std::ptr::NonNull::dangling().as_ptr()) }
+        } else {
+            // SAFETY: the caller's.
+            unsafe { self.roomy(head, out) }
         };
-        let ran = kernels::with_scratch(self.arena, |arena| self.stages(inputs, out, arena)).and_then(|ran| ran);
         drop(charged);
-        Some(ran)
+        ran
+    }
+    /// [`Self::stages`] with an arena, apart for the stages that need none not to save the registers it takes.
+    ///
+    /// # Safety
+    ///
+    /// [`Self::run_from`]'s, and `out` is valid for writing the output.
+    #[inline(never)]
+    unsafe fn roomy(&self, head: impl Fn(usize) -> *const Element, out: *mut Element) -> Result<()> {
+        // SAFETY: the caller's, and `with_room` gives what it was asked for.
+        kernels::with_room(self.arena, |arena| unsafe { self.stages(head, out, arena) })
     }
 
-    /// Every stage in turn, its temporaries in `arena`. Only the last writes `out`, so a stage that
+    /// Every stage in turn into `out`, its temporaries in `arena`. Only the last writes `out`, so a stage that
     /// refuses its data, a row number that names no row, leaves `out` as it was.
-    #[inline(never)]
-    #[allow(clippy::too_many_lines)] // An arm for each kind of stage, each borrowing the same places.
-    fn stages(&self, inputs: &[View<'_>], out: &mut [u8], arena: &mut [u8]) -> Result<()> {
-        let (base, len) = (arena.as_mut_ptr(), arena.len());
-        // Bytes of the arena to read. Every range `of` laid out is inside it, which is checked here.
-        //
-        // SAFETY: the range is inside `arena`, exclusively borrowed for this call, and initialized. `of`
-        // kept the stages only after checking, stage by stage, that no range a stage writes (its result,
-        // its tiled operands, its registers and its scratch, of which `written` below makes the only
-        // exclusive borrows) shares a byte with another it writes or with an earlier stage's temporary it
-        // reads, and that no loop reads the register it writes. A stage reads what it wrote itself, a
-        // tiled operand or a register, only after the copy or the loop that wrote it has returned and
-        // that borrow with it; and every borrow ends with its stage.
-        let held = |at: usize, bytes: usize| -> &[u8] {
-            assert!(at.checked_add(bytes).is_some_and(|end| end <= len));
-            unsafe { std::slice::from_raw_parts(base.add(at), bytes) }
-        };
-        // SAFETY: as for `held`, for the one range a stage or a tiling writes at a time.
-        let written = |at: usize, bytes: usize| -> &mut [u8] {
-            assert!(at.checked_add(bytes).is_some_and(|end| end <= len));
-            unsafe { std::slice::from_raw_parts_mut(base.add(at), bytes) }
-        };
-        let from = |place: Place, bytes: usize| -> &[Element] {
-            match place {
-                Place::Slot(slot) => {
-                    let view = &inputs[slot as usize];
-                    view.bytes[view.offset..view.offset + bytes].as_chunks::<4>().0
-                }
-                Place::Arena(at) => held(at, bytes).as_chunks::<4>().0,
-            }
-        };
+    ///
+    /// Every place a stage reads or writes was laid out by `of`, which kept the stages only after checking,
+    /// stage by stage, that each range of the arena is inside it and that none a stage writes (its result,
+    /// its registers, its tiled operands and its scratch) shares a byte with another it writes or with one
+    /// it reads. A range is read only after the stage, or the part of one, that fills it.
+    ///
+    /// # Safety
+    ///
+    /// [`Self::run_from`]'s, `out` is valid for writing the output and `arena` for `self.arena` bytes from a
+    /// cache line on.
+    #[inline(always)]
+    unsafe fn stages(&self, head: impl Fn(usize) -> *const Element, out: *mut Element, arena: *mut u8) -> Result<()> {
         for step in &self.steps {
-            let target: &mut [u8] = match step.to {
-                Some(at) => written(at, step.bytes),
-                None => &mut *out,
-            };
-            match &step.does {
-                Does::Product { a, b, sizes, how } => {
-                    let (left, right) = (from(*a, sizes.0 * sizes.1 * 4), from(*b, sizes.1 * sizes.2 * 4));
-                    how.product(self.isa, left, right, *sizes, target);
+            // SAFETY: the caller's, and the result's place in the arena as laid out.
+            unsafe {
+                let target: *mut Element = step.to.map_or(out, |at| arena.add(at).cast());
+                // `out` was given initialized. The arena was not, and all but a loop may take their results as
+                // slices, which have to be.
+                if step.to.is_some() && !matches!(step.does, Does::Loop { .. }) {
+                    target.write_bytes(0, step.bytes / 4);
                 }
-                Does::Loop { loops, tiled } => {
-                    for tile in tiled {
-                        let unit = from(tile.from, tile.unit);
-                        let (copies, _) = written(tile.at, step.bytes).as_chunks_mut::<4>();
-                        for copy in copies.chunks_exact_mut(unit.len()) {
-                            copy.copy_from_slice(unit);
-                        }
-                    }
-                    for OneLoop { looped, reads, into } in loops {
-                        let result: &mut [u8] = match into {
-                            Some(at) => written(*at, step.bytes),
-                            None => &mut *target,
-                        };
-                        let ran = looped.run(|read| Some(from(reads[read], step.bytes)), result, CHUNK);
-                        debug_assert!(ran);
-                    }
-                }
-                Does::Sum { source, rows, cols } => {
-                    let (sums, _) = target.as_chunks_mut::<4>();
-                    reduction::sum_rows(from(*source, rows * cols * 4), *cols, *cols, sums, self.isa);
-                }
-                Does::Reduce { operation, source, rows, cols } => {
-                    let (reduced, _) = target.as_chunks_mut::<4>();
-                    reduction::reduce_rows(*operation, from(*source, rows * cols * 4), *cols, *cols, reduced, self.isa);
-                }
-                Does::Gather { table, indices, count, rows, cols } => {
-                    let (table, indices) = (from(*table, rows * cols * 4), from(*indices, count * 4));
-                    let row = |row: usize, out: &mut [Element]| out.copy_from_slice(&table[row * cols..][..*cols]);
-                    let (gathered, _) = target.as_chunks_mut::<4>();
-                    gather::gather(|n| f32::from_le_bytes(indices[n]), *count, *rows, *cols, row, gathered)?;
-                }
-                Does::Scatter { updates, indices, count, rows, cols } => {
-                    let (updates, indices) = (from(*updates, count * cols * 4), from(*indices, count * 4));
-                    let add = |n: usize, sums: &mut [Element]| gather::add_row(sums, &updates[n * cols..][..*cols]);
-                    let (sums, _) = target.as_chunks_mut::<4>();
-                    gather::scatter_add(|n| f32::from_le_bytes(indices[n]), *count, *rows, *cols, add, sums)?;
-                }
-                Does::Stacked { above, below, split } => {
-                    let (first, second) = target.split_at_mut(*split);
-                    first.as_chunks_mut::<4>().0.copy_from_slice(from(*above, *split));
-                    second.as_chunks_mut::<4>().0.copy_from_slice(from(*below, step.bytes - split));
-                }
-                Does::Part { source, skip, all } => {
-                    let part = &from(*source, *all)[skip / 4..][..step.bytes / 4];
-                    target.as_chunks_mut::<4>().0.copy_from_slice(part);
-                }
-                Does::Products { a, b, sizes, how, count } => {
-                    let (m, k, n) = *sizes;
-                    let (left, right) = (from(*a, count * m * k * 4), from(*b, count * k * n * 4));
-                    each_product(left, right, *sizes, target, |a, b, out| how.product(self.isa, a, b, *sizes, out));
-                }
-                Does::Apart { x, y, rows, others, cols } => {
-                    let (x, y) = (from(*x, rows * cols * 4), from(*y, others * cols * 4));
-                    distance::squared_distances(x, y, *cols, target.as_chunks_mut::<4>().0, self.isa);
-                }
-                Does::Rows { source, cols, operation, at, scratch } => {
-                    // SAFETY: any eight bytes are an f64, and `align_to_mut` gives only whole, aligned ones.
-                    let (before, exponentials, _) = unsafe { written(*at, *scratch).align_to_mut::<f64>() };
-                    // The arena starts on a cache line and so does every range of it.
-                    assert_eq!(before, []);
-                    let (outputs, _) = target.as_chunks_mut::<4>();
-                    let rows = from(*source, step.bytes).chunks_exact(*cols);
-                    for (values, output) in rows.zip(outputs.chunks_exact_mut(*cols)) {
-                        match operation {
-                            RowMap::Softmax => reduction::softmax_row(values, output, exponentials, self.isa),
-                            RowMap::Normalize { epsilon, center } => {
-                                reduction::normalize_row(values, output, *epsilon, *center, self.isa);
-                            }
-                        }
-                    }
-                }
-                Does::Turned { source, shape } => {
-                    // The source lies by its own rows, which are this shape's columns.
-                    let bytes = from(*source, step.bytes).as_flattened();
-                    let strides = [4, shape.dims().0 * 4];
-                    let turned = View { bytes, shape: *shape, offset: 0, strides, prepared: None };
-                    Source::bind(turned, *shape).materialize(target);
-                }
-            }
-            if step.settles {
-                kernels::settle(target.as_chunks_mut::<4>().0);
+                Self::step(step, &head, target, arena)?;
             }
         }
         Ok(())
+    }
+    /// One of [`Self::stages`], into `target`.
+    ///
+    /// # Safety
+    ///
+    /// [`Self::stages`]'s, and `target` is where `step` goes.
+    #[inline(always)]
+    unsafe fn step(
+        step: &Staged,
+        head: &impl Fn(usize) -> *const Element,
+        target: *mut Element,
+        arena: *mut u8,
+    ) -> Result<()> {
+        // SAFETY: the caller's, as laid out.
+        let room = |at: usize| unsafe { arena.add(at) };
+        let from = |place: Place| match place {
+            Place::Slot(slot) => head(slot as usize),
+            Place::Arena(at) => room(at).cast_const().cast(),
+        };
+        // The kinds with loops of their own are apart, for the others not to save the registers those take.
+        match &step.does {
+            // SAFETY: as laid out, each of the product's size.
+            Does::Product { a, b, bias, product } => unsafe {
+                product.run_layer(from(*a), from(*b), bias.map_or(std::ptr::null(), from), target);
+            },
+            Does::Products { a, b, product, count } => {
+                let (a, b) = (from(*a), from(*b));
+                let [scales, factors, results] = product.bytes().map(|bytes| bytes / 4);
+                for nth in 0..*count {
+                    // SAFETY: as laid out, `count` of each of the product's sizes.
+                    unsafe { product.run(a.add(nth * scales), b.add(nth * factors), target.add(nth * results)) };
+                }
+            }
+            Does::Rows { source, rows, at } => {
+                // SAFETY: as laid out, and every range of the arena starts on a cache line.
+                #[allow(clippy::cast_ptr_alignment)]
+                unsafe {
+                    rows.run(from(*source), room(*at).cast::<f64>(), target);
+                }
+            }
+            Does::Loop { links, tiled, chunk, settles } => {
+                let count = step.bytes / 4;
+                for tile in tiled {
+                    // SAFETY: as laid out: the copies are as long as the stage's result.
+                    unsafe { tile.fill(from(tile.from), room(tile.at).cast(), count) };
+                }
+                // SAFETY: as laid out.
+                unsafe { Self::links(links, (*chunk, count, *settles), &from, target, arena) };
+            }
+            // SAFETY: as laid out.
+            Does::Turned { source, shape } => unsafe { Self::turn(from(*source), *shape, target, step.bytes) },
+            // SAFETY: as laid out.
+            Does::Moved(moved) => return unsafe { Self::moved(moved, &from, target, step.bytes) },
+        }
+        Ok(())
+    }
+    /// `moved` into the `bytes` from `target` on.
+    ///
+    /// # Safety
+    ///
+    /// [`Self::step`]'s, for a stage that does it, and `target` is initialized.
+    #[inline(never)]
+    unsafe fn moved(
+        moved: &Moved,
+        from: &impl Fn(Place) -> *const Element,
+        target: *mut Element,
+        bytes: usize,
+    ) -> Result<()> {
+        // SAFETY: the caller's, for as many bytes as the stage was laid out to read there: no place it reads
+        // shares one with its result.
+        let read = |place: Place, bytes: usize| unsafe { std::slice::from_raw_parts(from(place), bytes / 4) };
+        // SAFETY: the caller's.
+        let target = unsafe { std::slice::from_raw_parts_mut(target, bytes / 4) };
+        match *moved {
+            Moved::Gather { table, indices, count, rows, cols } => {
+                let (table, indices) = (read(table, rows * cols * 4), read(indices, count * 4));
+                let row = |row: usize, out: &mut [Element]| out.copy_from_slice(&table[row * cols..][..cols]);
+                gather::gather(|n| f32::from_le_bytes(indices[n]), count, rows, cols, row, target)?;
+            }
+            Moved::Scatter { updates, indices, count, rows, cols, settles } => {
+                let (updates, indices) = (read(updates, count * cols * 4), read(indices, count * 4));
+                let add = |n: usize, sums: &mut [Element]| gather::add_row(sums, &updates[n * cols..][..cols]);
+                gather::scatter_add(|n| f32::from_le_bytes(indices[n]), count, rows, cols, add, target)?;
+                if settles {
+                    kernels::settle(target);
+                }
+            }
+            Moved::Stacked { above, below, split } => {
+                let (first, second) = target.split_at_mut(split / 4);
+                first.copy_from_slice(read(above, split));
+                second.copy_from_slice(read(below, bytes - split));
+            }
+            Moved::Part { source, skip, all } => {
+                target.copy_from_slice(&read(source, all)[skip / 4..][..bytes / 4]);
+            }
+            Moved::Apart { x, y, rows, others, cols, isa, settles } => {
+                let (x, y) = (read(x, rows * cols * 4), read(y, others * cols * 4));
+                distance::squared_distances(x, y, cols, target, isa);
+                if settles {
+                    kernels::settle(target);
+                }
+            }
+        }
+        Ok(())
+    }
+    /// Each of `links` in turn over `chunk` elements at a time, until `target` has its `count`, with any NaN
+    /// among those the one NaN if `settles`.
+    ///
+    /// # Safety
+    ///
+    /// [`Self::stages`]'s, for a stage it has.
+    #[inline(never)]
+    unsafe fn links(
+        links: &[Link],
+        (chunk, count, settles): (usize, usize, bool),
+        from: &impl Fn(Place) -> *const Element,
+        target: *mut Element,
+        arena: *mut u8,
+    ) {
+        let mut first = 0;
+        while first < count {
+            let n = chunk.min(count - first);
+            // SAFETY: `first` is inside the result, and so inside every operand but a register.
+            let into = unsafe { target.add(first) };
+            let mut found = 0;
+            for link in links {
+                let source = |read: usize| {
+                    let start = from(link.reads[read]);
+                    // SAFETY: as for `into`.
+                    Some(if link.held[read] { start } else { unsafe { start.add(first) } })
+                };
+                // SAFETY: as laid out, and every range of the arena starts on a cache line.
+                let to = link.to.map_or(into, |at| unsafe { arena.add(at) }.cast());
+                // SAFETY: as laid out: `n` elements from each, a register having `chunk`.
+                found |= unsafe { link.looped.run(source, to, n) }.expect("every operand has a place");
+            }
+            if found != 0 && settles {
+                // SAFETY: the `n` elements from `into` on, which the last loop just wrote.
+                kernels::settle_each(unsafe { std::slice::from_raw_parts_mut(into, n) });
+            }
+            first += n;
+        }
+    }
+    /// The rows of `source` as the columns of `shape`, into `target`.
+    ///
+    /// # Safety
+    ///
+    /// `source` is valid for reading `bytes`, the matrix's, and `target` for writing them, none in the other.
+    #[inline(never)]
+    unsafe fn turn(source: *const Element, shape: Shape, target: *mut Element, bytes: usize) {
+        // SAFETY: the caller's.
+        let (source, target) = unsafe {
+            (
+                std::slice::from_raw_parts(source.cast::<u8>(), bytes),
+                std::slice::from_raw_parts_mut(target.cast::<u8>(), bytes),
+            )
+        };
+        // The source lies by its own rows, which are this shape's columns.
+        let strides = [4, shape.dims().0 * 4];
+        Source::bind(View::lying(source, shape, 0, strides), shape).materialize(target);
     }
 }
 /// What a program keeps of how its runs go, where one kind of work is all it is.
@@ -1069,7 +1225,6 @@ impl Route {
     /// Runs the program by what it kept, if `inputs` and `out` are what that reads and writes, and says
     /// how that went: `None` if it did not run, and otherwise what [`Program::execute`] would have
     /// answered.
-    #[inline(always)]
     fn run(&self, inputs: &[View<'_>], out: &mut [u8], budget: &Budget) -> Option<Result<()>> {
         match self {
             Self::General => None,
@@ -1773,13 +1928,15 @@ impl Program {
     #[cfg(test)]
     pub(crate) fn keeps_a_route(&self) -> Option<&'static str> {
         let Route::Product(lone) = &self.route else { return None };
-        Some(match lone.how {
-            How::Fixed(_) => "fixed",
+        Some(match lone.product.how() {
+            How::Fixed => "fixed",
             #[cfg(target_arch = "x86_64")]
-            How::Planned(_) => "planned",
+            How::Planned => "planned",
             #[cfg(target_arch = "x86_64")]
             How::InPlace => "in place",
-            How::Vector(_) => "vector",
+            #[cfg(target_arch = "x86_64")]
+            How::Narrow => "narrow",
+            How::Vector => "vector",
             How::Unpacked => "unpacked",
         })
     }
@@ -1810,7 +1967,7 @@ impl Program {
     #[cfg_attr(not(target_arch = "x86_64"), allow(clippy::unused_self))]
     pub(crate) fn plans_its_calls(&self) -> bool {
         #[cfg(target_arch = "x86_64")]
-        return matches!(&self.route, Route::Product(Lone { how: How::Planned(_), .. }));
+        return matches!(&self.route, Route::Product(lone) if lone.product.how() == How::Planned);
         #[cfg(not(target_arch = "x86_64"))]
         false
     }
@@ -1936,9 +2093,36 @@ impl Program {
     /// An `Err` leaves `out` as it was: only the last stage writes to it, and that stage has its
     /// operands, its charge and its scratch before its kernel starts, which cannot fail.
     pub fn run_into(&self, inputs: &[View<'_>], out: &mut [u8], budget: &Arc<Budget>) -> Result<()> {
-        if let Some(ran) = self.route.run(inputs, out, budget) {
-            return ran;
+        // The kinds that cost least first, and here: what else a run might need would have even these save
+        // registers and make room on the stack for it.
+        let ran = match &self.route {
+            Route::Loop(direct) => direct.run(inputs, out),
+            Route::Product(lone) => lone.run(inputs, out),
+            Route::Stages(small) => {
+                if let Some(ran) = small.run(inputs, out, budget) {
+                    return ran;
+                }
+                false
+            }
+            Route::General => false,
+        };
+        if ran { Ok(()) } else { self.run_into_by_stages(inputs, out, budget) }
+    }
+    /// [`Self::run_into`] by the route this program keeps, over inputs that are each all the bytes of their
+    /// slot in row-major order. None if the program keeps no route or a length is another: nothing is
+    /// written then.
+    #[inline(always)]
+    pub(crate) fn run_whole(&self, inputs: &[&[u8]], out: &mut [u8], budget: &Budget) -> Option<Result<()>> {
+        match &self.route {
+            Route::Loop(direct) => direct.run_whole(inputs, out).then_some(Ok(())),
+            Route::Product(lone) => lone.run_whole(inputs, out).then_some(Ok(())),
+            Route::Stages(small) => small.run_whole(inputs, out, budget),
+            Route::General => None,
         }
+    }
+    /// [`Self::run_into`] for what no route keeps, or kept for other inputs than these.
+    #[inline(never)]
+    fn run_into_by_stages(&self, inputs: &[View<'_>], out: &mut [u8], budget: &Arc<Budget>) -> Result<()> {
         self.check(inputs)?;
         if out.len() != self.output_shape().elements()? * 4 {
             return Err(error("output byte size mismatch"));
@@ -2116,8 +2300,8 @@ impl Program {
                 }
                 Work::Transpose { source, shape } => {
                     let input = view_of(*source);
-                    let swapped =
-                        View { shape: *shape, strides: [input.strides[1], input.strides[0]], prepared: None, ..input };
+                    let strides = [input.strides[1], input.strides[0]];
+                    let swapped = View::lying(input.bytes, *shape, input.offset, strides);
                     Source::bind(swapped, *shape).materialize(target);
                 }
                 Work::SumRows { source, shape, columns } => {
@@ -2165,7 +2349,7 @@ impl Program {
                     let input = view_of(*source);
                     // One row lies at the view's start whatever its row stride says, and is its own first.
                     let skipped = if input.shape.dims().0 == 1 { 0 } else { first * input.strides[0] };
-                    let part = View { shape: *shape, offset: input.offset + skipped, prepared: None, ..input };
+                    let part = View::lying(input.bytes, *shape, input.offset + skipped, input.strides);
                     Source::bind(part, *shape).materialize(target);
                 }
                 Work::Each { a, b, shape, inner, count } => {
@@ -2435,8 +2619,6 @@ fn pack_among(
     Ok(unsafe { pack.written() })
 }
 
-/// A charge for what a stage needs beyond its output, which small stages often don't: then the
-/// budget's shared counters aren't touched at all.
 /// As many products of these sizes as `out` holds, each by `product`: the left matrices one after
 /// another in `a`, the right in `b`. No terms leave each element the `+0` its sum starts from, and no
 /// kernel is asked for that. A product of no rows or no columns is no bytes, and nothing is a piece of
@@ -2458,6 +2640,8 @@ pub(super) fn each_product(
     }
 }
 
+/// A charge for what a stage needs beyond its output, which small stages often don't: then the
+/// budget's shared counters aren't touched at all.
 fn charge(budget: &Budget, bytes: usize) -> Result<Option<crate::compute::storage::Charge<'_>>> {
     if bytes == 0 { Ok(None) } else { budget.charge(bytes).map(Some) }
 }

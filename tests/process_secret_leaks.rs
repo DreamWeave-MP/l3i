@@ -84,7 +84,9 @@ fn a_git_whose_helper_hangs_is_stopped_and_leaves_no_process_and_no_descriptor()
     let policy = RuntimePolicy::new().compat_global("@dream/process", "process").capability(SPAWN_CAPABILITY);
     let plan = RuntimePlan::builder().policy(policy).extension(ProcessExtension).finalize().unwrap();
     let runtime = Runtime::from_plan(&plan).unwrap();
-    runtime.exec(FIXTURE).unwrap();
+    runtime.initialize(FIXTURE).unwrap();
+    // A table of the host's: globals are sealed, so the script keeps its handle in it.
+    runtime.initialize("S = {}").unwrap();
     // Whatever a first child with a secret makes this process keep for good is in the baseline.
     runtime
         .exec(
@@ -106,13 +108,13 @@ fn a_git_whose_helper_hangs_is_stopped_and_leaves_no_process_and_no_descriptor()
     // A started Git, its helper hanging. The helper is SEEN running before anything is stopped.
     runtime
         .exec(
-            "held = assert(process.start('git', Arguments, { stdin = 'pipe', stdout = 'pipe', stderr = 'null', \
+            "S.held = assert(process.start('git', Arguments, { stdin = 'pipe', stdout = 'pipe', stderr = 'null', \
                env = Environment, secret = { env = 'L3I_GIT_TOKEN_FD', data = Token } })) \
-             assert(held:write(Asked) == #Asked) held:closeStdin()",
+             assert(S.held:write(Asked) == #Asked) S.held:closeStdin()",
         )
         .unwrap();
     assert_eq!(settled(1), 1, "Git did not start its credential helper");
-    runtime.exec("held:close() held = nil").unwrap();
+    runtime.exec("S.held:close() S.held = nil").unwrap();
     assert_eq!(settled(0), 0, "closing the handle left the helper Git started running");
 
     // A bounded run. It blocks this thread, so another one watches for the helper meanwhile.
