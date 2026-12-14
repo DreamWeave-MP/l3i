@@ -1,5 +1,5 @@
 //! `dream.crypto`, the module `@dream/crypto` (feature `crypto`): authenticated encryption,
-//! signatures, key derivation and passwords for scripts, through AWS-LC, the library `@dream/tls`
+//! signatures, key agreement, key derivation and passwords for scripts, through AWS-LC, the library `@dream/tls`
 //! links, and the `argon2` crate.
 //!
 //! The module is built to be hard to misuse. A key is a handle tied to one algorithm, never a
@@ -12,6 +12,8 @@
 //! with. There is no key storage here: that is the host's.
 
 mod aead;
+mod agreement;
+mod hybrid;
 mod kdf;
 mod password;
 mod provider;
@@ -32,6 +34,7 @@ use crate::extension::{Extension, ExtensionDescriptor, InstallContext};
 use crate::stack::{Scope, ValueView};
 
 pub use aead::Key;
+pub use agreement::{AgreementKey, AgreementPublicKey, SharedSecret};
 pub use signature::{SigningKey, VerifyingKey};
 
 /// The extension's ID.
@@ -87,12 +90,14 @@ impl Extension for CryptoExtension {
     }
 
     fn describe(&self, d: &mut ExtensionDescriptor) -> Result<()> {
-        d.module(MODULE)
-            .doc("Authenticated encryption, signatures, key derivation and passwords, with keys as handles.");
+        d.module(MODULE).doc(
+            "Authenticated encryption, signatures, key agreement, key derivation and passwords, with keys as handles.",
+        );
         aead::describe(d);
         signature::describe(d);
         kdf::describe(d);
         password::describe(d);
+        agreement::describe(d);
         Ok(())
     }
 
@@ -103,6 +108,7 @@ impl Extension for CryptoExtension {
         signature::install(module, &keys)?;
         kdf::install(module, &keys)?;
         password::install(module, &keys, self.max_password_memory)?;
+        agreement::install(module, &keys)?;
         Ok(())
     }
 }

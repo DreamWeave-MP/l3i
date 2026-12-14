@@ -1,4 +1,5 @@
-//! AWS-LC behind this module's own types: the only file here that names `aws_lc_rs`.
+//! AWS-LC behind this module's own types: with `hybrid.rs`, the only file here that names
+//! `aws_lc_rs`.
 //!
 //! Every key below lives on AWS-LC's heap or in a `Zeroizing` buffer. AWS-LC wipes each
 //! allocation before it frees it, so a dropped key leaves nothing readable behind.
