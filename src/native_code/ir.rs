@@ -43,6 +43,12 @@ impl IrOp {
 /// A value [`IrBuilder::new_userdata`] writes into a field: the operand, by the field's width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldStore {
+    /// Four consecutive `f32` fields, from a vector value with all four lanes computed.
+    ///
+    /// `IrCmd::FLOAT_TO_VEC` fills only three lanes from a constant, and Luau turns a load into a
+    /// constant when the field was stored as one. So where a hook spreads a loaded `f32` over four
+    /// lanes, store that type with this, never with `F32`.
+    F32x4(IrOp),
     /// An `f64` field, from a double.
     F64(IrOp),
     /// An `f32` field, from a float (`IrCmd::NUM_TO_FLOAT` makes one of a double).
@@ -60,6 +66,7 @@ pub enum FieldStore {
 impl FieldStore {
     fn parts(self) -> (IrCmd, usize, IrOp) {
         match self {
+            FieldStore::F32x4(op) => (IrCmd::BUFFER_WRITEF32X4, 16, op),
             FieldStore::F64(op) => (IrCmd::BUFFER_WRITEF64, 8, op),
             FieldStore::F32(op) => (IrCmd::BUFFER_WRITEF32, 4, op),
             FieldStore::I64(op) => (IrCmd::BUFFER_WRITEI64, 8, op),

@@ -173,3 +173,112 @@ fn a_chain_allocates_only_its_result() {
         .unwrap();
     assert_eq!(ir.matches("NEW_USERDATA").count(), 1, "{ir}");
 }
+
+/// Four columns of four floats.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Mat4([[f32; 4]; 4]);
+
+unsafe impl Userdata for Mat4 {
+    const NAME: &'static str = "dreamweave.tests.Mat4";
+}
+
+impl Mat4 {
+    fn times(&self, right: &Mat4) -> Mat4 {
+        Mat4(right.0.map(|column| {
+            std::array::from_fn(|row| {
+                let part = |k: usize| self.0[k][row] * column[k];
+                part(0) + part(1) + part(2) + part(3)
+            })
+        }))
+    }
+}
+
+struct Product;
+
+impl NativeCodeHooks for Product {
+    fn userdata_metamethod_type(&self, _: &NativeContext<'_>, lhs: u8, rhs: u8, method: HostMetamethod) -> u8 {
+        if lhs == TYPE && rhs == TYPE && method == HostMetamethod::Mul { TYPE } else { bytecode_type::ANY }
+    }
+
+    fn userdata_metamethod(
+        &self,
+        context: &NativeContext<'_>,
+        build: &mut IrBuilder<'_>,
+        site: MetamethodSite,
+    ) -> bool {
+        if site.lhs_type != TYPE || site.rhs_type != TYPE || site.method != HostMetamethod::Mul {
+            return false;
+        }
+        let Some(tag) = context.tag_of::<Mat4>() else { return false };
+        let kind = build.const_tag(LUA_TUSERDATA as u8);
+        let exit = build.vm_exit(site.pcpos);
+        let [a, b] = [site.lhs, site.rhs].map(|operand| {
+            build.load_and_check_tag(operand, LUA_TUSERDATA as u8, exit);
+            let object = build.inst(IrCmd::LOAD_POINTER, &[operand]);
+            let tag = build.const_int(i32::from(tag));
+            build.inst(IrCmd::CHECK_USERDATA_TAG, &[object, tag, exit]);
+            object
+        });
+        let left = [0, 16, 32, 48].map(|offset| {
+            let at = build.const_int(offset);
+            build.inst(IrCmd::BUFFER_READF32X4, &[a, at, kind])
+        });
+        let columns = [0usize, 16, 32, 48].map(|offset| {
+            let parts = [0usize, 1, 2, 3].map(|k| {
+                let at = build.const_int((offset + k * 4) as i32);
+                let factor = build.inst(IrCmd::BUFFER_READF32, &[b, at, kind]);
+                let spread = build.inst(IrCmd::FLOAT_TO_VEC, &[factor]);
+                build.inst(IrCmd::MUL_VEC, &[left[k], spread])
+            });
+            let sum = parts.into_iter().reduce(|sum, part| build.inst(IrCmd::ADD_VEC, &[sum, part])).unwrap();
+            (offset, FieldStore::F32x4(sum))
+        });
+        build.new_userdata::<Mat4>(context, site.pcpos, site.result_reg, &columns)
+    }
+}
+
+/// Bit for bit what Rust computes, through a chain and with an object as both operands.
+#[test]
+fn a_matrix_product_matches_rust() {
+    let options = NativeCodeOptions::default().mode(NativeCodeMode::Eager).hooks(Product).userdata_types(["Mat4"]);
+    let runtime = Runtime::builder().native_code(options).build().unwrap();
+    if !runtime.native_code().is_some_and(NativeCodeGen::is_available) {
+        return;
+    }
+    // No `__mul` for the binder: a site the hook did not lower raises.
+    tagged::register::<Mat4>(&runtime, 78, |ty| {
+        ty.method("at", |m: &Mat4, column: f64, row: f64| f64::from(m.0[column as usize][row as usize]))
+    })
+    .unwrap();
+    let matrix = |seed: f32| Mat4(std::array::from_fn(|c| std::array::from_fn(|r| (seed + (c * 4 + r) as f32).sin())));
+    let (a, b) = (matrix(0.3), matrix(7.1));
+    {
+        let stack = runtime.stack();
+        let frame = stack.frame();
+        tagged::push(&frame, a).unwrap();
+        frame.set_global("a").unwrap();
+        tagged::push(&frame, b).unwrap();
+        frame.set_global("b").unwrap();
+    }
+    let source = "local a: Mat4, b: Mat4 = a, b\n\
+        local function products(a: Mat4, b: Mat4) return a * b, b * b, a * b * a * b end\n\
+        local results = { products(a, b) }\n\
+        return function(which, column, row) return results[which]:at(column, row) end";
+    let options = CompileOptions {
+        optimization_level: 1,
+        userdata_types: vec![c"Mat4".to_owned()],
+        type_info_level: 1,
+        ..CompileOptions::default()
+    };
+    let stack = runtime.stack();
+    let at: Function = stack.load_source("=matrices", source, &options).unwrap().invoke(&stack, ()).unwrap();
+    let expected = [a.times(&b), b.times(&b), a.times(&b).times(&a).times(&b)];
+    for (which, expected) in expected.iter().enumerate() {
+        for (column, row) in (0..16).map(|i| (i / 4, i % 4)) {
+            let found: f64 = at.invoke(&stack, (which as f64 + 1.0, column as f64, row as f64)).unwrap();
+            let expected = f64::from(expected.0[column][row]);
+            assert_eq!(found.to_bits(), expected.to_bits(), "product {which} at {column}, {row}");
+        }
+    }
+}
