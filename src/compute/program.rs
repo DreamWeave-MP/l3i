@@ -1736,6 +1736,11 @@ impl Program {
         self.execute(inputs, out, budget, self.isa(), CHUNK, None)
     }
 
+    /// Whether anything in this program is large enough to share among workers.
+    pub(crate) fn shares(&self) -> bool {
+        self.shares
+    }
+
     /// [`Self::run_into`] sharing work among a host's workers where that pays, with the same result to
     /// the bit: only how the rows and elements are divided changes, never how one is computed. Each
     /// worker's scratch is charged and held before the first of them starts, so an `Err` still leaves
