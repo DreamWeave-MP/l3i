@@ -24,6 +24,7 @@ use l3i::extension::{Extension, ExtensionDescriptor, RuntimePlan, RuntimePolicy,
 use l3i::ffi;
 use l3i::packed::Packed;
 use l3i::raster::{ClipRect, Color};
+use l3i::source::{CompileOptions, LoadScope};
 use l3i::stack::Scope;
 use l3i::userdata::{Owned, Userdata};
 use l3i::value::Function;
@@ -233,8 +234,39 @@ pub fn main() {
         .map(|(name, body)| (*name, looped(&runtime, body)))
         .collect();
     report(&runtime, &counters, rounds, "loop only", &functions);
+    inlined(&counters, rounds, only.as_deref());
     #[cfg(feature = "jit")]
     native(&counters, rounds, only.as_deref());
+}
+
+/// Interpreted calls with Luau's inliner on (`Runtime::set_jit_inliner`). Optimization level 1
+/// leaves the calls for it: the compiler inlines these itself at level 2.
+fn inlined(counters: &[Option<Counter>], rounds: usize, only: Option<&str>) {
+    let runtime = Runtime::new().unwrap();
+    runtime.sandbox_luau().unwrap();
+    runtime.set_jit_inliner(true);
+    let scenarios: &[(&str, &str)] = &[
+        ("inliner: loop only", "s = i"),
+        ("inliner: call (a, b)", "s = add(i, 1)"),
+        ("inliner: call with a constant argument", "s = step(i, 1, 2)"),
+    ];
+    let options = CompileOptions { optimization_level: 1, ..CompileOptions::default() };
+    let functions: Vec<(&str, Function)> = scenarios
+        .iter()
+        .filter(|(name, _)| only.is_none_or(|only| only == *name || *name == "inliner: loop only"))
+        .map(|(name, body)| {
+            let source = format!(
+                "local function add(a, b) return a + b end\n\
+                 local function step(a, b, mode) local r = a + b if mode == 1 then r = r * 2 elseif mode == 2 then r = r - 1 end return r end\n\
+                 return function() local s = 0 for i = 1, {CALLS} do {body} end return s end"
+            );
+            let stack = runtime.stack();
+            let chunk = stack.load_source("=inlined", &source, &options).unwrap();
+            (*name, chunk.invoke::<Function, _>(&stack, ()).unwrap())
+        })
+        .collect();
+    println!();
+    report(&runtime, counters, rounds, "inliner: loop only", &functions);
 }
 
 /// Prints one table: every function's counters per call, less the first row's (the loop alone),
