@@ -236,7 +236,8 @@ unsafe extern "C" fn field_thunk<T: Userdata, H: DirectField<T>>(userdata: *mut 
 
 /// Registers `H` as the direct getter for `field` on `T`. `T` must be a registered tagged type
 /// with a read-only metatable. Luau offers no query, replacement, or removal for direct
-/// fields, so registering a field twice is a logic error here.
+/// fields, so registering a field twice is a logic error here: the last handler answers, except in
+/// native code compiled before it.
 pub fn register<T: Userdata, H: DirectField<T>>(runtime: &Runtime, field: &str) -> Result<()> {
     if field.is_empty() || field.contains('\0') {
         return Err(Error::logic("Direct userdata field name must be a non-empty C string"));
@@ -263,9 +264,7 @@ pub fn register<T: Userdata, H: DirectField<T>>(runtime: &Runtime, field: &str) 
             ffi::lua_registeruserdatadirectfieldget(state, c_int::from(tag), name.as_ptr(), field_thunk::<T, H>);
         }
         #[cfg(feature = "jit")]
-        if let Some(read) = crate::native_code::typed_fields::NativeRead::of::<T, H>() {
-            runtime.shared().add_native_field::<T>(field, read);
-        }
+        runtime.shared().set_native_field::<T>(field, crate::native_code::typed_fields::NativeRead::of::<T, H>());
         Ok(())
     })
 }

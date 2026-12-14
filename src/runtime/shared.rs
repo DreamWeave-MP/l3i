@@ -392,13 +392,18 @@ impl Shared {
         self.userdata_types.borrow_mut().insert(id, bytecode_type);
     }
 
+    /// How native code reads field `name` of `T`, or `None` for a field it calls the handler for.
+    /// Replaces what an earlier registration said, as Luau replaces the handler.
     #[cfg(feature = "jit")]
-    pub(crate) fn add_native_field<T: crate::userdata::Userdata>(
+    pub(crate) fn set_native_field<T: crate::userdata::Userdata>(
         &self,
         name: &str,
-        read: crate::native_code::typed_fields::NativeRead,
+        read: Option<crate::native_code::typed_fields::NativeRead>,
     ) {
-        self.native_fields.borrow_mut().push((TypeId::of::<T>(), name.into(), read));
+        let owner = TypeId::of::<T>();
+        let mut fields = self.native_fields.borrow_mut();
+        fields.retain(|(of, field, _)| *of != owner || &**field != name);
+        fields.extend(read.map(|read| (owner, name.into(), read)));
     }
 
     /// The typed field `name` of the type the compiler calls `userdata_type`, and that type's tag.

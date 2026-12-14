@@ -230,7 +230,8 @@ one. The functions must have no side effects.
 
 Registers `H` as the direct getter for `field` on `T`, which must be a registered tagged type
 with a read-only metatable. Luau offers no query, replacement or removal for direct fields, so
-registering a field twice is a logic error here.
+registering a field twice is a logic error here: the last handler answers, except in native code
+compiled before it.
 
 ```rust
 use l3i::direct::field::{DirectField, FieldValue};
@@ -278,8 +279,8 @@ unsafe extern "C-unwind" fn good_method_body(state: *mut ffi::lua_State) -> c_in
 Module `l3i::vector_writer`: the interpreter half of OpenMW's native vector buffer writer. It is
 behind the `__index` of Luau's `vector` metatable, so a script can write a vector into a buffer in
 a single call with exactly the semantics of three `buffer.writef32` calls. Every other name goes to
-Luau's own `__index`. The code generation half, `native_code::vector_buffer::VectorBufferWriter`, lowers the call to three
-native f32 stores.
+Luau's own `__index`. The code generation half, `native_code::vector_buffer::VectorBufferWriter`, lowers the call to
+one native vector store.
 
 {{ api_signature(value="fn install_vector_buffer_writer(&self) -> Result<()>") }}
 

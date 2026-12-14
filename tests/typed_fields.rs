@@ -215,3 +215,30 @@ fn another_receiver_takes_the_ordinary_path() {
     assert_eq!((number, table.as_str(), ok), (-1.0, "a table", false));
     assert!(message.contains("attempt to index nil with 'twice'"), "{message}");
 }
+
+struct Plain;
+impl l3i::direct::field::DirectField<Everything> for Plain {
+    fn get(_: &Everything) -> l3i::direct::field::FieldValue {
+        l3i::direct::field::FieldValue::Number(7.0)
+    }
+}
+
+/// Luau calls the handler registered last, so native code reads the field as that one does.
+#[test]
+fn a_field_registered_again_reads_as_the_last_one_everywhere() {
+    use l3i::direct::field::register;
+    for mode in [NativeCodeMode::Off, NativeCodeMode::Eager] {
+        let Some(runtime) = runtime(mode) else { continue };
+        register::<Everything, Twice>(&runtime, "double").unwrap();
+        // The name makes different bytecode: native code is used again for the same bytecode.
+        let read = |id: u32| -> f64 {
+            let source = format!(
+                "local function read{id}(e: test_Everything) return e.double end return read{id}(fields.new(true))"
+            );
+            load(&runtime, &source).invoke(&runtime.stack(), ()).unwrap()
+        };
+        assert_eq!(read(1).to_bits(), 2e300_f64.to_bits(), "{mode:?}");
+        register::<Everything, Plain>(&runtime, "double").unwrap();
+        assert_eq!(read(2).to_bits(), 7.0_f64.to_bits(), "{mode:?}");
+    }
+}
