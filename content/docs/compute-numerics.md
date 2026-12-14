@@ -458,4 +458,6 @@ An operation is not finished until this page says:
 - what fast mode may change, which is nothing unless it says so
 
 It also needs fixtures of all three kinds. Code generated from a program, and an expression folded to
-a constant, must give the strict bits.
+a constant, must give the strict bits. Luau from `Program::native_source` is one of those paths, and it
+refuses by name what it cannot give them for. The shader is not: it refuses any program whose values
+could leave the integers `f32` holds exactly.
