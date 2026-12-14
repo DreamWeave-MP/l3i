@@ -189,3 +189,19 @@ fn a_construct_may_begin_the_statement_after_any_other() {
         }
     }
 }
+
+#[test]
+fn a_slice_that_a_loop_walks_needs_no_space_around_it() {
+    for source in ["xs", "(xs)", "{1, 2, 3}", "'x' and xs"] {
+        for (before, after) in [(" ", " "), ("", " "), (" ", ""), ("", ""), ("\n", "\n"), (" --[[why]]", "--[[why]] ")]
+        {
+            if before.is_empty() && !source.starts_with(['(', '{', '\'']) {
+                continue; // `inxs` is a name.
+            }
+            check(
+                &format!("local xs = {{1, 2, 3}} for _, x in{before}{source}[1:2]{after}do note(`{{x}}`) end"),
+                "1 2",
+            );
+        }
+    }
+}

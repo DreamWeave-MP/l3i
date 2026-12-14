@@ -454,7 +454,9 @@ public:
                     result.copy(source, {node.loop, node.loop + 3});
                     copy(result, node.loop + 3, node.range.begin, input, node.range);
                     result.anchor = node.range;
+                    apart(result, name.front()); // `in(xs)[1:2]do` needs no space on either side.
                     result += name;
+                    if (node.range.end < source.size() && source[node.range.end] == 'd') result += " ";
                     result.anchor = outer;
                 }
                 else
