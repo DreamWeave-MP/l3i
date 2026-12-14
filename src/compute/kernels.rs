@@ -14,7 +14,7 @@
 //! instantiation, and matmul keeps its additions in increasing `k` for every output element. Only
 //! a program compiled with [`crate::compute::Numeric::Fast`] uses `mul_add`, and only where asked.
 //! `content/docs/compute-numerics.md` is the specification. Its one arithmetic NaN is the exception to
-//! "the same operations give the same bits": a kernel may leave any NaN, and [`settle`] replaces it
+//! "the same operations give the same bits": a kernel may leave any NaN, and `settle` replaces it
 //! where a stage's bits can be seen.
 // `inline(always)` is the mechanism: it is how a body gets compiled under each instantiation's
 // target features. The matmul names (a, b, m, k, n, p) are the mathematics'.
