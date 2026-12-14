@@ -13,6 +13,7 @@
 #include <iostream>
 #include <string>
 #include <string_view>
+#include <thread>
 
 
 namespace
@@ -510,6 +511,46 @@ int main()
              "layout L = {x: f32}\nlocal b = buffer.create(9)\nb[L.x @ 0\nb[L.x @ 0] = 1",
          })
         for (int reader = 0; reader < 8; ++reader) L3i::Surface::lower(source, reader & 1, reader & 2, {}, reader & 4, {}, false, true);
+    // Nesting is written as jobs, not on the stack, and as deep as the frontend allows; should
+    // the frontend let a deeper construct by, the emitter refuses it with a diagnostic.
+    {
+        const auto nested = [](int levels) {
+            std::string source = "return ";
+            for (int k = 0; k < levels; ++k) source += "[for x in xs => ";
+            source += "x";
+            for (int k = 0; k < levels; ++k) source += "]";
+            return source;
+        };
+        // A chain nests each slice in the next one's source, which begins where it does.
+        const auto chained = [](int links) {
+            std::string source = "return t";
+            for (int k = 0; k < links; ++k) source += "[1:2]";
+            return source;
+        };
+        assert(L3i::Surface::lower(nested(128), false, true, {}, true).document.errors.empty());
+        assert(L3i::Surface::lower(chained(128), false, true, {}, true).document.errors.empty());
+        assert(!L3i::Surface::lower(chained(129), false, true, {}, true).document.errors.empty());
+        const auto within = [](const std::string& source, bool recovery, size_t limit) {
+            return L3i::Surface::lower(source, recovery, true, {}, !recovery, {}, false, false, {}, limit);
+        };
+        assert(within(nested(4), false, 4).document.errors.empty());
+        assert(within(chained(4), false, 4).document.errors.empty());
+        assert(within(chained(5), false, 4).document.errors.size() == 1);
+        const std::string deep = nested(5);
+        const auto refused = within(deep, false, 4);
+        assert(refused.document.errors.size() == 1 && refused.document.errors[0].message == "surface nesting limit exceeded (4)");
+        assert(refused.source == deep && refused.sites.empty());
+        const auto recovered = within(deep, true, 4);
+        assert(recovered.document.errors.size() == 1 && recovered.source != deep);
+        // Each call has its own: lowering elsewhere under another is not refused, nor this one let by.
+        std::vector<std::thread> threads;
+        for (const size_t limit : {size_t(4), size_t(5), size_t(128)})
+            threads.emplace_back([&, limit] {
+                for (int round = 0; round < 200; ++round)
+                    assert(within(deep, false, limit).document.errors.empty() == (limit > 4));
+            });
+        for (std::thread& thread : threads) thread.join();
+    }
     contains(rewrite("local{x} = t"), "local __");
     const auto strict = L3i::Surface::lower("return [for x in xs =>]");
     assert(!strict.document.errors.empty() && strict.sites.empty());

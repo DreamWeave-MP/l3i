@@ -38,6 +38,7 @@ const CORPUS: &[(&str, &str)] = &[
     ("coalesce_slice_group", "return (xs[2:2] ?? a)[1].v, (a ?? xs)[1:1][1].v"),
     ("coalesce_consumer", "return first[for x in xs => x] ?? 1"),
     ("coalesce_mixed", "return a ?? b or c"),
+    ("coalesce_before_parenthesis", "local x = a ?? b ?? 1 -- why\n(f)() local y = a ?? c\n(g)()"),
     ("coalesce_types", "local x: number? = (y :: number?) ?? 1"),
     ("assign_local", "local a a ??= f()"),
     ("assign_field", "local a a.b ??= 1 a.b.c ??= 2"),
@@ -158,6 +159,9 @@ const CORPUS: &[(&str, &str)] = &[
     ("sink_nested", "into(out)[for x in xs for y in x.items if y.ok => y]"),
     ("sink_destination_expression", "into(scratch.buffers[kind] or make())[for x in xs => x]"),
     ("sink_destination_with_comprehension", "into([for i in range(1, n) => 0])[for x in xs => x]"),
+    ("sink_destination_with_slice", "into(outs[1:1][1])[for x in xs => x]"),
+    ("sink_offset_with_comprehension", "return into(out, \"u8\", #[for y in ys => y])[for x in xs => x]"),
+    ("sink_offset_with_slice", "return into(out, \"u8\", #ys[1:2])[for x in xs => x]"),
     ("sink_inside_comprehension", "return [for row in rows => into(row.out)[for x in row => x]]"),
     ("sink_length", "return #into(out)[for x in xs => x]"),
     ("sink_buffer", "return into(out, \"f32\")[for x in xs if x > 0 => x * 2]"),
@@ -211,6 +215,14 @@ const CORPUS: &[(&str, &str)] = &[
     ("slice_generator_filtered", "return [for x in xs[first:last] if p(x) => f(x)]"),
     ("slice_generator_count", "return #[for x in xs[2:limit] => x]"),
     ("slice_generator_sum", "return sum[for x in xs[a:b] if x > 0 => x]"),
+    (
+        "slice_generators_four_deep",
+        "return any[for a in xs[1:2] => any[for b in a[1:2] => any[for c in b[1:2] => any[for d in c[1:2] => d]]]]",
+    ),
+    (
+        "slice_generators_around_safe_navigation",
+        "return any[for a in xs[1:2] => any[for b in a[1:2] => any[for c in b[1:2] => [for d in c => d]?.y]]]",
+    ),
     ("slice_generator_call_source", "return [for x in source()[2:4] => x * 2]"),
     ("slice_generator_parenthesized_bounds", "return [for x in xs[(first()):(last())] => x]"),
     ("slice_standalone", "return xs[first:last]"),
@@ -293,6 +305,15 @@ const CORPUS: &[(&str, &str)] = &[
         "pattern_generator_dependent",
         "return [for {children, enabled} in parents if enabled for {id} in children => id]",
     ),
+    (
+        "comments_in_a_key",
+        "return keyed[for --[[a]] x in xs => --[[b]] #(keyed[for y in ys => --[[c]] y, --[[d]] y]) --[[e]], --[[f]] x --[[g]]]",
+    ),
+    (
+        "comments_in_a_sink",
+        "local b = into( --[[a]] f(--[[b]] t)[1:2] --[[c]], --[[d]] \"u8\" --[[e]], --[[f]] #[for --[[g]] y in ys => y] --[[h]] )\n\
+         [for --[[i]] x in xs --[[j]] => x]",
+    ),
     ("pattern_local_unclosed", "local {position: {x"),
     ("pattern_local_missing_value", "local {x}: P"),
     ("pattern_parameter_unclosed", "function f({x,"),
@@ -357,6 +378,20 @@ fn check(mode: LoweringMode, label: &str) {
 fn lowering_snapshots_are_unchanged() {
     for (mode, label) in MODES {
         check(*mode, label);
+    }
+}
+
+#[test]
+fn no_prelude_calls_what_follows_it() {
+    const HELD: &[&str] =
+        &["error", "typeof", "rawequal", "__l3i_data", "else nil", "buffer", "vector", "table.create", "table.move"];
+    for (name, source) in CORPUS {
+        for (mode, _) in MODES {
+            let text = lowering_snapshot(source, *mode).unwrap();
+            for held in HELD {
+                assert!(!text.contains(&format!(" = {held} (")), "{name}, {mode:?}: calls {held}\n{text}");
+            }
+        }
     }
 }
 
