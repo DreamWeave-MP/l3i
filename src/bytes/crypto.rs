@@ -112,9 +112,10 @@ pub(crate) fn key_der(key: &[u8], what: &str, kind: &str, labels: &[&str]) -> Re
         .split_once(&format!("-----END {label}-----"))
         .ok_or_else(|| Error::runtime(format!("{what}: the PEM text has no END {label} line")))?;
     let body = Zeroizing::new(body.bytes().filter(|byte| !byte.is_ascii_whitespace()).collect::<Vec<u8>>());
-    super::decode_base64(&body, what)
-        .map(Zeroizing::new)
-        .map_err(|_| Error::runtime(format!("{what}: the PEM body is not base64")))
+    let mut der = Zeroizing::new(Vec::new());
+    super::decode_base64_into(&body, what, &mut der)
+        .map_err(|_| Error::runtime(format!("{what}: the PEM body is not base64")))?;
+    Ok(der)
 }
 
 /// The PKCS#1 v1.5 RSA signature of `data` under `key` with `name`'s digest: RS256, RS384 or
