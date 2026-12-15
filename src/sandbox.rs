@@ -20,6 +20,9 @@
 //! Hosts supply the log sink, the loader function behind `require`, and the packages; nothing
 //! here knows about scripts, files, or OpenMW.
 
+#[cfg(feature = "script-sandbox")]
+pub mod script;
+
 use std::collections::BTreeMap;
 use std::ffi::{CString, c_int};
 
@@ -457,16 +460,29 @@ impl Sandbox {
     /// Builds one instance environment (`runInNewSandbox` up to the script call). Runs inside
     /// an initialization call scope.
     pub fn new_instance(&self, runtime: &Runtime, spec: &InstanceSpec<'_>) -> Result<Instance> {
-        require_same_vm(runtime, spec.loader.value(), "Package loader")?;
+        let _scope = runtime.call_scope(runtime.initialization_context(), CallKind::Initialization);
+        self.new_instance_in(&runtime.stack(), spec)
+    }
+
+    /// Build an instance on the active stack, retaining the caller's budget and context.
+    /// Unlike [`Self::new_instance`], this can be called from a native binding.
+    pub fn new_instance_in(&self, scope: &impl Scope, spec: &InstanceSpec<'_>) -> Result<Instance> {
+        let check = |value: &Value, what: &str| {
+            if value.is_valid_on(scope.state()) {
+                Ok(())
+            } else {
+                Err(Error::logic(format!("{what} belongs to a different Lua state")))
+            }
+        };
+        check(self.base_env.value(), "Sandbox")?;
+        check(spec.loader.value(), "Package loader")?;
         if let Some(hidden) = spec.hidden_data {
-            require_same_vm(runtime, hidden, "Hidden data")?;
+            check(hidden, "Hidden data")?;
         }
         for (name, package) in spec.packages {
-            require_same_vm(runtime, package, &format!("Package {name}"))?;
+            check(package, &format!("Package {name}"))?;
         }
-        let _scope = runtime.call_scope(runtime.initialization_context(), CallKind::Initialization);
-        let stack = runtime.stack();
-        stack.with_frame(|frame| {
+        scope.with_frame(|frame| {
             let env = self.new_environment(frame)?;
             env.raw_set_value(frame, "_G", &env.value())?;
             let print = self.print_gen.invoke::<Function, _>(frame, (format!("{}:", spec.name),))?;
