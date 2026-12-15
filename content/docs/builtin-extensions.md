@@ -3555,8 +3555,9 @@ requires `dream.tcp` in the plan. Verified TLS 1.3 and 1.2 sessions over `@dream
 streams, client and server, driven by nonblocking calls; rustls 0.23 with the aws-lc-rs provider.
 TLS authenticates and encrypts; HTTP and every other protocol stay in Luau.
 
-Client and server offer four key exchange groups in this order of preference. A remote server
-can choose a different order.
+The client offers these groups in the order shown. The server prefers either hybrid over P-384
+and P-384 over X25519. Between hybrids it follows the client’s order. A remote server can choose
+a different order.
 
 | Group | Where |
 |---|---|
