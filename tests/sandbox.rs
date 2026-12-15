@@ -326,6 +326,7 @@ fn script_instances_keep_their_own_environment_and_factories() {
             local s = require('@dream/sandbox')
             local t = s.compile('counter', [[
                 assert(not afterInstall and not getfenv and table.isfrozen(_G))
+                assert(debug == nil and not pcall(require, 'debug'))
                 assert(not pcall(function() _G.bad = true end))
                 local counter = require('counter')
                 counter.count += ...
@@ -344,6 +345,9 @@ fn script_instances_keep_their_own_environment_and_factories() {
             a:close()
             assert(not pcall(a.run, a, t, 1))
             assert(not pcall(s.compile, 'bad', 'local ='))
+            assert(s.compile(string.rep('x', 4096), 'return 1'))
+            assert(not pcall(s.compile, string.rep('x', 4097), 'return 1'))
+            assert(not pcall(s.compile, 'large', string.rep(' ', 4194305)))
             assert(not pcall(b.run, b, s.compile('missing', [[return require('missing')]])))
             assert(b:run(t, 1) == 16)
         ",
@@ -371,7 +375,8 @@ fn collected_templates_release_capacity_without_invalidating_live_handles() {
         for index = 1, 512 do
             handles[index] = sandbox.compile(tostring(index), 'return 1')
         end
-        assert(not pcall(sandbox.compile, 'overflow', 'return 2'))
+        local ok, message = pcall(sandbox.compile, 'overflow', 'local =')
+        assert(not ok and string.find(message, 'template limit reached', 1, true), tostring(message))
         assert(sandbox.create():run(sandbox.compile('1', 'return 1')) == 1)
         handles[2] = nil
     ",

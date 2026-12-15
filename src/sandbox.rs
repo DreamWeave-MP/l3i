@@ -287,6 +287,15 @@ impl Runtime {
     /// registered and before the first chunk loaded seals the globals. `log` receives
     /// each `print` line, already tab-joined and prefixed.
     pub fn sandbox(&self, log: impl Fn(&str) + 'static, options: SandboxOptions) -> Result<Sandbox> {
+        self.sandbox_excluding(log, options, &[])
+    }
+
+    fn sandbox_excluding(
+        &self,
+        log: impl Fn(&str) + 'static,
+        options: SandboxOptions,
+        excluded: &[&str],
+    ) -> Result<Sandbox> {
         let root = self
             .debug_roots()
             .first()
@@ -331,7 +340,7 @@ impl Runtime {
             self.set_global("ipairs", &ipairs)?;
         }
         let mut common_packages = BTreeMap::new();
-        let base_env = self.build_base_env(&get_safe_metatable, &mut common_packages)?;
+        let base_env = self.build_base_env(&get_safe_metatable, &mut common_packages, excluded)?;
         let loader_thread = self.new_loader_thread(&base_env)?;
         Ok(Sandbox {
             base_env,
@@ -363,7 +372,12 @@ impl Runtime {
         })
     }
 
-    fn build_base_env(&self, get_safe_metatable: &Function, common: &mut BTreeMap<String, Value>) -> Result<Table> {
+    fn build_base_env(
+        &self,
+        get_safe_metatable: &Function,
+        common: &mut BTreeMap<String, Value>,
+        excluded: &[&str],
+    ) -> Result<Table> {
         let stack = self.stack();
         stack.with_frame(|frame| {
             let env = frame.push_table(0, 64)?;
@@ -374,7 +388,7 @@ impl Runtime {
                 let globals = inner.top_value().as_table()?;
                 globals.for_each(inner, |step, key, value| {
                     let Ok(name) = key.read::<&str>() else { return Ok(()) };
-                    if EXCLUDED_GLOBALS.contains(&name) {
+                    if EXCLUDED_GLOBALS.contains(&name) || excluded.contains(&name) {
                         return Ok(());
                     }
                     let name = name.to_owned();

@@ -40,7 +40,8 @@ which is what the tests do; `require("@dream/quat")` is the canonical path.
 
 Add `SandboxExtension::default()` to the plan before installing any globals the script should
 not inherit. The extension prepares the [sandbox base](@/docs/modules-and-sandboxes.md) during
-installation, leaving the host free to finish setting up its own globals. The plan needs
+installation, leaving the host free to finish setting up its own globals. The extension omits
+`debug` from globals and common packages so the instance cannot inspect the caller's stack. The plan needs
 `script.compile` to compile source from Luau. A host can also check the active caller on each
 compilation with `with_compile_check`.
 

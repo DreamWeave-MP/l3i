@@ -18,6 +18,14 @@ pub const MODULE: &str = "@dream/sandbox";
 /// Permission to compile source supplied by a script.
 pub const COMPILE: &str = "script.compile";
 
+/// Diagnostic prefix of chunks compiled from script-supplied text, without Luau's '=' marker.
+pub const SOURCE_PREFIX: &str = "sandbox:";
+
+const MAX_NAME: usize = 4096;
+const MAX_SOURCE: usize = 4 << 20;
+const MAX_RETAINED: usize = 64 << 20;
+const MAX_TEMPLATES: usize = 512;
+
 /// A script handle never owns registry pins. The VM's pool reuses its slot after collection.
 pub struct ScriptTemplate {
     ticket: Rc<()>,
@@ -48,11 +56,13 @@ impl ScriptSandbox {
         if !self.sandbox.base_env.value().is_valid_on(scope.state()) {
             return Err(Error::logic("Sandbox belongs to a different Lua state"));
         }
-        if source.len() > 4 << 20 || name.len() > 4096 {
+        if source.len() > MAX_SOURCE || name.len() > MAX_NAME + 1 + SOURCE_PREFIX.len() {
             return Err(Error::runtime("sandbox source or name too long"));
         }
-        {
-            let slots = self.slots.borrow();
+        let remaining = {
+            let mut slots = self.slots.borrow_mut();
+            // Unpin dead closures before the loader needs room on the Luau heap.
+            slots.retain(|slot| slot.ticket.strong_count() > 0);
             for slot in slots.iter() {
                 if slot.template.chunk_name() == name
                     && slot.source == source
@@ -61,23 +71,28 @@ impl ScriptSandbox {
                     return Ok(ScriptTemplate { ticket });
                 }
             }
-        }
+            let used: usize = slots.iter().map(|slot| slot.source.len() + slot.template.bytecode.len()).sum();
+            if slots.len() >= MAX_TEMPLATES || used + source.len() > MAX_RETAINED {
+                return Err(Error::runtime("sandbox template limit reached"));
+            }
+            MAX_RETAINED - used - source.len()
+        };
         let template = self.sandbox.load_template_in(scope, name, source)?;
         let ticket = Rc::new(());
-        let mut slots = self.slots.borrow_mut();
-        slots.retain(|slot| slot.ticket.strong_count() > 0);
-        let used: usize = slots.iter().map(|slot| slot.source.len() + slot.template.bytecode.len()).sum();
-        if slots.len() >= 512 || used + source.len() + template.bytecode.len() > 64 << 20 {
+        if template.bytecode.len() > remaining {
             return Err(Error::runtime("sandbox template limit reached"));
         }
         let slot = Slot { ticket: Rc::downgrade(&ticket), source: source.to_owned(), template: Rc::new(template) };
-        slots.push(slot);
+        self.slots.borrow_mut().push(slot);
         Ok(ScriptTemplate { ticket })
     }
 
     /// Create an environment with the common packages. A host can install its own
     /// resolver before the first instantiation seals the environment.
     pub fn create_in(&self, scope: &impl Scope, name: &str) -> Result<Instance> {
+        if name.len() > MAX_NAME {
+            return Err(Error::runtime("sandbox instance name too long"));
+        }
         self.sandbox
             .new_instance_in(scope, &InstanceSpec { name, packages: &[], hidden_data: None, loader: &self.missing })
     }
@@ -159,7 +174,9 @@ impl Extension for SandboxExtension {
 
     fn install(&self, cx: &mut InstallContext<'_>) -> Result<()> {
         let runtime = cx.runtime();
-        let sandbox = runtime.sandbox(
+        // A script can run inline on the host caller's stack. Do not expose outer
+        // functions through debug.info, either globally or as a common package.
+        let sandbox = runtime.sandbox_excluding(
             |line| {
                 use std::io::Write;
                 let _ = writeln!(std::io::stdout().lock(), "{line}");
@@ -169,14 +186,18 @@ impl Extension for SandboxExtension {
                 compat_iterators: false,
                 ..SandboxOptions::default()
             },
+            &["debug"],
         )?;
-        let missing = runtime.bind_function("dream.sandbox.missing", |name: String| -> Result<()> {
+        let missing = runtime.bind_function("dream.sandbox.missing", |name: &str| -> Result<()> {
+            if name.len() > MAX_NAME {
+                return Err(Error::runtime("sandbox module name too long"));
+            }
             Err(Error::runtime(format!("sandbox module not found: {name}")))
         })?;
         let pool = cx.insert_state(ScriptSandbox { sandbox, slots: RefCell::new(Vec::new()), missing });
         let instances = pool.clone();
-        let create = runtime.bind_function("dream.sandbox.environment", move |call: &Call<'_>, name: String| {
-            let instance = instances.create_in(call, &name)?;
+        let create = runtime.bind_function("dream.sandbox.environment", move |call: &Call<'_>, name: &str| {
+            let instance = instances.create_in(call, name)?;
             Ok((instance.env, instance.loaded))
         })?;
         let templates = pool.clone();
@@ -194,11 +215,14 @@ impl Extension for SandboxExtension {
         let check = self.check;
         let module = cx.module(MODULE)?;
         module.set("create", &factory)?;
-        module.gated("compile", COMPILE, granted, move |call: &Call<'_>, name: String, source: String| {
+        module.gated("compile", COMPILE, granted, move |call: &Call<'_>, name: &str, source: &str| {
             if let Some(check) = check {
                 check()?;
             }
-            pool.compile_in(call, &format!("=sandbox:{name}"), &source).map(Owned)
+            if name.len() > MAX_NAME || source.len() > MAX_SOURCE {
+                return Err(Error::runtime("sandbox source or name too long"));
+            }
+            pool.compile_in(call, &format!("={SOURCE_PREFIX}{name}"), source).map(Owned)
         })?;
         Ok(())
     }
