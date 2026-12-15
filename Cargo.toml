@@ -149,6 +149,9 @@ wycheproof = { version = "0.7", default-features = false, features = ["aead", "e
 [target.'cfg(l3i_compare)'.dev-dependencies]
 cubecl = { version = "=0.11.3", default-features = false, features = ["std", "cpu"] }
 cubecl-runtime = { version = "=0.11.3", default-features = false }
+# CubeCL disables all-targets initialization. From 231.0.6 that hides declarations
+# pliron-llvm 0.19 still imports. Remove the pin when the two agree.
+llvm-sys = "=231.0.5"
 # The matrix tournament needs only these, so CI can run it natively under `--cfg l3i_matrix` on an
 # architecture CubeCL's prebuilt LLVM may not cover.
 [target.'cfg(any(l3i_compare, l3i_matrix))'.dev-dependencies]
