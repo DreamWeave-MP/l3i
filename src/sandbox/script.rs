@@ -49,6 +49,14 @@ pub struct ScriptSandbox {
     missing: Function,
 }
 
+fn check_capacity(slots: &[Slot], additional: usize) -> Result<()> {
+    let used: usize = slots.iter().map(|slot| slot.source.len() + slot.template.bytecode.len()).sum();
+    if slots.len() >= MAX_TEMPLATES || additional > MAX_RETAINED - used {
+        return Err(Error::runtime("sandbox template limit reached"));
+    }
+    Ok(())
+}
+
 impl ScriptSandbox {
     /// Compile a host-resolved script, reusing a live template for identical name and source.
     /// The name is the diagnostic and module origin. Never accept it verbatim from scripts.
@@ -59,7 +67,7 @@ impl ScriptSandbox {
         if source.len() > MAX_SOURCE || name.len() > MAX_NAME + 1 + SOURCE_PREFIX.len() {
             return Err(Error::runtime("sandbox source or name too long"));
         }
-        let remaining = {
+        {
             let mut slots = self.slots.borrow_mut();
             // Unpin dead closures before the loader needs room on the Luau heap.
             slots.retain(|slot| slot.ticket.strong_count() > 0);
@@ -71,19 +79,16 @@ impl ScriptSandbox {
                     return Ok(ScriptTemplate { ticket });
                 }
             }
-            let used: usize = slots.iter().map(|slot| slot.source.len() + slot.template.bytecode.len()).sum();
-            if slots.len() >= MAX_TEMPLATES || used + source.len() > MAX_RETAINED {
-                return Err(Error::runtime("sandbox template limit reached"));
-            }
-            MAX_RETAINED - used - source.len()
-        };
-        let template = self.sandbox.load_template_in(scope, name, source)?;
-        let ticket = Rc::new(());
-        if template.bytecode.len() > remaining {
-            return Err(Error::runtime("sandbox template limit reached"));
+            check_capacity(&slots, source.len())?;
         }
+        let template = self.sandbox.load_template_in(scope, name, source)?;
+        // Loading imports can call back into the host. Check the current pool
+        // again, including the bytecode, under the same borrow as insertion.
+        let mut slots = self.slots.borrow_mut();
+        check_capacity(&slots, source.len() + template.bytecode.len())?;
+        let ticket = Rc::new(());
         let slot = Slot { ticket: Rc::downgrade(&ticket), source: source.to_owned(), template: Rc::new(template) };
-        self.slots.borrow_mut().push(slot);
+        slots.push(slot);
         Ok(ScriptTemplate { ticket })
     }
 
