@@ -775,15 +775,14 @@ fn plain_client_handshake(
 }
 
 /// An independent peer: rustls's own blocking stream on a host thread serves the Luau client.
-/// Every server here prefers plain X25519, which the Luau client never offers, so each agrees the
-/// best group the client does offer.
 #[test]
 fn a_plain_rustls_server_and_the_luau_client_agree() {
     use rustls::NamedGroup;
     use rustls::crypto::aws_lc_rs::kx_group::{SECP256R1, SECP384R1, SECP384R1MLKEM1024, X25519, X25519MLKEM768};
-    plain_server_agrees(&[X25519, X25519MLKEM768, SECP384R1], NamedGroup::X25519MLKEM768);
-    plain_server_agrees(&[X25519, SECP384R1MLKEM1024, SECP384R1], NamedGroup::secp384r1MLKEM1024);
-    plain_server_agrees(&[X25519, SECP256R1, SECP384R1], NamedGroup::secp384r1);
+    plain_server_agrees(&[X25519MLKEM768, SECP384R1, X25519], NamedGroup::X25519MLKEM768);
+    plain_server_agrees(&[SECP384R1MLKEM1024, SECP384R1, X25519], NamedGroup::secp384r1MLKEM1024);
+    plain_server_agrees(&[SECP256R1, SECP384R1, X25519], NamedGroup::secp384r1);
+    plain_server_agrees(&[X25519], NamedGroup::X25519);
 }
 
 /// A plain rustls server offering `groups` exchanges a message with the Luau client over `agreed`.
@@ -828,17 +827,15 @@ fn plain_server_agrees(groups: &[Group], agreed: rustls::NamedGroup) {
     peer.join().unwrap();
 }
 
-/// Key exchange is a post-quantum hybrid or P-384, both ways: a Luau client refuses a server with
-/// neither, and a Luau server moves a client that prefers X25519 to the best group they share, or
-/// refuses one that shares none. TLS 1.2 has no hybrids, so there it is P-384.
+/// Prefer hybrids and then P-384 over X25519. Refuse P-256 alone in either direction.
 #[test]
-fn key_exchange_is_a_hybrid_or_p384() {
+fn key_exchange_prefers_hybrids_then_p384_then_x25519() {
     use rustls::NamedGroup;
     use rustls::crypto::aws_lc_rs::kx_group::{SECP256R1, SECP384R1, SECP384R1MLKEM1024, X25519, X25519MLKEM768};
     use rustls::version::{TLS12, TLS13};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let config = plain_server_config(&[X25519, SECP256R1]);
+    let config = plain_server_config(&[SECP256R1]);
     let peer = std::thread::spawn(move || {
         let (mut socket, _) = listener.accept().unwrap();
         let mut connection = rustls::ServerConnection::new(config).unwrap();
@@ -879,11 +876,13 @@ fn key_exchange_is_a_hybrid_or_p384() {
         let address = address.clone();
         std::thread::spawn(move || plain_client_handshake(&address, version, &groups))
     };
-    let agreements: [(_, Vec<Group>, _); 5] = [
+    let agreements: [(_, Vec<Group>, _); 7] = [
         (&TLS13, vec![X25519MLKEM768, X25519, SECP256R1], NamedGroup::X25519MLKEM768),
         (&TLS13, vec![X25519, X25519MLKEM768], NamedGroup::X25519MLKEM768),
         (&TLS13, vec![X25519, SECP384R1MLKEM1024], NamedGroup::secp384r1MLKEM1024),
         (&TLS13, vec![X25519, SECP256R1, SECP384R1], NamedGroup::secp384r1),
+        (&TLS13, vec![X25519], NamedGroup::X25519),
+        (&TLS12, vec![X25519], NamedGroup::X25519),
         (&TLS12, vec![X25519, SECP256R1, SECP384R1], NamedGroup::secp384r1),
     ];
     for (version, groups, agreed) in agreements {
@@ -893,7 +892,7 @@ fn key_exchange_is_a_hybrid_or_p384() {
         assert_eq!(client.join().unwrap(), Ok(agreed), "{version:?}");
     }
     for version in [&TLS13, &TLS12] {
-        let client = connect(version, vec![X25519, SECP256R1]);
+        let client = connect(version, vec![SECP256R1]);
         let served: String = runtime.eval(serve).unwrap();
         assert!(served.starts_with("nil tlsIncompatible "), "{version:?}: {served}");
         let refused = client.join().unwrap().unwrap_err();
@@ -901,12 +900,12 @@ fn key_exchange_is_a_hybrid_or_p384() {
     }
 }
 
-/// `requireHybrid` refuses a peer that could only agree P-384, both ways and in TLS 1.2, and a
+/// `requireHybrid` refuses a peer that could only agree P-384 or X25519, both ways and in TLS 1.2, and a
 /// session says which group it agreed.
 #[test]
 fn a_configuration_can_require_a_hybrid() {
     use rustls::NamedGroup;
-    use rustls::crypto::aws_lc_rs::kx_group::{SECP384R1, SECP384R1MLKEM1024, X25519MLKEM768};
+    use rustls::crypto::aws_lc_rs::kx_group::{SECP384R1, SECP384R1MLKEM1024, X25519, X25519MLKEM768};
     use rustls::version::{TLS12, TLS13};
     let runtime = runtime();
     runtime
@@ -958,14 +957,14 @@ fn a_configuration_can_require_a_hybrid() {
     assert_eq!(serve(false), "true secp384r1");
     assert_eq!(client.join().unwrap(), Ok(NamedGroup::secp384r1));
     for version in [&TLS13, &TLS12] {
-        let client = connect(version, vec![SECP384R1]);
+        let client = connect(version, vec![SECP384R1, X25519]);
         assert_eq!(serve(true), "nil tlsIncompatible", "{version:?}");
         assert!(client.join().unwrap().is_err(), "{version:?}");
     }
 
     // The Luau client.
     for (groups, agreed) in
-        [(vec![X25519MLKEM768, SECP384R1], "true X25519MLKEM768"), (vec![SECP384R1 as Group], "nil tlsAlert")]
+        [(vec![X25519MLKEM768, SECP384R1], "true X25519MLKEM768"), (vec![SECP384R1 as Group, X25519], "nil tlsAlert")]
     {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -1238,7 +1237,7 @@ fn openssl_agrees_every_group_both_ways() {
     runtime.exec("S.LISTENER = assert(tcp.listen('127.0.0.1:0'))").unwrap();
     let luau: String = runtime.eval("return S.LISTENER.localAddress").unwrap();
 
-    for group in ["X25519MLKEM768", "SecP384r1MLKEM1024", "secp384r1"] {
+    for group in ["X25519MLKEM768", "SecP384r1MLKEM1024", "secp384r1", "X25519"] {
         let mut server = Command::new("openssl")
             .args(["s_server", "-accept", "127.0.0.1:0", "-naccept", "1", "-rev", "-groups", group])
             .arg("-cert")

@@ -10,7 +10,7 @@
 //! ```
 //!
 //! rustls with the aws-lc-rs provider: TLS 1.3 and 1.2 with rustls's default suites, post-quantum
-//! hybrid key exchange wherever the peer has it and P-384 elsewhere, no older protocol, no 0-RTT,
+//! hybrid key exchange preferred over P-384 and X25519, no older protocol, no 0-RTT,
 //! no key log, no way to extract session secrets. A client verifies the
 //! certificate chain, its validity period and the server name it was given, which is
 //! independent of the address it connected to (and is sent as SNI when it is a DNS name). By
@@ -64,14 +64,11 @@ pub const MODULE: &str = "@dream/tls";
 
 /// rustls's aws-lc-rs provider with its default suites and L3i's key exchange groups, made once.
 ///
-/// The groups, most preferred first: X25519 with ML-KEM-768, the post-quantum hybrid browsers and
-/// common servers offer; P-384 with ML-KEM-1024; and P-384 alone, the only classical group and the
-/// only one TLS 1.2 can use. A hybrid is as strong as the stronger of its halves, so X25519 is
-/// allowed inside one. On their own X25519 and P-256 are left out since the December 2026
-/// advisories on classical cryptanalysis, and a peer with none of the three cannot connect.
+/// Prefer both hybrids, then P-384. Keep X25519 last for peers without any of those groups.
+/// TLS 1.2 can negotiate only the two classical groups.
 pub(crate) fn provider() -> Arc<CryptoProvider> {
     static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
-    Arc::clone(PROVIDER.get_or_init(|| with_groups([&HYBRIDS[..], &[kx_group::SECP384R1]].concat())))
+    Arc::clone(PROVIDER.get_or_init(|| with_groups([&HYBRIDS[..], &[kx_group::SECP384R1, kx_group::X25519]].concat())))
 }
 
 /// The post-quantum groups, most preferred first.
