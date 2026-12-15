@@ -674,3 +674,14 @@ A lowering hook reads `site.direct_slot` only after checking that it belongs to 
 
 Run the type checker over your scripts before shipping. What it newly reports was wrong before, and ran anyway.
 """
+
+[[releases]]
+version = "4.0.1"
+date = 2026-12-14
+summary = "TLS can connect to peers that offer X25519 but neither hybrid nor P-384."
+changed = [
+    "Clients and servers offer plain X25519 after the two ML-KEM hybrids and P-384. P-256 remains disabled for key exchange.",
+]
+migration = """
+Set `requireHybrid = true` to require post-quantum key exchange. It still rejects both classical groups and TLS 1.2.
+"""
