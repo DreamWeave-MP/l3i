@@ -203,6 +203,7 @@ own `counter`; the real globals never saw it, and a second instance would start 
 | `Sandbox::base_env()` | The frozen base environment every instance indexes |
 | `Sandbox::common_packages()`, `add_common_package(&runtime, name, value)` | Packages every instance receives: the base environment's tables and userdata plus those added. A table is frozen in place with every table and metatable it reaches; a function is a factory called once per instance with the hidden data |
 | `Sandbox::new_instance(&runtime, &spec)` | One instance, built inside an initialization call scope |
+| `Sandbox::new_instance_in(scope, &spec)` | Build from a native callback on its existing stack and under its current call budget |
 | `Sandbox::load_template(&runtime, chunk_name, source)` | Compiles once and loads on the loader thread, with its imports resolved against the base environment. Binary chunks are rejected; a syntax error is `Err` with Luau's message |
 | `Sandbox::instantiate(&runtime, &template, env)` | A fresh closure sharing the template's prototype, running in `env`, or in the real globals for `None` |
 | `Sandbox::run(&runtime, &template, &instance, context)` | Instantiates in the instance and runs it inside a script call scope, returning everything the chunk returned |

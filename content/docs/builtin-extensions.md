@@ -7,7 +7,7 @@ weight = 90
 kind = "guide"
 +++
 
-Fifteen extensions come with the crate. `dream.udp` is in every plan; the others are added with
+The crate ships the following extensions. `dream.udp` is in every plan; the others are added with
 `RuntimePlan::builder().extension(..)`. Each is an ordinary `Extension` built on the
 [primitives](@/docs/primitives.md), with a Luau signature on every member, so a strict script
 that requires its module type checks against the plan's definitions.
@@ -20,6 +20,7 @@ that requires its module type checks against the plan's definitions.
 | `dream.raster` | `@dream/raster` | `l3i::raster::RasterExtension` | always |
 | `dream.soft_render` | `@dream/soft-render` | `l3i::soft_render::SoftRenderExtension` | `soft-render` |
 | `dream.bytes` | `@dream/bytes` | `l3i::bytes::BytesExtension` | `bytes` |
+| `dream.sandbox` | `@dream/sandbox` | `l3i::sandbox::script::SandboxExtension` | `script-sandbox` |
 | `dream.compute` | `@dream/compute` | `l3i::compute::script::ComputeExtension` | `compute` |
 | `dream.data` | `@dream/data` | `l3i::data::DataExtension` | `data` (native loops need `jit`) |
 | `dream.intern` | `@dream/intern` | `l3i::intern::InternExtension` | `intern` |
@@ -34,6 +35,49 @@ that requires its module type checks against the plan's definitions.
 
 The samples below reach the modules as compat globals (`RuntimePolicy::new().compat_global("@dream/quat", "quat")`),
 which is what the tests do; `require("@dream/quat")` is the canonical path.
+
+## dream.sandbox
+
+Add `SandboxExtension::default()` to the plan before installing any globals the script should
+not inherit. The extension prepares the [sandbox base](@/docs/modules-and-sandboxes.md) during
+installation, leaving the host free to finish setting up its own globals. The plan needs
+`script.compile` to compile source from Luau. A host can also check the active caller on each
+compilation with `with_compile_check`.
+
+```luau
+local sandbox = require('@dream/sandbox')
+local step = sandbox.compile('step', [[
+    local state = require('state')
+    state.count += ...
+    return state.count
+]])
+local function make()
+    return sandbox.create({ factories = { state = function() return { count = 0 } end } })
+end
+local first, second = make(), make()
+assert(first:run(step, 2) == 2)
+assert(first:run(step, 3) == 5)
+assert(second:run(step, 1) == 1)
+first:close()
+second:close()
+```
+
+- `compile(name, source)` takes text. The name is a diagnostic label. A runtime accepts up to
+  512 live templates, 4 MiB of source per template, 4096 bytes per name and 64 MiB of retained
+  source and bytecode together. The pool reclaims dead slots on a subsequent compilation.
+  Native storage is separate from the VM heap.
+- `create(options?)` makes a private environment and module cache. `name` prefixes printed lines.
+  `modules` supplies values by reference, including functions. Each function in `factories` runs
+  once with `data`; its result takes precedence over a module of the same name.
+  A missing module raises an error. There is no implicit filesystem loader.
+- `instance:run(template, ...)` binds a fresh chunk to that environment, passes the arguments
+  and returns all results. The first run seals globals. Keep state in a module or a returned closure.
+- `instance:close()` releases the instance's reference to the environment. Subsequent runs fail.
+  Closures the caller kept continue to work.
+
+Instances share a VM, its collector and the authority of the current call. Injected tables,
+closures and handles can carry mutable state or access to host services. Use separate runtimes
+when those must be kept apart.
 
 ## dream.udp
 
