@@ -301,3 +301,97 @@ fn nothing_shared_between_instances_can_carry_one_instances_writes_to_another() 
     sandbox.run(&runtime, &writer, &a, context()).unwrap();
     sandbox.run(&runtime, &reader, &b, context()).unwrap();
 }
+
+#[cfg(feature = "script-sandbox")]
+#[test]
+fn script_instances_keep_their_own_environment_and_factories() {
+    use l3i::extension::{RuntimePlan, RuntimePolicy};
+    use l3i::sandbox::script::{COMPILE, SandboxExtension};
+    for granted in [false, true] {
+        let policy = RuntimePolicy::new();
+        let plan = RuntimePlan::builder()
+            .policy(if granted { policy.capability(COMPILE) } else { policy })
+            .extension(SandboxExtension::default())
+            .finalize()
+            .unwrap();
+        let runtime = Runtime::from_plan(&plan).unwrap();
+        runtime.set_global("afterInstall", &true).unwrap();
+        if !granted {
+            runtime.exec("local s = require('@dream/sandbox') assert(not pcall(s.compile, 'x', 'return 1'))").unwrap();
+            continue;
+        }
+        runtime
+            .exec(
+                r"
+            local s = require('@dream/sandbox')
+            local t = s.compile('counter', [[
+                assert(not afterInstall and not getfenv and table.isfrozen(_G))
+                assert(debug == nil and not pcall(require, 'debug'))
+                assert(not pcall(function() _G.bad = true end))
+                local counter = require('counter')
+                counter.count += ...
+                return counter.count, _G, require('id')
+            ]])
+            local function make(id)
+                return s.create({ name = id, modules = { id = id }, data = 10,
+                    factories = { counter = function(start) return { count = start } end } })
+            end
+            local a, b = make('a'), make('b')
+            local x, first, id = a:run(t, 1)
+            assert(x == 11 and id == 'a')
+            local y, second = b:run(t, 5)
+            assert(y == 15 and second ~= first)
+            assert(a:run(t, 1) == 12)
+            a:close()
+            assert(not pcall(a.run, a, t, 1))
+            assert(not pcall(s.compile, 'bad', 'local ='))
+            assert(s.compile(string.rep('x', 4096), 'return 1'))
+            assert(not pcall(s.compile, string.rep('x', 4097), 'return 1'))
+            assert(not pcall(s.compile, 'large', string.rep(' ', 4194305)))
+            assert(not pcall(b.run, b, s.compile('missing', [[return require('missing')]])))
+            assert(b:run(t, 1) == 16)
+        ",
+            )
+            .unwrap();
+    }
+}
+
+#[cfg(feature = "script-sandbox")]
+#[test]
+fn collected_templates_release_capacity_without_invalidating_live_handles() {
+    use l3i::extension::{RuntimePlan, RuntimePolicy};
+    use l3i::sandbox::script::{COMPILE, SandboxExtension};
+    let plan = RuntimePlan::builder()
+        .policy(RuntimePolicy::new().capability(COMPILE))
+        .extension(SandboxExtension::default())
+        .finalize()
+        .unwrap();
+    let runtime = Runtime::from_plan(&plan).unwrap();
+    runtime.initialize("handles = {}").unwrap();
+    runtime
+        .exec(
+            r"
+        local sandbox = require('@dream/sandbox')
+        for index = 1, 512 do
+            handles[index] = sandbox.compile(tostring(index), 'return 1')
+        end
+        local ok, message = pcall(sandbox.compile, 'overflow', 'local =')
+        assert(not ok and string.find(message, 'template limit reached', 1, true), tostring(message))
+        assert(sandbox.create():run(sandbox.compile('1', 'return 1')) == 1)
+        handles[2] = nil
+    ",
+        )
+        .unwrap();
+    runtime.collect_garbage();
+    runtime.collect_garbage();
+    runtime
+        .exec(
+            r"
+        local sandbox = require('@dream/sandbox')
+        local instance = sandbox.create()
+        local replacement = sandbox.compile('1', 'return 2')
+        assert(instance:run(replacement) == 2 and instance:run(handles[1]) == 1)
+    ",
+        )
+        .unwrap();
+}
