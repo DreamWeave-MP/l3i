@@ -685,3 +685,15 @@ changed = [
 migration = """
 Set `requireHybrid = true` to require post-quantum key exchange. It still rejects both classical groups and TLS 1.2.
 """
+
+[[releases]]
+version = "4.0.2"
+date = 2026-12-15
+summary = "Scripts can run reusable templates in separate environments inside one VM."
+added = [
+    "The optional script-sandbox feature provides @dream/sandbox. Each instance has its own globals and can receive modules, factories and data. Instances share the VM heap and the caller's authority.",
+    "Sandbox::new_instance_in lets hosts create an instance from an active callback.",
+]
+migration = """
+Enable `script-sandbox` and register the extension to expose `@dream/sandbox`. Grant `script.compile` only to callers that need to compile source at runtime.
+"""
