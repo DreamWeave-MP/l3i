@@ -3555,23 +3555,24 @@ requires `dream.tcp` in the plan. Verified TLS 1.3 and 1.2 sessions over `@dream
 streams, client and server, driven by nonblocking calls; rustls 0.23 with the aws-lc-rs provider.
 TLS authenticates and encrypts; HTTP and every other protocol stay in Luau.
 
-Key exchange is post-quantum wherever the peer allows it. Client and server offer three groups,
-most preferred first:
+Client and server offer four key exchange groups in this order of preference. A remote server
+can choose a different order.
 
 | Group | Where |
 |---|---|
 | X25519 with ML-KEM-768 (`X25519MLKEM768`) | TLS 1.3; the hybrid browsers and common servers offer |
 | P-384 with ML-KEM-1024 (`SecP384r1MLKEM1024`) | TLS 1.3 |
-| P-384 | TLS 1.3 with a peer that has neither hybrid, and TLS 1.2, which has no hybrids |
+| P-384 | TLS 1.3 and TLS 1.2 |
+| X25519 | TLS 1.3 and TLS 1.2, for compatibility with peers that offer none of the above |
 
-A hybrid stays secure while either of its halves does, so a recorded session that used one is safe
-from a later quantum computer. One that fell back to P-384 is not. `keyExchangeGroup` says which a
-session agreed (`X25519MLKEM768`, `secp384r1MLKEM1024` or `secp384r1`), and `requireHybrid = true` in a
-configuration refuses peers without a hybrid, and TLS 1.2 with them. Plain X25519 and P-256 are left out since the December 2026 advisories on
-classical cryptanalysis. A peer with none of the three cannot connect: a client sees `"tlsAlert"`,
-a server `"tlsIncompatible"`. A client sends its key share for the first group only, so a TLS 1.3
-server without it costs one more round trip. Certificates are still classical: no public authority
-issues post-quantum ones yet.
+A hybrid protects a recorded session as long as either half stays secure. Neither classical group
+offers post-quantum protection. The certificate authenticates the peer separately, so a classical
+certificate works with a hybrid exchange.
+
+Read `keyExchangeGroup` to see what the session negotiated (`X25519MLKEM768`,
+`secp384r1MLKEM1024`, `secp384r1` or `X25519`). Set `requireHybrid = true` to refuse both
+classical groups and TLS 1.2. P-256 remains disabled for key exchange. With no common group,
+a client sees `"tlsAlert"` and a server sees `"tlsIncompatible"`.
 
 ```luau
 local tls = require("@dream/tls")

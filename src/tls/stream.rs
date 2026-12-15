@@ -876,7 +876,7 @@ pub(crate) fn describe(d: &mut ExtensionDescriptor) {
             s.conn.borrow().as_ref()?.negotiated_key_exchange_group().and_then(|group| group.name().as_str())
         })
         .signature("string?")
-        .doc("X25519MLKEM768 or secp384r1MLKEM1024, the post-quantum hybrids, or secp384r1, which is not post-quantum. Pass requireHybrid to a configuration to refuse the last.");
+        .doc("X25519MLKEM768 or secp384r1MLKEM1024, the post-quantum hybrids, or the classical groups secp384r1 and X25519. Pass requireHybrid to refuse both classical groups.");
     stream
         .getter("serverName", |s: &TlsStream| match &*s.conn.borrow() {
             Some(rustls::Connection::Server(server)) => server.server_name().map(str::to_owned),
