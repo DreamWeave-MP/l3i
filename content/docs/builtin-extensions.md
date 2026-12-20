@@ -2377,28 +2377,38 @@ end
 | --- | --- |
 | `recursive` | Everything below the folder too, including folders made later |
 | `exclude` | Names of files and folders to leave out, at any depth: names, not paths or patterns |
-| `followLinks` | Follow symbolic links below the folder, and a watched file that is one. Off unless asked |
+| `followLinks` | Watch what a watched file that is a symbolic link leads to, and, on Linux or with `poll`, the folders that links below the folder lead to. A link made later isn't followed on Linux. Off unless asked |
 | `poll` | Look every so many milliseconds instead of asking the system |
 | `limit` | How many changes may wait to be taken, 65536 unless set |
 
 | `kind` | |
 | --- | --- |
 | `created`, `changed`, `removed` | What happened to `path`. Metadata counts as a change |
-| `renamed` | `path` is the new name and `from` the old one. A file moved in from elsewhere is `created`, and one moved out is `removed`. macOS doesn't pair the names, so there a rename is a removal and a creation |
+| `renamed` | `path` is the new name and `from` the old one. A file moved in from elsewhere is `created`, and one moved out is `removed`. macOS doesn't pair the names, and Windows doesn't for a move between two folders, so there it is a removal and a creation |
 | `lost` | Changes were dropped, by the system under load or because `limit` was reached. Look at everything again; what follows happened after it. `message` is the reason when the system gave one |
 
 - **One save can be several changes**, and how many differs by system and editor. Writes to one file
   with nothing between them are one change. Anything more, such as waiting for a quiet moment, is
   the script's to decide.
 - **A new folder is looked into**, under `recursive`, so a folder moved in or filled at once reports
-  everything in it as `created`. A file made during the look can be reported twice.
+  everything in it as `created`. This happens on a thread of the watcher's own. A file made during
+  the look can be reported twice.
+- **A folder renamed inside a watched tree** is one `renamed`. On Linux a file made in it at that very
+  moment can be missed or reported under the old name, so look into the folder if that matters.
 - **A file is watched through its folder**, so it stays watched when an editor saves by renaming a
   new file over it. It is reported by the path it was given.
-- **An excluded folder still counts against Linux's limit** (`fs.inotify.max_user_watches`), which
-  is one watch for each folder. Excluding keeps its changes out of the queue.
+- **Excluding keeps changes out of the queue, and saves little else.** On Linux an excluded folder is
+  still watched: `watch` walks the whole tree before it returns, each folder takes kernel memory, and
+  each counts against `fs.inotify.max_user_watches`. `poll` still looks at every file. Watch the
+  folders you want instead of excluding a very large one.
+- **Each watcher has a thread**, a recursive one two, and on Linux an inotify instance, of which a user
+  has few (`fs.inotify.max_user_instances`). Watch a folder rather than a hundred files in it.
+- **After a `lost` whose `message` names a limit**, some folders aren't watched. Raise the limit and
+  open another watcher.
 - **Network and some virtual file systems send nothing.** Use `poll` there.
-- **A watched folder that is removed or moved** is reported as `removed`, and the watcher sees
-  nothing more of it. Open another one.
+- **A watched folder that is removed or moved** is reported as `removed`, as is a watched file when its
+  folder goes, and the watcher sees nothing more. Open another one. Windows doesn't say that a watched
+  folder was moved: there the changes go on under the old path.
 
 A watcher ends with `close()`, with its handle or with its runtime. With `@dream/tcp` in the plan it
 is a `dream_tcp_Watchable`: `poller:watch(watcher, token, "read")` reports it while it has a change
