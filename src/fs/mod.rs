@@ -58,8 +58,6 @@ mod path;
 mod walk;
 #[cfg(feature = "fs-watch")]
 mod watch;
-#[cfg(all(feature = "fs-watch", feature = "tcp"))]
-mod watch_source;
 #[cfg(windows)]
 mod windows;
 
@@ -70,7 +68,7 @@ pub use lock::Lock;
 #[cfg(feature = "fs-watch")]
 pub use watch::Watcher;
 #[cfg(all(feature = "fs-watch", feature = "tcp"))]
-pub(crate) use watch_source::watch_target;
+pub(crate) use watch::source::watch_target;
 
 use crate::bind::{Call, StackResults};
 use crate::convert::new_buffer;

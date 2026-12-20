@@ -14,7 +14,8 @@ use crate::stack::ValueView;
 use crate::tcp::poller::{Core, READ, Synthetic, Target, Watch, Watchable};
 use crate::tcp::socket::READABLE;
 
-use super::watch::{Shared, Watcher};
+use super::Watcher;
+use super::queue::Shared;
 
 /// The watcher's side of a watch.
 pub(crate) struct Source {
