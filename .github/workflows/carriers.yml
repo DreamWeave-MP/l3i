@@ -16,7 +16,7 @@ permissions:
 
 env:
   # Every feature but `jit`.
-  NOJIT: analysis,soft-render,bytes,bytes-codecs,bytes-digests,bytes-crypto,crypto,bytes-text,bytes-regex,data,syntax,fs,fs-authenticated,process,intern,intl,tcp,dns,tls,audio
+  NOJIT: analysis,soft-render,bytes,bytes-codecs,bytes-digests,bytes-crypto,crypto,bytes-text,bytes-regex,data,syntax,fs,fs-authenticated,fs-watch,process,intern,intl,tcp,dns,tls,audio
 
 jobs:
   carriers:
@@ -82,10 +82,11 @@ jobs:
         run: >
           cargo test --release --target wasm32-unknown-emscripten --test integration --
           --ignored --nocapture --exact carrier_cost::record_the_bound_call_cost_per_argument_kind
-      # Every feature but jit and those emscripten cannot back: process, tcp, dns and tls need
-      # processes and sockets. Excluded on top of the default suite's: fs tests of what emscripten's
-      # Node filesystem does not have (advisory locks, permission bits, FIFOs and devices, links
-      # and identity, direct writes, child processes), and tests that spawn threads.
+      # Every feature but jit and those emscripten cannot back: process, tcp, dns, tls and
+      # fs-watch need processes, sockets and the system's notifications. Excluded on top of the
+      # default suite's: fs tests of what emscripten's Node filesystem does not have (advisory
+      # locks, permission bits, FIFOs and devices, links and identity, direct writes, child
+      # processes), and tests that spawn threads.
       - name: Test the feature-gated suites
         timeout-minutes: 30
         run: >

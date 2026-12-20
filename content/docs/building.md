@@ -88,7 +88,7 @@ lowering hooks are written against it, and the boxed combination is refused at b
 runs both carriers on x86-64 and AArch64 Linux and on macOS, and builds for
 `wasm32-unknown-emscripten` (the boxed carrier, no `jit`) and runs the integration suite under
 Node, goldens included, with every feature emscripten can back (all but `jit`, `process`, `tcp`,
-`dns` and `tls`), excluding by name only what emscripten cannot do: UDP sockets,
+`dns`, `tls` and `fs-watch`), excluding by name only what emscripten cannot do: UDP sockets,
 child processes, threads, and the filesystem semantics its Node filesystem lacks (advisory locks,
 permission bits, FIFOs, links and identity, direct writes) (`.github/workflows/carriers.yml`).
 `.cargo/config.toml` hands that target to emscripten's `em++`, `emcc` and `emar`; a test build
