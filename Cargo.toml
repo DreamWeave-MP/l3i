@@ -94,6 +94,8 @@ regex = { version = "1.10", optional = true }
 memmap2 = { version = "0.9", optional = true }
 walkdir = { version = "2.5", optional = true }
 same-file = { version = "1.0.6", optional = true }
+# `fs.watch` (feature `fs-watch`): inotify, FSEvents and ReadDirectoryChangesW, or polling.
+notify = { version = "9.0.1", optional = true }
 # `@dream/intl` (feature `intl`): ICU4X's BCP 47 parser, CLDR plural rules and decimal
 # formatting with their compiled CLDR data, and fixed_decimal's exact decimals (ryu for
 # doubles). All Rust; ICU4X and its data are Unicode-3.0.
@@ -237,6 +239,8 @@ fs = ["dep:memmap2", "dep:walkdir", "dep:same-file", "dep:libc"]
 # `fs.authManifest` and `fs.openAuthenticated`: ranged reads of an immutable file, every byte
 # checked by SHA-256 against a commitment the caller already trusts.
 fs-authenticated = ["fs", "dep:sha2"]
+# `fs.watch`: what changes in a folder or file, from the system's own notifications.
+fs-watch = ["fs", "dep:notify"]
 # The `@dream/process` extension (`process`): run a child process and wait for its exit code,
 # gated by the `process.spawn` capability.
 process = ["dep:libc"]

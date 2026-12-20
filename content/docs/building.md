@@ -135,6 +135,7 @@ l3i = { version = "4", features = ["jit"] }
 | `syntax` | off | The `dream.luau` extension (`l3i::syntax`) and `csrc/syntax.cpp`, which builds Luau's parse tree as tables; Luau's Ast library is in every build, so no dependencies |
 | `fs` | off | The `dream.fs` extension (`l3i::fs`) with `memmap2`, `walkdir` and `same-file` |
 | `fs-authenticated` | off | `fs` plus `sha2`: `fs.authManifest` and `fs.openAuthenticated` (`l3i::fs::authenticated`), ranged reads verified against a trusted commitment |
+| `fs-watch` | off | `fs` plus `notify` (inotify, FSEvents, ReadDirectoryChangesW, or polling): `fs.watch`, changes in a folder or file. With `tcp`, a poller can wait for them |
 | `process` | off | The `dream.process` extension (`l3i::process`); no dependencies |
 | `tcp` | off | The `dream.tcp` extension (`l3i::tcp`) with `mio` (epoll, kqueue, IOCP) and `socket2` (backlog, address reuse, Apple's `SO_NOSIGPIPE`): TCP listeners, streams and a readiness poller |
 | `dns` | off | The `dream.dns` extension (`l3i::dns`) with `idna` (over ICU4X's normalizer) and, on Unix, `libc` for `getaddrinfo`: host name resolution on a bounded worker pool |

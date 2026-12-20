@@ -29,6 +29,7 @@ deliberate change that re-audits the hand-declared C API and the flag list.
 | `aws-lc-rs`, `getrandom`, `zeroize` | `1.20`, `0.4`, `1.8`, optional, behind `bytes-crypto` and `crypto` | `@dream/bytes`'s random bytes, HMAC and signatures, and most of `@dream/crypto` |
 | `argon2` | `0.6`, optional, behind `crypto` | `@dream/crypto`'s passwords |
 | `memmap2`, `walkdir`, `same-file` | `0.9`, `2.5`, `1.0.6`, optional, behind `fs` (`sha2` too, behind `fs-authenticated`) | `@dream/fs`'s mapped reads, walks and file identity |
+| `notify` | `9.0.1`, optional, behind `fs-watch` | `@dream/fs`'s watcher, on a thread of its own |
 | `nanomp3`, `lewton` | `0.2`, `0.10.2`, optional, behind `audio` | `@dream/audio`'s MP3 and Vorbis decoders; Opus is the `opus` submodule |
 | `icu_locale_core`, `icu_plurals`, `icu_decimal`, `fixed_decimal`, `writeable` | `2.3` (`fixed_decimal` `0.7` with `ryu`, `writeable` `0.6`), optional, behind `intl` | `@dream/intl`'s locales, plural rules and decimal formatting, with ICU4X's compiled CLDR data |
 | `mio`, `socket2` | `1.2` (`os-poll`, `net`), `0.6` (`all`), optional, behind `tcp` | `@dream/tcp`'s nonblocking sockets and OS readiness |

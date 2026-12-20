@@ -455,6 +455,10 @@ fn target(handle: ValueView<'_>) -> Result<Target> {
     if let Some(target) = crate::dns::watch_target(handle) {
         return target;
     }
+    #[cfg(feature = "fs-watch")]
+    if let Some(target) = crate::fs::watch_target(handle) {
+        return target;
+    }
     Err(handle.field_type_error(
         "dream.tcp.Poller.watch",
         "a dream.tcp.Listener or dream.tcp.Stream, or another dream_tcp_Watchable handle",

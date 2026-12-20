@@ -56,6 +56,10 @@ mod lock;
 mod mode;
 mod path;
 mod walk;
+#[cfg(feature = "fs-watch")]
+mod watch;
+#[cfg(all(feature = "fs-watch", feature = "tcp"))]
+mod watch_source;
 #[cfg(windows)]
 mod windows;
 
@@ -63,6 +67,10 @@ use std::path::{Path, PathBuf};
 
 pub use io::{Reader, Writer};
 pub use lock::Lock;
+#[cfg(feature = "fs-watch")]
+pub use watch::Watcher;
+#[cfg(all(feature = "fs-watch", feature = "tcp"))]
+pub(crate) use watch_source::watch_target;
 
 use crate::bind::{Call, StackResults};
 use crate::convert::new_buffer;
@@ -607,6 +615,13 @@ const MEMBERS: &[Member] = &[
         "Takes the operating system's lock on path, creating the file, without waiting: exclusive, or shared with shared = true. mode is the file's Unix permission bits when this creates it. Held until unlock, the handle is collected, the runtime shuts down, or the process ends, so it never outlives its holder. A lock held elsewhere answers nil, the message and wouldBlock. Advisory on Unix: it excludes other locks, not reads or writes.",
         true,
     ),
+    #[cfg(feature = "fs-watch")]
+    member(
+        "watch",
+        "(path: string, options: dream_fs_WatchOptions?) -> (dream_fs_Watcher?, string?, (dream_fs_ErrorKind | \"limitReached\")?)",
+        "Watches a folder, or one file, for changes from now on. recursive takes in everything below a folder, exclude leaves out files and folders by name at any depth, and followLinks follows symbolic links below it. poll looks every so many milliseconds instead of asking the system, for network and virtual file systems, which send nothing. limit is how many changes wait to be taken (65536 unless set); past it, or when the system drops some, one change of the kind lost says to look at everything again. Reaching the system's limit on watches answers nil, the message and limitReached.",
+        false,
+    ),
     member(
         "symlink",
         "(target: string, link: string, options: { directory: boolean? }?) -> (boolean?, string?, dream_fs_ErrorKind?)",
@@ -643,6 +658,12 @@ impl Extension for FsExtension {
         authenticated::describe_authenticated_reader(d);
         io::describe_writer(d);
         lock::describe_lock(d);
+        #[cfg(feature = "fs-watch")]
+        {
+            watch::describe_watcher(d);
+            #[cfg(feature = "tcp")]
+            d.optional(crate::tcp::EXTENSION_ID).widen_type_alias("dream_tcp_Watchable", "dream_fs_Watcher");
+        }
         d.optional_capability(READ_CAPABILITY);
         d.optional_capability(WRITE_CAPABILITY);
         let module = d.module(MODULE);
@@ -756,6 +777,20 @@ impl Extension for FsExtension {
             Ok(Outcome::of(result.map(|()| true), "hardLink", link))
         });
         bind!("symlink", symlink);
+        #[cfg(feature = "fs-watch")]
+        bind!("watch", |call: &Call<'_>,
+                        path: &[u8],
+                        options: Option<ValueView<'_>>|
+         -> Result<Outcome<Owned<Watcher>>> {
+            let options = watch::WatchOptions::read(call, options)?;
+            Ok(match Watcher::open(path, options)? {
+                Outcome::Done(watcher) => {
+                    crate::runtime::register_resource(call, watcher.resource());
+                    Outcome::Done(Owned(watcher))
+                }
+                Outcome::Failed(failure) => Outcome::Failed(failure),
+            })
+        });
         bind!("lock", |call: &Call<'_>, path: &[u8], options: Option<ValueView<'_>>| -> Result<Outcome<Owned<Lock>>> {
             let options = lock::LockOptions::read(call, options)?;
             Ok(match Lock::take(path, options)? {
