@@ -189,7 +189,7 @@ fn refused(path: &[u8], error: &notify::Error) -> Failure {
         kind: "limitReached",
     };
     match &error.kind {
-        notify::ErrorKind::Io(error) if cfg!(unix) && error.raw_os_error() == Some(TOO_MANY_OPEN) => {
+        notify::ErrorKind::Io(error) if TOO_MANY_OPEN.is_some() && error.raw_os_error() == TOO_MANY_OPEN => {
             limit("the system's limit on watchers or open files is reached (on Linux, fs.inotify.max_user_instances)")
         }
         notify::ErrorKind::Io(error) => Failure::new("watch", path, error),
@@ -201,8 +201,11 @@ fn refused(path: &[u8], error: &notify::Error) -> Failure {
     }
 }
 
-/// `EMFILE`, the same number on every Unix.
-const TOO_MANY_OPEN: i32 = 24;
+/// `EMFILE`, which only Unix has.
+#[cfg(unix)]
+const TOO_MANY_OPEN: Option<i32> = Some(libc::EMFILE);
+#[cfg(not(unix))]
+const TOO_MANY_OPEN: Option<i32> = None;
 
 /// Sorts events on the system's own thread.
 fn sorting(filter: Arc<Filter>, mut sorter: Sorter) -> impl FnMut(notify::Result<notify::Event>) + Send {
