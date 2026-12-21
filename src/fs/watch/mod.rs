@@ -239,8 +239,15 @@ impl Watcher {
             (folder.to_path_buf(), Some((name.to_owned(), given.clone())))
         };
         let shared = Arc::new(Shared::new(Queue::new(options.limit, given)));
-        let filter =
-            Arc::new(Filter { folder: folder.clone(), file, exclude: options.exclude, polls: options.poll.is_some() });
+        let base = std::path::absolute(&folder).unwrap_or_else(|_| folder.clone());
+        let filter = Arc::new(Filter {
+            ignores_case: sort::ignores_case(&base),
+            folder: sort::as_reported(folder.clone()),
+            base,
+            file,
+            exclude: options.exclude,
+            polls: options.poll.is_some(),
+        });
         let recursive = options.recursive && filter.file.is_none();
         let sorter = Sorter::new(Arc::clone(&shared));
         let config = Config::default().with_follow_symlinks(options.follow_links).with_event_kinds(EventKindMask::CORE);
@@ -263,7 +270,11 @@ impl Watcher {
                     .and_then(|system| watch(system, &folder, true))
                     .and_then(|system| {
                         let worker = Worker::new(Arc::clone(&inbox), filter, sorter, Some(system));
-                        std::thread::Builder::new().name("dream.fs.watch".to_owned()).spawn(|| worker.run())?;
+                        // It lists folders, one at a time, and keeps nothing deep on its stack.
+                        std::thread::Builder::new()
+                            .name("dream.fs.watch".to_owned())
+                            .stack_size(256 * 1024)
+                            .spawn(|| worker.run())?;
                         Ok(Running::There(inbox))
                     })
             }

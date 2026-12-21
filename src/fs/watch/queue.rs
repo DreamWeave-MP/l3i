@@ -62,12 +62,14 @@ pub(super) struct Queue {
     root: PathBuf,
     /// Changes given up, to be freed once the lock is.
     dead: VecDeque<Change>,
+    /// Why changes were last lost, while that loss is queued.
+    reason: Option<String>,
     closed: bool,
 }
 
 impl Queue {
     pub(super) fn new(limit: usize, root: PathBuf) -> Queue {
-        Queue { changes: VecDeque::new(), limit, root, dead: VecDeque::new(), closed: false }
+        Queue { changes: VecDeque::new(), limit, root, dead: VecDeque::new(), reason: None, closed: false }
     }
 
     pub(super) fn root(&self) -> &Path {
@@ -75,12 +77,13 @@ impl Queue {
     }
 
     /// Adds `change`, or loses everything when there is no room for it; false then, and once
-    /// closed. The same file written again before anyone looked is still one change.
+    /// closed. The same file written again before anyone looked is still one change, and so is a
+    /// creation the system said twice.
     pub(super) fn push(&mut self, change: Change) -> bool {
         if self.closed {
             return false;
         }
-        if matches!(change.kind, Kind::Changed | Kind::Removed)
+        if matches!(change.kind, Kind::Created | Kind::Changed | Kind::Removed)
             && self.changes.back().is_some_and(|last| last.kind == change.kind && last.path == change.path)
         {
             return true;
@@ -89,8 +92,16 @@ impl Queue {
             self.lose(None);
             return false;
         }
+        if change.message.is_some() {
+            self.reason.clone_from(&change.message);
+        }
         self.changes.push_back(change);
         true
+    }
+
+    /// Adds every change, as `push` does, until one is lost.
+    pub(super) fn push_all(&mut self, changes: Vec<Change>) -> bool {
+        changes.into_iter().all(|change| self.push(change))
     }
 
     /// Forgets what is queued: whoever hears of a loss has to look at everything again.
@@ -99,7 +110,8 @@ impl Queue {
             return;
         }
         // A reason the system gave is not forgotten with the changes it explains.
-        let message = message.or_else(|| self.changes.iter_mut().rev().find_map(|change| change.message.take()));
+        let message = message.or_else(|| self.reason.take());
+        self.reason.clone_from(&message);
         self.dead = std::mem::take(&mut self.changes);
         let root = self.root.clone();
         self.changes.push_back(Change::lost(root, message));
@@ -118,6 +130,11 @@ impl Queue {
             && last.rename == rename
         {
             let from = std::mem::take(&mut last.path);
+            // A watched file whose name changed only its case is still the one file.
+            if from == path {
+                *last = Change::new(Kind::Changed, path);
+                return Some(from);
+            }
             *last = Change { from: Some(from.clone()), ..Change::new(Kind::Renamed, path) };
             return Some(from);
         }
@@ -142,7 +159,15 @@ impl Queue {
     }
 
     fn pop(&mut self, now: Instant) -> Option<Change> {
-        if self.ready(now) { self.changes.pop_front() } else { None }
+        if !self.ready(now) {
+            return None;
+        }
+        let change = self.changes.pop_front()?;
+        // The script has heard why.
+        if change.message.is_some() {
+            self.reason = None;
+        }
+        Some(change)
     }
 }
 
@@ -319,11 +344,30 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_reason_lasts_until_it_is_taken() {
+        let mut queue = queue(4);
+        queue.lose(Some("the reason".to_owned()));
+        assert_eq!(queue.pop(Instant::now()).unwrap().message.as_deref(), Some("the reason"));
+        queue.lose(None);
+        assert_eq!(queue.changes[0].message, None);
+    }
+
+    #[test]
+    fn a_file_renamed_to_its_own_name_is_changed() {
+        let mut queue = queue(4);
+        queue.moved_from("settings".into(), None);
+        assert_eq!(queue.moved_to("settings".into(), None), Some("settings".into()));
+        assert_eq!(kinds(&queue), [("changed", "settings")]);
+    }
+
+    #[test]
     fn writes_to_one_file_join_and_other_files_part_them() {
         let mut queue = queue(8);
         for name in ["a", "a", "b", "a"] {
             queue.push(Change::new(Kind::Changed, name.into()));
         }
-        assert_eq!(kinds(&queue), [("changed", "a"), ("changed", "b"), ("changed", "a")]);
+        queue.push(Change::new(Kind::Created, "c".into()));
+        queue.push(Change::new(Kind::Created, "c".into()));
+        assert_eq!(kinds(&queue), [("changed", "a"), ("changed", "b"), ("changed", "a"), ("created", "c")]);
     }
 }

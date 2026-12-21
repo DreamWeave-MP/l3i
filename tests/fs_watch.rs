@@ -29,6 +29,7 @@ impl Drop for Scratch {
 
 /// `root`, and `await(watcher, kind, path, from)`: takes changes until that one, and returns the
 /// others as `kind path` lines. `settle(watcher)` takes changes until a short quiet time.
+/// `keep(picture, change)` keeps what a script would believe is there, as a set of paths.
 const HELPERS: &str = r"
     local function name(path) return (string.gsub(path, '\\', '/')) end
     local function await(watcher, kind, path, from)
@@ -47,6 +48,28 @@ const HELPERS: &str = r"
             end
         end
         error(`no {kind} {path}; saw {table.concat(passed, ', ')}`, 2)
+    end
+    local function keep(picture, change)
+        local path = name(change.path)
+        local function below(known, folder)
+            return known == folder or string.sub(known, 1, #folder + 1) == folder .. '/'
+        end
+        if change.kind == 'created' then
+            picture[path] = true
+        elseif change.kind == 'removed' then
+            for known in picture do
+                if below(known, path) then picture[known] = nil end
+            end
+        elseif change.kind == 'renamed' then
+            local from, moved = name(change.from), {}
+            for known in picture do
+                if below(known, from) then
+                    moved[path .. string.sub(known, #from + 1)] = true
+                    picture[known] = nil
+                end
+            end
+            for known in moved do picture[known] = true end
+        end
     end
     local function settle(watcher)
         local seen = {}
@@ -93,8 +116,6 @@ fn each_kind_of_change_is_reported() {
     );
 }
 
-/// `FSEvents` doesn't say which names are one rename's.
-#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_rename_is_one_change_with_both_names() {
     let scratch = Scratch::new("rename");
@@ -312,23 +333,52 @@ fn a_folder_filled_and_renamed_at_once_is_seen_whole() {
         &scratch,
         r"
         local watcher = assert(fs.watch(root, { recursive = true }))
+        local picture, seen = {}, {}
+        local function short(path) return string.sub(name(path), #root + 2) end
+        local function shown()
+            local last = {}
+            for at = math.max(1, #seen - 11), #seen do table.insert(last, seen[at]) end
+            return `last seen {table.concat(last, '; ')}`
+        end
+        local function take(change)
+            table.insert(seen, `{change.kind} {short(change.path)}{if change.from then ' from ' .. short(change.from) else ''}`)
+            assert(change.kind ~= 'lost', change.message)
+            keep(picture, change)
+        end
         for round = 1, 20 do
             local made, named = `{root}/tmp`, `{root}/final{round}`
             assert(fs.mkdir(made .. '/deep', { recursive = true }))
             assert(fs.writeFile(made .. '/deep/file', 'x'))
             assert(fs.rename(made, named))
-            local deadline, seen, placed = os.clock() + 20, false, false
-            -- Under either name, as long as the rename tells one from the other.
-            while not (seen and placed) do
-                assert(os.clock() < deadline, `round {round}: seen {seen}, placed {placed}`)
+            local deadline = os.clock() + 20
+            while not (picture[named] and picture[named .. '/deep'] and picture[named .. '/deep/file']) do
+                assert(os.clock() < deadline, `round {round}: no{if picture[named] then '' else ' final'}{if picture[named .. '/deep'] then '' else ' deep'}{if picture[named .. '/deep/file'] then '' else ' file'}; {shown()}`)
                 watcher:wait(200)
-                for change in function() return watcher:next() end do
-                    local path = name(change.path)
-                    assert(change.kind ~= 'lost')
-                    seen = seen or change.kind == 'created' and string.find(path, '/deep/file', 1, true) ~= nil
-                    placed = placed or path == named
-                end
+                for change in function() return watcher:next() end do take(change) end
             end
+        end
+        while watcher:wait(400) do take(watcher:next()) end
+        for path in picture do
+            assert(string.sub(path, 1, #root + 4) ~= root .. '/tmp', `{short(path)} is gone: {shown()}`)
+        end
+        ",
+    );
+}
+
+/// A name that changes only its case, where names ignore it, is still a rename of the one file.
+#[test]
+fn a_rename_of_case_alone_is_a_rename() {
+    let scratch = Scratch::new("case");
+    run(
+        &scratch,
+        r"
+        assert(fs.writeFile(root .. '/notes.txt', 'one'))
+        local watcher = assert(fs.watch(root))
+        assert(fs.rename(root .. '/notes.txt', root .. '/Notes.txt'))
+        local passed = await(watcher, 'renamed', root .. '/Notes.txt', root .. '/notes.txt')
+        for _, line in settle(watcher) do table.insert(passed, line) end
+        for _, line in passed do
+            assert(not string.find(line, '^created') and not string.find(line, '^removed'), line)
         end
         ",
     );
@@ -355,6 +405,12 @@ fn a_watched_folder_that_moves_is_removed_and_silent_from_then_on() {
             local rest = settle(watcher)
             assert(#rest == 0, `{path}: {table.concat(rest, ', ')}`)
         end
+        -- A deploy's way: the folder goes and another of its name takes its place at once.
+        assert(fs.mkdir(root .. '/out'))
+        local out = assert(fs.watch(root .. '/out', { recursive = true }))
+        assert(fs.remove(root .. '/out', { recursive = true }))
+        assert(fs.mkdir(root .. '/out'))
+        await(out, 'removed', root .. '/out')
         ",
     );
 }
@@ -388,6 +444,70 @@ fn polling_says_once_that_a_folder_is_unreadable_and_loses_nothing_for_it() {
     std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// inotify can't watch a folder it can't read, and says so at every walk of the tree.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn a_folder_the_system_cannot_watch_is_said_once_and_the_rest_is_watched() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let scratch = Scratch::new("unwatchable");
+    let closed = scratch.0.join("closed");
+    std::fs::create_dir(&closed).unwrap();
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o0)).unwrap();
+    // Root watches it all the same.
+    if std::fs::read_dir(&closed).is_err() {
+        run(
+            &scratch,
+            r"
+            local watcher = assert(fs.watch(root, { recursive = true }))
+            local lost = {}
+            for round = 1, 10 do
+                assert(fs.writeFile(`{root}/{round}`, 'x'))
+                for _, line in await(watcher, 'created', `{root}/{round}`) do
+                    if string.find(line, '^lost') then table.insert(lost, line) end
+                end
+            end
+            for _, line in settle(watcher) do
+                if string.find(line, '^lost') then table.insert(lost, line) end
+            end
+            assert(#lost <= 1, table.concat(lost, ', '))
+            ",
+        );
+    }
+    std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Windows keeps a watched folder open, which keeps the folders above it from being renamed.
+#[cfg(windows)]
+#[test]
+fn closing_a_watcher_lets_the_folders_above_it_be_renamed() {
+    use std::time::{Duration, Instant};
+
+    let scratch = Scratch::new("held");
+    let inner = scratch.0.join("outer/inner");
+    std::fs::create_dir_all(&inner).unwrap();
+    let runtime = runtime_with(&[READ_CAPABILITY]);
+    runtime.initialize("S = {}").unwrap();
+    let path = inner.display().to_string().replace('\\', "/");
+    runtime.exec(&format!("S.watcher = assert(fs.watch({path:?}, {{ recursive = true }}))")).unwrap();
+    let (outer, moved) = (scratch.0.join("outer"), scratch.0.join("moved"));
+    let held = std::fs::rename(&outer, &moved);
+    runtime.exec("S.watcher:close()").unwrap();
+    // The system's thread lets go of the folder a moment after the watcher closes.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let after = loop {
+        match std::fs::rename(&outer, &moved) {
+            Err(error) if Instant::now() < deadline => {
+                let _ = error;
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            done => break done.map(|()| Instant::now()),
+        }
+    };
+    assert!(held.is_err(), "renamed while watched");
+    assert!(after.is_ok(), "still held after closing: {after:?}");
+}
+
 #[test]
 fn a_wait_never_outlasts_the_execution_time_limit() {
     use std::time::{Duration, Instant};
@@ -397,8 +517,10 @@ fn a_wait_never_outlasts_the_execution_time_limit() {
     runtime.set_limits(l3i::runtime::Limits { execution_time: Duration::from_millis(60), memory_bytes: 0 });
     let started = Instant::now();
     let error = runtime
-        .exec(&format!("assert(fs.watch({:?})):wait(60000) while true do end", scratch.0.display().to_string()))
-        .unwrap_err();
+        .exec(&format!("local watcher = assert(fs.watch({:?})) watcher:wait(60000)", scratch.0.display().to_string()))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("execution time limit exceeded"), "{error}");
     assert!(started.elapsed() < Duration::from_secs(20), "{error}");
 }
 
@@ -498,4 +620,77 @@ fn a_poller_wakes_for_a_watcher() {
         )
         .unwrap();
     writer.join().unwrap();
+}
+
+/// How long a script waits to see a big tree arrive in a watched one of 20,000 folders, and how long
+/// its slowest `next` takes. Run with --ignored --nocapture; the numbers are printed, not judged.
+#[test]
+#[ignore = "a timing record: run with --ignored --nocapture"]
+fn record_the_time_to_see_a_large_tree_arrive() {
+    use std::time::Instant;
+
+    const FOLDERS: usize = 2000;
+    const FILES: usize = 5;
+    for shape in ["unpacked", "copied"] {
+        let scratch = Scratch::new(&format!("record-{shape}"));
+        for outer in 0..200 {
+            for inner in 0..100 {
+                std::fs::create_dir_all(scratch.0.join(format!("base/{outer}/{inner}"))).unwrap();
+            }
+        }
+        let root = scratch.0.clone();
+        let started = std::sync::Arc::new(std::sync::OnceLock::new());
+        let begun = std::sync::Arc::clone(&started);
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            let _ = begun.set(Instant::now());
+            let made = if shape == "unpacked" { root.join("tmp") } else { root.join("copy") };
+            for folder in 0..FOLDERS {
+                // Chains ten deep, as a copy of a source tree is.
+                let mut path = made.clone();
+                for depth in 0..=(folder % 10) {
+                    path.push(format!("{}-{depth}", folder / 10));
+                }
+                std::fs::create_dir_all(&path).unwrap();
+                for file in 0..FILES {
+                    std::fs::write(path.join(format!("f-{folder}-{file}.f")), "x").unwrap();
+                }
+            }
+            if shape == "unpacked" {
+                std::fs::rename(&made, root.join("final")).unwrap();
+            }
+        });
+        let source = format!(
+            r"
+            local watcher = assert(fs.watch(root, {{ recursive = true }}))
+            local seen, count, lost, slowest, deadline = {{}}, 0, 0, 0, os.clock() + 120
+            while count < {total} do
+                assert(os.clock() < deadline, `saw {{count}} of {total}`)
+                watcher:wait(1000)
+                while true do
+                    local before = os.clock()
+                    local change = watcher:next()
+                    slowest = math.max(slowest, os.clock() - before)
+                    if not change then break end
+                    if change.kind == 'lost' then lost += 1 end
+                    local file = string.match(change.path, 'f%-%d+%-%d+%.f$')
+                    if file and change.kind == 'created' and not seen[file] then
+                        seen[file] = true
+                        count += 1
+                    end
+                end
+            end
+            S.slowest, S.lost = slowest, lost
+            ",
+            total = FOLDERS * FILES
+        );
+        let runtime = runtime_with(&[READ_CAPABILITY, WRITE_CAPABILITY]);
+        runtime.initialize("S = {}").unwrap();
+        let root = scratch.0.display().to_string().replace('\\', "/");
+        runtime.exec(&format!("local root = {root:?}\n{source}")).unwrap();
+        let elapsed = started.get().unwrap().elapsed();
+        writer.join().unwrap();
+        runtime.exec("print(string.format('slowest next %.3f ms, %d lost', S.slowest * 1000, S.lost))").unwrap();
+        println!("{shape}: every file seen {:.0} ms after the first was made", elapsed.as_secs_f64() * 1000.0);
+    }
 }
