@@ -2385,20 +2385,24 @@ end
 | --- | --- |
 | `created`, `changed`, `removed` | What happened to `path`. Metadata counts as a change |
 | `renamed` | `path` is the new name and `from` the old one, including a name that changed only its case. A file moved in from elsewhere is `created`, and one moved out is `removed`. Windows doesn't pair a move between two folders, so there it is a removal and a creation |
-| `lost` | Changes were dropped, by the system under load or because `limit` was reached. Look at everything again; what follows happened after it. `message` is the reason when the system gave one. A folder the system can't watch or read is said once this way, with nothing dropped |
+| `lost` | Changes were dropped, by the system under load or because `limit` was reached. Look at everything again; what follows happened after it, and on Linux it comes once the tree is watched again. `message` is the reason when the system gave one. A folder the system can't watch or read is said once this way, with nothing dropped |
 
 - **One save can be several changes**, and how many differs by system and editor. Writes to one file
-  with nothing between them are one change. Anything more, such as waiting for a quiet moment, is
+  with nothing between them are one change, and a file made and then written is `created`. Anything more, such as waiting for a quiet moment, is
   the script's to decide.
 - **A new folder is looked into**, under `recursive`, so a folder moved in or filled at once reports
   everything in it as `created`. This happens on a thread of the watcher's own, so `next()` never
   waits for it. A file can be reported twice: one made during the look, and on macOS and Windows one
   the folder held already.
 - **macOS and Windows join a rename's names** only by order: the old name with the new one right after
-  it. A file moved out and another moved in at the same moment can be one `renamed`.
+  it, said within a moment of each other. A file moved out and another moved in at the same moment can
+  be one `renamed`. macOS tells the old name from the new by which is there when the watcher reads
+  them, so a name made again at once, or renamed on at once, can be a removal and a creation instead.
+  A folder made and renamed at once can be only `renamed`, its `from` never said to be created.
 - **Names compare as the folder does.** Where it ignores case, as folders on macOS and Windows do
   unless made otherwise, `exclude` and a watched file's name ignore it too, and a watched file whose
-  name changes only its case is `changed`.
+  name changes only its case is `changed`. The watched folder decides it for the whole tree, a folder
+  below it on another volume included.
 - **A folder renamed inside a watched tree** is one `renamed`. On Linux a file made in it at that very
   moment can be missed or reported under the old name, so look into the folder if that matters.
 - **A file is watched through its folder**, so it stays watched when an editor saves by renaming a
