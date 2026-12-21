@@ -95,8 +95,8 @@ impl Queue {
         }
         if let Some(last) = self.changes.back_mut()
             && last.path == change.path
-            && last.kind == change.kind
-            && matches!(change.kind, Kind::Created | Kind::Changed | Kind::Removed)
+            && ((last.kind == change.kind && matches!(change.kind, Kind::Created | Kind::Changed | Kind::Removed))
+                || (last.kind == Kind::Created && change.kind == Kind::Changed))
         {
             // An old name said after its removal waits for the new one all the same.
             if change.half.is_some() {
@@ -457,6 +457,15 @@ pub(super) mod tests {
         queue.changes[0].half = Instant::now().checked_sub(Duration::from_millis(1));
         queue.take_back(Path::new("a"));
         assert!(!queue.is_leaving(Path::new("a")));
+        assert_eq!(kinds(&queue), [("created", "a")]);
+    }
+
+    #[test]
+    fn a_file_written_as_it_was_made_is_one_creation() {
+        let mut queue = queue(4);
+        for kind in [Kind::Created, Kind::Changed, Kind::Created, Kind::Changed] {
+            queue.push(Change::new(kind, "a".into()));
+        }
         assert_eq!(kinds(&queue), [("created", "a")]);
     }
 
