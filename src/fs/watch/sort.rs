@@ -692,11 +692,19 @@ impl Worker {
             return;
         }
         let pending = std::mem::take(&mut self.pending);
+        let now = Instant::now();
         let mut folders: Vec<PathBuf> = Vec::new();
         for path in &pending {
             // A link to a folder is no new folder, and can lead back to this one.
             match std::fs::symlink_metadata(self.filter.on_disk(path)) {
-                Ok(found) if found.is_dir() => folders.push(path.clone()),
+                Ok(found) if found.is_dir() => {
+                    // Listed, so listed again if it is renamed before the system watches it afresh.
+                    self.found
+                        .entry(path.clone())
+                        .or_insert(Found { at: now, listed: true, said: true, folder: true })
+                        .listed = true;
+                    folders.push(path.clone());
+                }
                 Err(error) if error.kind() == ErrorKind::NotFound => {
                     self.unseen.insert(path.clone());
                 }
@@ -707,7 +715,6 @@ impl Worker {
             return;
         }
         self.settle();
-        let now = Instant::now();
         while let Some(folder) = folders.pop() {
             let entries = match std::fs::read_dir(self.filter.on_disk(&folder)) {
                 Ok(entries) => entries,
@@ -1029,6 +1036,18 @@ mod tests {
         events.push((What::MovedTo, "final"));
         tree.batch(&events);
         assert_eq!(tree.queued(), ["created final/deep/file", "created tmp", "created tmp/deep", "renamed final"]);
+    }
+
+    /// The new folder itself was listed, and inotify watches it afresh under its new name.
+    #[test]
+    fn a_new_folder_renamed_is_listed_again_itself() {
+        let mut tree = Tree::new("relisted-itself");
+        std::fs::create_dir(tree.root.join("tmp")).unwrap();
+        tree.batch(&[(FOLDER, "tmp")]);
+        std::fs::rename(tree.root.join("tmp"), tree.root.join("final")).unwrap();
+        tree.write("final/file");
+        tree.batch(&[(What::MovedFrom, "tmp"), (What::MovedTo, "final")]);
+        assert_eq!(tree.queued(), but_on_macos(&["created final/file", "created tmp", "renamed final"]));
     }
 
     #[test]
