@@ -660,6 +660,7 @@ fn record_the_time_to_see_a_large_tree_arrive() {
             if shape == "unpacked" {
                 std::fs::rename(&made, root.join("final")).unwrap();
             }
+            begun.get().unwrap().elapsed()
         });
         let source = format!(
             r"
@@ -690,8 +691,12 @@ fn record_the_time_to_see_a_large_tree_arrive() {
         let root = scratch.0.display().to_string().replace('\\', "/");
         runtime.exec(&format!("local root = {root:?}\n{source}")).unwrap();
         let elapsed = started.get().unwrap().elapsed();
-        writer.join().unwrap();
+        let wrote = writer.join().unwrap();
         runtime.exec("print(string.format('slowest next %.3f ms, %d lost', S.slowest * 1000, S.lost))").unwrap();
-        println!("{shape}: every file seen {:.0} ms after the first was made", elapsed.as_secs_f64() * 1000.0);
+        println!(
+            "{shape}: written in {:.0} ms, every file seen {:.0} ms after the first was made",
+            wrote.as_secs_f64() * 1000.0,
+            elapsed.as_secs_f64() * 1000.0
+        );
     }
 }
