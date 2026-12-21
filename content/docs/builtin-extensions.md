@@ -2376,7 +2376,7 @@ end
 | Option | |
 | --- | --- |
 | `recursive` | Everything below the folder too, including folders made later |
-| `exclude` | Names of files and folders to leave out, at any depth: names, not paths or patterns |
+| `exclude` | Names of files and folders to leave out, at any depth: names, not paths or patterns. Where the folder ignores case, so do they |
 | `followLinks` | Watch what a watched file that is a symbolic link leads to, and, on Linux or with `poll`, the folders that links below the folder lead to. A link made later isn't followed on Linux. Off unless asked |
 | `poll` | Look every so many milliseconds instead of asking the system |
 | `limit` | How many changes may wait to be taken, 65536 unless set |
@@ -2384,15 +2384,21 @@ end
 | `kind` | |
 | --- | --- |
 | `created`, `changed`, `removed` | What happened to `path`. Metadata counts as a change |
-| `renamed` | `path` is the new name and `from` the old one. A file moved in from elsewhere is `created`, and one moved out is `removed`. macOS doesn't pair the names, and Windows doesn't for a move between two folders, so there it is a removal and a creation |
-| `lost` | Changes were dropped, by the system under load or because `limit` was reached. Look at everything again; what follows happened after it. `message` is the reason when the system gave one |
+| `renamed` | `path` is the new name and `from` the old one, including a name that changed only its case. A file moved in from elsewhere is `created`, and one moved out is `removed`. Windows doesn't pair a move between two folders, so there it is a removal and a creation |
+| `lost` | Changes were dropped, by the system under load or because `limit` was reached. Look at everything again; what follows happened after it. `message` is the reason when the system gave one. A folder the system can't watch or read is said once this way, with nothing dropped |
 
 - **One save can be several changes**, and how many differs by system and editor. Writes to one file
   with nothing between them are one change. Anything more, such as waiting for a quiet moment, is
   the script's to decide.
 - **A new folder is looked into**, under `recursive`, so a folder moved in or filled at once reports
-  everything in it as `created`. This happens on a thread of the watcher's own. A file made during
-  the look can be reported twice.
+  everything in it as `created`. This happens on a thread of the watcher's own, so `next()` never
+  waits for it. A file can be reported twice: one made during the look, and on macOS and Windows one
+  the folder held already.
+- **macOS and Windows join a rename's names** only by order: the old name with the new one right after
+  it. A file moved out and another moved in at the same moment can be one `renamed`.
+- **Names compare as the folder does.** Where it ignores case, as folders on macOS and Windows do
+  unless made otherwise, `exclude` and a watched file's name ignore it too, and a watched file whose
+  name changes only its case is `changed`.
 - **A folder renamed inside a watched tree** is one `renamed`. On Linux a file made in it at that very
   moment can be missed or reported under the old name, so look into the folder if that matters.
 - **A file is watched through its folder**, so it stays watched when an editor saves by renaming a
@@ -2407,8 +2413,12 @@ end
   open another watcher.
 - **Network and some virtual file systems send nothing.** Use `poll` there.
 - **A watched folder that is removed or moved** is reported as `removed`, as is a watched file when its
-  folder goes, and the watcher sees nothing more. Open another one. Windows doesn't say that a watched
-  folder was moved: there the changes go on under the old path.
+  folder goes, and the watcher sees nothing more, even when another folder of its name takes its
+  place. Open another one. Windows doesn't say that a watched folder was moved: there the changes go
+  on under the old path.
+- **Windows keeps a watched folder open**, so the folders above it can't be renamed while it is
+  watched. Files and folders in it can. Close the watcher first; the folder is let go a moment
+  later.
 
 A watcher ends with `close()`, with its handle or with its runtime. With `@dream/tcp` in the plan it
 is a `dream_tcp_Watchable`: `poller:watch(watcher, token, "read")` reports it while it has a change
