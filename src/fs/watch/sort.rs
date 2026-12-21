@@ -309,9 +309,12 @@ impl Sorter {
                                 return None;
                             }
                             What::MovedFrom | What::MovedTo => queue.take_back(&path),
-                            What::Changed | What::Removed if queue.is_leaving(&path) => return None,
                             What::Changed | What::Removed => {}
                         }
+                    }
+                    // Nothing else can be said of a name that has just left: elsewhere, it is gone.
+                    if matches!(what, What::Changed | What::Removed) && queue.is_leaving(&path) {
+                        return None;
                     }
                     let kind = match what {
                         What::MovedTo => return queue.moved_to(path, rename),
@@ -467,6 +470,8 @@ pub(super) struct Worker {
     pending: BTreeSet<PathBuf>,
     /// New folders that were gone before a look: under another name, they still need one.
     unseen: BTreeSet<PathBuf>,
+    /// The old name of the last rename, which what follows is to find under the new one.
+    leaving_from: Option<PathBuf>,
     /// The new folders in what is being renamed, pending or unseen.
     leaving: Vec<PathBuf>,
     /// What was found in what is being renamed.
@@ -521,6 +526,7 @@ impl Worker {
             found: BTreeMap::new(),
             pending: BTreeSet::new(),
             unseen: BTreeSet::new(),
+            leaving_from: None,
             leaving: Vec::new(),
             leaving_found: Vec::new(),
             rewatch: Rewatch { due: false, reason: None, not_before: now },
@@ -545,11 +551,6 @@ impl Worker {
     }
 
     fn handle(&mut self, event: Event) {
-        // The halves of a rename are side by side.
-        if !matches!(event, Event::Path { what: What::MovedTo, .. }) {
-            self.leaving.clear();
-            self.leaving_found.clear();
-        }
         match event {
             Event::Path { what: What::Created { folder }, ref path, .. } => {
                 // What a look reported is reported once.
@@ -578,6 +579,7 @@ impl Worker {
                 self.sorter.sort(event);
             }
             Event::Path { what: What::MovedFrom, ref path, .. } => {
+                self.leaving_from = Some(path.clone());
                 self.leaving_found = take_below(&mut self.found, path);
                 self.leaving = take_below_set(&mut self.pending, path);
                 self.leaving.extend(take_below_set(&mut self.unseen, path));
@@ -585,14 +587,22 @@ impl Worker {
             }
             Event::Path { what: What::MovedTo, ref path, .. } => {
                 let path = path.clone();
-                let leaving = std::mem::take(&mut self.leaving);
-                let leaving_found = std::mem::take(&mut self.leaving_found);
+                // What was here before is not: a folder renamed or moved in takes its place.
                 take_below(&mut self.found, &path);
+                take_below_set(&mut self.pending, &path);
+                take_below_set(&mut self.unseen, &path);
                 // A folder moved in from outside: what it holds is news.
                 let Some(from) = self.sorter.sort(event) else {
                     self.pending.insert(path);
                     return;
                 };
+                // What else was said of the old name, and on macOS of the new one, came between.
+                if self.leaving_from.as_ref() != Some(&from) {
+                    return;
+                }
+                self.leaving_from = None;
+                let leaving = std::mem::take(&mut self.leaving);
+                let leaving_found = std::mem::take(&mut self.leaving_found);
                 // Renamed: the script knows what it holds, but for the new folders in it, which are
                 // to be looked into still, under the new name.
                 let moved = |old: &Path| old.strip_prefix(&from).ok().map(|rest| path.join(rest));
@@ -615,6 +625,9 @@ impl Worker {
                 self.found.clear();
                 self.pending.clear();
                 self.unseen.clear();
+                self.leaving_from = None;
+                self.leaving.clear();
+                self.leaving_found.clear();
                 // Only inotify watches folder by folder, and only the system's loss can have kept it
                 // from watching new ones. The others watch the whole tree.
                 match event {
@@ -1000,6 +1013,22 @@ mod tests {
         }
         assert_eq!(lines(&tree.shared), lost);
         assert_eq!(reasons(&tree.shared), [Some("queue overflow".to_owned())]);
+    }
+
+    /// FSEvents says everything lately done to the old name after its rename, and the new name's
+    /// creation before it: the rename is followed through all of that.
+    #[test]
+    fn a_rename_is_followed_whatever_is_said_of_its_names_between() {
+        let mut tree = Tree::new("between-names");
+        tree.batch(&[(FOLDER, "tmp"), (FOLDER, "tmp/deep")]);
+        tree.write("final/deep/file");
+        let mut events = vec![(What::MovedFrom, "tmp"), (What::Changed, "tmp"), (What::Removed, "tmp")];
+        if cfg!(target_os = "macos") {
+            events.push((FOLDER, "final"));
+        }
+        events.push((What::MovedTo, "final"));
+        tree.batch(&events);
+        assert_eq!(tree.queued(), ["created final/deep/file", "created tmp", "created tmp/deep", "renamed final"]);
     }
 
     #[test]
