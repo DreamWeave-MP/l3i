@@ -294,6 +294,11 @@ pub(super) mod tests {
             .collect()
     }
 
+    /// The reason each queued change gives.
+    pub(in crate::fs::watch) fn reasons(shared: &Shared) -> Vec<Option<String>> {
+        shared.queue().changes.iter().map(|change| change.message.clone()).collect()
+    }
+
     fn queue(limit: usize) -> Queue {
         Queue::new(limit, PathBuf::from("root"))
     }

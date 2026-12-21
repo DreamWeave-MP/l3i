@@ -446,6 +446,9 @@ impl Inbox {
 #[derive(Debug)]
 struct Rewatch {
     due: bool,
+    /// Why events were dropped: said once the tree is watched again, so that what follows the loss
+    /// was all watched.
+    reason: Option<String>,
     /// The earliest time for it: a walk of a big tree is long, and makes the system drop more.
     not_before: Instant,
 }
@@ -520,7 +523,7 @@ impl Worker {
             unseen: BTreeSet::new(),
             leaving: Vec::new(),
             leaving_found: Vec::new(),
-            rewatch: Rewatch { due: false, not_before: now },
+            rewatch: Rewatch { due: false, reason: None, not_before: now },
             forgot: now,
         }
     }
@@ -614,10 +617,15 @@ impl Worker {
                 self.unseen.clear();
                 // Only inotify watches folder by folder, and only the system's loss can have kept it
                 // from watching new ones. The others watch the whole tree.
-                if matches!(event, Event::Overflow(_)) && cfg!(any(target_os = "linux", target_os = "android")) {
-                    self.rewatch.due = true;
+                match event {
+                    Event::Overflow(reason) if cfg!(any(target_os = "linux", target_os = "android")) => {
+                        self.rewatch.due = true;
+                        self.rewatch.reason = reason.or(self.rewatch.reason.take());
+                    }
+                    event => {
+                        self.sorter.sort(event);
+                    }
                 }
-                self.sorter.sort(event);
             }
             Event::Path { .. } | Event::Unpair | Event::Failed(_) | Event::Unreadable(..) | Event::Gone => {
                 self.sorter.sort(event);
@@ -625,21 +633,22 @@ impl Worker {
         }
     }
 
-    /// Watches the tree again, which inotify does by adding what it doesn't watch, once that is due.
-    /// Folders it can't watch are said once, as they were the first time.
+    /// Watches the tree again, which inotify does by adding what it doesn't watch, once that is due,
+    /// and then says the loss. Folders it can't watch are said once, as they were the first time.
     fn watch_again(&mut self) {
         let now = Instant::now();
         if !self.rewatch.due || now < self.rewatch.not_before {
             return;
         }
         self.rewatch.due = false;
-        let Some(system) = self.system.as_mut() else { return };
-        let watched = system.watch_with(&self.filter.folder, tree());
+        let watched = self.system.as_mut().map_or(Ok(()), |system| system.watch_with(&self.filter.folder, tree()));
         // As long again as the walk took, or a second, before another.
         self.rewatch.not_before = Instant::now() + REWATCH_EVERY.max(now.elapsed());
-        if let Err(error) = watched {
-            self.sorter.sort(Event::Failed(error.to_string()));
-        }
+        let reason = self.rewatch.reason.take();
+        self.sorter.sort(match watched {
+            Ok(()) => Event::Overflow(reason),
+            Err(error) => Event::Failed(error.to_string()),
+        });
     }
 
     /// Forgets, about once a second, what was found long enough ago that the system has said it.
@@ -738,7 +747,7 @@ pub(super) fn tree() -> WatchPathConfig {
 #[cfg(test)]
 mod tests {
     use super::super::queue::Queue;
-    use super::super::queue::tests::lines;
+    use super::super::queue::tests::{lines, reasons};
     use super::*;
 
     fn filter(folder: &Path) -> Filter {
@@ -975,6 +984,22 @@ mod tests {
         assert!(!tree.worker.rewatch.due);
         tree.worker.handle(Event::Overflow(None));
         assert_eq!(tree.worker.rewatch.due, cfg!(any(target_os = "linux", target_os = "android")));
+    }
+
+    /// What comes after a loss is all watched: inotify's loss is said once the tree is watched again.
+    #[test]
+    fn the_systems_loss_is_said_once_the_tree_is_watched_again() {
+        let mut tree = Tree::new("rewatch");
+        tree.worker.handle(Event::Overflow(Some("queue overflow".to_owned())));
+        let lost = vec![format!("lost {}", tree.root.display())];
+        if cfg!(any(target_os = "linux", target_os = "android")) {
+            assert_eq!(lines(&tree.shared), Vec::<String>::new());
+            tree.worker.handle(Event::Overflow(None));
+            tree.worker.watch_again();
+            assert!(!tree.worker.rewatch.due);
+        }
+        assert_eq!(lines(&tree.shared), lost);
+        assert_eq!(reasons(&tree.shared), [Some("queue overflow".to_owned())]);
     }
 
     #[test]
