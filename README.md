@@ -149,6 +149,7 @@ Each row is a page of the guide.
 | `syntax` | The `@dream/luau` extension | none |
 | `fs` | The `@dream/fs` extension | `memmap2`, `walkdir`, `same-file` |
 | `fs-authenticated` | Ranged reads of `@dream/fs` verified against a trusted commitment | `sha2` |
+| `fs-watch` | `fs.watch`: what changes in a folder or file | `notify` (CC0-1.0) |
 | `process` | The `@dream/process` extension | none |
 | `tcp` | The `@dream/tcp` extension | `mio`, `socket2` |
 | `dns` | The `@dream/dns` extension | `idna` (ICU4X's normalizer, Unicode-3.0), `libc` on Unix |

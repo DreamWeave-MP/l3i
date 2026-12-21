@@ -142,6 +142,8 @@ mod first_keyed;
 mod fs;
 #[cfg(feature = "fs-authenticated")]
 mod fs_authenticated;
+#[cfg(feature = "fs-watch")]
+mod fs_watch;
 #[cfg(feature = "jit")]
 mod hook_userdata;
 #[cfg(all(feature = "dns", feature = "tls"))]

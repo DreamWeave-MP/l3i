@@ -33,6 +33,7 @@ the root.
 | `bytes-regex` | `regex`: patterns over strings and buffers, matched in linear time | `bytes::regex` |
 | `fs` | The `dream.fs` extension and `@dream/fs` module: files, folders, streaming writers, durable replacement and locks | `fs` |
 | `fs-authenticated` | Files and buffers checked against a trusted commitment, one chunk at a time | `fs::authenticated` |
+| `fs-watch` | `fs.watch`: what changes in a folder or file, as it changes | `fs::Watcher` |
 | `process` | The `dream.process` extension and `@dream/process` module: child processes, the environment, the standard streams, exit and sleep | `process` |
 | `audio` | The `dream.audio` extension and `@dream/audio` module: MP3, Vorbis and Opus decoded to floats, a buffer at a time | `audio` |
 | `compute` | The `dream.compute` extension and `@dream/compute` module: array expressions, gradients and training compiled to reusable native programs, integer matrices, random fills, spectra and checkpoints | `compute` |

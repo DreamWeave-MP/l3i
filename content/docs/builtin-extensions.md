@@ -2211,7 +2211,8 @@ work on files on disk: whole and positional reads, readers over a memory map, wr
 positions and truncation, stable-storage barriers, ranged reads authenticated against a trusted
 commitment (`fs-authenticated`), metadata with and without following links,
 listings and a fast recursive walk, directories made and removed, renames, copies, hard and
-symbolic links, canonical paths, file identity, and the operating system's file locks.
+symbolic links, canonical paths, file identity, the operating system's file locks, and watching
+for changes (`fs-watch`).
 
 ```luau
 local fs = require("@dream/fs")
@@ -2350,6 +2351,83 @@ if not owner then
     return if kind == "wouldBlock" then "already running" else error(message)
 end
 ```
+
+### Watching
+
+Feature `fs-watch`. `watch(path)` hands back a watcher that queues what changes in a folder, or in
+one file, from then on. It needs `filesystem.read`. Nothing calls into the script: it takes
+changes with `next()`, which never waits for one, and sleeps until there is one with `wait(milliseconds)`.
+
+```luau
+local watcher, message, kind = fs.watch("src", { recursive = true, exclude = { ".git", "target" } })
+if not watcher then
+    error(if kind == "limitReached" then `too many folders: {message}` else message)
+end
+while watcher:wait(60000) do
+    local change = watcher:next()
+    if change.kind == "lost" then
+        print("look at everything again", change.message)
+    else
+        print(change.kind, change.path, change.from)
+    end
+end
+```
+
+| Option | |
+| --- | --- |
+| `recursive` | Everything below the folder too, including folders made later |
+| `exclude` | Names of files and folders to leave out, at any depth: names, not paths or patterns. Where the folder ignores case, so do they |
+| `followLinks` | Watch what a watched file that is a symbolic link leads to, and, on Linux or with `poll`, the folders that links below the folder lead to. A link made later isn't followed on Linux. Off unless asked |
+| `poll` | Look every so many milliseconds instead of asking the system |
+| `limit` | How many changes may wait to be taken, 65536 unless set |
+
+| `kind` | |
+| --- | --- |
+| `created`, `changed`, `removed` | What happened to `path`. Metadata counts as a change |
+| `renamed` | `path` is the new name and `from` the old one, including a name that changed only its case. A file moved in from elsewhere is `created`, and one moved out is `removed`. Windows doesn't pair a move between two folders, so there it is a removal and a creation |
+| `lost` | Changes were dropped, by the system under load or because `limit` was reached. Look at everything again; what follows happened after it, and on Linux it comes once the tree is watched again. `message` is the reason when the system gave one. A folder the system can't watch or read is said once this way, with nothing dropped |
+
+- **One save can be several changes**, and how many differs by system and editor. Writes to one file
+  with nothing between them are one change, and a file made and then written is `created`, but on
+  macOS, which goes on saying a new file was made at each write for a while. Anything more, such as waiting for a quiet moment, is
+  the script's to decide.
+- **A new folder is looked into**, under `recursive`, so a folder moved in or filled at once reports
+  everything in it as `created`. This happens on a thread of the watcher's own, so `next()` never
+  waits for it. A file can be reported twice: one made during the look, and on macOS and Windows one
+  the folder held already.
+- **macOS and Windows join a rename's names** only by order: the old name with the new one right after
+  it, said within a moment of each other. A file moved out and another moved in at the same moment can
+  be one `renamed`. macOS tells the old name from the new by which is there when the watcher reads
+  them, so a name made again at once, or renamed on at once, can be a removal and a creation instead.
+  A folder made and renamed at once can be only `renamed`, its `from` never said to be created.
+- **Names compare as the folder does.** Where it ignores case, as folders on macOS and Windows do
+  unless made otherwise, `exclude` and a watched file's name ignore it too, and a watched file whose
+  name changes only its case is `changed`. The watched folder decides it for the whole tree, a folder
+  below it on another volume included.
+- **A folder renamed inside a watched tree** is one `renamed`. On Linux a file made in it at that very
+  moment can be missed or reported under the old name, so look into the folder if that matters.
+- **A file is watched through its folder**, so it stays watched when an editor saves by renaming a
+  new file over it. It is reported by the path it was given.
+- **Excluding keeps changes out of the queue, and saves little else.** On Linux an excluded folder is
+  still watched: `watch` walks the whole tree before it returns, each folder takes kernel memory, and
+  each counts against `fs.inotify.max_user_watches`. `poll` still looks at every file. Watch the
+  folders you want instead of excluding a very large one.
+- **Each watcher has a thread**, a recursive one two, and on Linux an inotify instance, of which a user
+  has few (`fs.inotify.max_user_instances`). Watch a folder rather than a hundred files in it.
+- **After a `lost` whose `message` names a limit**, some folders aren't watched. Raise the limit and
+  open another watcher.
+- **Network and some virtual file systems send nothing.** Use `poll` there.
+- **A watched folder that is removed or moved** is reported as `removed`, as is a watched file when its
+  folder goes, and the watcher sees nothing more, even when another folder of its name takes its
+  place. Open another one. Windows doesn't say that a watched folder was moved: there the changes go
+  on under the old path.
+- **Windows keeps a watched folder open**, so the folders above it can't be renamed while it is
+  watched. Files and folders in it can. Close the watcher first; the folder is let go a moment
+  later.
+
+A watcher ends with `close()`, with its handle or with its runtime. With `@dream/tcp` in the plan it
+is a `dream_tcp_Watchable`: `poller:watch(watcher, token, "read")` reports it while it has a change
+to take, so one wait covers sockets and files.
 
 ### Stable storage
 
@@ -3079,7 +3157,7 @@ within the poller. Tokens are not descriptors and mean nothing to the OS.
 
 | Member | Does |
 |---|---|
-| `watch(handle, token, interest)` | Watches an open `dream_tcp_Watchable` (a listener or stream, and with their extensions a TLS stream or a DNS request) for `"read"`, `"write"` or `"readwrite"` (a listener or a request only for `"read"`). A handle is watched by one poller at a time. Returns `true`, or the OS's refusal as `nil, message, kind` |
+| `watch(handle, token, interest)` | Watches an open `dream_tcp_Watchable` (a listener or stream, and with their extensions a TLS stream, a DNS request or a file watcher) for `"read"`, `"write"` or `"readwrite"` (a listener, a request or a watcher only for `"read"`). A handle is watched by one poller at a time. Returns `true`, or the OS's refusal as `nil, message, kind` |
 | `modify(token, interest)` | Changes what a watch reports, without a system call |
 | `unwatch(token)` | Stops watching; the token may be used again at once |
 | `wait(timeoutMs)` | Waits at most `timeoutMs`, `0` to check without waiting, and queues up to `maxEvents` ready watches; returns how many. Never longer than `maxWaitMs`, and never past the runtime's execution time limit: inside a watched call the wait ends at the deadline and the watchdog raises as soon as Luau runs again |
