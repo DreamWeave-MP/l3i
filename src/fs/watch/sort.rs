@@ -82,11 +82,20 @@ pub(super) struct Filter {
 }
 
 /// Whether names in `folder` are one file's whatever their case. They are by default on macOS and
-/// Windows, but a volume or a folder can say otherwise, so it is asked: whether a name in it is
-/// there with its case changed. Nothing is made to ask.
+/// Windows, but a volume or a folder can say otherwise, so it is asked: macOS says it of each
+/// volume, and elsewhere a name in it is looked for with its case changed. Nothing is made to ask.
 pub(super) fn ignores_case(folder: &Path) -> bool {
     if !cfg!(any(windows, target_os = "macos")) {
         return false;
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(name) = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(folder.as_os_str())) {
+        // SAFETY: the call only reads the path, which ends as C's strings do.
+        match unsafe { libc::pathconf(name.as_ptr(), libc::_PC_CASE_SENSITIVE) } {
+            0 => return true,
+            1 => return false,
+            _ => {}
+        }
     }
     let names: Vec<OsString> = std::fs::read_dir(folder)
         .map(|entries| entries.flatten().take(64).map(|entry| entry.file_name()).collect())
