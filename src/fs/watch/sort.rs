@@ -783,6 +783,16 @@ mod tests {
     }
 
     const FOLDER: What = What::Created { folder: true };
+
+    /// `lines`, less `created tmp` on macOS: there a folder made and renamed straight away is one
+    /// FSEvents record, made and renamed, and the rename is the news.
+    fn but_on_macos(lines: &[&str]) -> Vec<String> {
+        lines
+            .iter()
+            .filter(|line| !(cfg!(target_os = "macos") && **line == "created tmp"))
+            .map(|line| (*line).to_owned())
+            .collect()
+    }
     const FILE: What = What::Created { folder: false };
 
     /// An installer's way: fill a folder under another name, then give it its own. The script's side
@@ -792,7 +802,10 @@ mod tests {
         let mut tree = Tree::new("unpack");
         tree.write("final/deep/file");
         tree.batch(&[(FOLDER, "tmp"), (What::MovedFrom, "tmp"), (What::MovedTo, "final")]);
-        assert_eq!(tree.queued(), ["created final/deep", "created final/deep/file", "created tmp", "renamed final"]);
+        assert_eq!(
+            tree.queued(),
+            but_on_macos(&["created final/deep", "created final/deep/file", "created tmp", "renamed final"])
+        );
     }
 
     /// The same, when the look came first and found the folder gone.
@@ -829,7 +842,7 @@ mod tests {
             .insert(tree.root.join("tmp/deep"), Found { at: Instant::now(), listed: true, said: false, folder: true });
         tree.write("final/deep/file");
         tree.batch(&[(What::MovedFrom, "tmp"), (What::MovedTo, "final")]);
-        assert_eq!(tree.queued(), ["created final/deep/file", "created tmp", "renamed final"]);
+        assert_eq!(tree.queued(), but_on_macos(&["created final/deep/file", "created tmp", "renamed final"]));
     }
 
     #[test]
@@ -843,7 +856,7 @@ mod tests {
             (What::MovedFrom, "mid"),
             (What::MovedTo, "final"),
         ]);
-        assert_eq!(tree.queued(), ["created final/file", "created tmp", "renamed final", "renamed mid"]);
+        assert_eq!(tree.queued(), but_on_macos(&["created final/file", "created tmp", "renamed final", "renamed mid"]));
     }
 
     #[test]
