@@ -492,20 +492,16 @@ fn closing_a_watcher_lets_the_folders_above_it_be_renamed() {
     let path = inner.display().to_string().replace('\\', "/");
     runtime.exec(&format!("S.watcher = assert(fs.watch({path:?}, {{ recursive = true }}))")).unwrap();
     let (outer, moved) = (scratch.0.join("outer"), scratch.0.join("moved"));
-    let held = std::fs::rename(&outer, &moved);
+    assert!(std::fs::rename(&outer, &moved).is_err(), "renamed while watched");
     runtime.exec("S.watcher:close()").unwrap();
     // The system's thread lets go of the folder a moment after the watcher closes.
     let deadline = Instant::now() + Duration::from_secs(5);
     let after = loop {
         match std::fs::rename(&outer, &moved) {
-            Err(error) if Instant::now() < deadline => {
-                let _ = error;
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            done => break done.map(|()| Instant::now()),
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            done => break done,
         }
     };
-    assert!(held.is_err(), "renamed while watched");
     assert!(after.is_ok(), "still held after closing: {after:?}");
 }
 
