@@ -544,9 +544,11 @@ impl Worker {
                 }
                 self.handle(event);
             }
+            // Before the look and not after it: a long look can't age out what it found before the
+            // system's report of it, which waits in the inbox, is sorted.
+            self.forget(Instant::now());
             self.look();
             self.watch_again();
-            self.forget(Instant::now());
         }
     }
 
