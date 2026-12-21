@@ -6,6 +6,10 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How long the old name of a rename waits for the new one. The system queues them together.
+/// Whether the system says a file was made at each write a while after it was: FSEvents does.
+/// There a write is a change whatever is said with it, or the file's creation would be said again
+/// instead.
+const CREATION_LINGERS: bool = cfg!(target_os = "macos");
 #[cfg(not(test))]
 const HALF: Duration = Duration::from_millis(10);
 /// Long enough that a test never outlasts it on a slow machine; those of its end set it past.
@@ -96,7 +100,7 @@ impl Queue {
         if let Some(last) = self.changes.back_mut()
             && last.path == change.path
             && ((last.kind == change.kind && matches!(change.kind, Kind::Created | Kind::Changed | Kind::Removed))
-                || (last.kind == Kind::Created && change.kind == Kind::Changed))
+                || (last.kind == Kind::Created && change.kind == Kind::Changed && !CREATION_LINGERS))
         {
             // An old name said after its removal waits for the new one all the same.
             if change.half.is_some() {
@@ -466,7 +470,11 @@ pub(super) mod tests {
         for kind in [Kind::Created, Kind::Changed, Kind::Created, Kind::Changed] {
             queue.push(Change::new(kind, "a".into()));
         }
-        assert_eq!(kinds(&queue), [("created", "a")]);
+        if CREATION_LINGERS {
+            assert_eq!(kinds(&queue), [("created", "a"), ("changed", "a"), ("created", "a"), ("changed", "a")]);
+        } else {
+            assert_eq!(kinds(&queue), [("created", "a")]);
+        }
     }
 
     #[test]

@@ -2388,7 +2388,8 @@ end
 | `lost` | Changes were dropped, by the system under load or because `limit` was reached. Look at everything again; what follows happened after it, and on Linux it comes once the tree is watched again. `message` is the reason when the system gave one. A folder the system can't watch or read is said once this way, with nothing dropped |
 
 - **One save can be several changes**, and how many differs by system and editor. Writes to one file
-  with nothing between them are one change, and a file made and then written is `created`. Anything more, such as waiting for a quiet moment, is
+  with nothing between them are one change, and a file made and then written is `created`, but on
+  macOS, which goes on saying a new file was made at each write for a while. Anything more, such as waiting for a quiet moment, is
   the script's to decide.
 - **A new folder is looked into**, under `recursive`, so a folder moved in or filled at once reports
   everything in it as `created`. This happens on a thread of the watcher's own, so `next()` never
