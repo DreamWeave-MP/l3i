@@ -122,10 +122,34 @@ impl Queue {
         self.push(Change { half: Some(Instant::now() + HALF), rename, ..Change::new(Kind::Removed, path) });
     }
 
+    /// A creation that may yet turn out to be part of a rename, as FSEvents says: each name of a
+    /// rename comes with every other thing lately done to it, the creation first. Held as an old
+    /// name is, for a moment, unless something follows.
+    pub(super) fn created_for_now(&mut self, path: PathBuf) {
+        self.push(Change { half: Some(Instant::now() + HALF), ..Change::new(Kind::Created, path) });
+    }
+
+    /// Takes back the creation of `path` held last: it was one side of a rename.
+    pub(super) fn take_back(&mut self, path: &Path) {
+        if self
+            .changes
+            .back()
+            .is_some_and(|last| last.kind == Kind::Created && last.half.is_some() && last.path == path)
+        {
+            self.changes.pop_back();
+        }
+    }
+
+    /// Whether `path` is the old name of a rename that is still waiting for the new one.
+    pub(super) fn is_leaving(&self, path: &Path) -> bool {
+        self.changes.back().is_some_and(|last| last.kind == Kind::Removed && last.half.is_some() && last.path == path)
+    }
+
     /// The new name of a rename: one change with the old name when that is the last thing queued,
     /// and then the old name is the answer.
     pub(super) fn moved_to(&mut self, path: PathBuf, rename: Option<usize>) -> Option<PathBuf> {
         if let Some(last) = self.changes.back_mut()
+            && last.kind == Kind::Removed
             && last.half.is_some()
             && last.rename == rename
         {
@@ -341,6 +365,24 @@ pub(super) mod tests {
         queue.moved_from("out".into(), Some(2));
         queue.push(Change::new(Kind::Created, "next".into()));
         assert_eq!(queue.pop(now).unwrap().path, Path::new("out"));
+    }
+
+    /// What FSEvents says of one side of a rename: made, renamed, changed.
+    #[test]
+    fn a_creation_held_is_taken_back_for_the_rename_it_was() {
+        let mut queue = queue(8);
+        queue.created_for_now("old".into());
+        queue.take_back(Path::new("old"));
+        queue.moved_from("old".into(), None);
+        assert!(queue.is_leaving(Path::new("old")));
+        queue.created_for_now("new".into());
+        queue.take_back(Path::new("new"));
+        assert_eq!(queue.moved_to("new".into(), None), Some("old".into()));
+        assert_eq!(kinds(&queue), [("renamed", "new")]);
+        // A creation held is no old name.
+        queue.created_for_now("made".into());
+        assert_eq!(queue.moved_to("other".into(), None), None);
+        assert_eq!(kinds(&queue), [("renamed", "new"), ("created", "made"), ("created", "other")]);
     }
 
     #[test]

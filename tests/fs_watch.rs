@@ -69,6 +69,7 @@ const HELPERS: &str = r"
                 end
             end
             for known in moved do picture[known] = true end
+            picture[path] = true
         end
     end
     local function settle(watcher)

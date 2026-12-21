@@ -282,6 +282,20 @@ impl Sorter {
         }
         match event {
             Event::Path { what, path, rename } => self.shared.fill(|queue| {
+                // FSEvents says all that was lately done to a path at once, in a set order: made,
+                // renamed, changed, removed. The rename is the news, and what came with it of a name
+                // now gone is not.
+                if cfg!(target_os = "macos") {
+                    match what {
+                        What::Created { .. } => {
+                            queue.created_for_now(path);
+                            return None;
+                        }
+                        What::MovedFrom | What::MovedTo => queue.take_back(&path),
+                        What::Changed | What::Removed if queue.is_leaving(&path) => return None,
+                        What::Changed | What::Removed => {}
+                    }
+                }
                 let kind = match what {
                     What::MovedTo => return queue.moved_to(path, rename),
                     What::MovedFrom => {
