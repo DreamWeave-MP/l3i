@@ -6,7 +6,11 @@ use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How long the old name of a rename waits for the new one. The system queues them together.
+#[cfg(not(test))]
 const HALF: Duration = Duration::from_millis(10);
+/// Long enough that a test never outlasts it on a slow machine; those of its end set it past.
+#[cfg(test)]
+const HALF: Duration = Duration::from_secs(60);
 
 /// What happened to a path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +71,12 @@ pub(super) struct Queue {
     closed: bool,
 }
 
+/// Whether `change` is half of a rename that can still be joined: by the number inotify gives both
+/// halves, or else for the moment the halves of one rename are said in.
+fn waiting(change: &Change, rename: Option<usize>) -> bool {
+    change.half.is_some_and(|until| rename.is_some() || Instant::now() < until)
+}
+
 impl Queue {
     pub(super) fn new(limit: usize, root: PathBuf) -> Queue {
         Queue { changes: VecDeque::new(), limit, root, dead: VecDeque::new(), reason: None, closed: false }
@@ -83,9 +93,16 @@ impl Queue {
         if self.closed {
             return false;
         }
-        if matches!(change.kind, Kind::Created | Kind::Changed | Kind::Removed)
-            && self.changes.back().is_some_and(|last| last.kind == change.kind && last.path == change.path)
+        if let Some(last) = self.changes.back_mut()
+            && last.path == change.path
+            && last.kind == change.kind
+            && matches!(change.kind, Kind::Created | Kind::Changed | Kind::Removed)
         {
+            // An old name said after its removal waits for the new one all the same.
+            if change.half.is_some() {
+                last.half = change.half;
+                last.rename = change.rename;
+            }
             return true;
         }
         if self.changes.len() >= self.limit {
@@ -134,7 +151,7 @@ impl Queue {
         if self
             .changes
             .back()
-            .is_some_and(|last| last.kind == Kind::Created && last.half.is_some() && last.path == path)
+            .is_some_and(|last| last.kind == Kind::Created && last.path == path && waiting(last, None))
         {
             self.changes.pop_back();
         }
@@ -142,7 +159,7 @@ impl Queue {
 
     /// Whether `path` is the old name of a rename that is still waiting for the new one.
     pub(super) fn is_leaving(&self, path: &Path) -> bool {
-        self.changes.back().is_some_and(|last| last.kind == Kind::Removed && last.half.is_some() && last.path == path)
+        self.changes.back().is_some_and(|last| last.kind == Kind::Removed && last.path == path && waiting(last, None))
     }
 
     /// The new name of a rename: one change with the old name when that is the last thing queued,
@@ -150,8 +167,8 @@ impl Queue {
     pub(super) fn moved_to(&mut self, path: PathBuf, rename: Option<usize>) -> Option<PathBuf> {
         if let Some(last) = self.changes.back_mut()
             && last.kind == Kind::Removed
-            && last.half.is_some()
             && last.rename == rename
+            && waiting(last, rename)
         {
             let from = std::mem::take(&mut last.path);
             // A watched file whose name changed only its case is still the one file.
@@ -416,6 +433,40 @@ pub(super) mod tests {
         queue.push(Change::new(Kind::Created, "c".into()));
         queue.push(Change::new(Kind::Created, "c".into()));
         assert_eq!(kinds(&queue), [("changed", "a"), ("changed", "b"), ("changed", "a"), ("created", "c")]);
+    }
+
+    /// Two moves with no number to join them by are one rename only when said together.
+    #[test]
+    fn an_old_name_waits_for_the_new_one_only_a_moment() {
+        let mut queue = queue(4);
+        queue.moved_from("a".into(), None);
+        queue.changes[0].half = Instant::now().checked_sub(Duration::from_millis(1));
+        assert_eq!(queue.moved_to("b".into(), None), None);
+        assert_eq!(kinds(&queue), [("removed", "a"), ("created", "b")]);
+        // inotify's number joins them however late.
+        let mut queue = self::queue(4);
+        queue.moved_from("a".into(), Some(7));
+        queue.changes[0].half = Instant::now().checked_sub(Duration::from_millis(1));
+        assert_eq!(queue.moved_to("b".into(), Some(7)), Some("a".into()));
+    }
+
+    #[test]
+    fn a_creation_held_too_long_is_not_taken_back() {
+        let mut queue = queue(4);
+        queue.created_for_now("a".into());
+        queue.changes[0].half = Instant::now().checked_sub(Duration::from_millis(1));
+        queue.take_back(Path::new("a"));
+        assert!(!queue.is_leaving(Path::new("a")));
+        assert_eq!(kinds(&queue), [("created", "a")]);
+    }
+
+    #[test]
+    fn an_old_name_said_after_its_removal_still_waits_for_the_new_one() {
+        let mut queue = queue(4);
+        queue.push(Change::new(Kind::Removed, "a".into()));
+        queue.moved_from("a".into(), None);
+        assert_eq!(queue.moved_to("b".into(), None), Some("a".into()));
+        assert_eq!(kinds(&queue), [("renamed", "b")]);
     }
 
     #[test]
