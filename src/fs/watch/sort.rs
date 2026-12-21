@@ -60,7 +60,7 @@ pub(super) enum Event {
     /// The system failed in a way it can't say where.
     Failed(String),
     /// A part of the tree can't be watched or looked at, which the system can say again at every look.
-    Unreadable(String),
+    Unreadable(Option<PathBuf>, String),
     /// The watched folder was removed or has another name.
     Gone,
 }
@@ -217,14 +217,18 @@ impl Filter {
             Ok(event) => event,
             Err(error) => {
                 let message = error.to_string();
+                let gone = match &error.kind {
+                    notify::ErrorKind::PathNotFound => true,
+                    notify::ErrorKind::Io(error) => error.kind() == ErrorKind::NotFound,
+                    _ => false,
+                };
                 // An error of one path is a folder the system can't watch or look into: inotify says
-                // so of each such folder as it walks the tree, polling at every look.
+                // so of each such folder as it walks the tree, polling at every look. One gone before
+                // it was looked at is no failure, and its removal is said, if it was there to say.
                 return match error.paths.into_iter().next() {
-                    Some(path) => {
-                        self.reported(path)?;
-                        Some(Event::Unreadable(message))
-                    }
-                    None if self.polls => Some(Event::Unreadable(message)),
+                    Some(_) if gone => None,
+                    Some(path) => Some(Event::Unreadable(Some(self.reported(path)?), message)),
+                    None if self.polls => Some(Event::Unreadable(None, message)),
                     None => Some(Event::Failed(message)),
                 };
             }
@@ -272,8 +276,8 @@ impl Filter {
 /// Queues changes.
 pub(super) struct Sorter {
     pub(super) shared: Arc<Shared>,
-    /// What was already said to be unreadable.
-    unreadable: HashSet<String>,
+    /// What was already said to be unreadable, and of what path, until that is removed.
+    unreadable: HashSet<(Option<PathBuf>, String)>,
     /// Whether the watched folder is gone. What the system goes on to say is of a folder of
     /// another name.
     gone: bool,
@@ -290,34 +294,39 @@ impl Sorter {
             return None;
         }
         match event {
-            Event::Path { what, path, rename } => self.shared.fill(|queue| {
-                // FSEvents says all that was lately done to a path at once, in a set order: made,
-                // renamed, changed, removed. The rename is the news, and what came with it of a name
-                // now gone is not.
-                if cfg!(target_os = "macos") {
-                    match what {
-                        What::Created { .. } => {
-                            queue.created_for_now(path);
+            Event::Path { what, path, rename } => {
+                if matches!(what, What::Removed | What::MovedFrom) && !self.unreadable.is_empty() {
+                    self.unreadable.retain(|(at, _)| !at.as_ref().is_some_and(|at| at.starts_with(&path)));
+                }
+                self.shared.fill(|queue| {
+                    // FSEvents says all that was lately done to a path at once, in a set order: made,
+                    // renamed, changed, removed. The rename is the news, and what came with it of a name
+                    // now gone is not.
+                    if cfg!(target_os = "macos") {
+                        match what {
+                            What::Created { .. } => {
+                                queue.created_for_now(path);
+                                return None;
+                            }
+                            What::MovedFrom | What::MovedTo => queue.take_back(&path),
+                            What::Changed | What::Removed if queue.is_leaving(&path) => return None,
+                            What::Changed | What::Removed => {}
+                        }
+                    }
+                    let kind = match what {
+                        What::MovedTo => return queue.moved_to(path, rename),
+                        What::MovedFrom => {
+                            queue.moved_from(path, rename);
                             return None;
                         }
-                        What::MovedFrom | What::MovedTo => queue.take_back(&path),
-                        What::Changed | What::Removed if queue.is_leaving(&path) => return None,
-                        What::Changed | What::Removed => {}
-                    }
-                }
-                let kind = match what {
-                    What::MovedTo => return queue.moved_to(path, rename),
-                    What::MovedFrom => {
-                        queue.moved_from(path, rename);
-                        return None;
-                    }
-                    What::Created { .. } => Kind::Created,
-                    What::Changed => Kind::Changed,
-                    What::Removed => Kind::Removed,
-                };
-                queue.push(Change::new(kind, path));
-                None
-            }),
+                        What::Created { .. } => Kind::Created,
+                        What::Changed => Kind::Changed,
+                        What::Removed => Kind::Removed,
+                    };
+                    queue.push(Change::new(kind, path));
+                    None
+                })
+            }
             Event::Unpair => {
                 self.shared.fill(super::queue::Queue::unpair);
                 None
@@ -334,8 +343,8 @@ impl Sorter {
                 self.shared.fill(|queue| queue.lose(Some(message)));
                 None
             }
-            Event::Unreadable(message) => {
-                if self.unreadable.insert(message.clone()) {
+            Event::Unreadable(path, message) => {
+                if self.unreadable.insert((path, message.clone())) {
                     self.shared.fill(|queue| {
                         let root = queue.root().to_path_buf();
                         queue.push(Change::lost(root, Some(message)))
@@ -610,7 +619,7 @@ impl Worker {
                 }
                 self.sorter.sort(event);
             }
-            Event::Path { .. } | Event::Unpair | Event::Failed(_) | Event::Unreadable(_) | Event::Gone => {
+            Event::Path { .. } | Event::Unpair | Event::Failed(_) | Event::Unreadable(..) | Event::Gone => {
                 self.sorter.sort(event);
             }
         }
@@ -952,7 +961,7 @@ mod tests {
         let mut tree = Tree::new("unreadable");
         tree.batch(&[(What::Changed, "file")]);
         for _ in 0..3 {
-            tree.worker.handle(Event::Unreadable("denied".to_owned()));
+            tree.worker.handle(Event::Unreadable(Some(tree.root.join("locked")), "denied".to_owned()));
         }
         assert!(!tree.worker.rewatch.due);
         let root = tree.root.display();
@@ -966,6 +975,18 @@ mod tests {
         assert!(!tree.worker.rewatch.due);
         tree.worker.handle(Event::Overflow(None));
         assert_eq!(tree.worker.rewatch.due, cfg!(any(target_os = "linux", target_os = "android")));
+    }
+
+    #[test]
+    fn a_folder_unreadable_again_after_it_was_removed_is_said_again() {
+        let mut tree = Tree::new("unreadable-again");
+        let locked = tree.root.join("locked");
+        let unreadable = || Event::Unreadable(Some(locked.clone()), "denied".to_owned());
+        tree.worker.handle(unreadable());
+        tree.worker.handle(unreadable());
+        tree.worker.handle(Event::Path { what: What::Removed, path: locked.clone(), rename: None });
+        tree.worker.handle(unreadable());
+        assert_eq!(tree.queued().iter().filter(|line| line.starts_with("lost")).count(), 2);
     }
 
     #[test]
@@ -1046,7 +1067,12 @@ mod tests {
             }
             filter.read(Err(error))
         };
-        assert!(matches!(error(&["app/locked"]), Some(Event::Unreadable(_))));
+        assert!(matches!(error(&["app/locked"]), Some(Event::Unreadable(Some(_), _))));
+        // Gone before the system looked at it: its removal says all there is.
+        let gone = notify::Error::path_not_found().add_path("app/brief".into());
+        assert_eq!(filter.read(Err(gone)), None);
+        let gone = notify::Error::io(std::io::ErrorKind::NotFound.into()).add_path("app/brief".into());
+        assert_eq!(filter.read(Err(gone)), None);
         assert_eq!(error(&["app/target/locked"]), None);
         assert!(matches!(error(&[]), Some(Event::Failed(_))));
     }

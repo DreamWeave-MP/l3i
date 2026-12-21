@@ -89,7 +89,7 @@ impl Queue {
             return true;
         }
         if self.changes.len() >= self.limit {
-            self.lose(None);
+            self.lose(change.message);
             return false;
         }
         if change.message.is_some() {
@@ -411,5 +411,13 @@ pub(super) mod tests {
         queue.push(Change::new(Kind::Created, "c".into()));
         queue.push(Change::new(Kind::Created, "c".into()));
         assert_eq!(kinds(&queue), [("changed", "a"), ("changed", "b"), ("changed", "a"), ("created", "c")]);
+    }
+
+    #[test]
+    fn a_loss_for_want_of_room_keeps_the_reason_it_brought() {
+        let mut queue = queue(1);
+        queue.push(Change::new(Kind::Created, "a".into()));
+        assert!(!queue.push(Change::lost("root".into(), Some("unreadable".to_owned()))));
+        assert_eq!(queue.changes[0].message.as_deref(), Some("unreadable"));
     }
 }
